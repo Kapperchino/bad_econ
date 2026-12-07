@@ -56,14 +56,16 @@ pub(in crate::simulation::economy) struct PurchaseRequest {
 #[cube]
 impl PurchaseRequest {
     pub fn new(
+        tables: &MarketTables,
         economy: &mut EconomyView<'_>,
         spatial: &Words,
-        control: &[u32],
+        control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
         #[comptime] quotes: pricing::QuoteSource,
     ) -> Self {
         Self::with_reserves(
+            tables,
             economy,
             spatial,
             control,
@@ -75,9 +77,10 @@ impl PurchaseRequest {
     }
 
     pub(super) fn with_reserves(
+        tables: &MarketTables,
         economy: &mut EconomyView<'_>,
         spatial: &Words,
-        control: &[u32],
+        control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
         #[comptime] quotes: pricing::QuoteSource,
@@ -108,10 +111,16 @@ impl PurchaseRequest {
                 order.prepare_input(economy, control, id, &kind, good, parameters.day);
             }
             MarketFlag::Consumer(_) => {
-                let purchase = consumption::HouseholdPurchase::new(
-                    &*economy, spatial, control, parameters, id,
+                let purchase =
+                    consumption::HouseholdPurchase::new(&*economy, spatial, parameters, id);
+                purchase.prepare(
+                    tables,
+                    control,
+                    &mut order,
+                    good,
+                    comptime!(quotes),
+                    comptime!(reserves),
                 );
-                purchase.prepare(&mut order, good, comptime!(quotes), comptime!(reserves));
             }
             MarketFlag::Household => {
                 order.search = kind.is_household();
@@ -184,12 +193,12 @@ impl PurchaseRequest {
             }
             order.search = order.search && !equal(order.wanted, zero());
             if comptime!(matches!(parameters.market, MarketFlag::Input(_))) && order.search {
-                let policy = enterprises::FirmPolicy::new(id, control);
+                let policy = enterprises::FirmPolicy::new(id);
                 order.purchasing_power = match comptime!(parameters.market) {
                     MarketFlag::Input(InputMarket::Construction) => {
-                        policy.construction_budget(&*economy)
+                        policy.construction_budget(control, &*economy)
                     }
-                    _ => policy.purchasing_power(&*economy),
+                    _ => policy.purchasing_power(tables, control, &*economy),
                 };
             }
             if !kind.is_household() {
@@ -206,14 +215,14 @@ impl PurchaseRequest {
     fn prepare_input(
         &mut self,
         economy: &mut EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         id: u32,
         k: &KernelActorKind,
         good: u32,
         day: u32,
     ) {
         let config = economy.ledger.config;
-        let pricing = pricing::FirmPricing::new(id, k.output(), control);
+        let pricing = pricing::FirmPricing::new(id, k.output());
         let mut search = !k.is_household()
             && (economy.ledger.number(Field::FirstInput, id) == good
                 || economy.ledger.number(Field::SecondInput, id) == good);
@@ -231,7 +240,7 @@ impl PurchaseRequest {
             search = good == k.output() || !equal(secondary, zero());
             let forecast = maximum(economy.ledger.value(Field::Demand, id), ticks(1, 0));
             wanted = if good == k.output() {
-                pricing.distributor_target(&*economy, forecast, day)
+                pricing.distributor_target(control, &*economy, forecast, day)
             } else {
                 let coverage = pricing::MerchantCoverage::new(&economy.ledger, id, day);
                 times(secondary, coverage.secondary_days(good)).record(control)
@@ -241,8 +250,8 @@ impl PurchaseRequest {
             && economy.ledger.number(Field::EnterpriseModel, id) == 0
             && comptime!(config.home_mode == Feature::Enabled)
         {
-            wanted = ProducerReplenishment::new(&*economy, control, id, k.output())
-                .units(comptime!(ReplenishmentMargin::Apply));
+            wanted = ProducerReplenishment::new(control, &*economy, id, k.output())
+                .units(control, comptime!(ReplenishmentMargin::Apply));
         }
         if k.is_household()
             && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
@@ -320,20 +329,20 @@ pub(super) enum ReplenishmentMargin {
 }
 
 #[derive(CubeType)]
-pub(super) struct ProducerReplenishment<'a> {
+pub(super) struct ProducerReplenishment {
     forecast: Ticks,
     trial: Ticks,
     capacity: Ticks,
     input: u32,
     profitable: bool,
-    control: &'a [u32],
 }
 
 #[cube]
-impl<'a> ProducerReplenishment<'a> {
+impl ProducerReplenishment {
     pub(super) fn new(
+        control: &mut [u32],
         economy: &EconomyView<'_>,
-        control: &'a [u32],
+
         id: u32,
         output_good: u32,
     ) -> Self {
@@ -350,19 +359,22 @@ impl<'a> ProducerReplenishment<'a> {
             .record(control),
             max(output, 1),
         );
-        ProducerReplenishment::<'a> {
+        ProducerReplenishment {
             forecast,
             trial: trial_packet(ledger, id, output_good),
             capacity: times32(economy.actors.capacity(id), horizon),
             input: ledger.number(Field::InputTicks, id),
             profitable: comptime!(config.economy != Economy::Industrial)
                 || config.price_response == 0
-                || pricing::FirmPricing::new(id, output_good, control).covers_batch(ledger),
-            control,
+                || pricing::FirmPricing::new(id, output_good).covers_batch(control, ledger),
         }
     }
 
-    pub(super) fn units(&self, #[comptime] margin: ReplenishmentMargin) -> Ticks {
+    pub(super) fn units(
+        &self,
+        control: &mut [u32],
+        #[comptime] margin: ReplenishmentMargin,
+    ) -> Ticks {
         let forecast = select(
             comptime!(matches!(margin, ReplenishmentMargin::Ignore)) || self.profitable,
             self.forecast,
@@ -372,7 +384,7 @@ impl<'a> ProducerReplenishment<'a> {
             minimum(maximum(forecast, self.trial), self.capacity),
             self.input,
         )
-        .record(self.control)
+        .record(control)
     }
 }
 

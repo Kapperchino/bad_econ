@@ -9,7 +9,7 @@ use crate::{
 use cubecl::prelude::*;
 
 #[cube]
-impl<'a> ResearchView<'a> {
+impl ResearchView {
     pub fn open_machine(&mut self, id: usize) {
         if self.parameters.contains(ResearchTable::Machine, id) {
             let machine = self.parameters.row(ResearchTable::Machine, id);
@@ -104,7 +104,7 @@ impl<'a> ResearchView<'a> {
                     &machine.saved,
                     MachineState::CONSUMED,
                     required,
-                    self.control,
+                    &mut self.control,
                 );
                 self.state.set_number(
                     &machine.saved,
@@ -172,7 +172,7 @@ impl<'a> ResearchView<'a> {
                 self.records
                     .number(&stock.definition, StockLayout::EXTRACTION),
             );
-            extraction.faults.record(self.control);
+            extraction.faults.record(&mut self.control);
             let available = self.state.number(&stock.saved, StockState::STOCK);
             if lt(ticks(available, 0), extraction.value)
                 || lt(
@@ -196,7 +196,7 @@ impl<'a> ResearchView<'a> {
                     * (capacity - remaining),
                 capacity * RESEARCH_SCALE,
             );
-            growth.faults.record(self.control);
+            growth.faults.record(&mut self.control);
             self.state.set_number(
                 &stock.saved,
                 StockState::STOCK,
@@ -206,7 +206,7 @@ impl<'a> ResearchView<'a> {
                 &stock.saved,
                 StockState::EXTRACTED,
                 extraction.value,
-                self.control,
+                &mut self.control,
             );
         }
     }

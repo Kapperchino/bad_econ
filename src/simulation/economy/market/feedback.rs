@@ -5,7 +5,6 @@ use crate::simulation::economy::{
     market::sorting::sort_pairs, parameters::EmptyOrderMode, search::SearchColumn, *,
 };
 use crate::simulation::parallel::workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree};
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::storage::{codes::code_word, rows::Columns, rows::word_layout};
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
 
@@ -210,7 +209,7 @@ impl FirmFeedback {
             | select(self.observed.overflow, OBSERVED_OVERFLOW, 0u32)
     }
 
-    fn fold(&self, feedback: &[u32], staple: &StapleJournal, #[comptime] stores: Feature) {
+    fn fold(&self, feedback: &mut [u32], staple: &StapleJournal, #[comptime] stores: Feature) {
         if self.owner && (self.unfilled.value > 0 || self.unfilled.overflow) {
             add_count(feedback, unfilled_offset(self.key - 1), &self.unfilled);
         }
@@ -523,7 +522,7 @@ impl FeedbackJournal {
 
     fn grouped_runs(
         &self,
-        feedback: &[u32],
+        feedback: &mut [u32],
         staple: &StapleJournal,
         tiles: u32,
         #[comptime] shape: FeedbackTile,
@@ -564,7 +563,7 @@ impl FeedbackJournal {
 
     fn scattered_runs(
         &self,
-        feedback: &[u32],
+        feedback: &mut [u32],
         staple: &StapleJournal,
         tiles: u32,
         #[comptime] shape: FeedbackTile,
@@ -629,7 +628,7 @@ impl FeedbackJournal {
 
     fn allocate_requests(
         &self,
-        feedback: &[u32],
+        feedback: &mut [u32],
         staple: &StapleJournal,
         tiles: u32,
         #[comptime] tile: FeedbackTile,
@@ -729,11 +728,12 @@ fn feedback_events(context: &orders::FeedbackContext, parameters: &EconomyParame
 
 #[cube]
 fn record_feedback(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     requests: &Words,
     proposals: &mut Words,
     outcomes: &mut Words,
-    feedback: &[u32],
+    feedback: &mut [u32],
     journal: &mut FeedbackJournal,
     parameters: &EconomyParameters,
     context: &orders::FeedbackContext,
@@ -769,7 +769,7 @@ fn record_feedback(
             && firm != NO_ACTOR
             && economy.actors.kind(actor).is_household()
             && pricing::merchant(&economy.ledger, firm);
-        if observed && KernelFaults::load(feedback).is_empty() {
+        if observed && KernelFaults::load(&*feedback).is_empty() {
             observe_staple(
                 &*economy,
                 requests,
@@ -792,9 +792,9 @@ fn record_feedback(
         if terminal
             && firm != NO_ACTOR
             && status.contains(comptime!(EventStatus::Accepted))
-            && market::search::exchange::commercial_input(ledger.config, parameters, actor)
+            && market::search::exchange::commercial_input(ledger.config, tables, parameters, actor)
         {
-            unfilled = market::search::exchange::unfilled_units(ledger.config, actor, firm);
+            unfilled = market::search::exchange::unfilled_units(ledger.config, tables, actor, firm);
         }
         if terminal && firm != NO_ACTOR && status.contains(comptime!(EventStatus::Rejected)) {
             let at = actor as usize * ProposalLayout::WORDS;
@@ -833,7 +833,7 @@ fn observe_staple(
     economy: &EconomyView<'_>,
     requests: &Words,
     proposals: &Words,
-    feedback: &[u32],
+    feedback: &mut [u32],
     journal: &mut FeedbackJournal,
     parameters: &EconomyParameters,
     purchase: &StaplePurchase,
@@ -884,12 +884,12 @@ fn observe_staple(
 }
 
 #[cube]
-pub(super) fn add_count(feedback: &[u32], base: u32, amount: &SegmentTotal) {
+pub(super) fn add_count(feedback: &mut [u32], base: u32, amount: &SegmentTotal) {
     let count = FeedbackRecord::at(base);
-    let previous = native(count.count(feedback));
+    let previous = native(count.count(&*feedback));
     let total = previous + amount.value;
-    feedback.store_word(count.word(LOW_WORD), total as u32);
-    feedback.store_word(count.word(HIGH_WORD), (total >> 32) as u32);
+    feedback[count.word(LOW_WORD)] = total as u32;
+    feedback[count.word(HIGH_WORD)] = (total >> 32) as u32;
     if amount.overflow || total < previous {
         KernelFaults::new(comptime!(FaultFlags::DEMAND_OVERFLOW)).record(feedback);
     }
@@ -936,6 +936,7 @@ pub(in crate::simulation) struct RecordFeedbackInput {
     pub state: Box<[u32]>,
     pub actors: Box<[u32]>,
     pub config: EconomySettings,
+    pub tables: MarketTables,
     pub requests: Box<[u32]>,
     pub proposals: Box<[u32]>,
     pub outcomes: Box<[u32]>,
@@ -959,7 +960,7 @@ pub(in crate::simulation) struct RecordFeedback;
 impl Kernel for RecordFeedback {
     type Input = RecordFeedbackInput;
 
-    fn execute(input: RecordFeedbackInput, space: &Partitioning) {
+    fn execute(mut input: RecordFeedbackInput, space: &Partitioning) {
         let mut config = EconomyConfig::of(input.config);
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
@@ -1006,11 +1007,12 @@ impl Kernel for RecordFeedback {
                         let id = members.group * span + local;
                         journal.store(id, comptime!(FeedbackEntry::REQUEST), 0u32);
                         let outcome = record_feedback(
+                            &input.tables,
                             &mut view,
                             &requests,
                             &mut proposals,
                             &mut outcomes,
-                            &input.feedback,
+                            &mut input.feedback,
                             &mut journal,
                             &parameters,
                             &context,
@@ -1060,7 +1062,7 @@ pub(in crate::simulation) struct FoldFeedback;
 impl Kernel for FoldFeedback {
     type Input = FoldFeedbackInput;
 
-    fn execute(input: FoldFeedbackInput, space: &Partitioning) {
+    fn execute(mut input: FoldFeedbackInput, space: &Partitioning) {
         let tile = comptime!(input.tile);
         let journal = FeedbackJournal::new(Words::buffer(&input.journal), input.tiles, tile);
         let staple = StapleJournal::new(input.actors);
@@ -1076,12 +1078,12 @@ impl Kernel for FoldFeedback {
                         events: journal.header(comptime!(JournalHeader::RECORDED)),
                         latched: journal.header(comptime!(JournalHeader::LATCHED)),
                     }
-                    .store(&input.feedback);
+                    .store(&mut input.feedback);
                 }
                 if keyed && members.group < tiles {
                     match comptime!(input.order) {
                         FeedbackOrder::Grouped => journal.grouped_runs(
-                            &input.feedback,
+                            &mut input.feedback,
                             &staple,
                             tiles,
                             tile,
@@ -1089,7 +1091,7 @@ impl Kernel for FoldFeedback {
                             &members,
                         ),
                         FeedbackOrder::Scattered => journal.scattered_runs(
-                            &input.feedback,
+                            &mut input.feedback,
                             &staple,
                             tiles,
                             tile,
@@ -1099,7 +1101,7 @@ impl Kernel for FoldFeedback {
                     }
                 }
                 if comptime!(input.tracking == Feature::Enabled) && members.group < tiles {
-                    journal.allocate_requests(&input.feedback, &staple, tiles, tile, &members);
+                    journal.allocate_requests(&mut input.feedback, &staple, tiles, tile, &members);
                 }
             }
         }

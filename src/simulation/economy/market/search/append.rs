@@ -2,7 +2,6 @@ use super::*;
 use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::ScanMode;
 use crate::simulation::storage::scratch::{block_slot, tail_slot};
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning};
 
 pub(super) const ABSENT: u32 = u32::MAX;
@@ -407,7 +406,7 @@ impl SearchTiles {
         gather_appended(
             &self.scratch,
             &mut self.searches,
-            &self.control,
+            &mut self.control,
             &AppendGather::new(
                 self.config.actors,
                 domain,
@@ -562,12 +561,12 @@ impl AppendGather {
         }
     }
 
-    fn publish(&self, control: &[u32], total: u32, latch: u32) {
+    fn publish(&self, control: &mut [u32], total: u32, latch: u32) {
         match comptime!(self.list) {
             AppendList::Unused => {}
             _ => {
                 if latch == 0 {
-                    control.store_word(comptime!(self.list.word()), total);
+                    control[comptime!(self.list.word())] = total;
                 }
             }
         }
@@ -598,7 +597,7 @@ fn producer_width(scratch: &Words, actors: u32, #[comptime] list: AppendList) ->
 fn gather_appended(
     scratch: &Words,
     searches: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     gather: &AppendGather,
     members: &Members,
 ) {
@@ -616,7 +615,7 @@ fn gather_appended(
 fn gather_block_range(
     scratch: &Words,
     searches: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     gather: &AppendGather,
     first: u32,
     last: u32,
@@ -672,7 +671,7 @@ fn gather_block_range(
         && members.unit == 0
         && last == gather.blocks(scratch);
     if writer {
-        control.store_word(comptime!(list.word()), base + prefix.total);
+        control[comptime!(list.word())] = base + prefix.total;
     }
 }
 
@@ -760,7 +759,7 @@ fn boundary_domain(control: &[u32], actors: u32, #[comptime] set: BoundarySet) -
 fn gather_boundary(
     scratch: &Words,
     searches: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     primary: &AppendGather,
     secondary: &AppendGather,
     members: &Members,
@@ -837,7 +836,7 @@ impl Kernel for AppendBoundary {
                     gather_boundary(
                         &scratch,
                         &mut searches,
-                        &tiles.control,
+                        &mut tiles.control,
                         &primary,
                         &secondary,
                         &members,
@@ -847,8 +846,8 @@ impl Kernel for AppendBoundary {
                     let primary_total = primary.total(&scratch, &members);
                     let secondary_total = secondary.total(&scratch, &members);
                     if members.unit == 0 {
-                        primary.publish(&tiles.control, primary_total, latch);
-                        secondary.publish(&tiles.control, secondary_total, latch);
+                        primary.publish(&mut tiles.control, primary_total, latch);
+                        secondary.publish(&mut tiles.control, secondary_total, latch);
                         tiles.store_dispatches();
                     }
                 }

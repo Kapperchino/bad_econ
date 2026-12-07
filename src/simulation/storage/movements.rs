@@ -25,7 +25,7 @@ pub(in crate::simulation) fn fixed_good_column(
 impl<'a> Ledger<'a> {
     pub fn use_input(
         &mut self,
-        control: &[u32],
+        control: &mut [u32],
         good: u32,
         actor: u32,
         stock: Ticks,
@@ -36,7 +36,7 @@ impl<'a> Ledger<'a> {
         self.increase(control, Field::Used, actor, amount);
     }
 
-    pub fn return_input(&mut self, control: &[u32], good: u32, actor: u32, amount: Ticks) {
+    pub fn return_input(&mut self, control: &mut [u32], good: u32, actor: u32, amount: Ticks) {
         self.increase_good(control, GoodAccount::Inventory, good, actor, amount);
         let used = good_column(GoodAccount::Used, good);
         self.set_at(used, actor, minus(self.value_at(used, actor), amount));
@@ -49,7 +49,7 @@ impl<'a> Ledger<'a> {
 
     pub fn consume_final(
         &mut self,
-        control: &[u32],
+        control: &mut [u32],
         good: u32,
         actor: u32,
         stock: Ticks,
@@ -59,7 +59,7 @@ impl<'a> Ledger<'a> {
         self.increase_good(control, GoodAccount::Consumption, good, actor, amount);
     }
 
-    pub fn produce_at_home(&mut self, control: &[u32], good: u32, actor: u32, amount: Ticks) {
+    pub fn produce_at_home(&mut self, control: &mut [u32], good: u32, actor: u32, amount: Ticks) {
         self.increase_good(control, GoodAccount::Inventory, good, actor, amount);
         self.increase_good(control, GoodAccount::HouseholdOutput, good, actor, amount);
     }

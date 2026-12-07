@@ -217,7 +217,7 @@ impl Kernel for LaborSettlement {
                     &mut ledger,
                     &mut input.proposals,
                     &mut input.scratch,
-                    &input.control,
+                    &mut input.control,
                     &input.parameters,
                     comptime!(input.execution),
                     &members,
@@ -233,13 +233,13 @@ fn settle_labor(
     ledger: &mut Ledger<'_>,
     proposals: &mut Words,
     scratch: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     #[comptime] execution: LaborExecution,
     members: &Members,
 ) {
     let config = ledger.config;
-    let jobs = orders::job_count(control, RANGE_SLOTS_WORD);
+    let jobs = orders::job_count(&*control, RANGE_SLOTS_WORD);
     let job = members.group;
     if job < jobs {
         let count = parameters.count;
@@ -485,6 +485,7 @@ mod tests {
                         state: expected.economy.state.buffer_arg(),
                         actors: expected.economy.actors.buffer_arg(),
                         config: expected.economy.config.launch(),
+                        tables: expected.economy.config.tables(),
                         spatial: expected.economy.spatial.buffer_arg(),
                         proposals: expected.market.work.proposals.buffer_arg(),
                         bundles: expected.market.work.scratch.buffer_arg(),
@@ -500,6 +501,7 @@ mod tests {
                         state: expected.economy.state.buffer_arg(),
                         actors: expected.economy.actors.buffer_arg(),
                         config: expected.economy.config.launch(),
+                        tables: expected.economy.config.tables(),
                         spatial: expected.economy.spatial.buffer_arg(),
                         proposals: expected.market.work.proposals.buffer_arg(),
                         bundles: expected.market.work.scratch.buffer_arg(),
@@ -535,6 +537,7 @@ mod tests {
                         state: actual.economy.state.buffer_arg(),
                         actors: actual.economy.actors.buffer_arg(),
                         config: actual.economy.config.launch(),
+                        tables: actual.economy.config.tables(),
                         spatial: actual.economy.spatial.buffer_arg(),
                         proposals: actual.market.work.proposals.buffer_arg(),
                         bundles: actual.market.work.scratch.buffer_arg(),

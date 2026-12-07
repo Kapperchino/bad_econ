@@ -72,7 +72,7 @@ struct QuantityBalances {
 
 #[cube]
 impl QuantityBalances {
-    fn new(economy: &mut EconomyView<'_>, peer: u32, good: u32) -> Self {
+    fn new(tables: &MarketTables, economy: &mut EconomyView<'_>, peer: u32, good: u32) -> Self {
         let terms = household_production::TradeFields::new(
             &economy.actors,
             economy.ledger.config,
@@ -84,7 +84,7 @@ impl QuantityBalances {
             stock: economy.ledger.value_at(good, peer),
             sales: economy.ledger.value_at(terms.sales, peer),
             sales_field: terms.sales,
-            reserve: household_production::reserve(&*economy, peer, good),
+            reserve: household_production::reserve(tables, &*economy, peer, good),
             quote: economy.ledger.number_at(terms.price, peer),
         }
     }
@@ -120,7 +120,7 @@ impl QuantityBalances {
         &mut self,
         quantity: Ticks,
         prior: KernelEventStatus,
-        control: &[u32],
+        control: &mut [u32],
     ) -> KernelEventStatus {
         let cost = times(quantity, self.quote).record(control);
         let cash = plus(self.cash, cost);
@@ -152,6 +152,7 @@ impl Kernel for QuantitySettlement {
 
     fn execute(input: SettlementInput, space: &Partitioning) {
         let mut input = SettlementTiles::of(input);
+        let tables = &input.tables;
         input.parameters.refresh(&mut input.config);
         let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
         for group in active_walk(space, active) {
@@ -168,7 +169,7 @@ impl Kernel for QuantitySettlement {
                     let end = range.end();
                     let peer = range.peer;
                     let good = input.parameters.traded_good();
-                    let mut balances = QuantityBalances::new(&mut economy, peer, good);
+                    let mut balances = QuantityBalances::new(tables, &mut economy, peer, good);
                     let mut shared = Shared::<[Ticks]>::new_slice(3usize);
                     let mut cursor = start;
                     let deferred = comptime!(input.parameters.discovery == Discovery::Indexed);
@@ -215,7 +216,7 @@ impl Kernel for QuantitySettlement {
                             }
                             QuantityMode::UNAVAILABLE => {
                                 if index < end {
-                                    balances.offer(quantity, prior, &input.control).store(
+                                    balances.offer(quantity, prior, &mut input.control).store(
                                         &mut input.scratch,
                                         scratch_slot(ScratchRegion::Statuses, count, actor),
                                     );
@@ -246,7 +247,7 @@ impl Kernel for QuantitySettlement {
                                             &mut input.scratch,
                                             scratch_slot(ScratchRegion::Statuses, count, actor),
                                         );
-                                        balances.offer(quantity, prior, &input.control).store(
+                                        balances.offer(quantity, prior, &mut input.control).store(
                                             &mut input.scratch,
                                             scratch_slot(ScratchRegion::Statuses, count, actor),
                                         );

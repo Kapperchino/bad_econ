@@ -1,7 +1,6 @@
 use crate::simulation::capabilities::PlaneProfile;
 use crate::simulation::economy::*;
 use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Device, DeviceEconomy};
 use anyhow::Result;
@@ -131,6 +130,7 @@ impl AuditInput<'_> {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 config: config.launch(),
+                tables: config.tables(),
                 control: self.control.buffer_arg(),
                 ring_mask: ring_mask.buffer_arg(),
                 histograms: histograms.buffer_arg(),
@@ -166,6 +166,7 @@ impl AuditInput<'_> {
                     state: state.buffer_arg(),
                     indices: indices.buffer_arg(),
                     config: config.launch(),
+                    tables: config.tables(),
                     control: self.control.buffer_arg(),
                     ring_mask: ring_mask.buffer_arg(),
                     ring_tracking,
@@ -192,6 +193,7 @@ struct ValidationInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     control: Box<[u32]>,
     ring_mask: Box<[u32]>,
     histograms: Box<[u32]>,
@@ -206,6 +208,7 @@ struct ValidationTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     control: Box<[u32]>,
     ring_mask: Box<[u32]>,
     histograms: Words,
@@ -222,6 +225,7 @@ impl ValidationTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             control: input.control,
             ring_mask: input.ring_mask,
             histograms: Words::buffer(&input.histograms),
@@ -312,6 +316,7 @@ struct SelectedValidationInput {
     state: Box<[u32]>,
     indices: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     control: Box<[u32]>,
     ring_mask: Box<[u32]>,
     #[cube(comptime)]
@@ -325,6 +330,7 @@ struct SelectedValidationTiles {
     state: Words,
     indices: Words,
     config: EconomyConfig,
+    tables: MarketTables,
     control: Box<[u32]>,
     ring_mask: Box<[u32]>,
     #[cube(comptime)]
@@ -340,6 +346,7 @@ impl SelectedValidationTiles {
             state: Words::buffer(&input.state),
             indices: Words::buffer(&input.indices),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             control: input.control,
             ring_mask: input.ring_mask,
             ring_tracking: comptime!(input.ring_tracking),
@@ -355,7 +362,7 @@ impl Kernel for SelectedValidation {
     type Input = SelectedValidationInput;
 
     fn execute(input: SelectedValidationInput, space: &Partitioning) {
-        let input = SelectedValidationTiles::of(input);
+        let mut input = SelectedValidationTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -364,16 +371,21 @@ impl Kernel for SelectedValidation {
                     let audit = LedgerAudit::new(
                         &input.state,
                         &input.config,
-                        &input.control,
-                        &input.ring_mask,
                         comptime!(input.ring_tracking),
                         comptime!(input.ring_seeding),
                     );
                     let actor = input.indices.get(index);
                     let good = group.coord(LANES) as u32;
-                    audit.validate_ring(actor, good, &members);
+                    audit.validate_ring(
+                        &mut input.control,
+                        &mut input.ring_mask,
+                        &input.tables,
+                        actor,
+                        good,
+                        &members,
+                    );
                     if good == 0 {
-                        audit.seed_selected(actor);
+                        audit.seed_selected(&mut input.tables, actor);
                     }
                 }
             }
@@ -394,12 +406,13 @@ impl Kernel for ActorValidation {
                 let audit = LedgerAudit::new(
                     &input.state,
                     &input.config,
-                    &input.control,
-                    &input.ring_mask,
                     comptime!(input.ring_tracking),
                     comptime!(input.ring_seeding),
                 );
                 audit.validate_actors(
+                    &mut input.control,
+                    &mut input.ring_mask,
+                    &mut input.tables,
                     &actors,
                     group.coord(LANES) as u32,
                     &mut input.histograms,
@@ -413,8 +426,6 @@ impl Kernel for ActorValidation {
 #[derive(CubeType)]
 struct LedgerAudit<'a> {
     ledger: TickLedger<'a>,
-    control: &'a [u32],
-    ring_mask: &'a [u32],
     #[cube(comptime)]
     tracking: RingTracking,
     #[cube(comptime)]
@@ -458,7 +469,7 @@ impl TransitTotal {
         self.amount = sum;
     }
 
-    fn check(&self, held: Ticks, control: &[u32]) {
+    fn check(&self, held: Ticks, control: &mut [u32]) {
         let mut faults = KernelFaults::none();
         if self.overflow {
             faults.insert(KernelFaults::new(comptime!(
@@ -477,15 +488,11 @@ impl<'a> LedgerAudit<'a> {
     fn new(
         state: &'a Words,
         config: &'a EconomyConfig,
-        control: &'a [u32],
-        ring_mask: &'a [u32],
         #[comptime] tracking: RingTracking,
         #[comptime] seeding: RingSeeding,
     ) -> Self {
         LedgerAudit::<'a> {
             ledger: TickLedger::new(state, config),
-            control,
-            ring_mask,
             tracking,
             seeding,
         }
@@ -502,40 +509,57 @@ impl<'a> LedgerAudit<'a> {
         goods
     }
 
-    fn seed_selected(&self, actor: u32) {
+    fn seed_selected(&self, tables: &mut MarketTables, actor: u32) {
         let config = self.ledger.config;
         let valid = comptime!(!self.tracking.uses_plane()) || actor < config.actors;
         if comptime!(
             self.seeding
-                .seeds(self.tracking, config.ring_occupancy_mode)
+                .seeds(self.tracking, tables.ring_occupancy_mode)
         ) && valid
         {
-            config.mark_ring_goods(actor, self.transit_goods(actor));
+            tables.mark_ring_goods(actor, self.transit_goods(actor));
         }
     }
 
-    fn validate_actors(&self, actors: &ActorTable, task: u32, rows: &mut Words, members: &Members) {
+    fn validate_actors(
+        &self,
+        control: &mut [u32],
+        ring_mask: &mut [u32],
+        tables: &mut MarketTables,
+        actors: &ActorTable,
+        task: u32,
+        rows: &mut Words,
+        members: &Members,
+    ) {
         let config = self.ledger.config;
         let actor = members.item;
         match task {
             0 => {
-                self.validate_actor(actors, actor);
+                self.validate_actor(control, tables, actors, actor);
                 self.household_histograms(actors, rows, actor, members);
             }
             _ => match comptime!(self.tracking) {
                 RingTracking::ObservedPlane | RingTracking::ObservedOccupiedPlane => {
-                    self.validate_ring(actor, task - 1, members);
+                    self.validate_ring(control, ring_mask, tables, actor, task - 1, members);
                 }
                 _ => {
                     if actor < config.actors {
-                        self.validate_ring(actor, task - 1, members);
+                        self.validate_ring(control, ring_mask, tables, actor, task - 1, members);
                     }
                 }
             },
         }
     }
 
-    fn validate_ring(&self, actor: u32, good: u32, members: &Members) {
+    fn validate_ring(
+        &self,
+        control: &mut [u32],
+        ring_mask: &mut [u32],
+        tables: &MarketTables,
+        actor: u32,
+        good: u32,
+        members: &Members,
+    ) {
         let config = self.ledger.config;
         let valid = comptime!(!self.tracking.uses_plane()) || actor < config.actors;
         let mut held = zero();
@@ -548,7 +572,7 @@ impl<'a> LedgerAudit<'a> {
             RingTracking::ObservedOccupiedPlane => {
                 let mut present = false;
                 if valid {
-                    present = config.ring_occupied(actor, good);
+                    present = tables.ring_occupied(actor, good);
                 }
                 plane_any(present)
             }
@@ -564,16 +588,29 @@ impl<'a> LedgerAudit<'a> {
                     amount = self.ledger.value_at(field, actor);
                     waiting = self.ledger.value_at(config.waiting_column(field), actor);
                 }
-                self.mark_transit(actor, field, amount, members);
-                self.mark_transit(actor, config.waiting_column(field), waiting, members);
+                self.mark_transit(ring_mask, actor, field, amount, members);
+                self.mark_transit(
+                    ring_mask,
+                    actor,
+                    config.waiting_column(field),
+                    waiting,
+                    members,
+                );
                 total.add(amount);
                 total.add(waiting);
             }
         }
-        total.check(held, self.control);
+        total.check(held, control);
     }
 
-    fn mark_transit(&self, actor: u32, field: u32, amount: Ticks, members: &Members) {
+    fn mark_transit(
+        &self,
+        ring_mask: &mut [u32],
+        actor: u32,
+        field: u32,
+        amount: Ticks,
+        members: &Members,
+    ) {
         let config = self.ledger.config;
         let block = (field * config.state_stride + actor) * 2
             / crate::simulation::gpu::tensor::SNAPSHOT_BLOCK_WORDS as u32;
@@ -581,19 +618,25 @@ impl<'a> LedgerAudit<'a> {
             RingTracking::ObservedPlane | RingTracking::ObservedOccupiedPlane => {
                 let present = plane_any(!equal(amount, zero()));
                 if present && members.unit % 32 == 0 {
-                    self.ring_mask.store_word(block as usize, 1);
+                    ring_mask[block as usize] = 1;
                 }
             }
             RingTracking::Observed => {
                 if !equal(amount, zero()) {
-                    self.ring_mask.store_word(block as usize, 1);
+                    ring_mask[block as usize] = 1;
                 }
             }
             RingTracking::Untracked => (),
         }
     }
 
-    fn validate_actor(&self, actors: &ActorTable, actor: u32) {
+    fn validate_actor(
+        &self,
+        control: &mut [u32],
+        tables: &mut MarketTables,
+        actors: &ActorTable,
+        actor: u32,
+    ) {
         let config = self.ledger.config;
         if actor < config.actors {
             let payroll_reserve = self.ledger.value(Field::PayrollReserve, actor);
@@ -604,21 +647,20 @@ impl<'a> LedgerAudit<'a> {
                     self.ledger.value(Field::GrossIncome, actor),
                     employment::payroll_members(actors, config, actor),
                     config,
-                    self.control,
+                    control,
                 );
                 if !equal(payroll_reserve, accrued.reserve)
                     || !equal(tax, accrued.tax)
                     || !equal(charge, accrued.charge)
                 {
-                    KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(self.control);
+                    KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(control);
                 }
             }
             if !equal(self.ledger.value(Field::Escrow, actor), zero())
                 || !equal(self.ledger.value(Field::Pipeline, actor), zero())
                 || !equal(self.ledger.value(Field::Due, actor), zero())
             {
-                KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
-                    .record(self.control);
+                KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
             }
             let mut transit = TransitTotal::new();
             for good in 0u32..Good::COUNT as u32 {
@@ -627,12 +669,12 @@ impl<'a> LedgerAudit<'a> {
                         .value_at(indexed_good_column(GoodAccount::Transit, good), actor),
                 );
             }
-            transit.check(self.ledger.value(Field::Transit, actor), self.control);
+            transit.check(self.ledger.value(Field::Transit, actor), control);
             if comptime!(
                 self.seeding
-                    .seeds(self.tracking, config.ring_occupancy_mode)
+                    .seeds(self.tracking, tables.ring_occupancy_mode)
             ) {
-                config.mark_ring_goods(actor, self.transit_goods(actor));
+                tables.mark_ring_goods(actor, self.transit_goods(actor));
             }
         }
     }

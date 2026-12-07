@@ -270,11 +270,12 @@ impl Kernel for SummaryReduction {
                                 total,
                                 u64::cast_from(low) | (u64::cast_from(high) << 32),
                                 summary.operation,
-                                &input.control,
+                                &mut input.control,
                             );
                         }
                     }
-                    let total = reduce_metric(total, summary.operation, &input.control, &members);
+                    let total =
+                        reduce_metric(total, summary.operation, &mut input.control, &members);
                     if members.unit == 0 {
                         let value = summary.settled(total);
                         put(
@@ -332,26 +333,42 @@ impl MetricSummary {
 }
 
 #[derive(CubeType)]
-struct MetricTree<'a> {
+struct MetricTree {
     values: Shared<[u64]>,
     operation: u32,
-    control: &'a [u32],
+    faults: KernelFaults,
 }
 
 #[cube]
-impl<'a> workgroup::TreeStorage for MetricTree<'a> {
+impl workgroup::TreeStorage for MetricTree {
     fn merge(&mut self, destination: usize, source: usize) {
-        self.values[destination] = combine_metrics(
+        self.values[destination] = combine_metric(
             self.values[destination],
             self.values[source],
             self.operation,
-            self.control,
+            &mut self.faults,
         );
     }
 }
 
 #[cube]
-pub(in crate::simulation) fn checked_sum(a: u64, b: u64, control: &[u32]) -> u64 {
+fn combine_metric(a: u64, b: u64, operation: u32, faults: &mut KernelFaults) -> u64 {
+    match operation {
+        1 => min(a, b),
+        2 => max(a, b),
+        _ => {
+            let sum = a + b;
+            faults.insert(KernelFaults::when(
+                sum < a,
+                KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+            ));
+            sum
+        }
+    }
+}
+
+#[cube]
+pub(in crate::simulation) fn checked_sum(a: u64, b: u64, control: &mut [u32]) -> u64 {
     let sum = a + b;
     if sum < a {
         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
@@ -364,28 +381,28 @@ pub(in crate::simulation) fn combine_metrics(
     a: u64,
     b: u64,
     operation: u32,
-    control: &[u32],
+    control: &mut [u32],
 ) -> u64 {
-    match operation {
-        1 => min(a, b),
-        2 => max(a, b),
-        _ => checked_sum(a, b, control),
-    }
+    let mut faults = KernelFaults::none();
+    let total = combine_metric(a, b, operation, &mut faults);
+    faults.record(control);
+    total
 }
 
 #[cube]
-pub(in crate::simulation) fn reduce_metric<'a>(
+pub(in crate::simulation) fn reduce_metric(
     total: u64,
     operation: u32,
-    control: &'a [u32],
+    control: &mut [u32],
     members: &Members,
 ) -> u64 {
-    let mut tree = MetricTree::<'a> {
+    let mut tree = MetricTree {
         values: WorkgroupTree::lanes::<u64>(total, members),
         operation,
-        control,
+        faults: KernelFaults::none(),
     };
-    WorkgroupTree::reduce::<MetricTree<'a>>(&mut tree, members);
+    WorkgroupTree::reduce::<MetricTree>(&mut tree, members);
+    tree.faults.record(control);
     tree.values[0usize]
 }
 
@@ -580,7 +597,7 @@ impl Kernel for WideSum {
                         high > 0xffff_ffffu64,
                         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
                     )
-                    .record(&input.control);
+                    .record(&mut input.control);
                 }
             }
         }

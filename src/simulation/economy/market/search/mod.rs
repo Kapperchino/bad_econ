@@ -9,7 +9,6 @@ use crate::domain::{
 use crate::simulation::economy::configuration::Configuration;
 use crate::simulation::economy::parameters::EmptyOrderMode;
 use crate::simulation::economy::*;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
 use crate::simulation::{
     orders::{LATCH_WORD, SEARCHES_WORD},
@@ -46,7 +45,7 @@ mod success;
 pub(in crate::simulation) use filter::{FilteredBoundary, FilteredBoundaryInputLaunch};
 pub(in crate::simulation::economy) use scan::{CellScan, CursorWrap, SkipBound};
 pub(in crate::simulation) use success::assemble_successes;
-use success::{SettlementRotation, SuccessBitmap};
+use success::{SettlementRotation, SuccessBitmap, keep_success};
 mod stage;
 use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
 pub(in crate::simulation) use layout::SearchColumn;
@@ -99,6 +98,7 @@ pub(in crate::simulation) struct SearchInput {
     pub state: Box<[u32]>,
     pub actors: Box<[u32]>,
     pub config: EconomySettings,
+    pub tables: MarketTables,
     pub spatial: Box<[u32]>,
     pub proposals: Box<[u32]>,
     pub searches: Box<[u32]>,
@@ -117,6 +117,7 @@ pub(in crate::simulation) struct SearchTiles {
     pub state: Words,
     pub actors: ActorTable,
     pub config: EconomyConfig,
+    pub tables: MarketTables,
     pub spatial: Words,
     pub proposals: Words,
     pub searches: Words,
@@ -137,6 +138,7 @@ impl SearchTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             spatial: Words::buffer(&input.spatial),
             proposals: Words::buffer(&input.proposals),
             searches: Words::buffer(&input.searches),
@@ -162,7 +164,8 @@ impl SearchTiles {
         rebase_lane_words(&mut self.searches, &lanes, lane, LaneSlot::Requests);
         rebase_lane_buffer(&mut self.successes, &lanes, lane, LaneSlot::Successes);
         rebase_lane_words(&mut self.spatial, &lanes, lane, LaneSlot::Spatial);
-        self.config.rebase_market_tables(lane);
+        self.config.rebase_market_table(lane);
+        self.tables.rebase(self.config.lane_table(), lane);
     }
 }
 
@@ -242,7 +245,7 @@ impl SearchTiles {
         )) {
             (SearchStep::Match(plan), LaneMode::Single, _) => {
                 if comptime!(self.program.buyers == SearchBuyers::BrokerRetries) {
-                    exchange::retries(&self.config)
+                    exchange::retries(&self.config, &self.tables)
                 } else {
                     orders::job_count(&self.control, comptime!(plan.queue.count_word()))
                 }
@@ -263,9 +266,9 @@ impl SearchTiles {
                 SearchStep::Exchange(ExchangeStep::Discover),
                 LaneMode::Single,
                 SearchStage::DiscoverRetryBrokers,
-            ) => exchange::retries(&self.config),
+            ) => exchange::retries(&self.config, &self.tables),
             (SearchStep::Exchange(ExchangeStep::Discover), LaneMode::Single, _) => {
-                exchange::discoveries(&self.config)
+                exchange::discoveries(&self.config, &self.tables)
             }
             (SearchStep::Prepare(plan), LaneMode::Single, _) => match comptime!(plan.round) {
                 PreparationRound::Selected => {
@@ -288,7 +291,7 @@ impl SearchTiles {
             let jobs = orders::job_count(&self.control, orders::RANGE_SLOTS_WORD);
             settlement::fold_evidence(
                 &mut self.scratch,
-                &self.control,
+                &mut self.control,
                 self.parameters.count,
                 jobs,
                 members,
@@ -326,6 +329,7 @@ impl SearchTiles {
                 members,
             ),
             SupplyStep::RefreshGrain => grain::refresh_supply(
+                &self.tables,
                 &EconomyView::new(&self.state, &self.actors, &self.config),
                 &self.spatial,
                 &mut self.scratch,
@@ -333,6 +337,7 @@ impl SearchTiles {
             ),
             SupplyStep::GrainFirms => {
                 let seller = grain::collect_firms(
+                    &self.tables,
                     &EconomyView::new(&self.state, &self.actors, &self.config),
                     &self.spatial,
                     &mut self.scratch,
@@ -452,8 +457,8 @@ impl SearchTiles {
             }
             ExchangeStep::Request => exchange::request(self, members),
             ExchangeStep::Enqueue => exchange::enqueue(self, members),
-            ExchangeStep::QueueShortfalls => exchange::queue_shortfalls(&*self, members),
-            ExchangeStep::RetryCapacity => exchange::retry_capacity(&*self, members),
+            ExchangeStep::QueueShortfalls => exchange::queue_shortfalls(self, members),
+            ExchangeStep::RetryCapacity => exchange::retry_capacity(self, members),
             ExchangeStep::Discover => exchange::discover(self, members),
             ExchangeStep::Publish => exchange::publish(self, members),
             ExchangeStep::Reserve => exchange::reserve(self, members),
@@ -466,14 +471,14 @@ impl SearchTiles {
                 &Ledger::new(&self.state, &self.config),
                 &self.spatial,
                 &self.scratch,
-                &self.successes,
+                &mut self.successes,
                 members,
             ),
             FilterStep::Buyers => filter::buyers(
                 &EconomyView::new(&self.state, &self.actors, &self.config),
                 &self.proposals,
                 &self.searches,
-                &self.successes,
+                &mut self.successes,
                 &self.control,
                 &self.parameters,
                 members,
@@ -481,7 +486,7 @@ impl SearchTiles {
             FilterStep::Orders => filter::orders(
                 &EconomyView::new(&self.state, &self.actors, &self.config),
                 &self.proposals,
-                &self.successes,
+                &mut self.successes,
                 &self.control,
                 &self.parameters,
                 members,
@@ -500,7 +505,7 @@ impl SearchTiles {
                 &self.config,
                 &self.spatial,
                 &self.scratch,
-                &self.control,
+                &mut self.control,
                 &self.parameters,
                 members,
             ),
@@ -515,7 +520,7 @@ impl SearchTiles {
                 &self.searches,
                 &self.successes,
                 &mut self.scratch,
-                &self.control,
+                &mut self.control,
                 &self.parameters,
                 members.item,
             );
@@ -533,9 +538,10 @@ impl SearchTiles {
                     );
                     if peer != NO_ACTOR {
                         let mut status = clearing::buyer_settlement(
+                            &mut self.tables,
                             &mut economy,
                             &mut self.proposals,
-                            &self.control,
+                            &mut self.control,
                             &self.parameters,
                             actor,
                             peer,
@@ -557,7 +563,7 @@ impl SearchTiles {
                                 status.replace(clearing::empty_seller_settlement(
                                     &mut economy,
                                     &self.proposals,
-                                    &self.control,
+                                    &mut self.control,
                                     &self.parameters,
                                     actor,
                                     peer,
@@ -593,26 +599,26 @@ fn order_position(requests: &Words, parameters: &EconomyParameters, actor: u32) 
 pub(in crate::simulation::economy) fn record_success(
     actors: u32,
     requests: &Words,
-    successes: &[u32],
+    successes: &mut [u32],
     parameters: &EconomyParameters,
     actor: u32,
 ) {
     let position = order_position(requests, parameters, actor);
-    SuccessBitmap::new(successes, parameters.count, actors).mark(position);
+    keep_success(successes, actors, position, 1);
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn record_wide_order(
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     quantity: Ticks,
 ) {
     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
         if quantity.extract(HIGH_WORD) > 0 {
-            control.store_word(orders::WIDE_ORDERS_WORD, 1u32);
+            control[orders::WIDE_ORDERS_WORD] = 1u32;
         }
         if equal(quantity, zero()) {
-            control.store_word(orders::EMPTY_ORDERS_WORD, 2u32);
+            control[orders::EMPTY_ORDERS_WORD] = 2u32;
         }
     }
 }
@@ -623,7 +629,7 @@ pub(in crate::simulation::economy) fn compact(
     searches: &Words,
     successes: &[u32],
     scratch: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     job: u32,
 ) {
@@ -631,7 +637,7 @@ pub(in crate::simulation::economy) fn compact(
     let bitmap = SuccessBitmap::new(successes, count, count);
     let blocks = ceildiv(count, orders::COMPACTION_BLOCK);
     if job == 0 {
-        control.store_word(CONSTRUCTED_EVENTS_WORD, bitmap.block_total(blocks - 1));
+        control[CONSTRUCTED_EVENTS_WORD] = bitmap.block_total(blocks - 1);
     }
     if job < control[SEARCHES_WORD] {
         let actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);

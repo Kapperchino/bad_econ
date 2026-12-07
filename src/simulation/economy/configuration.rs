@@ -5,7 +5,6 @@ use super::{
 use crate::domain::{ActorKind, Good, Scenario, State};
 use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::{Backend, PlaneProfile};
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::{
     Device,
     gpu::tensor,
@@ -184,6 +183,21 @@ pub struct CommercialTables {
 }
 
 #[derive(CubeType, CubeLaunch)]
+pub struct MarketTables {
+    pub price_table: Box<[u32]>,
+    opening: Box<[u32]>,
+    #[cube(comptime)]
+    pub(in crate::simulation) ring_occupancy_mode: Feature,
+    commercial: ComptimeOption<CommercialTables>,
+}
+
+impl<'a> From<&'a mut MarketTablesExpand> for &'a MarketTablesExpand {
+    fn from(tables: &'a mut MarketTablesExpand) -> Self {
+        tables
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
 pub struct LaneTableArgument {
     pub table: Box<[u32]>,
 }
@@ -195,8 +209,6 @@ pub struct EconomySettings {
     pub state_stride: u32,
     pub fields: u32,
     pub ring: u32,
-    #[cube(comptime)]
-    pub(in crate::simulation) ring_occupancy_mode: Feature,
     pub grain_rounds: u32,
     pub first_firm: u32,
     pub brokers: u32,
@@ -224,7 +236,6 @@ pub struct EconomySettings {
     #[cube(comptime)]
     pub cohorts: Feature,
     pub home: HomeProduction,
-    prices_and_rings: Box<[u32]>,
     pub market_table: Box<[u32]>,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
@@ -258,8 +269,6 @@ pub struct EconomySettings {
     pub fatigue_response: u32,
     pub rest_minutes: u32,
     pub bargaining: BargainingConfig,
-    pub price_table: Box<[u32]>,
-    commercial: ComptimeOption<CommercialTables>,
     lanes: ComptimeOption<LaneTableArgument>,
     #[cube(comptime)]
     pub lane_mode: crate::simulation::gpu::lanes::LaneMode,
@@ -283,8 +292,6 @@ pub struct EconomyConfig {
     pub state_stride: u32,
     pub fields: u32,
     pub ring: u32,
-    #[cube(comptime)]
-    pub(in crate::simulation) ring_occupancy_mode: Feature,
     pub grain_rounds: u32,
     pub first_firm: u32,
     pub brokers: u32,
@@ -312,7 +319,6 @@ pub struct EconomyConfig {
     #[cube(comptime)]
     pub cohorts: Feature,
     pub home: HomeProduction,
-    prices_and_rings: Box<[u32]>,
     pub market_table: Words,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
@@ -346,8 +352,6 @@ pub struct EconomyConfig {
     pub fatigue_response: u32,
     pub rest_minutes: u32,
     pub bargaining: BargainingConfig,
-    pub price_table: Box<[u32]>,
-    commercial: ComptimeOption<CommercialTables>,
     lanes: Words,
     #[cube(comptime)]
     pub lane_mode: crate::simulation::gpu::lanes::LaneMode,
@@ -380,7 +384,6 @@ impl EconomyConfig {
             state_stride: settings.state_stride,
             fields: settings.fields,
             ring: settings.ring,
-            ring_occupancy_mode: comptime!(settings.ring_occupancy_mode),
             grain_rounds: settings.grain_rounds,
             first_firm: settings.first_firm,
             brokers: settings.brokers,
@@ -402,7 +405,6 @@ impl EconomyConfig {
             economy: comptime!(settings.economy),
             cohorts: comptime!(settings.cohorts),
             home: settings.home,
-            prices_and_rings: settings.prices_and_rings,
             market_table,
             commercial_networks: comptime!(settings.commercial_networks),
             wholesale_layout: comptime!(settings.wholesale_layout),
@@ -432,8 +434,6 @@ impl EconomyConfig {
             fatigue_response: settings.fatigue_response,
             rest_minutes: settings.rest_minutes,
             bargaining: settings.bargaining,
-            price_table: settings.price_table,
-            commercial: settings.commercial,
             lanes,
             lane_mode: comptime!(settings.lane_mode),
             home_mode: comptime!(settings.home_mode),
@@ -479,24 +479,71 @@ impl CartageAccounts {
 
 #[cube]
 impl EconomyConfig {
-    pub fn commercial(&self) -> &CommercialTables {
-        self.commercial.as_ref().unwrap()
-    }
-
     pub fn lane_table(&self) -> &Words {
         &self.lanes
     }
 
-    pub fn rebase_market_tables(&mut self, lane: u32) {
+    pub fn rebase_market_table(&mut self, lane: u32) {
         let lanes = self.lanes.clone();
-        rebase_lane_buffer(&mut self.price_table, &lanes, lane, LaneSlot::Prices);
         rebase_lane_words(&mut self.market_table, &lanes, lane, LaneSlot::Markets);
+    }
+}
+
+#[cube]
+impl MarketTables {
+    pub fn commercial(&self) -> &CommercialTables {
+        self.commercial.as_ref().unwrap()
+    }
+
+    pub fn commercial_mut(&mut self) -> &mut CommercialTables {
+        self.commercial.as_mut().unwrap()
+    }
+
+    pub fn rebase(&mut self, lanes: &Words, lane: u32) {
+        rebase_lane_buffer(&mut self.price_table, lanes, lane, LaneSlot::Prices);
         rebase_lane_buffer(
             &mut self.commercial.as_mut().unwrap().brokers,
-            &lanes,
+            lanes,
             lane,
             LaneSlot::Brokers,
         );
+    }
+
+    pub(in crate::simulation::economy) fn opening_price(&self, good: u32) -> u32 {
+        self.opening[good as usize]
+    }
+
+    pub(in crate::simulation::economy) fn construction_quote(&self) -> u32 {
+        self.opening[comptime!(CONSTRUCTION_QUOTE_WORD)]
+    }
+
+    pub(in crate::simulation::economy) fn set_construction_quote(&mut self, price: u32) {
+        self.opening[comptime!(CONSTRUCTION_QUOTE_WORD)] = price;
+    }
+
+    pub(in crate::simulation::economy) fn ring_occupied(&self, actor: u32, good: u32) -> bool {
+        self.ring_goods(actor) & (1u32 << good) != 0
+    }
+
+    pub(in crate::simulation::economy) fn ring_goods(&self, actor: u32) -> u32 {
+        match comptime!(self.ring_occupancy_mode) {
+            Feature::Enabled => self.opening[comptime!(OPENING_PRICE_WORDS) + actor as usize],
+            Feature::Disabled => u32::new(comptime!((1i64 << Good::COUNT) - 1)),
+        }
+    }
+
+    pub(in crate::simulation::economy) fn mark_ring_occupancy(&mut self, actor: u32, good: u32) {
+        self.mark_ring_goods(actor, 1u32 << good);
+    }
+
+    pub(in crate::simulation::economy) fn mark_ring_goods(&mut self, actor: u32, goods: u32) {
+        if comptime!(self.ring_occupancy_mode == Feature::Enabled) {
+            let at = comptime!(OPENING_PRICE_WORDS) + actor as usize;
+            let held = self.opening[at];
+            if held & goods != goods {
+                self.opening[at] = held | goods;
+            }
+        }
     }
 }
 
@@ -520,46 +567,6 @@ impl EconomyConfig {
 
     pub fn waiting_column(&self, delivery_column: u32) -> u32 {
         delivery_column + Good::COUNT as u32 * self.ring
-    }
-
-    pub(in crate::simulation::economy) fn opening_price(&self, good: u32) -> u32 {
-        self.prices_and_rings[good as usize]
-    }
-
-    pub(in crate::simulation::economy) fn construction_quote(&self) -> u32 {
-        self.prices_and_rings[comptime!(CONSTRUCTION_QUOTE_WORD)]
-    }
-
-    pub(in crate::simulation::economy) fn set_construction_quote(&self, price: u32) {
-        self.prices_and_rings
-            .store_word(comptime!(CONSTRUCTION_QUOTE_WORD), price);
-    }
-
-    pub(in crate::simulation::economy) fn ring_occupied(&self, actor: u32, good: u32) -> bool {
-        self.ring_goods(actor) & (1u32 << good) != 0
-    }
-
-    pub(in crate::simulation::economy) fn ring_goods(&self, actor: u32) -> u32 {
-        match comptime!(self.ring_occupancy_mode) {
-            Feature::Enabled => {
-                self.prices_and_rings[comptime!(OPENING_PRICE_WORDS) + actor as usize]
-            }
-            Feature::Disabled => u32::new(comptime!((1i64 << Good::COUNT) - 1)),
-        }
-    }
-
-    pub(in crate::simulation::economy) fn mark_ring_occupancy(&self, actor: u32, good: u32) {
-        self.mark_ring_goods(actor, 1u32 << good);
-    }
-
-    pub(in crate::simulation::economy) fn mark_ring_goods(&self, actor: u32, goods: u32) {
-        if comptime!(self.ring_occupancy_mode == Feature::Enabled) {
-            let at = comptime!(OPENING_PRICE_WORDS) + actor as usize;
-            let held = self.prices_and_rings[at];
-            if held & goods != goods {
-                self.prices_and_rings.store_word(at, held | goods);
-            }
-        }
     }
 }
 
@@ -1261,14 +1268,23 @@ impl Configuration {
             broker_table,
         }
     }
-    pub fn commercial_launch(&self) -> EconomySettingsLaunch {
-        EconomySettingsLaunch {
+    pub fn tables(&self) -> MarketTablesLaunch {
+        MarketTablesLaunch {
+            price_table: self.price_table.buffer_arg(),
+            opening: self.market_opening.buffer().buffer_arg(),
+            ring_occupancy_mode: self.market_opening.mode(),
+            commercial: None.into(),
+        }
+    }
+
+    pub fn commercial_tables(&self) -> MarketTablesLaunch {
+        MarketTablesLaunch {
             commercial: Some(CommercialTablesLaunch {
                 portfolios: self.portfolios.buffer_arg(),
                 brokers: self.broker_table.buffer_arg(),
             })
             .into(),
-            ..self.launch()
+            ..self.tables()
         }
     }
 
@@ -1333,15 +1349,11 @@ impl Configuration {
             rental_accounts: self.rental_accounts.buffer_arg(),
             property_regions: self.property_regions.buffer_arg(),
             grain_farms: self.grain_farms.buffer_arg(),
-            ring_occupancy_mode: self.market_opening.mode(),
             brokers: self.broker_directory.actors.len() as u32,
             railway: self.railway.launch(),
             home: self.home.launch(),
-            prices_and_rings: self.market_opening.buffer().buffer_arg(),
             market_table: self.market_table.buffer_arg(),
             bargaining: self.bargaining.launch(),
-            price_table: self.price_table.buffer_arg(),
-            commercial: None.into(),
             lanes: match self.lanes.mode {
                 crate::simulation::gpu::lanes::LaneMode::Single => None,
                 crate::simulation::gpu::lanes::LaneMode::Batched => Some(LaneTableArgumentLaunch {

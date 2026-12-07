@@ -64,7 +64,7 @@ impl Kernel for InstallControl {
         for group in space {
             for unit in &group {
                 if Members::of(space, &unit).item == 0 {
-                    flags::KernelFaults::merge(&input.target, &input.source);
+                    flags::KernelFaults::merge(&mut input.target, &input.source);
                     for word in comptime!([
                         flags::CONSTRUCTED_EVENTS_WORD,
                         flags::LATCH_WORD,

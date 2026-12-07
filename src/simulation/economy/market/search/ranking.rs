@@ -224,7 +224,7 @@ impl MatchSelection {
         offer: &Candidate,
         firm: u32,
         parameters: &EconomyParameters,
-        control: &[u32],
+        control: &mut [u32],
         window: &CandidateWindow,
         members: &Members,
     ) {
@@ -294,7 +294,7 @@ impl MatchSelection {
         &mut self,
         candidates: &mut CandidateTile,
         parameters: &EconomyParameters,
-        control: &[u32],
+        control: &mut [u32],
         window: &CandidateWindow,
         members: &Members,
     ) {

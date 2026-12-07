@@ -52,7 +52,7 @@ metal_op!(SyncOp, |op, ctx| {
         // still had not reached the plane's other units after it, and seq_cst fences at simdgroup
         // or threadgroup scope around it did not change that.
         SyncScope::Plane => "simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);\n",
-        SyncScope::Cube => "threadgroup_barrier(mem_flags::mem_threadgroup);\n",
+        SyncScope::Cube => "threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);\n",
         // Three instructions, each measured on an M2 to be doing something. The barrier is the
         // cube's half, and on its own it leaves one threadgroup's writes unseen by the next. The
         // fence at `thread_scope_device` is the device half, and *which side of the barrier it

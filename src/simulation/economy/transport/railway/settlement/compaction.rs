@@ -1,5 +1,6 @@
 use super::owners::ShareTotal;
 use super::*;
+use crate::simulation::storage::layout::TICK_WORDS;
 use crate::simulation::storage::scratch::{block_slot, tail_slot};
 
 const QUEUE_RUN: u32 = 16;
@@ -193,21 +194,14 @@ impl FreightSettlementTiles {
     pub(super) fn publish_claim_count(&mut self, count: u64, members: &Members) {
         let total = parallel::reduce::<u64>(count, comptime!(Reduction::Sum), members);
         if members.unit == 0 {
-            let parameters_count = self.parameters.count;
-            self.scratch.set(
-                block_slot(0u32, parameters_count, members.group),
-                u32::cast_from(total),
-            );
-            self.scratch.set(
-                block_slot(1u32, parameters_count, members.group),
-                u32::cast_from(total >> 32),
-            );
+            let slot = LEDGER_CLAIM_TALLIES + members.group as usize * TICK_WORDS;
+            self.progress[slot] = u32::cast_from(total);
+            self.progress[slot + 1] = u32::cast_from(total >> 32);
         }
     }
 
     pub(super) fn total_claims(&mut self, members: &Members) {
         if members.group == 0 {
-            let count = self.parameters.count;
             let active = self.parameters.active(&self.control);
             let layout = FreightParticipants::new(
                 &self.config,
@@ -221,15 +215,16 @@ impl FreightSettlementTiles {
             let mut total = 0u64;
             let mut group = members.unit;
             while group < groups {
-                total += u64::cast_from(self.scratch.get(block_slot(0u32, count, group)))
-                    | (u64::cast_from(self.scratch.get(block_slot(1u32, count, group))) << 32);
+                let slot = LEDGER_CLAIM_TALLIES + group as usize * TICK_WORDS;
+                total += u64::cast_from(self.progress[slot])
+                    | (u64::cast_from(self.progress[slot + 1]) << 32);
                 group += members.width;
             }
             let total = parallel::reduce::<u64>(total, comptime!(Reduction::Sum), members);
             if members.unit == 0 {
                 let mut claims = ShareTotal::empty();
                 claims.add(ticks(u32::cast_from(total), u32::cast_from(total >> 32)));
-                WordBalance::at(&self.progress, CLAIM_COUNT).accrue(&claims, &self.control);
+                WordBalance::at(&mut self.progress, CLAIM_COUNT).accrue(&claims, &mut self.control);
             }
         }
     }

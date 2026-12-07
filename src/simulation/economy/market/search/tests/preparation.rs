@@ -195,7 +195,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 };
                 MarketSearch::launch_tiled(&device, dispatch, |_| {
                     simulation.search_input(
-                        simulation.economy.config.launch(),
+                        simulation.economy.config.tables(),
                         parameters,
                         StatusReset::Full,
                         program,

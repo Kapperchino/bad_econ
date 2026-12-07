@@ -5,7 +5,7 @@ use crate::domain::{
     food::FlourMill,
     industry::Recipe,
 };
-use crate::simulation::economy::configuration::{EconomyConfig, Feature};
+use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
 use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
 use crate::simulation::storage::codes::{field_word, good_word};
 use crate::simulation::storage::spatial::SpatialView;
@@ -318,6 +318,7 @@ pub(super) fn prepare_quotes(
 
 #[cube]
 pub(in crate::simulation) fn discover(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     quotes: &Words,
@@ -331,7 +332,7 @@ pub(in crate::simulation) fn discover(
     let investment = divide(divide(cash, members), 2);
     let wage = config.starting_wage;
     let construction = crate::simulation::economy::market::construction::cost(
-        config,
+        tables,
         comptime!(crate::domain::property::CONSTRUCTION_WORK_PER_PLOT),
     );
     let mut selected = 0;

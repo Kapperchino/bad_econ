@@ -15,7 +15,7 @@ struct ScaledAmount {
 
 #[cube]
 impl ScaledAmount {
-    fn new(amount: Ticks, rate: u32, control: &[u32]) -> Self {
+    fn new(amount: Ticks, rate: u32, control: &mut [u32]) -> Self {
         let whole = ratio(amount, rate, PAYROLL_SCALE);
         whole.faults.record(control);
         let units = divide(amount, PAYROLL_SCALE);
@@ -26,7 +26,7 @@ impl ScaledAmount {
         }
     }
 
-    fn add(&mut self, other: ScaledAmount, control: &[u32]) {
+    fn add(&mut self, other: ScaledAmount, control: &mut [u32]) {
         let fraction = self.remainder + other.remainder;
         let sum = plus(self.whole, other.whole);
         let carried = plus(sum.value, ticks(fraction / PAYROLL_SCALE, 0));
@@ -46,7 +46,7 @@ pub struct PayrollAccrual {
 
 #[cube]
 impl PayrollAccrual {
-    pub fn new(gross: Ticks, members: u32, config: &EconomyConfig, control: &[u32]) -> Self {
+    pub fn new(gross: Ticks, members: u32, config: &EconomyConfig, control: &mut [u32]) -> Self {
         let mut tax = ScaledAmount {
             whole: zero(),
             remainder: 0,
@@ -146,7 +146,7 @@ mod tests {
                         &input.gross,
                         &mut input.output,
                         &input.config,
-                        &input.control,
+                        &mut input.control,
                         &members,
                     );
                 }
@@ -159,7 +159,7 @@ mod tests {
         gross: &Words,
         output: &mut Words,
         config: &EconomyConfig,
-        control: &[u32],
+        control: &mut [u32],
         members: &Members,
     ) {
         let id = members.item;

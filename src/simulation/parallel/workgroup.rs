@@ -113,7 +113,9 @@ pub(in crate::simulation) fn reduce<T: Numeric>(
 ) -> T {
     let mut values = WorkgroupValues::new(value, operation, members);
     WorkgroupTree::reduce::<WorkgroupValues<T>>(&mut values, members);
-    values.lanes[0]
+    let result = values.lanes[0];
+    sync_cube();
+    result
 }
 
 #[derive(CubeType)]
@@ -126,10 +128,12 @@ pub(in crate::simulation) struct PrefixSum<T: CubePrimitive = u32> {
 pub(in crate::simulation) fn prefix_sum<T: Numeric>(value: T, members: &Members) -> PrefixSum<T> {
     let mut values = WorkgroupValues::new(value, comptime!(Reduction::Sum), members);
     WorkgroupTree::inclusive_scan::<WorkgroupValues<T>>(&mut values, members);
-    PrefixSum::<T> {
+    let result = PrefixSum::<T> {
         inclusive: values.lanes[members.unit as usize],
         total: values.lanes[members.width as usize - 1],
-    }
+    };
+    sync_cube();
+    result
 }
 
 #[derive(CubeType)]

@@ -856,7 +856,8 @@ impl<'a> OrderSearch<'a> {
             |_| SearchInputLaunch {
                 state: simulation.economy.state.buffer_arg(),
                 actors: simulation.economy.actors.buffer_arg(),
-                config: simulation.economy.config.commercial_launch(),
+                config: simulation.economy.config.launch(),
+                tables: simulation.economy.config.commercial_tables(),
                 spatial: simulation.economy.spatial.buffer_arg(),
                 proposals: simulation.market.work.proposals.buffer_arg(),
                 searches: simulation.market.searches.requests.buffer_arg(),

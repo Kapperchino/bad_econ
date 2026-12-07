@@ -128,7 +128,7 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
         Tiling::whole(ITEMS, count, simulation.device.workgroup),
         |_| {
             simulation.search_input(
-                simulation.economy.config.launch(),
+                simulation.economy.config.tables(),
                 parameters,
                 search::StatusReset::Full,
                 search::SearchStage::Compact.program(&simulation.economy.config),
@@ -334,7 +334,7 @@ impl Kernel for ProposalSystem {
                     ProposalStage::FillDirect => compact_fill(
                         &mut input.proposals,
                         &mut input.scratch,
-                        &input.control,
+                        &mut input.control,
                         &input.parameters,
                         id,
                         &members,
@@ -347,7 +347,7 @@ impl Kernel for ProposalSystem {
                                 super::super::search::record_success(
                                     count,
                                     &input.searches,
-                                    &input.successes,
+                                    &mut input.successes,
                                     &input.parameters,
                                     actor,
                                 );
@@ -359,7 +359,7 @@ impl Kernel for ProposalSystem {
                         &input.searches,
                         &input.successes,
                         &mut input.scratch,
-                        &input.control,
+                        &mut input.control,
                         &input.parameters,
                         id,
                     ),

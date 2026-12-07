@@ -3,7 +3,6 @@ use crate::domain::CONSUMPTION_FIELDS;
 #[cfg(test)]
 use crate::simulation::storage::state::EconomyViewExpand;
 #[cfg(test)]
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 #[cfg(test)]
 use crate::simulation::system::Kernel;
 #[cfg(test)]
@@ -88,13 +87,13 @@ impl Kernel for HistogramReference {
     type Input = SummaryReferenceInput;
 
     fn execute(input: SummaryReferenceInput, space: &Partitioning) {
-        let input = SummaryReferenceTiles::of(input);
+        let mut input = SummaryReferenceTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let economy = EconomyView::new(&input.state, &input.actors, &input.config);
                 if members.item < HISTOGRAM_BINS as u32 {
-                    economy.reference_histogram(&input.control, members.item);
+                    economy.reference_histogram(&mut input.control, members.item);
                 }
             }
         }
@@ -104,7 +103,7 @@ impl Kernel for HistogramReference {
 #[cfg(test)]
 #[cube]
 impl<'a> EconomyView<'a> {
-    fn reference_histogram(&self, control: &[u32], bin: u32) {
+    fn reference_histogram(&self, control: &mut [u32], bin: u32) {
         let config = self.ledger.config;
         let mut total = 0u32;
         for actor in 0..config.actors {
@@ -129,7 +128,7 @@ impl<'a> EconomyView<'a> {
             SummaryLayout::WEALTH_START as u32 + bin,
             SummaryLayout::REGIONS_START as u32 + bin - SummaryLayout::WEALTH_BINS as u32,
         ) as usize;
-        control.store_word(target, control[target] + total);
+        control[target] = control[target] + total;
     }
 }
 
@@ -144,7 +143,7 @@ impl Kernel for SummaryReference {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                economy.summarize(&mut input.bundles, &input.control, members.item);
+                economy.summarize(&mut input.bundles, &mut input.control, members.item);
             }
         }
     }
@@ -152,15 +151,14 @@ impl Kernel for SummaryReference {
 
 #[cfg(test)]
 #[derive(CubeType)]
-struct ObservationTotals<'a> {
+struct ObservationTotals {
     values: Array<Ticks>,
-    control: &'a [u32],
 }
 
 #[cfg(test)]
 #[cube]
-impl<'a> ObservationTotals<'a> {
-    fn new(control: &'a [u32]) -> Self {
+impl ObservationTotals {
+    fn new() -> Self {
         let mut totals = Array::<Ticks>::new(SummaryLayout::METRICS);
         for metric in 0..SummaryLayout::METRICS {
             totals[metric] = zero();
@@ -171,15 +169,12 @@ impl<'a> ObservationTotals<'a> {
             totals[(SummaryLayout::WAGE_MINIMA + good) as usize] = ticks(u32::MAX, u32::MAX);
             totals[(SummaryLayout::PRICE_MINIMA + good) as usize] = ticks(u32::MAX, u32::MAX);
         }
-        ObservationTotals::<'a> {
-            values: totals,
-            control,
-        }
+        ObservationTotals { values: totals }
     }
 
-    fn add(&mut self, metric: u32, value: Ticks) {
+    fn add(&mut self, control: &mut [u32], metric: u32, value: Ticks) {
         let index = metric as usize;
-        self.values[index] = plus(self.values[index], value).record(self.control);
+        self.values[index] = plus(self.values[index], value).record(control);
     }
 
     fn lower(&mut self, metric: u32, value: Ticks) {
@@ -192,12 +187,13 @@ impl<'a> ObservationTotals<'a> {
         self.values[index] = maximum(self.values[index], value);
     }
 
-    fn price(&mut self, good: u32, price: Ticks) {
-        self.add(SummaryLayout::PRICE_COUNTS + good, ticks(1, 0));
+    fn price(&mut self, control: &mut [u32], good: u32, price: Ticks) {
+        self.add(control, SummaryLayout::PRICE_COUNTS + good, ticks(1, 0));
         self.lower(SummaryLayout::PRICE_MINIMA + good, price);
         self.raise(SummaryLayout::PRICE_MAXIMA + good, price);
-        self.add(SummaryLayout::PRICE_TOTALS + good, price);
+        self.add(control, SummaryLayout::PRICE_TOTALS + good, price);
         self.add(
+            control,
             SummaryLayout::PRICE_SQUARES + good,
             times32(price.extract(LOW_WORD), price.extract(LOW_WORD)),
         );
@@ -216,46 +212,46 @@ impl<'a> ObservationTotals<'a> {
 #[cfg(test)]
 #[cube]
 impl<'a> EconomyView<'a> {
-    fn summarize(&self, bundles: &mut Words, control: &[u32], id: u32) {
+    fn summarize(&self, bundles: &mut Words, control: &mut [u32], id: u32) {
         let config = self.ledger.config;
         let groups = ceildiv(config.actors, SummaryLayout::ACTORS_PER_GROUP);
         if id < groups {
-            let mut totals = ObservationTotals::new(control);
+            let mut totals = ObservationTotals::new();
             let count = config.actors;
             for offset in 0..ceildiv(count - id, groups) {
                 let actor = id + offset * groups;
+                let recorded = plus(
+                    self.ledger.value(Field::Cash, actor),
+                    self.ledger.value(Field::Escrow, actor),
+                )
+                .record(control);
+                totals.add(control, SummaryLayout::CASH, recorded);
                 totals.add(
-                    SummaryLayout::CASH,
-                    plus(
-                        self.ledger.value(Field::Cash, actor),
-                        self.ledger.value(Field::Escrow, actor),
-                    )
-                    .record(control),
-                );
-                totals.add(
+                    control,
                     SummaryLayout::CASH,
                     self.ledger.value(Field::DeliveryEscrow, actor),
                 );
                 let rent = self.ledger.value(Field::RentTreasury, actor);
-                totals.add(SummaryLayout::RENT_COLLECTED, rent);
+                totals.add(control, SummaryLayout::RENT_COLLECTED, rent);
                 totals.add(
+                    control,
                     SummaryLayout::RENT_ARREARS,
                     self.ledger.value(Field::RentArrears, actor),
                 );
                 totals.add(
+                    control,
                     SummaryLayout::CASH,
                     self.ledger.value(Field::RentPending, actor),
                 );
                 let payroll_reserve = self.ledger.value(Field::PayrollReserve, actor);
                 let tax = self.ledger.value(Field::TaxTreasury, actor);
                 let charge = self.ledger.value(Field::ChargeTreasury, actor);
-                totals.add(SummaryLayout::PAYROLL_RESERVES, payroll_reserve);
-                totals.add(SummaryLayout::INCOME_TAX, tax);
-                totals.add(SummaryLayout::EMPLOYEE_CHARGES, charge);
-                totals.add(
-                    SummaryLayout::CASH,
-                    plus(payroll_reserve, plus(tax, charge).record(control)).record(control),
-                );
+                totals.add(control, SummaryLayout::PAYROLL_RESERVES, payroll_reserve);
+                totals.add(control, SummaryLayout::INCOME_TAX, tax);
+                totals.add(control, SummaryLayout::EMPLOYEE_CHARGES, charge);
+                let recorded =
+                    plus(payroll_reserve, plus(tax, charge).record(control)).record(control);
+                totals.add(control, SummaryLayout::CASH, recorded);
                 if comptime!(config.payroll == Feature::Enabled) {
                     let accrued = PayrollAccrual::new(
                         self.ledger.value(Field::GrossIncome, actor),
@@ -272,6 +268,7 @@ impl<'a> EconomyView<'a> {
                 }
                 for g in 0u32..Good::COUNT as u32 {
                     totals.add(
+                        control,
                         SummaryLayout::INVENTORIES + g,
                         self.ledger.value_at(g + 1u32, actor),
                     );
@@ -289,19 +286,23 @@ impl<'a> EconomyView<'a> {
                         == comptime!(Good::Railway as u32)
                 {
                     totals.add(
+                        control,
                         SummaryLayout::TRANSPORT_WORKERS,
                         self.ledger.value(Field::Employed, actor),
                     );
                 }
                 totals.add(
+                    control,
                     SummaryLayout::CARTAGE_MINUTES,
                     self.ledger.value(Field::CartageMinutes, actor),
                 );
                 totals.add(
+                    control,
                     SummaryLayout::CARTAGE_RECEIPTS,
                     self.ledger.value(Field::CartageIncome, actor),
                 );
                 totals.add(
+                    control,
                     SummaryLayout::AWAITING_PICKUP,
                     self.ledger.value(Field::RoadFreight, actor),
                 );
@@ -309,6 +310,7 @@ impl<'a> EconomyView<'a> {
                 match k.bits() {
                     ActorKind::HOUSEHOLD_WORD => {
                         totals.add(
+                            control,
                             SummaryLayout::HOMELESS_HOUSEHOLDS,
                             ticks(
                                 u32::cast_from(
@@ -322,28 +324,34 @@ impl<'a> EconomyView<'a> {
                             ),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::EMPLOYED,
                             self.ledger.value(Field::Employed, actor),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::SHORTAGES,
                             self.ledger.value(Field::Shortage, actor),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::CONSUMED,
                             self.ledger.value(Field::Consumed, actor),
                         );
                     }
                     _ => {
                         totals.add(
+                            control,
                             SummaryLayout::INVENTORIES + k.output() - 1,
                             self.ledger.value(Field::Pipeline, actor),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::PRODUCED + k.output() - 1,
                             self.ledger.value(Field::Produced, actor),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::DISTRIBUTORS,
                             ticks(
                                 u32::cast_from(
@@ -358,6 +366,7 @@ impl<'a> EconomyView<'a> {
                             ),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::CLOSURES,
                             ticks(
                                 u32::cast_from(
@@ -376,11 +385,12 @@ impl<'a> EconomyView<'a> {
                         if trading {
                             let good = k.output() - 1;
                             let wage = self.ledger.value(Field::Wage, actor);
-                            totals.add(SummaryLayout::FIRMS_BY_GOOD + good, ticks(1, 0));
+                            totals.add(control, SummaryLayout::FIRMS_BY_GOOD + good, ticks(1, 0));
                             totals.lower(SummaryLayout::WAGE_MINIMA + good, wage);
                             totals.raise(SummaryLayout::WAGE_MAXIMA + good, wage);
-                            totals.add(SummaryLayout::WAGE_TOTALS + good, wage);
+                            totals.add(control, SummaryLayout::WAGE_TOTALS + good, wage);
                             totals.add(
+                                control,
                                 SummaryLayout::WAGE_SQUARES + good,
                                 times32(wage.extract(LOW_WORD), wage.extract(LOW_WORD)),
                             );
@@ -388,7 +398,7 @@ impl<'a> EconomyView<'a> {
                             totals.raise(SummaryLayout::MAXIMUM_WAGE, wage);
                             if pricing::stocked::<Ledger>(&self.ledger, actor, k.output()) {
                                 let price = self.ledger.value(Field::Price, actor);
-                                totals.price(good, price);
+                                totals.price(control, good, price);
                             }
                             if pricing::merchant(&self.ledger, actor) {
                                 for item in 1..Good::COUNT as u32 + 1 {
@@ -402,7 +412,7 @@ impl<'a> EconomyView<'a> {
                                         && !equal(price, zero())
                                         && !equal(self.ledger.value_at(item, actor), zero())
                                     {
-                                        totals.price(item - 1, price);
+                                        totals.price(control, item - 1, price);
                                     }
                                 }
                             }
@@ -422,12 +432,17 @@ impl<'a> EconomyView<'a> {
                             let living = self.ledger.number(Field::LivingMembers, actor);
                             let workers =
                                 min(living, self.ledger.number(Field::EligibleWorkers, actor));
-                            totals.add(SummaryLayout::INACTIVE, ticks(living - workers, 0));
-                            totals.add(metric, ticks(workers, 0));
+                            totals.add(
+                                control,
+                                SummaryLayout::INACTIVE,
+                                ticks(living - workers, 0),
+                            );
+                            totals.add(control, metric, ticks(workers, 0));
                         } else {
-                            totals.add(metric, ticks(1, 0));
+                            totals.add(control, metric, ticks(1, 0));
                         }
                         totals.add(
+                            control,
                             SummaryLayout::RURAL_EMPLOYED,
                             select(
                                 subsistence,
@@ -436,6 +451,7 @@ impl<'a> EconomyView<'a> {
                             ),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::HOUSEHOLD_CASH,
                             self.ledger.value(Field::Cash, actor),
                         );
@@ -449,23 +465,35 @@ impl<'a> EconomyView<'a> {
                                 3u32,
                                 self.ledger.number(Field::EnterpriseModel, actor),
                             );
-                            totals.add(SummaryLayout::ACTIVE_BY_GOOD + good, ticks(1, 0));
-                            totals.add(SummaryLayout::BUSINESS_TYPES + category, ticks(1, 0));
-                            totals.add(SummaryLayout::BUSINESS_STATES + status, ticks(1, 0));
+                            totals.add(control, SummaryLayout::ACTIVE_BY_GOOD + good, ticks(1, 0));
+                            totals.add(
+                                control,
+                                SummaryLayout::BUSINESS_TYPES + category,
+                                ticks(1, 0),
+                            );
+                            totals.add(
+                                control,
+                                SummaryLayout::BUSINESS_STATES + status,
+                                ticks(1, 0),
+                            );
                         }
                         totals.add(
+                            control,
                             SummaryLayout::FIRM_CASH + good,
                             self.ledger.value(Field::Cash, actor),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::BUSINESS_OPENING + good,
                             self.ledger.value(Field::BusinessOpeningCash, actor),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::BUSINESS_CLOSING + good,
                             self.ledger.value(Field::BusinessClosingCash, actor),
                         );
                         totals.add(
+                            control,
                             SummaryLayout::BUSINESS_REVENUE + good,
                             self.ledger.value(Field::BusinessRevenue, actor),
                         );
@@ -474,16 +502,22 @@ impl<'a> EconomyView<'a> {
                 let mut transit = ticks(0u32, 0u32);
                 for good in 0u32..Good::COUNT as u32 {
                     let held = self.ledger.value_at(TRANSIT_FIELDS as u32 + good, actor);
-                    totals.add(SummaryLayout::TRANSIT + good, held);
+                    totals.add(control, SummaryLayout::TRANSIT + good, held);
                     let household_output =
                         self.ledger.value_at(PRODUCTION_FIELDS as u32 + good, actor);
-                    totals.add(SummaryLayout::HOUSEHOLD_PRODUCTION + good, household_output);
-                    totals.add(SummaryLayout::PRODUCED + good, household_output);
                     totals.add(
+                        control,
+                        SummaryLayout::HOUSEHOLD_PRODUCTION + good,
+                        household_output,
+                    );
+                    totals.add(control, SummaryLayout::PRODUCED + good, household_output);
+                    totals.add(
+                        control,
                         SummaryLayout::USED + good,
                         self.ledger.value_at(USED_FIELDS as u32 + good, actor),
                     );
                     totals.add(
+                        control,
                         SummaryLayout::CONSUMPTION + good,
                         self.ledger
                             .value_at(CONSUMPTION_FIELDS as u32 + good, actor),

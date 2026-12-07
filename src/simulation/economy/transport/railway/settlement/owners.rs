@@ -1,7 +1,6 @@
 use super::super::routing::{RouteCursor, TrackAccess};
 use super::capacity::{RegionCursor, WordBalance};
 use super::*;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 const SHARE_SPAN: u32 = 8;
 
@@ -68,14 +67,11 @@ impl ShareTotal {
 }
 
 #[cube]
-pub(super) fn accrue_demand(words: &[u32], index: usize, overflow: usize, total: &ShareTotal) {
-    let balance = WordBalance::at(words, index);
+pub(super) fn accrue_demand(words: &mut [u32], index: usize, overflow: usize, total: &ShareTotal) {
+    let mut balance = WordBalance::at(words, index);
     let sum = plus(balance.load(), total.value);
     balance.store(sum.value);
-    words.store_word(
-        overflow,
-        words[overflow] | total.overflow | u32::cast_from(!sum.faults.is_empty()),
-    );
+    words[overflow] = words[overflow] | total.overflow | u32::cast_from(!sum.faults.is_empty());
 }
 
 #[derive(CubeType)]
@@ -212,7 +208,7 @@ impl FreightSettlementTiles {
             .railway
             .access_fare(access.owner, carrier, access.units);
         if fee > 0 && lane.owns(key) {
-            let toll = times(quantity, fee).record(&self.control);
+            let toll = times(quantity, fee).record(&mut self.control);
             self.share(lane, key, ShareWords::SECONDARY, toll);
         }
     }
@@ -258,7 +254,7 @@ impl FreightSettlementTiles {
                     .config
                     .railway
                     .company(path.carrier, CompanyRecord::FREIGHT_RATE);
-                let revenue = times(total, rate).record(&self.control);
+                let revenue = times(total, rate).record(&mut self.control);
                 self.share(lane, carrier, ShareWords::SECONDARY, revenue);
             }
             self.toll_shares(lane, &path, amount);
@@ -287,8 +283,8 @@ impl FreightSettlementTiles {
             self.count_retries(retries, members);
             let tally = self.group_sum(shared, members);
             if members.unit == 0 {
-                self.progress
-                    .store_word(self.tally_word(members.group), tally);
+                let word = self.tally_word(members.group);
+                self.progress[word] = tally;
             }
             if tally > 0 {
                 sync_storage();
@@ -394,41 +390,45 @@ impl FreightSettlementTiles {
         totals
     }
 
-    fn settle_region(&self, #[comptime] phase: SharePhase, record: u32, totals: &ShareTotals) {
+    fn settle_region(&mut self, #[comptime] phase: SharePhase, record: u32, totals: &ShareTotals) {
         let base = (self.config.actors + record) as usize * RESOURCE_WORDS;
         match comptime!(phase) {
             SharePhase::Claims => {
                 accrue_demand(
-                    &self.resources,
+                    &mut self.resources,
                     base + ResourceWords::PREFERRED,
                     base + ResourceWords::PREFERRED_OVERFLOW,
                     &totals.primary,
                 );
                 accrue_demand(
-                    &self.resources,
+                    &mut self.resources,
                     base + ResourceWords::REQUESTED,
                     base + ResourceWords::REQUEST_OVERFLOW,
                     &totals.secondary,
                 );
                 let claims = self.resources[base + ResourceWords::CLAIMS];
-                self.resources
-                    .store_word(base + ResourceWords::CLAIMS, claims + totals.count);
+                self.resources[base + ResourceWords::CLAIMS] = claims + totals.count;
             }
             SharePhase::Commit => {
-                WordBalance::at(&self.resources, base + ResourceWords::CONSUMED)
-                    .accrue(&totals.primary, &self.control);
+                WordBalance::at(&mut self.resources, base + ResourceWords::CONSUMED)
+                    .accrue(&totals.primary, &mut self.control);
             }
         }
     }
 
-    fn settle_company(&self, #[comptime] phase: SharePhase, company: u32, totals: &ShareTotals) {
+    fn settle_company(
+        &mut self,
+        #[comptime] phase: SharePhase,
+        company: u32,
+        totals: &ShareTotals,
+    ) {
         if comptime!(phase == SharePhase::Commit) {
             let firm = self.config.railway.company(company, CompanyRecord::FIRM);
             let base = firm as usize * ACCOUNT_WORDS;
-            WordBalance::at(&self.accounts, base + AccountWords::SOLD)
-                .accrue(&totals.primary, &self.control);
-            WordBalance::at(&self.accounts, base + AccountWords::REVENUE)
-                .accrue(&totals.secondary, &self.control);
+            WordBalance::at(&mut self.accounts, base + AccountWords::SOLD)
+                .accrue(&totals.primary, &mut self.control);
+            WordBalance::at(&mut self.accounts, base + AccountWords::REVENUE)
+                .accrue(&totals.secondary, &mut self.control);
         }
     }
 
@@ -513,32 +513,37 @@ impl FreightSettlementTiles {
         totals
     }
 
-    fn settle_seller(&self, #[comptime] phase: SharePhase, slot: u32, seller: u32, active: u32) {
+    fn settle_seller(
+        &mut self,
+        #[comptime] phase: SharePhase,
+        slot: u32,
+        seller: u32,
+        active: u32,
+    ) {
         let resource = seller as usize * RESOURCE_WORDS;
         let account = seller as usize * ACCOUNT_WORDS;
         match comptime!(phase) {
             SharePhase::Claims => {
                 let totals = self.claim_run(slot, seller, active);
                 accrue_demand(
-                    &self.resources,
+                    &mut self.resources,
                     resource + ResourceWords::REQUESTED,
                     resource + ResourceWords::REQUEST_OVERFLOW,
                     &totals.primary,
                 );
                 let claims = self.resources[resource + ResourceWords::CLAIMS];
-                self.resources
-                    .store_word(resource + ResourceWords::CLAIMS, claims + totals.count);
+                self.resources[resource + ResourceWords::CLAIMS] = claims + totals.count;
             }
             SharePhase::Commit => {
                 let totals = self.commit_run(slot, seller, active);
-                WordBalance::at(&self.resources, resource + ResourceWords::CONSUMED)
-                    .accrue(&totals.due, &self.control);
-                WordBalance::at(&self.accounts, account + AccountWords::COST)
-                    .accrue(&totals.due, &self.control);
-                WordBalance::at(&self.accounts, account + AccountWords::REFUND)
-                    .accrue(&totals.refund, &self.control);
-                WordBalance::at(&self.accounts, account + AccountWords::USED)
-                    .accrue(&totals.used, &self.control);
+                WordBalance::at(&mut self.resources, resource + ResourceWords::CONSUMED)
+                    .accrue(&totals.due, &mut self.control);
+                WordBalance::at(&mut self.accounts, account + AccountWords::COST)
+                    .accrue(&totals.due, &mut self.control);
+                WordBalance::at(&mut self.accounts, account + AccountWords::REFUND)
+                    .accrue(&totals.refund, &mut self.control);
+                WordBalance::at(&mut self.accounts, account + AccountWords::USED)
+                    .accrue(&totals.used, &mut self.control);
             }
         }
     }

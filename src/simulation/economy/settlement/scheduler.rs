@@ -1,6 +1,5 @@
 use crate::ledger::{EMPTY, LEG_WORDS, LegLayout, MAX_LEGS};
 use crate::simulation::storage::tiles::Words;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::storage::tiles::{WordStore, WordStoreExpand};
 use crate::simulation::system::Members;
 use crate::simulation::{
@@ -88,7 +87,7 @@ impl Kernel for EventScheduling {
                     &mut input.balances,
                     &input.events,
                     &mut input.scratch,
-                    &input.control,
+                    &mut input.control,
                     &mut input.links,
                     &input.params,
                     comptime!(input.stage),
@@ -235,7 +234,7 @@ fn publish_tally(
 
 #[cube]
 fn fold_tally(
-    control: &[u32],
+    control: &mut [u32],
     links: &Words,
     count: u32,
     #[comptime] tally: Tally,
@@ -257,8 +256,8 @@ fn fold_tally(
     let completed = parallel::reduce::<u32>(completed, comptime!(Reduction::Sum), members);
     let progress = parallel::reduce::<u32>(progress, comptime!(tally.progress()), members);
     if members.unit == 0 {
-        control.store_word(COMPLETED_WORD, control[COMPLETED_WORD] + completed);
-        control.store_word(PROGRESS_WORD, progress);
+        control[COMPLETED_WORD] = control[COMPLETED_WORD] + completed;
+        control[PROGRESS_WORD] = progress;
     }
 }
 
@@ -267,7 +266,7 @@ pub fn schedule(
     balances: &mut Words,
     events: &Words,
     scratch: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     links: &mut Words,
     params: &SchedulerParameters,
     #[comptime] stage: SchedulerStage,
@@ -295,7 +294,7 @@ pub fn schedule(
                 status.store(scratch, legs.status(id));
             }
             if id < CONTROL_WORDS as u32 {
-                control.store_word(id as usize, 0);
+                control[id as usize] = 0;
             }
         }
         SchedulerStage::Merge => {
@@ -411,7 +410,7 @@ pub fn schedule(
 pub(in crate::simulation) fn apply<S: WordStore>(
     balances: &mut Words,
     events: &S,
-    control: &[u32],
+    control: &mut [u32],
     id: u32,
 ) -> KernelEventStatus {
     settle::<S>(balances, events, control, id, 0, 1, comptime!(Posting::All))
@@ -429,7 +428,7 @@ pub(in crate::simulation) enum Posting {
 pub(in crate::simulation) fn settle<S: WordStore>(
     balances: &mut Words,
     events: &S,
-    control: &[u32],
+    control: &mut [u32],
     id: u32,
     actor: u32,
     actors: u32,

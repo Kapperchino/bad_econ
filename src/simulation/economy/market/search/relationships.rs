@@ -2,7 +2,6 @@ use super::*;
 use crate::domain::{
     CommercialAccount, RetailAccount, commerce::*, enterprise::CommercialNetworks,
 };
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 pub(super) const DESK_MINUTES: u64 = 15;
 
@@ -21,8 +20,8 @@ pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
 }
 
 #[cube]
-pub(super) fn commission_rate(config: &EconomyConfig, broker: u32) -> u32 {
-    let rate = config.commercial().portfolios[portfolio(config, broker)];
+pub(super) fn commission_rate(config: &EconomyConfig, tables: &MarketTables, broker: u32) -> u32 {
+    let rate = tables.commercial().portfolios[portfolio(config, broker)];
     if comptime!(config.commercial_networks == CommercialNetworks::Information) {
         u32::new(0)
     } else {
@@ -35,15 +34,15 @@ pub(super) fn commission_rate(config: &EconomyConfig, broker: u32) -> u32 {
 }
 
 #[cube]
-fn take(config: &EconomyConfig, at: usize) -> u32 {
-    let value = config.commercial().portfolios[at];
-    config.commercial().portfolios.store_word(at, 0);
+fn take(tables: &mut MarketTables, at: usize) -> u32 {
+    let value = tables.commercial().portfolios[at];
+    tables.commercial_mut().portfolios[at] = 0;
     value
 }
 
 #[cube]
-fn take_daily(config: &EconomyConfig, at: usize) -> Ticks {
-    ticks(take(config, at), take(config, at + 1))
+fn take_daily(tables: &mut MarketTables, at: usize) -> Ticks {
+    ticks(take(tables, at), take(tables, at + 1))
 }
 
 #[cube]
@@ -66,17 +65,23 @@ fn sustainable_rate(turnover: u64, cost: u64, markup: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn adjust_rate(ledger: &Ledger<'_>, broker: u32, pressure: u32, units: Ticks) {
+pub(super) fn adjust_rate(
+    tables: &mut MarketTables,
+    ledger: &Ledger<'_>,
+    broker: u32,
+    pressure: u32,
+    units: Ticks,
+) {
     let config = ledger.config;
     let row = portfolio(config, broker);
-    let previous = config.commercial().portfolios[row + 1];
-    let orders = take(config, row + 2);
-    let returning = take(config, row + 3);
-    let turnover = take_daily(config, row + comptime!(TURNOVER));
-    let referrals = take_daily(config, row + comptime!(REFERRAL_EXPENSE));
-    let rate = commission_rate(config, broker);
+    let previous = tables.commercial().portfolios[row + 1];
+    let orders = take(tables, row + 2);
+    let returning = take(tables, row + 3);
+    let turnover = take_daily(tables, row + comptime!(TURNOVER));
+    let referrals = take_daily(tables, row + comptime!(REFERRAL_EXPENSE));
+    let rate = commission_rate(config, tables, broker);
     let mut next = rate;
-    let quiet = config.commercial().portfolios[row + comptime!(QUIET_DAYS)];
+    let quiet = tables.commercial().portfolios[row + comptime!(QUIET_DAYS)];
     let mut stalled = equal(turnover, zero());
     if !equal(turnover, zero()) {
         let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
@@ -107,38 +112,41 @@ pub(super) fn adjust_rate(ledger: &Ledger<'_>, broker: u32, pressure: u32, units
     let experienced = quiet > 0
         || previous > 0
         || orders > 0
-        || config.commercial().portfolios[row + comptime!(FORECAST_ORDERS)] > 0;
+        || tables.commercial().portfolios[row + comptime!(FORECAST_ORDERS)] > 0;
     let days = select(stalled && experienced, min(quiet, 65534) + 1, 0);
     if equal(turnover, zero()) && days > 0 && days % 7 == 0 {
         next = max(rate - max(rate / 10, 1), 5);
     }
-    config
-        .commercial()
-        .portfolios
-        .store_word(row + comptime!(QUIET_DAYS), days);
-    config.commercial().portfolios.store_word(row, next);
-    config.commercial().portfolios.store_word(row + 1, orders);
+    tables.commercial_mut().portfolios[row + comptime!(QUIET_DAYS)] = days;
+    tables.commercial_mut().portfolios[row] = next;
+    tables.commercial_mut().portfolios[row + 1] = orders;
 }
 
 #[cube]
-pub(super) fn open_desk(config: &EconomyConfig, broker: u32, day: u32) -> bool {
-    let quiet = config.commercial().portfolios[portfolio(config, broker) + comptime!(QUIET_DAYS)];
+pub(super) fn open_desk(
+    config: &EconomyConfig,
+    tables: &MarketTables,
+    broker: u32,
+    day: u32,
+) -> bool {
+    let quiet = tables.commercial().portfolios[portfolio(config, broker) + comptime!(QUIET_DAYS)];
     quiet < 14 || day % 7 == broker % 7
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn staffing(
+    tables: &mut MarketTables,
     ledger: &Ledger<'_>,
-    control: &[u32],
+    control: &mut [u32],
     broker: u32,
     day: u32,
 ) -> Ticks {
     let config = ledger.config;
     let row = portfolio(config, broker);
-    let requests = take_daily(config, row + comptime!(REQUESTED_ORDERS));
-    let units = take_daily(config, row + comptime!(REQUESTED_UNITS));
-    let fees = take_daily(config, row + comptime!(EXPECTED_FEES));
-    let history = &config.commercial().portfolios;
+    let requests = take_daily(tables, row + comptime!(REQUESTED_ORDERS));
+    let units = take_daily(tables, row + comptime!(REQUESTED_UNITS));
+    let fees = take_daily(tables, row + comptime!(EXPECTED_FEES));
+    let history = &mut tables.commercial_mut().portfolios;
     let sold = ledger.value_at(
         field(config, comptime!(CommercialAccount::BrokerageUnits)),
         broker,
@@ -173,7 +181,7 @@ pub(in crate::simulation::economy) fn staffing(
             recent,
             ((3 * u64::cast_from(old) + u64::cast_from(recent)) / 4) as u32,
         );
-        history.store_word(row + comptime!(FORECAST_UNITS) + i, forecast);
+        history[row + comptime!(FORECAST_UNITS) + i] = forecast;
         forecasts[i] = forecast;
     }
     let quiet = history[row + comptime!(QUIET_DAYS)];
@@ -182,7 +190,7 @@ pub(in crate::simulation::economy) fn staffing(
         forecasts[1usize] = max(forecasts[1usize], 1);
     }
     let mut service = zero();
-    if open_desk(config, broker, day) && forecasts[1usize] > 0 {
+    if open_desk(config, tables, broker, day) && forecasts[1usize] > 0 {
         let admin = plus(
             ticks(forecasts[1usize], 0),
             ticks(comptime!(DESK_MINUTES as u32), 0),
@@ -200,13 +208,14 @@ pub(in crate::simulation::economy) fn staffing(
 #[cube]
 pub(super) fn fulfillment_age(
     config: &EconomyConfig,
+    tables: &MarketTables,
     owner: u32,
     peer: u32,
     good: u32,
     day: u32,
 ) -> u32 {
     let book = portfolio(config, owner);
-    let history = &config.commercial().portfolios;
+    let history = &tables.commercial().portfolios;
     let mut last = 0u32;
     if history[book + comptime!(FAILED_GOOD)] == good
         && history[book + comptime!(FAILED_PEER)] == peer
@@ -227,28 +236,35 @@ pub(super) fn fulfillment_age(
 }
 
 #[cube]
-pub(super) fn missed(config: &EconomyConfig, owner: u32, peer: u32, good: u32, day: u32) {
+pub(super) fn missed(
+    config: &EconomyConfig,
+    tables: &mut MarketTables,
+    owner: u32,
+    peer: u32,
+    good: u32,
+    day: u32,
+) {
     let book = portfolio(config, owner);
-    let history = &config.commercial().portfolios;
-    history.store_word(book + comptime!(FAILED_GOOD), good);
-    history.store_word(book + comptime!(FAILED_PEER), peer);
-    history.store_word(book + comptime!(FAILED_DAY), day + 1);
+    let history = &mut tables.commercial_mut().portfolios;
+    history[book + comptime!(FAILED_GOOD)] = good;
+    history[book + comptime!(FAILED_PEER)] = peer;
+    history[book + comptime!(FAILED_DAY)] = day + 1;
     if peer >= config.first_firm {
-        history.store_word(
-            portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1,
-            day + 1,
-        );
+        history[portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1] =
+            day + 1;
     }
 }
 
 #[cube]
-pub(super) fn count_customers(config: &EconomyConfig, broker: u32, customers: u32) {
+pub(super) fn count_customers(
+    config: &EconomyConfig,
+    tables: &mut MarketTables,
+    broker: u32,
+    customers: u32,
+) {
     if customers > 0 {
         let at = portfolio(config, broker) + 2;
-        config
-            .commercial()
-            .portfolios
-            .store_word(at, config.commercial().portfolios[at] + customers);
+        tables.commercial_mut().portfolios[at] = tables.commercial().portfolios[at] + customers;
     }
 }
 
@@ -285,6 +301,7 @@ pub(super) struct Relationship {
 impl Relationship {
     fn load(
         config: &EconomyConfig,
+        tables: &MarketTables,
         buyer: u32,
         day: u32,
         slot: u32,
@@ -294,7 +311,7 @@ impl Relationship {
         let at = portfolio(config, buyer)
             + comptime!(PORTFOLIO_HEADER)
             + slot as usize * comptime!(RELATIONSHIP_WORDS);
-        let key = config.commercial().portfolios[at];
+        let key = tables.commercial().portfolios[at];
         let mut relationship = Relationship {
             peer: NO_ACTOR,
             code: 0,
@@ -307,14 +324,14 @@ impl Relationship {
             PortfolioUse::Eviction => key > 0,
         };
         if relevant {
-            let peer = config.commercial().portfolios[at + 1];
-            let last_trade = config.commercial().portfolios[at + 2];
+            let peer = tables.commercial().portfolios[at + 1];
+            let last_trade = tables.commercial().portfolios[at + 2];
             let days = comptime!(CommercialNetworks::RELATIONSHIP_DAYS);
             let age = day - min(day, last_trade);
             if peer < config.actors && peer != buyer && last_trade <= day && age < days {
                 let volume = ticks(
-                    config.commercial().portfolios[at + 3],
-                    config.commercial().portfolios[at + 4],
+                    tables.commercial().portfolios[at + 3],
+                    tables.commercial().portfolios[at + 4],
                 );
                 let decayed = ratio_fixed(
                     volume,
@@ -329,12 +346,12 @@ impl Relationship {
                     relationship.last_trade = last_trade;
                     if comptime!(purpose == PortfolioUse::Eviction) {
                         let weight = ticks(
-                            config.commercial().portfolios[at + 5],
-                            config.commercial().portfolios[at + 6],
+                            tables.commercial().portfolios[at + 5],
+                            tables.commercial().portfolios[at + 6],
                         );
                         let importance = if equal(weight, zero()) {
                             let good = (key - 1) % comptime!(Good::COUNT as u32);
-                            times(volume, config.opening_price(good)).value
+                            times(volume, tables.opening_price(good)).value
                         } else {
                             weight
                         };
@@ -351,9 +368,17 @@ impl Relationship {
         relationship
     }
 
-    pub(super) fn at(config: &EconomyConfig, buyer: u32, day: u32, slot: u32, good: u32) -> Self {
+    pub(super) fn at(
+        config: &EconomyConfig,
+        tables: &MarketTables,
+        buyer: u32,
+        day: u32,
+        slot: u32,
+        good: u32,
+    ) -> Self {
         Self::load(
             config,
+            tables,
             buyer,
             day,
             slot,
@@ -364,6 +389,7 @@ impl Relationship {
 
     pub(super) fn record(
         config: &EconomyConfig,
+        tables: &mut MarketTables,
         buyer: u32,
         peer: u32,
         key: u32,
@@ -381,16 +407,17 @@ impl Relationship {
         let mut current = zero();
         let mut previous_value = zero();
         let mut returning = false;
-        let mut members = exchange::record_slots(config, buyer, key);
+        let mut members = exchange::record_slots(config, tables, buyer, key);
         let row = portfolio(config, buyer) + comptime!(PORTFOLIO_HEADER);
         while members != 0 {
             let slot = members.trailing_zeros();
             members &= members - 1;
             let tag =
-                config.commercial().portfolios[row + slot as usize * comptime!(RELATIONSHIP_WORDS)];
+                tables.commercial().portfolios[row + slot as usize * comptime!(RELATIONSHIP_WORDS)];
             if tag == key {
                 let relation = Self::load(
                     config,
+                    tables,
                     buyer,
                     day,
                     slot,
@@ -421,6 +448,7 @@ impl Relationship {
                     {
                         let relation = Self::load(
                             config,
+                            tables,
                             buyer,
                             day,
                             slot,
@@ -437,6 +465,7 @@ impl Relationship {
                 pricing::SearchLanes::Plane => {
                     let relation = Self::load(
                         config,
+                        tables,
                         buyer,
                         day,
                         UNIT_POS_PLANE,
@@ -481,27 +510,15 @@ impl Relationship {
                 ticks(u32::MAX, u32::MAX),
             );
             if !full {
-                exchange::invalidate_topology(config, buyer);
+                exchange::invalidate_topology(config, tables, buyer);
             }
-            config
-                .commercial()
-                .portfolios
-                .store_word(at + 5, importance.extract(LOW_WORD));
-            config
-                .commercial()
-                .portfolios
-                .store_word(at + 6, importance.extract(HIGH_WORD));
-            config.commercial().portfolios.store_word(at, key);
-            config.commercial().portfolios.store_word(at + 1, peer);
-            config.commercial().portfolios.store_word(at + 2, day);
-            config
-                .commercial()
-                .portfolios
-                .store_word(at + 3, volume.extract(LOW_WORD));
-            config
-                .commercial()
-                .portfolios
-                .store_word(at + 4, volume.extract(HIGH_WORD));
+            tables.commercial_mut().portfolios[at + 5] = importance.extract(LOW_WORD);
+            tables.commercial_mut().portfolios[at + 6] = importance.extract(HIGH_WORD);
+            tables.commercial_mut().portfolios[at] = key;
+            tables.commercial_mut().portfolios[at + 1] = peer;
+            tables.commercial_mut().portfolios[at + 2] = day;
+            tables.commercial_mut().portfolios[at + 3] = volume.extract(LOW_WORD);
+            tables.commercial_mut().portfolios[at + 4] = volume.extract(HIGH_WORD);
         }
         returning
     }
@@ -510,6 +527,7 @@ impl Relationship {
 #[cube]
 pub(super) fn record_broker(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     buyer: u32,
     broker: u32,
     good: u32,
@@ -520,6 +538,7 @@ pub(super) fn record_broker(
 ) -> bool {
     Relationship::record(
         config,
+        tables,
         buyer,
         broker,
         code(good, comptime!(Connection::Broker)),

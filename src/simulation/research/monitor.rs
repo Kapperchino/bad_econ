@@ -11,7 +11,7 @@ use crate::{
 use cubecl::prelude::*;
 
 #[cube]
-impl<'a> ResearchView<'a> {
+impl ResearchView {
     pub fn summarize(&mut self, id: usize) {
         let metrics = comptime!(SummaryLayout::WORDS / TICK_WORDS);
         let shards = self.shards as usize;
@@ -24,7 +24,7 @@ impl<'a> ResearchView<'a> {
                 for index in labs.start()..labs.end() {
                     let lab = self.parameters.row(ResearchTable::Lab, index);
                     total = plus(total, self.state.lab_consumed(&lab.saved, metric))
-                        .record(self.control);
+                        .record(&mut self.control);
                 }
             }
             let projects = self.parameters.shard(ResearchTable::Project, shards, shard);
@@ -35,14 +35,14 @@ impl<'a> ResearchView<'a> {
                         total,
                         self.state.amount(&project.saved, ProjectState::ATTEMPTS),
                     )
-                    .record(self.control);
+                    .record(&mut self.control);
                 }
                 if metric == SummaryLayout::DISCOVERIES / TICK_WORDS {
                     total = plus(
                         total,
                         self.state.amount(&project.saved, ProjectState::DISCOVERIES),
                     )
-                    .record(self.control);
+                    .record(&mut self.control);
                 }
             }
             let machines = self.parameters.shard(ResearchTable::Machine, shards, shard);
@@ -58,14 +58,14 @@ impl<'a> ResearchView<'a> {
                         total,
                         self.state.amount(&machine.saved, MachineState::CONSUMED),
                     )
-                    .record(self.control);
+                    .record(&mut self.control);
                 }
                 if metric == SummaryLayout::REMAINING_SERVICE / TICK_WORDS {
                     total = plus(
                         total,
                         self.state.amount(&machine.saved, MachineState::REMAINING),
                     )
-                    .record(self.control);
+                    .record(&mut self.control);
                 }
             }
             let stocks = self.parameters.shard(ResearchTable::Stock, shards, shard);
@@ -76,7 +76,7 @@ impl<'a> ResearchView<'a> {
                         total,
                         ticks(self.state.number(&stock.saved, StockState::STOCK), 0),
                     )
-                    .record(self.control);
+                    .record(&mut self.control);
                 }
             }
             let strikes = self.parameters.shard(ResearchTable::Strike, shards, shard);
@@ -90,7 +90,7 @@ impl<'a> ResearchView<'a> {
                             0,
                         ),
                     )
-                    .record(self.control);
+                    .record(&mut self.control);
                 }
             }
             self.output

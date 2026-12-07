@@ -5,7 +5,7 @@ use crate::{
     simulation::{
         Simulation,
         economy::{
-            configuration::{EconomyConfig, EconomySettings},
+            configuration::{EconomyConfig, EconomySettings, MarketTables},
             parameters::EconomyParameters,
         },
         gpu::control::{ControlBuffer, ControlWords},
@@ -73,6 +73,7 @@ impl HouseholdMarketOpen {
                 faults: faults.tensor().buffer_arg(),
                 output: orders.buffer_arg(),
                 config: sim.economy.config.launch(),
+                tables: sim.economy.config.tables(),
                 parameters: parameters.launch(),
             },
         );
@@ -228,6 +229,7 @@ struct CaptureInput {
     faults: Box<[u32]>,
     output: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     parameters: EconomyParameters,
 }
 
@@ -239,6 +241,7 @@ struct CaptureTiles {
     faults: Box<[u32]>,
     output: Words,
     config: EconomyConfig,
+    tables: MarketTables,
     parameters: EconomyParameters,
 }
 
@@ -252,6 +255,7 @@ impl CaptureTiles {
             faults: input.faults,
             output: Words::buffer(&input.output),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             parameters: input.parameters,
         }
     }
@@ -265,6 +269,7 @@ impl Kernel for CaptureOrders {
 
     fn execute(input: CaptureInput, space: &Partitioning) {
         let mut input = CaptureTiles::of(input);
+        let tables = &input.tables;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -273,9 +278,10 @@ impl Kernel for CaptureOrders {
                     let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
                     if economy.actors.kind(actor).is_household() {
                         let order = PurchaseRequest::new(
+                            tables,
                             &mut economy,
                             &input.spatial,
-                            &input.faults,
+                            &mut input.faults,
                             &input.parameters,
                             actor,
                             comptime!(QuoteSource::FromLedger),

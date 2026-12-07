@@ -127,7 +127,7 @@ impl NetAmount {
         }
     }
 
-    fn accrued(gross: Ticks, slope: u32, denominator: u32, control: &[u32]) -> Self {
+    fn accrued(gross: Ticks, slope: u32, denominator: u32, control: &mut [u32]) -> Self {
         let units = divide(gross, PAYROLL_SCALE);
         let remainder = minus(gross, times(units, PAYROLL_SCALE).value).extract(LOW_WORD);
         let numerator = remainder * slope;
@@ -155,7 +155,7 @@ impl NetAmount {
         );
     }
 
-    fn gross(&self, slope: u32, denominator: u32, control: &[u32]) -> Ticks {
+    fn gross(&self, slope: u32, denominator: u32, control: &mut [u32]) -> Ticks {
         let coefficient = slope * (denominator / PAYROLL_SCALE);
         let units = divide(self.whole, coefficient);
         let remainder = minus(self.whole, times(units, coefficient).value).extract(LOW_WORD);
@@ -192,7 +192,7 @@ fn required_gross(
     mut need: NetAmount,
     denominator: u32,
     config: &EconomyConfig,
-    control: &[u32],
+    control: &mut [u32],
 ) -> Ticks {
     let mut result = zero();
     let mut lower = zero();
@@ -243,7 +243,7 @@ pub fn legal_grid_rate(config: &EconomyConfig) -> u32 {
 pub fn negotiate(
     request: NegotiationRequest,
     config: &EconomyConfig,
-    control: &[u32],
+    control: &mut [u32],
 ) -> NegotiationQuote {
     let cash_cost = config.bargaining.daily_cash_cost;
     let mut cover = u32::new(comptime!(MAXIMUM_COVER_MILLIDAYS as i64));
@@ -409,7 +409,7 @@ mod tests {
                             need,
                             case.number(IncomeCase::DENOMINATOR),
                             &probe.config,
-                            &probe.control,
+                            &mut probe.control,
                         );
                         write_tick_words(&mut probe.output, id * TICK_WORDS, gross);
                     }

@@ -94,7 +94,7 @@ impl Kernel for PropertySystem {
     type Input = PropertyInput;
 
     fn execute(input: PropertyInput, space: &Partitioning) {
-        let input = PropertyTiles::of(input);
+        let mut input = PropertyTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -103,12 +103,14 @@ impl Kernel for PropertySystem {
                     PropertyStage::Initialize => {
                         PropertySite::new(members.item).initialize(&mut economy)
                     }
-                    PropertyStage::Allocate => allocate(&mut economy, &input.control, members.item),
+                    PropertyStage::Allocate => {
+                        allocate(&mut economy, &mut input.control, members.item)
+                    }
                     PropertyStage::Construct => {
-                        PropertySite::new(members.item).construct(&mut economy, &input.control)
+                        PropertySite::new(members.item).construct(&mut economy, &mut input.control)
                     }
                     PropertyStage::Consolidate => {
-                        consolidate(&mut economy, &input.spatial, &input.control, &members)
+                        consolidate(&mut economy, &input.spatial, &mut input.control, &members)
                     }
                 }
             }
@@ -205,7 +207,12 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<Consolidat
 }
 
 #[cube]
-fn consolidate(economy: &mut EconomyView<'_>, spatial: &Words, control: &[u32], members: &Members) {
+fn consolidate(
+    economy: &mut EconomyView<'_>,
+    spatial: &Words,
+    control: &mut [u32],
+    members: &Members,
+) {
     let config = economy.ledger.config;
     let farms = config.grain_farms.len() as u32 - 1;
     let mut statuses = Shared::<[u32]>::new_slice(CONSOLIDATION_WORKGROUP);
@@ -359,7 +366,7 @@ fn nearby_plots(
 fn consolidate_farm(
     economy: &mut EconomyView<'_>,
     spatial: &Words,
-    control: &[u32],
+    control: &mut [u32],
     farm: u32,
     required: u32,
     members: &Members,
@@ -500,7 +507,7 @@ fn contains(actors: &ActorTable, config: &EconomyConfig, region: u32, actor: u32
 }
 
 #[cube]
-fn allocate(economy: &mut EconomyView<'_>, control: &[u32], region: u32) {
+fn allocate(economy: &mut EconomyView<'_>, control: &mut [u32], region: u32) {
     let config = economy.ledger.config;
     if region < region_count(config) {
         let capacity = ticks(
@@ -549,7 +556,7 @@ impl PropertySite {
     pub(in crate::simulation::economy) fn consume(
         &self,
         ledger: &mut Ledger<'_>,
-        control: &[u32],
+        control: &mut [u32],
         good: u32,
         amount: Ticks,
     ) {
@@ -558,12 +565,17 @@ impl PropertySite {
         ledger.use_input(control, good, actor, stock, amount);
     }
 
-    fn discard_grain(&self, ledger: &mut Ledger<'_>, control: &[u32]) {
+    fn discard_grain(&self, ledger: &mut Ledger<'_>, control: &mut [u32]) {
         let grain = ledger.value(Field::Grain, self.actor);
         self.consume(ledger, control, good_word(Good::Grain), grain);
     }
 
-    pub fn scale_output(&self, ledger: &mut Ledger<'_>, control: &[u32], output: Ticks) -> Ticks {
+    pub fn scale_output(
+        &self,
+        ledger: &mut Ledger<'_>,
+        control: &mut [u32],
+        output: Ticks,
+    ) -> Ticks {
         let actor = self.actor;
         let plots = ledger.number(Field::OccupiedPlots, actor);
         if plots > 1 {
@@ -733,7 +745,7 @@ impl PropertySite {
         free
     }
 
-    fn allocate(&self, ledger: &mut Ledger<'_>, control: &[u32], free: Ticks) -> Ticks {
+    fn allocate(&self, ledger: &mut Ledger<'_>, control: &mut [u32], free: Ticks) -> Ticks {
         let actor = self.actor;
         let plots = ledger.value(Field::LandPlots, actor);
         let settled = ledger.number(Field::EstateSettled, actor);
@@ -772,7 +784,7 @@ impl PropertySite {
                 .before(EnterpriseState::Liquidating)
     }
 
-    fn construct(&self, economy: &mut EconomyView<'_>, control: &[u32]) {
+    fn construct(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
         let actor = self.actor;
         let config = economy.ledger.config;
         if actor < config.actors {
@@ -802,7 +814,7 @@ impl PropertySite {
     fn advance_construction(
         &self,
         economy: &mut EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         stock: Ticks,
     ) -> Ticks {
         let actor = self.actor;
@@ -822,7 +834,7 @@ impl PropertySite {
         work
     }
 
-    fn finish_construction(&self, economy: &mut EconomyView<'_>, control: &[u32]) {
+    fn finish_construction(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
         let actor = self.actor;
         let ledger = &mut economy.ledger;
         let plots = ledger.value(Field::OccupiedPlots, actor);

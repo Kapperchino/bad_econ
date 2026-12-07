@@ -9,6 +9,7 @@ use crate::simulation::enterprise::EntryQuoteMode;
 
 #[cube]
 pub(crate) fn mobility(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     quotes: &Words,
@@ -28,8 +29,9 @@ pub(crate) fn mobility(
     let alive = economy.ledger.number(Field::LivingMembers, household) > 0;
     let mut target = 0u32;
     if comptime!(config.economy == Economy::Industrial) && settled && alive {
-        target =
-            households::mobility::work_target(economy, spatial, quotes, household, day, quote_mode);
+        target = households::mobility::work_target(
+            tables, economy, spatial, quotes, household, day, quote_mode,
+        );
     }
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
     if target == 0 && needs_food && idle && landless && settled && alive {
@@ -39,7 +41,12 @@ pub(crate) fn mobility(
                 || economy.ledger.number(Field::LivingMembers, candidate) > 0;
             let accessible = receiving
                 && pricing::household_seller(&economy.ledger, candidate)
-                && household_production::offers(&*economy, candidate, good_word(Good::Bread));
+                && household_production::offers(
+                    tables,
+                    &*economy,
+                    candidate,
+                    good_word(Good::Bread),
+                );
             let trip = economy.actors.distance(household, candidate);
             let days = max(ceildiv(trip, config.shipment_speed), 1) + config.coverage;
             let food = times32(
@@ -66,7 +73,7 @@ pub(crate) fn mobility(
 #[cube]
 pub(in crate::simulation::economy) fn household_quote(
     ledger: &mut Ledger<'_>,
-    control: &[u32],
+    control: &mut [u32],
     household: u32,
 ) {
     let config = ledger.config;
@@ -92,8 +99,9 @@ pub(in crate::simulation::economy) fn household_quote(
 
 #[cube]
 pub(in crate::simulation::economy) fn expand(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     owner: u32,
 ) {
     let config = economy.ledger.config;
@@ -121,7 +129,7 @@ pub(in crate::simulation::economy) fn expand(
             economy.ledger.value(Field::Cash, firm),
             plus(
                 economy.ledger.value(Field::OperatingReserve, firm),
-                market::construction::cost(config, comptime!(CONSTRUCTION_WORK_PER_PLOT)),
+                market::construction::cost(tables, comptime!(CONSTRUCTION_WORK_PER_PLOT)),
             )
             .record(control),
         );
@@ -224,20 +232,18 @@ impl ProductionRecipe {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FirmPolicy<'a> {
+pub(in crate::simulation::economy) struct FirmPolicy {
     firm: u32,
-    control: &'a [u32],
 }
 
 #[cube]
-impl<'a> FirmPolicy<'a> {
-    pub fn new(firm: u32, control: &'a [u32]) -> Self {
-        FirmPolicy::<'a> { firm, control }
+impl FirmPolicy {
+    pub fn new(firm: u32) -> Self {
+        FirmPolicy { firm }
     }
 
-    fn replacement_cost(&self, ledger: &Ledger<'_>, output: u32) -> Ticks {
+    fn replacement_cost(&self, control: &mut [u32], ledger: &Ledger<'_>, output: u32) -> Ticks {
         let firm = self.firm;
-        let control = self.control;
         let inputs = ledger.number(Field::InputTicks, firm);
         let mut cost = zero();
         #[unroll]
@@ -259,8 +265,7 @@ impl<'a> FirmPolicy<'a> {
         cost
     }
 
-    pub fn maintain(&self, ledger: &mut Ledger<'_>, packets: u32) {
-        let control = self.control;
+    pub fn maintain(&self, control: &mut [u32], ledger: &mut Ledger<'_>, packets: u32) {
         let firm = self.firm;
         let status = ledger.code::<EnterpriseState>(firm);
         let condition = ledger.number(Field::EquipmentCondition, firm);
@@ -301,8 +306,7 @@ impl<'a> FirmPolicy<'a> {
         }
     }
 
-    fn retail_viable(&self, ledger: &Ledger<'_>) -> bool {
-        let control = self.control;
+    fn retail_viable(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
         let firm = self.firm;
         let config = ledger.config;
         let sales = ledger.value(Field::Sales, firm);
@@ -332,7 +336,13 @@ impl<'a> FirmPolicy<'a> {
         !equal(sales, zero()) && !lt(revenue, costs)
     }
 
-    pub fn advance_lifecycle(&self, economy: &mut EconomyView<'_>, day: u32) {
+    pub fn advance_lifecycle(
+        &self,
+        tables: &MarketTables,
+        control: &mut [u32],
+        economy: &mut EconomyView<'_>,
+        day: u32,
+    ) {
         let firm = self.firm;
         let config = economy.ledger.config;
         let status = economy.ledger.code::<EnterpriseState>(firm);
@@ -366,7 +376,7 @@ impl<'a> FirmPolicy<'a> {
                 cash,
                 plus(
                     market::construction::cost(
-                        config,
+                        tables,
                         economy.ledger.number(Field::ConstructionRemaining, firm),
                     ),
                     ticks(config.firm_rent, 0),
@@ -375,7 +385,10 @@ impl<'a> FirmPolicy<'a> {
             );
         let sales = !equal(economy.ledger.value(Field::Sales, firm), zero());
         let established = match u32::cast_from(pricing::merchant(&economy.ledger, firm)) {
-            1 => (good == good_word(Good::Grain) && funded) || self.retail_viable(&economy.ledger),
+            1 => {
+                (good == good_word(Good::Grain) && funded)
+                    || self.retail_viable(control, &economy.ledger)
+            }
             _ => sales || funded || carrying,
         };
         let viable = select(status.is(EnterpriseState::Forming), financed, established);
@@ -399,10 +412,10 @@ impl<'a> FirmPolicy<'a> {
 
     fn method_output(
         &self,
+        control: &mut [u32],
         economy: &EconomyView<'_>,
         #[comptime] recipe: ProductionRecipe,
     ) -> Ticks {
-        let control = self.control;
         let firm = self.firm;
         let config = economy.ledger.config;
         let labor = economy.ledger.number(comptime!(recipe.labor()), firm);
@@ -452,7 +465,7 @@ impl<'a> FirmPolicy<'a> {
         minimum(times(packets, output).record(control), desired)
     }
 
-    pub fn select_method(&self, economy: &mut EconomyView<'_>) {
+    pub fn select_method(&self, control: &mut [u32], economy: &mut EconomyView<'_>) {
         let firm = self.firm;
         let method = economy.ledger.number(Field::ActiveMethod, firm);
         let mut available = true;
@@ -475,8 +488,9 @@ impl<'a> FirmPolicy<'a> {
             || economy.ledger.number(Field::InstalledCapital, firm) > 0;
         let mut constrained = false;
         if method > 0 {
-            let upgraded = self.method_output(&*economy, comptime!(ProductionRecipe::Active));
-            let basic = self.method_output(&*economy, comptime!(ProductionRecipe::Basic));
+            let upgraded =
+                self.method_output(control, &*economy, comptime!(ProductionRecipe::Active));
+            let basic = self.method_output(control, &*economy, comptime!(ProductionRecipe::Basic));
             constrained = lt(upgraded, basic);
         }
         if method > 0 && (!available || !equipped || constrained) {
@@ -495,8 +509,12 @@ impl<'a> FirmPolicy<'a> {
         }
     }
 
-    pub fn reserve_operating_costs(&self, economy: &mut EconomyView<'_>) {
-        let control = self.control;
+    pub fn reserve_operating_costs(
+        &self,
+        tables: &MarketTables,
+        control: &mut [u32],
+        economy: &mut EconomyView<'_>,
+    ) {
         let firm = self.firm;
         let config = economy.ledger.config;
         let distributor = pricing::merchant(&economy.ledger, firm);
@@ -504,7 +522,7 @@ impl<'a> FirmPolicy<'a> {
             let labor = economy.ledger.number(Field::Wage, firm)
                 * economy.ledger.number(Field::LaborMinutes, firm);
             let output = max(economy.ledger.number(Field::OutputTicks, firm), 1);
-            let input_cost = self.replacement_cost(&economy.ledger, output);
+            let input_cost = self.replacement_cost(control, &economy.ledger, output);
             let demand = economy.ledger.value(Field::Demand, firm);
             let forecast_packets = maximum(divide_up(demand, output, control), ticks(1, 0));
             let capacity = ticks(economy.actors.capacity(firm), 0);
@@ -531,7 +549,7 @@ impl<'a> FirmPolicy<'a> {
             )
             .record(control);
             let construction = market::construction::cost(
-                config,
+                tables,
                 economy.ledger.number(Field::ConstructionRemaining, firm),
             );
             let reserve = plus(
@@ -543,11 +561,16 @@ impl<'a> FirmPolicy<'a> {
         }
     }
 
-    pub fn purchasing_power(&self, economy: &EconomyView<'_>) -> Ticks {
+    pub fn purchasing_power(
+        &self,
+        tables: &MarketTables,
+        control: &mut [u32],
+        economy: &EconomyView<'_>,
+    ) -> Ticks {
         positive(
-            self.construction_budget(economy),
+            self.construction_budget(control, economy),
             market::construction::cost(
-                economy.ledger.config,
+                tables,
                 economy
                     .ledger
                     .number(Field::ConstructionRemaining, self.firm),
@@ -555,8 +578,7 @@ impl<'a> FirmPolicy<'a> {
         )
     }
 
-    pub fn construction_budget(&self, economy: &EconomyView<'_>) -> Ticks {
-        let control = self.control;
+    pub fn construction_budget(&self, control: &mut [u32], economy: &EconomyView<'_>) -> Ticks {
         let firm = self.firm;
         let config = economy.ledger.config;
         let cash = economy.ledger.value(Field::Cash, firm);
@@ -570,7 +592,7 @@ impl<'a> FirmPolicy<'a> {
                 economy.ledger.number(Field::LaborMinutes, firm),
             );
             let output = max(economy.ledger.number(Field::OutputTicks, firm), 1);
-            let replacement = self.replacement_cost(&economy.ledger, output);
+            let replacement = self.replacement_cost(control, &economy.ledger, output);
             let packet_cost = plus(labor, replacement).record(control);
             let affordable = if packet_cost.extract(HIGH_WORD) > 0 {
                 ticks(u32::cast_from(native(cash) / native(packet_cost)), 0)

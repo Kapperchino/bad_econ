@@ -81,9 +81,9 @@ impl CandidateTile {
         self.firm[lane] = firm;
     }
 
-    pub(super) fn clear_faults(&self, lane: usize, #[comptime] market: MarketFlag) {
+    pub(super) fn clear_faults(&mut self, lane: usize, #[comptime] market: MarketFlag) {
         if comptime!(market == MarketFlag::Labor) {
-            KernelFaults::clear(&self.faults[lane * CONTROL_WORDS..(lane + 1) * CONTROL_WORDS]);
+            KernelFaults::clear(&mut self.faults[lane * CONTROL_WORDS..(lane + 1) * CONTROL_WORDS]);
         }
     }
 
@@ -105,7 +105,8 @@ impl CandidateTile {
     }
 
     pub(super) fn evaluate(
-        &self,
+        &mut self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
         parameters: &EconomyParameters,
         buyer: &MatchingBuyer,
@@ -191,8 +192,9 @@ impl CandidateTile {
             offer.replace(match comptime!(parameters.market) {
                 MarketFlag::Consumer(_) => request.consumer(economy, supply),
                 _ => request.with_scored_supply(
+                    tables,
                     economy,
-                    &self.faults[fault_start..fault_start + fault_words],
+                    &mut self.faults[fault_start..fault_start + fault_words],
                     parameters,
                     supply,
                     ScoringTarget {
@@ -373,6 +375,7 @@ pub(super) fn input_target(
 
 #[cube]
 pub(in crate::simulation::economy) fn input_counterparty(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     parameters: &EconomyParameters,
     buyer: u32,
@@ -394,13 +397,13 @@ pub(in crate::simulation::economy) fn input_counterparty(
     } else {
         household_production::counterparty(economy, buyer, seller, good, quote, trip)
     };
-    eligible && !exchange::exhausted(economy.ledger.config, parameters, buyer, seller)
+    eligible && !exchange::exhausted(economy.ledger.config, tables, parameters, buyer, seller)
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn accepts_input_quote(
     economy: &EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     buyer: u32,
     price: u32,
@@ -584,22 +587,25 @@ impl OfferRequest {
 
     pub(in crate::simulation::economy) fn evaluate(
         &self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         parameters: &EconomyParameters,
     ) -> Candidate {
-        let supply = index::Supply::new(economy, self.seller, parameters.traded_good());
-        self.with_supply(economy, control, parameters, &supply)
+        let supply = index::Supply::new(tables, economy, self.seller, parameters.traded_good());
+        self.with_supply(tables, economy, control, parameters, &supply)
     }
 
     pub(super) fn with_supply(
         &self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         parameters: &EconomyParameters,
         supply: &index::Supply,
     ) -> Candidate {
         self.with_scored_supply(
+            tables,
             economy,
             control,
             parameters,
@@ -613,8 +619,9 @@ impl OfferRequest {
 
     fn with_scored_supply(
         &self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         parameters: &EconomyParameters,
         supply: &index::Supply,
         target: ScoringTarget,
@@ -625,6 +632,7 @@ impl OfferRequest {
         let accessible = self.trip <= config.search_radius
             && (!comptime!(matches!(parameters.market, MarketFlag::Input(_)))
                 || input_counterparty(
+                    tables,
                     economy,
                     parameters,
                     self.buyer,
@@ -658,21 +666,25 @@ impl OfferRequest {
                 );
                 price.replace(&OfferPrice::delivered(supply.quote, &shipment, 0));
             }
-            offer.replace(self.with_price(economy, control, parameters, supply, &price, target));
+            offer.replace(
+                self.with_price(tables, economy, control, parameters, supply, &price, target),
+            );
         }
         offer
     }
 
     pub(super) fn with_broker_price(
         &self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         parameters: &EconomyParameters,
         supply: &index::Supply,
         price: &OfferPrice,
         input_target: Ticks,
     ) -> Candidate {
         self.with_price(
+            tables,
             economy,
             control,
             parameters,
@@ -687,8 +699,9 @@ impl OfferRequest {
 
     fn with_price(
         &self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         parameters: &EconomyParameters,
         supply: &index::Supply,
         price: &OfferPrice,
@@ -716,8 +729,14 @@ impl OfferRequest {
             let cash = purchasing_power;
             inspect = !lt(cash, ticks(max(price.budget, 1), 0))
                 && (!supply.offered
-                    || pricing::FirmPricing::new(firm, parameters.traded_good(), control)
-                        .offers_at_fare(economy, id, quote, price.seller_fare));
+                    || pricing::FirmPricing::new(firm, parameters.traded_good()).offers_at_fare(
+                        tables,
+                        control,
+                        economy,
+                        id,
+                        quote,
+                        price.seller_fare,
+                    ));
             if !inspect {
                 seen_supply = seen_supply || supply.offered;
             }
@@ -833,8 +852,8 @@ impl OfferRequest {
                 margin_rejected = !eligible && usable;
                 eligible = eligible && usable;
                 let mut expected = amount;
-                if exchange::commercial_input(config, parameters, id) {
-                    let risk = exchange::congestion::risk(config, id, firm);
+                if exchange::commercial_input(config, tables, parameters, id) {
+                    let risk = exchange::congestion::risk(config, tables, id, firm);
                     expected = exchange::congestion::expected(amount, risk);
                     score = exchange::congestion::risk_price(score, risk);
                 }

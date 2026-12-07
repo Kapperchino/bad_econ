@@ -21,7 +21,7 @@ struct LabParticipants {
 }
 
 #[cube]
-impl<'a> ResearchView<'a> {
+impl ResearchView {
     pub fn select_method(&mut self, id: usize) {
         if self.parameters.contains(ResearchTable::Lab, id) {
             let lab = self.parameters.row(ResearchTable::Lab, id);
@@ -201,7 +201,8 @@ impl<'a> ResearchView<'a> {
                 );
                 self.main
                     .set_good(GoodAccount::Inventory, word, participants.owner, remaining);
-                self.state.consume(&lab.saved, good, used, self.control);
+                self.state
+                    .consume(&lab.saved, good, used, &mut self.control);
             }
             let time = self.main.value(Field::Time, participants.researcher);
             self.main.set(
@@ -210,7 +211,7 @@ impl<'a> ResearchView<'a> {
                 minus(time, ticks(effort, 0)),
             );
             self.main.increase(
-                self.control,
+                &mut self.control,
                 Field::ResearchMinutes,
                 participants.researcher,
                 ticks(effort, 0),
@@ -219,7 +220,7 @@ impl<'a> ResearchView<'a> {
                 &project.saved,
                 ProjectState::ATTEMPTS,
                 ticks(1, 0),
-                self.control,
+                &mut self.control,
             );
             if self.sample(id) < probability as f32 / PROBABILITY_SCALE as f32 {
                 outcome = code_word::<AttemptOutcome>(AttemptOutcome::Discovered);
@@ -227,7 +228,7 @@ impl<'a> ResearchView<'a> {
                     &project.saved,
                     ProjectState::DISCOVERIES,
                     ticks(1, 0),
-                    self.control,
+                    &mut self.control,
                 );
                 let discovered = self.state.number(&lab.saved, LabState::DISCOVERED)
                     | self

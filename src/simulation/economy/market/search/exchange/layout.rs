@@ -346,19 +346,19 @@ pub(super) struct Segment {
 
 #[cube]
 impl GroupTable {
-    pub fn segment(&self, config: &EconomyConfig, slot: u32) -> Segment {
+    pub fn segment(&self, tables: &MarketTables, slot: u32) -> Segment {
         Segment {
-            start: config.price_table[self.starts + slot as usize],
-            end: config.price_table[self.starts + slot as usize + 1],
+            start: tables.price_table[self.starts + slot as usize],
+            end: tables.price_table[self.starts + slot as usize + 1],
         }
     }
 
-    pub fn item(&self, config: &EconomyConfig, index: u32) -> u32 {
-        config.price_table[self.grouped + index as usize]
+    pub fn item(&self, tables: &MarketTables, index: u32) -> u32 {
+        tables.price_table[self.grouped + index as usize]
     }
 
-    pub fn key(&self, config: &EconomyConfig, index: u32) -> u32 {
-        config.price_table[self.keys + index as usize]
+    pub fn key(&self, tables: &MarketTables, index: u32) -> u32 {
+        tables.price_table[self.keys + index as usize]
     }
 }
 

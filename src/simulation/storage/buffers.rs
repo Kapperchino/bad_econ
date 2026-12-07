@@ -154,7 +154,8 @@ impl EconomyBuffers<'_> {
         economy::EconomyInputLaunch {
             state: self.economy.state.buffer_arg(),
             actors: self.economy.actors.buffer_arg(),
-            config: match (
+            config: self.economy.config.launch(),
+            tables: match (
                 stage,
                 parameters.phase,
                 self.economy.config.commercial_networks,
@@ -163,8 +164,8 @@ impl EconomyBuffers<'_> {
                     EconomyStage::Local,
                     crate::domain::Phase::Proposal,
                     crate::domain::enterprise::CommercialNetworks::Enabled,
-                ) => self.economy.config.commercial_launch(),
-                _ => self.economy.config.launch(),
+                ) => self.economy.config.commercial_tables(),
+                _ => self.economy.config.tables(),
             },
             spatial: self.spatial.buffer_arg(),
             proposals: self.proposals.buffer_arg(),

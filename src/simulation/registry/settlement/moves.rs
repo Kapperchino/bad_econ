@@ -145,7 +145,7 @@ impl Kernel for MovePosting {
         );
         let requests = Words::of(&input.requests.tile(space), WORD);
         let accounts = input.accounts.tile(space);
-        let control: &[u32] = &input.control;
+        let control: &mut [u32] = &mut input.control;
         for group in space {
             for unit in &group {
                 if (unit.origin(ITEM) as u32) < input.count {

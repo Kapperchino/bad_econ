@@ -9,6 +9,7 @@ pub(super) struct GrainSeller {
 
 #[cube]
 pub(super) fn collect_firms(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &Words,
     cache: &mut Words,
@@ -22,7 +23,7 @@ pub(super) fn collect_firms(
     };
     if member < sellers.seller_count() {
         let actor = sellers.seller(member);
-        index::Supply::new(economy, actor, good_word(Good::Grain)).store(cache, member);
+        index::Supply::new(tables, economy, actor, good_word(Good::Grain)).store(cache, member);
         let household = economy.actors.kind(actor).is_household();
         seller.firm = select(household, ABSENT, member);
         seller.quote = select(
@@ -36,6 +37,7 @@ pub(super) fn collect_firms(
 
 #[cube]
 pub(super) fn refresh_supply(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &Words,
     cache: &mut Words,
@@ -45,7 +47,7 @@ pub(super) fn refresh_supply(
     let sellers = SpatialView::single_cell(spatial, economy.ledger.config);
     if member < sellers.seller_count() {
         let seller = sellers.seller(member);
-        index::Supply::new(economy, seller, good_word(Good::Grain)).store(cache, member);
+        index::Supply::new(tables, economy, seller, good_word(Good::Grain)).store(cache, member);
     }
 }
 
@@ -81,11 +83,12 @@ pub(super) struct Trade {
 
 #[cube]
 pub(super) fn search(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &Words,
     searches: &Words,
     cache: &Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     buyer: &MatchingBuyer,
 ) -> Trade {
@@ -117,7 +120,7 @@ pub(super) fn search(
             let distance = economy.actors.distance(buyer.id, seller);
             let offer = buyer
                 .request(seller, distance)
-                .with_supply(economy, control, parameters, &supply);
+                .with_supply(tables, economy, control, parameters, &supply);
             if offer.empty || offer.eligible {
                 let offset = (member + length - start) % length;
                 let rank = u32::cast_from(
@@ -199,7 +202,7 @@ pub(super) fn search(
         let trip = economy.actors.distance(buyer.id, seller);
         let offer = buyer
             .request(seller, trip)
-            .with_supply(economy, control, parameters, &supply);
+            .with_supply(tables, economy, control, parameters, &supply);
         trade.seller = seller;
         trade.quantity = offer.quantity;
         trade.trip = trip;

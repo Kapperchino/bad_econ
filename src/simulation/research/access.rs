@@ -97,7 +97,7 @@ impl ActorWords {
 
     pub fn increase(
         &mut self,
-        control: &[u32],
+        control: &mut [u32],
         #[comptime] field: Field,
         actor: u32,
         amount: Ticks,
@@ -108,34 +108,34 @@ impl ActorWords {
 }
 
 #[derive(CubeType)]
-pub(super) struct ResearchView<'a> {
+pub(super) struct ResearchView {
     pub main: ActorWords,
     pub state: ResearchState,
-    pub parameters: &'a ResearchParameters,
+    pub parameters: ResearchParameters,
     pub records: ResearchRecords,
     pub table: Words,
     pub samples: Words,
     pub output: Words,
     pub shards: u32,
-    pub control: &'a [u32],
+    pub control: Box<[u32]>,
 }
 
 #[cube]
-impl<'a> ResearchView<'a> {
-    pub fn new(input: &'a mut ResearchInput, space: &Partitioning) -> Self {
-        ResearchView::<'a> {
+impl ResearchView {
+    pub fn new(mut input: ResearchInput, space: &Partitioning) -> Self {
+        ResearchView {
             main: ActorWords::new(
                 Words::of(&input.main.tile_mut(space), WORD),
                 input.config.parameters.state_stride,
             ),
             state: ResearchState::new(Words::of(&input.state.tile_mut(space), WORD)),
-            parameters: &input.config.parameters,
             records: ResearchRecords::new(Words::of(&input.config.records.tile(space), WORD)),
             table: Words::of(&input.table.tile(space), WORD),
             samples: Words::of(&input.samples.tile(space), WORD),
             output: Words::of(&input.output.tile_mut(space), WORD),
             shards: input.shards,
-            control: &input.control,
+            parameters: input.config.parameters,
+            control: input.control,
         }
     }
 
@@ -149,7 +149,7 @@ impl<'a> ResearchView<'a> {
         self.main.set(Field::Slots, firm, capped);
     }
 
-    pub fn executed_packets(&self, firm: u32) -> Ticks {
+    pub fn executed_packets(&mut self, firm: u32) -> Ticks {
         let plan = self.main.value(Field::Plan, firm);
         let slots = self.main.value(Field::Slots, firm);
         if lt(plan, slots) {
@@ -158,8 +158,8 @@ impl<'a> ResearchView<'a> {
         positive(plan, slots)
     }
 
-    pub fn record_mismatch(&self) {
-        KernelFaults::new(comptime!(FaultFlags::RESEARCH_MISMATCH)).record(self.control);
+    pub fn record_mismatch(&mut self) {
+        KernelFaults::new(comptime!(FaultFlags::RESEARCH_MISMATCH)).record(&mut self.control);
     }
 }
 
@@ -306,7 +306,7 @@ impl ResearchState {
         row: &RowIndex,
         #[comptime] field: usize,
         value: Ticks,
-        control: &[u32],
+        control: &mut [u32],
     ) {
         let sum = plus(self.amount(row, field), value).record(control);
         self.set_amount(row, field, sum);
@@ -320,7 +320,7 @@ impl ResearchState {
         self.words.amount(self.consumed_word(lab, good))
     }
 
-    pub fn consume(&mut self, lab: &RowIndex, good: usize, used: Ticks, control: &[u32]) {
+    pub fn consume(&mut self, lab: &RowIndex, good: usize, used: Ticks, control: &mut [u32]) {
         let word = self.consumed_word(lab, good);
         let sum = plus(self.words.amount(word), used).record(control);
         self.words.set_amount(word, sum);

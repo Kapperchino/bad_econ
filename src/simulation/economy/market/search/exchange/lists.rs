@@ -1,5 +1,4 @@
 use super::*;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 #[derive(CubeType, Clone, Copy)]
 pub(super) struct BlockList {
@@ -11,14 +10,18 @@ pub(super) struct BlockList {
 
 #[cube]
 impl BlockList {
-    pub fn open(config: &EconomyConfig, #[comptime] list: BrokerList) -> BlockList {
+    pub fn open(
+        config: &EconomyConfig,
+        tables: &MarketTables,
+        #[comptime] list: BrokerList,
+    ) -> BlockList {
         let table = PriceTable::new(config);
         let header = table.list(list);
         BlockList {
             counts: table.list_counts(list),
             entries: table.list_entries(list),
-            capacity: config.price_table[header + comptime!(ListHeader::CAPACITY)],
-            blocks: config.price_table[header + comptime!(ListHeader::BLOCKS)],
+            capacity: tables.price_table[header + comptime!(ListHeader::CAPACITY)],
+            blocks: tables.price_table[header + comptime!(ListHeader::BLOCKS)],
         }
     }
 
@@ -26,16 +29,16 @@ impl BlockList {
         self.blocks
     }
 
-    pub fn count(&self, config: &EconomyConfig, block: u32) -> u32 {
+    pub fn count(&self, tables: &MarketTables, block: u32) -> u32 {
         let mut count = 0u32;
         if block < self.blocks {
-            count = config.price_table[self.counts + block as usize];
+            count = tables.price_table[self.counts + block as usize];
         }
         count
     }
 
-    pub fn entry(&self, config: &EconomyConfig, block: u32, index: u32) -> u32 {
-        config.price_table[self.entries + (block * self.capacity + index) as usize]
+    pub fn entry(&self, tables: &MarketTables, block: u32, index: u32) -> u32 {
+        tables.price_table[self.entries + (block * self.capacity + index) as usize]
     }
 }
 
@@ -49,6 +52,7 @@ pub(super) struct ListBlock {
 #[cube]
 pub(super) fn append_block(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     #[comptime] list: BrokerList,
     entry: u32,
     block: &ListBlock,
@@ -59,34 +63,26 @@ pub(super) fn append_block(
     let present = entry != NO_ACTOR;
     let prefix = parallel::scan_prefix(u32::cast_from(present), scan, members);
     if present {
-        config.price_table.store_word(
-            table.list_entries(list)
-                + (block.index * block.capacity + prefix.inclusive - 1) as usize,
-            entry,
-        );
+        tables.price_table[table.list_entries(list)
+            + (block.index * block.capacity + prefix.inclusive - 1) as usize] = entry;
     }
     if members.unit == 0 {
-        config
-            .price_table
-            .store_word(table.list_counts(list) + block.index as usize, prefix.total);
+        tables.price_table[table.list_counts(list) + block.index as usize] = prefix.total;
     }
     if members.item == 0 {
         let header = table.list(list);
-        config
-            .price_table
-            .store_word(header + comptime!(ListHeader::CAPACITY), block.capacity);
-        config
-            .price_table
-            .store_word(header + comptime!(ListHeader::BLOCKS), block.blocks);
+        tables.price_table[header + comptime!(ListHeader::CAPACITY)] = block.capacity;
+        tables.price_table[header + comptime!(ListHeader::BLOCKS)] = block.blocks;
     }
 }
 
 #[cube]
-pub(super) fn clear_list(config: &EconomyConfig, #[comptime] list: BrokerList) {
-    config.price_table.store_word(
-        PriceTable::new(config).list(list) + comptime!(ListHeader::BLOCKS),
-        0u32,
-    );
+pub(super) fn clear_list(
+    config: &EconomyConfig,
+    tables: &mut MarketTables,
+    #[comptime] list: BrokerList,
+) {
+    tables.price_table[PriceTable::new(config).list(list) + comptime!(ListHeader::BLOCKS)] = 0u32;
 }
 
 pub(super) const LIST_RUN: u32 = 4;
@@ -96,13 +92,20 @@ pub(super) const SALES_BATCH: u32 = 128;
 
 #[cube]
 pub(super) trait BatchVisitor: CubeType {
-    fn load(&mut self, config: &EconomyConfig, slot: u32, entry: u32);
-    fn consume(&mut self, config: &EconomyConfig, count: u32, members: &Members);
+    fn load(&mut self, config: &EconomyConfig, tables: &MarketTables, slot: u32, entry: u32);
+    fn consume(
+        &mut self,
+        config: &EconomyConfig,
+        tables: &mut MarketTables,
+        count: u32,
+        members: &Members,
+    );
 }
 
 #[cube]
 fn load_batch<V: BatchVisitor>(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     ids: &Shared<[u32]>,
     count: u32,
     visitor: &mut V,
@@ -110,17 +113,18 @@ fn load_batch<V: BatchVisitor>(
 ) {
     let mut slot = members.unit;
     while slot < count {
-        visitor.load(config, slot, ids[slot as usize]);
+        visitor.load(config, tables, slot, ids[slot as usize]);
         slot += members.width;
     }
     sync_cube();
-    visitor.consume(config, count, members);
+    visitor.consume(config, tables, count, members);
     sync_cube();
 }
 
 #[cube]
 pub(super) fn visit_blocks<V: BatchVisitor>(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     list: &BlockList,
     visitor: &mut V,
     #[comptime] batch: u32,
@@ -137,14 +141,14 @@ pub(super) fn visit_blocks<V: BatchVisitor>(
         let mut own = 0u32;
         #[unroll]
         for offset in 0..LIST_RUN {
-            own += list.count(config, chunk + first + offset);
+            own += list.count(tables, chunk + first + offset);
         }
         let prefix = parallel::scan_prefix(own, scan, members);
         let mut position = prefix.inclusive - own;
         #[unroll]
         for offset in 0..LIST_RUN {
             offsets[(first + offset) as usize] = position;
-            position += list.count(config, chunk + first + offset);
+            position += list.count(tables, chunk + first + offset);
         }
         sync_cube();
         let mut done = 0u32;
@@ -162,11 +166,11 @@ pub(super) fn visit_blocks<V: BatchVisitor>(
                     high = select(below, high, middle);
                 }
                 ids[slot as usize] =
-                    list.entry(config, chunk + low, target - offsets[low as usize]);
+                    list.entry(tables, chunk + low, target - offsets[low as usize]);
                 slot += members.width;
             }
             sync_cube();
-            load_batch::<V>(config, &ids, size, visitor, members);
+            load_batch::<V>(config, tables, &ids, size, visitor, members);
             done += batch;
         }
         chunk += span;
@@ -176,6 +180,7 @@ pub(super) fn visit_blocks<V: BatchVisitor>(
 #[cube]
 pub(super) fn visit_queue<V: BatchVisitor>(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     start: usize,
     count: u32,
     visitor: &mut V,
@@ -188,11 +193,11 @@ pub(super) fn visit_queue<V: BatchVisitor>(
         let size = min(batch, count - done);
         let mut slot = members.unit;
         while slot < size {
-            ids[slot as usize] = config.price_table[start + (done + slot) as usize];
+            ids[slot as usize] = tables.price_table[start + (done + slot) as usize];
             slot += members.width;
         }
         sync_cube();
-        load_batch::<V>(config, &ids, size, visitor, members);
+        load_batch::<V>(config, tables, &ids, size, visitor, members);
         done += batch;
     }
 }

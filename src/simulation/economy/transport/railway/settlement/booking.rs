@@ -47,7 +47,7 @@ impl FreightSettlementTiles {
         );
         minimum(
             economy.ledger.value(Field::DeliveryEscrow, buyer),
-            times(quantity, max(payment.buyer_rate, payment.seller_rate)).record(&self.control),
+            times(quantity, max(payment.buyer_rate, payment.seller_rate)).record(&mut self.control),
         )
     }
 
@@ -165,7 +165,16 @@ impl FreightSettlementTiles {
                     self.bookings
                         .get(booking_word(buyer, BookingWords::CARRIER)),
                 );
-                if CapacityRequest::new(&*self, &previous, amount, seller, deposit).fits() {
+                if CapacityRequest::new(
+                    &self.config,
+                    &self.resources,
+                    &previous,
+                    amount,
+                    seller,
+                    deposit,
+                )
+                .fits(&mut self.control)
+                {
                     selected.replace(&previous);
                     start = end;
                 }
@@ -179,7 +188,15 @@ impl FreightSettlementTiles {
                 ROAD,
             );
             if tested_carrier < self.config.railway.company_count
-                && CapacityRequest::new(&*self, &preferred, amount, seller, deposit).fits()
+                && CapacityRequest::new(
+                    &self.config,
+                    &self.resources,
+                    &preferred,
+                    amount,
+                    seller,
+                    deposit,
+                )
+                .fits(&mut self.control)
             {
                 selected.replace(&preferred);
                 start = end;
@@ -190,7 +207,15 @@ impl FreightSettlementTiles {
                 if company != tested_carrier
                     && path.carrier < self.config.railway.company_count
                     && path.preferred_to(&selected)
-                    && CapacityRequest::new(&*self, &path, amount, seller, deposit).fits()
+                    && CapacityRequest::new(
+                        &self.config,
+                        &self.resources,
+                        &path,
+                        amount,
+                        seller,
+                        deposit,
+                    )
+                    .fits(&mut self.control)
                 {
                     selected.replace(&path);
                 }
@@ -206,7 +231,7 @@ impl FreightSettlementTiles {
                 );
                 self.bookings
                     .set(booking_word(buyer, BookingWords::CARRIER), selected.carrier);
-                let cost = times(amount, selected.fee).record(&self.control);
+                let cost = times(amount, selected.fee).record(&mut self.control);
                 self.set_record(buyer, BookingWords::CLAIM, positive(cost, deposit));
             }
         }
@@ -272,7 +297,7 @@ impl FreightSettlementTiles {
                 ledger.value_at(terms.price, seller),
                 ticks(allocation.buyer_rate, 0),
             )
-            .record(&self.control);
+            .record(&mut self.control);
             for input in 0u32..INPUT_SLOTS {
                 if ledger.number_at(input_good_field(input), buyer) == good {
                     ledger.set_at(input_cost_field(input), buyer, price);
@@ -283,8 +308,8 @@ impl FreightSettlementTiles {
                 ledger.set_at(field, buyer, price);
             }
             let payable = ledger.value(Field::CartagePayable, buyer);
-            let waived =
-                times(amount, cartage::rate(&self.config, booking.road_days)).record(&self.control);
+            let waived = times(amount, cartage::rate(&self.config, booking.road_days))
+                .record(&mut self.control);
             ledger.set(
                 Field::CartagePayable,
                 buyer,
@@ -303,20 +328,20 @@ impl FreightSettlementTiles {
                 (self.parameters.day + path.days) % self.config.ring,
             );
             let old = ledger.value_at(old_field, buyer);
-            let new = plus(ledger.value_at(new_field, buyer), amount).record(&self.control);
+            let new = plus(ledger.value_at(new_field, buyer), amount).record(&mut self.control);
             ledger.set_at(old_field, buyer, minus(old, amount));
             ledger.set_at(new_field, buyer, new);
-            let cost = times(amount, path.fee).record(&self.control);
+            let cost = times(amount, path.fee).record(&mut self.control);
             let due = positive(cost, booking.deposit);
             let refund = positive(booking.deposit, cost);
             if pickup {
-                ledger.increase(&self.control, Field::Cash, buyer, refund);
+                ledger.increase(&mut self.control, Field::Cash, buyer, refund);
             }
-            let total = times(amount, units(&self.config, path)).record(&self.control);
+            let total = times(amount, units(&self.config, path)).record(&mut self.control);
             if pickup {
                 record_use(
                     &mut Ledger::new(&self.state, &self.config),
-                    &self.control,
+                    &mut self.control,
                     buyer,
                     total,
                 );
@@ -369,26 +394,26 @@ impl FreightSettlementTiles {
         let actors = self.config.actors;
         if id < actors {
             let offset = id as usize * ACCOUNT_WORDS;
-            let cost = WordBalance::at(&self.accounts, offset + AccountWords::COST).load();
-            let revenue = WordBalance::at(&self.accounts, offset + AccountWords::REVENUE).load();
-            let used = WordBalance::at(&self.accounts, offset + AccountWords::USED).load();
-            let sold = WordBalance::at(&self.accounts, offset + AccountWords::SOLD).load();
+            let cost = load_tick_pair(&self.accounts, offset, comptime!(AccountWords::COST));
+            let revenue = load_tick_pair(&self.accounts, offset, comptime!(AccountWords::REVENUE));
+            let used = load_tick_pair(&self.accounts, offset, comptime!(AccountWords::USED));
+            let sold = load_tick_pair(&self.accounts, offset, comptime!(AccountWords::SOLD));
             let cash = ledger.value(Field::Cash, id);
-            let refund = WordBalance::at(&self.accounts, offset + AccountWords::REFUND).load();
+            let refund = load_tick_pair(&self.accounts, offset, comptime!(AccountWords::REFUND));
             let cash = plus(
                 minus(cash, cost),
-                plus(revenue, refund).record(&self.control),
+                plus(revenue, refund).record(&mut self.control),
             )
-            .record(&self.control);
+            .record(&mut self.control);
             ledger.set(Field::Cash, id, cash);
             let freight =
-                plus(ledger.value(Field::OutboundFreight, id), cost).record(&self.control);
+                plus(ledger.value(Field::OutboundFreight, id), cost).record(&mut self.control);
             ledger.set(Field::OutboundFreight, id, minus(freight, refund));
-            ledger.increase(&self.control, Field::RailRevenue, id, revenue);
-            record_use(&mut ledger, &self.control, id, used);
+            ledger.increase(&mut self.control, Field::RailRevenue, id, revenue);
+            record_use(&mut ledger, &mut self.control, id, used);
             let stock = ledger.value(Field::Railway, id);
             ledger.set(Field::Railway, id, minus(stock, sold));
-            ledger.increase(&self.control, Field::Sales, id, sold);
+            ledger.increase(&mut self.control, Field::Sales, id, sold);
         }
     }
 }

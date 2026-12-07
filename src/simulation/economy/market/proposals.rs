@@ -14,6 +14,7 @@ pub(in crate::simulation::economy) struct MarketProposal {
 impl MarketProposal {
     pub fn input_score(
         &self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
         parameters: &EconomyParameters,
         buyer: u32,
@@ -28,8 +29,8 @@ impl MarketProposal {
         }
         let mut expected = self.quantity;
         let mut price = ticks(quote, 0);
-        if search::exchange::commercial_input(config, parameters, buyer) {
-            let risk = search::exchange::congestion::risk(config, buyer, self.peer);
+        if search::exchange::commercial_input(config, tables, parameters, buyer) {
+            let risk = search::exchange::congestion::risk(config, tables, buyer, self.peer);
             expected = search::exchange::congestion::expected(expected, risk);
             price = search::exchange::congestion::risk_price(price, risk);
         }
@@ -38,7 +39,7 @@ impl MarketProposal {
 
     pub fn payment(
         economy: &EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         id: u32,
         #[comptime] market: MarketFlag,
     ) -> Self {
@@ -123,10 +124,11 @@ impl Candidate {
 )]
 #[cube]
 pub(in crate::simulation::economy) fn propose(
+    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     proposals: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     invocation: u32,
     #[comptime] labor_round: employment::LaborRound,
@@ -152,6 +154,7 @@ pub(in crate::simulation::economy) fn propose(
         match market {
             MarketFlag::Labor => {
                 let labor = employment::LaborSearch::new(
+                    tables,
                     &*economy,
                     control,
                     parameters,
@@ -165,6 +168,7 @@ pub(in crate::simulation::economy) fn propose(
             }
             MarketFlag::Input(_) | MarketFlag::Consumer(_) | MarketFlag::Household => {
                 let order = PurchaseRequest::new(
+                    tables,
                     economy,
                     spatial,
                     control,
@@ -203,6 +207,7 @@ pub(in crate::simulation::economy) fn propose(
             let mut y = rows.first;
             if comptime!(matches!(market, MarketFlag::Input(_))) {
                 let mut local = search::local::staple(
+                    tables,
                     &*economy,
                     spatial,
                     control,
@@ -216,12 +221,13 @@ pub(in crate::simulation::economy) fn propose(
                     if economy.actors.kind(id).is_household()
                         || pricing::distributor(&economy.ledger, id)
                     {
-                        chosen.score = local.input_score(&*economy, parameters, id, wanted);
+                        chosen.score = local.input_score(tables, &*economy, parameters, id, wanted);
                     } else {
                         y = side;
                     }
                 }
                 let complete = search::wholesale::consider(
+                    tables,
                     &*economy,
                     control,
                     parameters,
@@ -286,7 +292,9 @@ pub(in crate::simulation::economy) fn propose(
                                 let seller = sellers.seller(rotated + offset);
                                 seen_supply = economy.actors.distance(id, seller)
                                     <= config.search_radius
-                                    && household_production::offers(&*economy, seller, good);
+                                    && household_production::offers(
+                                        tables, &*economy, seller, good,
+                                    );
                                 offset += 1;
                             }
                         }
@@ -298,7 +306,7 @@ pub(in crate::simulation::economy) fn propose(
                             if comptime!(matches!(market, MarketFlag::Input(_))) {
                                 accessible = accessible
                                     && search::input_counterparty(
-                                        &*economy, parameters, id, firm, posted, dist,
+                                        tables, &*economy, parameters, id, firm, posted, dist,
                                     );
                             }
                             if accessible {
@@ -326,12 +334,17 @@ pub(in crate::simulation::economy) fn propose(
                                 if comptime!(market != MarketFlag::Labor) {
                                     let cash = purchasing_power;
                                     inspect = !lt(cash, ticks(max(budget_price, 1), 0))
-                                        && (!household_production::offers(&*economy, firm, good)
-                                            || pricing::FirmPricing::new(firm, good, control)
-                                                .offers_delivery(&*economy, id, dist, posted));
+                                        && (!household_production::offers(
+                                            tables, &*economy, firm, good,
+                                        ) || pricing::FirmPricing::new(firm, good)
+                                            .offers_delivery(
+                                                tables, control, &*economy, id, dist, posted,
+                                            ));
                                     if !inspect {
                                         seen_supply = seen_supply
-                                            || household_production::offers(&*economy, firm, good);
+                                            || household_production::offers(
+                                                tables, &*economy, firm, good,
+                                            );
                                     }
                                 }
                                 if inspect {
@@ -342,7 +355,7 @@ pub(in crate::simulation::economy) fn propose(
                                     let amount = if comptime!(market == MarketFlag::Labor) {
                                         let offer =
                                             search::OfferRequest::labor(&*economy, id, firm)
-                                                .evaluate(&*economy, control, parameters);
+                                                .evaluate(tables, &*economy, control, parameters);
                                         eligible = offer.eligible;
                                         score = offer.score;
                                         offer.quantity
@@ -355,8 +368,9 @@ pub(in crate::simulation::economy) fn propose(
                                             wanted,
                                             divide(purchasing_power, max(budget_price, 1u32)),
                                         );
-                                        let offered =
-                                            household_production::offers(&*economy, firm, good);
+                                        let offered = household_production::offers(
+                                            tables, &*economy, firm, good,
+                                        );
                                         seen_supply = seen_supply || (eligible && offered);
                                         let known_producer =
                                             !economy.actors.kind(firm).is_household()
@@ -386,7 +400,7 @@ pub(in crate::simulation::economy) fn propose(
                                                         firm,
                                                     ),
                                                     household_production::reserve(
-                                                        &*economy, firm, good,
+                                                        tables, &*economy, firm, good,
                                                     ),
                                                 ),
                                             ),
@@ -394,7 +408,9 @@ pub(in crate::simulation::economy) fn propose(
                                         );
                                         eligible = eligible
                                             && firm != id
-                                            && household_production::offers(&*economy, firm, good)
+                                            && household_production::offers(
+                                                tables, &*economy, firm, good,
+                                            )
                                             && quote > 0u32
                                             && !equal(amount, ticks(0u32, 0u32));
                                         score = search::supply_score(

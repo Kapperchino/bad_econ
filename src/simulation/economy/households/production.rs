@@ -3,6 +3,7 @@ use crate::simulation::economy::*;
 
 #[cube]
 pub(in crate::simulation::economy) fn reserve(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     actor: u32,
     good: u32,
@@ -22,7 +23,7 @@ pub(in crate::simulation::economy) fn reserve(
     if pricing::merchant(&economy.ledger, actor) {
         let available = market::search::exchange::capacity(&economy.ledger, actor);
         let stock = economy.ledger.value_at(good, actor);
-        let protected = market::distribution::flour_reserve(economy, actor, good);
+        let protected = market::distribution::flour_reserve(tables, economy, actor, good);
         held = maximum(positive(stock, available), protected);
     }
     held
@@ -97,13 +98,14 @@ pub(in crate::simulation::economy) fn supplier(
 
 #[cube]
 pub(in crate::simulation::economy) fn offers(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     actor: u32,
     good: u32,
 ) -> bool {
     supplier(economy, actor, good)
         && lt(
-            reserve(economy, actor, good),
+            reserve(tables, economy, actor, good),
             economy.ledger.value_at(trade_stock_field(good), actor),
         )
 }
@@ -161,14 +163,14 @@ const SEED_RETURN: u32 = crate::domain::food::WheatHusbandry::GROSS_PARTS;
 const SALES_WINDOW: u32 = 30;
 
 #[cube]
-fn seed_required(control: &[u32], work: Ticks, minutes: u32) -> Ticks {
+fn seed_required(control: &mut [u32], work: Ticks, minutes: u32) -> Ticks {
     divide_up(work, minutes * comptime!(SEED_RETURN), control)
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn seed_reserve(
     ledger: &Ledger<'_>,
-    control: &[u32],
+    control: &mut [u32],
     actor: u32,
 ) -> Ticks {
     let plots = ledger.number(Field::LandPlots, actor);
@@ -188,7 +190,7 @@ pub(in crate::simulation::economy) struct PaidWork {
 
 #[cube]
 impl PaidWork {
-    pub fn load(ledger: &Ledger<'_>, control: &[u32], actor: u32) -> Self {
+    pub fn load(ledger: &Ledger<'_>, control: &mut [u32], actor: u32) -> Self {
         let wages = positive(
             ledger.value(Field::GrossIncome, actor),
             ledger.value(Field::OpeningGrossIncome, actor),
@@ -210,7 +212,7 @@ struct GrainReview {
 
 #[cube]
 impl GrainReview {
-    fn observe(ledger: &Ledger<'_>, control: &[u32], actor: u32) -> Self {
+    fn observe(ledger: &Ledger<'_>, control: &mut [u32], actor: u32) -> Self {
         let work = PaidWork::load(ledger, control, actor);
         GrainReview {
             earnings: plus(
@@ -253,7 +255,6 @@ impl GrainReview {
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct HouseholdFarm<'a> {
     ledger: Ledger<'a>,
-    control: &'a [u32],
     actor: u32,
     day: u32,
     date: farming::CropDay,
@@ -261,41 +262,40 @@ pub(in crate::simulation::economy) struct HouseholdFarm<'a> {
 
 #[cube]
 impl<'a> HouseholdFarm<'a> {
-    pub fn new(ledger: &'a mut Ledger<'_>, control: &'a [u32], actor: u32, day: u32) -> Self {
+    pub fn new(ledger: &'a mut Ledger<'_>, actor: u32, day: u32) -> Self {
         let date = farming::CropCalendar::new(ledger.config).on(day);
         HouseholdFarm::<'a> {
             ledger: Ledger::new(&ledger.words, ledger.config),
-            control,
             actor,
             day,
             date,
         }
     }
 
-    fn output(&mut self, good: u32, amount: Ticks) {
+    fn output(&mut self, control: &mut [u32], good: u32, amount: Ticks) {
         self.ledger
-            .produce_at_home(self.control, good, self.actor, amount);
+            .produce_at_home(control, good, self.actor, amount);
     }
 
-    pub fn grain_to_fund_meals(&self, target: Ticks) -> Ticks {
+    pub fn grain_to_fund_meals(&self, control: &mut [u32], target: Ticks) -> Ticks {
         let actor = self.actor;
         let kitchen = food::HomeKitchen::new(&self.ledger, actor);
         let bread = self
             .ledger
             .stock_with_transit(good_word(Good::Bread), actor)
-            .record(self.control);
+            .record(control);
         let missing = positive(target, bread);
         let flour = minimum(
             missing,
             self.ledger
                 .stock_with_transit(good_word(Good::Flour), actor)
-                .record(self.control),
+                .record(control),
         );
         let loaves = positive(missing, kitchen.bread_from_flour(flour));
         let quote = max(self.ledger.number(Field::GrainQuote, actor), 1);
-        let cost = times(loaves, self.ledger.number(Field::FoodPrice, actor)).record(self.control);
+        let cost = times(loaves, self.ledger.number(Field::FoodPrice, actor)).record(control);
         let available = self.ledger.value(Field::Cash, actor);
-        CheckedTicks::ceiling_ratio(positive(cost, available), 1, quote).record(self.control)
+        CheckedTicks::ceiling_ratio(positive(cost, available), 1, quote).record(control)
     }
 
     pub fn open_grain_quote(&mut self) {
@@ -308,9 +308,8 @@ impl<'a> HouseholdFarm<'a> {
         }
     }
 
-    pub fn reserve_grain(&mut self) {
+    pub fn reserve_grain(&mut self, control: &mut [u32]) {
         let actor = self.actor;
-        let control = self.control;
         let seed = seed_reserve(&self.ledger, control, actor);
         let config = self.ledger.config;
         let reserve = if comptime!(config.food_income == FoodIncome::PurchasingPower) {
@@ -322,7 +321,8 @@ impl<'a> HouseholdFarm<'a> {
                 self.ledger.number(Field::NutritionNeed, actor),
                 food::HouseholdRation::shopping_days(config) + 1,
             );
-            let food_budget = self.grain_to_fund_meals(times(meals, 2).record(control));
+            let meals = times(meals, 2).record(control);
+            let food_budget = self.grain_to_fund_meals(control, meals);
             maximum(seed, positive(stock, maximum(daily_lot, food_budget)))
         } else {
             seed
@@ -330,9 +330,8 @@ impl<'a> HouseholdFarm<'a> {
         self.ledger.set(Field::GrainReserve, actor, reserve);
     }
 
-    pub fn close_grain_sales(&mut self) {
+    pub fn close_grain_sales(&mut self, control: &mut [u32]) {
         let actor = self.actor;
-        let control = self.control;
         let config = self.ledger.config;
         let sales = self.ledger.value(Field::GrainSales, actor);
         let previous = self.ledger.value(Field::ExpectedGrainSales, actor);
@@ -377,7 +376,10 @@ impl<'a> HouseholdFarm<'a> {
                 self.ledger.number(Field::FoodNeed, actor),
                 self.ledger.number(Field::NutritionNeed, actor),
             );
-            let for_sale = minimum(surplus, self.grain_to_fund_meals(times32(daily, days)));
+            let for_sale = minimum(
+                surplus,
+                self.grain_to_fund_meals(control, times32(daily, days)),
+            );
             let step = max(ceildiv(quote * config.price_response, 20 * POLICY_SCALE), 1);
             let offered = positive(
                 self.ledger.value(Field::Grain, actor),
@@ -396,9 +398,8 @@ impl<'a> HouseholdFarm<'a> {
         }
     }
 
-    fn cultivate(&mut self, plots: u32, time: u32) -> u32 {
+    fn cultivate(&mut self, control: &mut [u32], plots: u32, time: u32) -> u32 {
         let actor = self.actor;
-        let control = self.control;
         let config = self.ledger.config;
         let minutes = config.home.cultivation_minutes;
         let standing = self.ledger.value(Field::CropWork, actor);
@@ -424,14 +425,15 @@ impl<'a> HouseholdFarm<'a> {
             self.ledger.number(Field::NutritionNeed, actor),
         );
         let demand = maximum(
-            self.grain_to_fund_meals(times32(daily, horizon)),
+            self.grain_to_fund_meals(control, times32(daily, horizon)),
             select(
                 profitable,
                 ratio(maximum(sales, ticks(plots, 0)), horizon, 365).record(control),
                 zero(),
             ),
         );
-        let seed = seed_required(control, times(annual, minutes).record(control), minutes);
+        let seeded = times(annual, minutes).record(control);
+        let seed = seed_required(control, seeded, minutes);
         let sown_seed = seed_required(control, standing, minutes);
         let needed = positive(
             plus(demand, seed).record(control),
@@ -463,16 +465,15 @@ impl<'a> HouseholdFarm<'a> {
         work.extract(LOW_WORD)
     }
 
-    fn harvest(&mut self, plots: u32) {
+    fn harvest(&mut self, control: &mut [u32], plots: u32) {
         let actor = self.actor;
-        let control = self.control;
         let config = self.ledger.config;
         let crop = self.ledger.value(Field::CropWork, actor);
         let yield_ticks = minimum(
             divide(crop, max(config.home.cultivation_minutes, 1)),
             times32(plots, config.home.annual_yield_per_plot),
         );
-        self.output(good_word(Good::Grain), yield_ticks);
+        self.output(control, good_word(Good::Grain), yield_ticks);
         self.ledger.set(
             Field::CropWork,
             actor,
@@ -485,9 +486,8 @@ impl<'a> HouseholdFarm<'a> {
             .set_number(Field::HarvestYear, actor, self.date.year);
     }
 
-    fn bake_bread(&mut self, mut time: u32) -> u32 {
+    fn bake_bread(&mut self, control: &mut [u32], mut time: u32) -> u32 {
         let actor = self.actor;
-        let control = self.control;
         let config = self.ledger.config;
         let surplus_days = comptime!(match config.economy {
             Economy::Agrarian => 2u32,
@@ -514,13 +514,12 @@ impl<'a> HouseholdFarm<'a> {
         let flour = self.ledger.value(Field::Flour, actor);
         self.ledger
             .use_input(control, good_word(Good::Flour), actor, flour, baked);
-        self.output(good_word(Good::Bread), bread_output.quantity);
+        self.output(control, good_word(Good::Bread), bread_output.quantity);
         time
     }
 
-    fn gather_firewood(&mut self, plots: u32, mut time: u32) -> u32 {
+    fn gather_firewood(&mut self, control: &mut [u32], plots: u32, mut time: u32) -> u32 {
         let actor = self.actor;
-        let control = self.control;
         let wood = self
             .ledger
             .stock_with_transit(good_word(Good::Wood), actor)
@@ -540,11 +539,11 @@ impl<'a> HouseholdFarm<'a> {
             zero(),
         );
         time -= gathered.extract(LOW_WORD) * minutes;
-        self.output(good_word(Good::Wood), gathered);
+        self.output(control, good_word(Good::Wood), gathered);
         time
     }
 
-    pub fn produce(&mut self) {
+    pub fn produce(&mut self, control: &mut [u32]) {
         let actor = self.actor;
         let selected_time = self.ledger.number(Field::Time, actor);
         let available = selected_time + self.ledger.number(Field::HomeTime, actor);
@@ -553,16 +552,16 @@ impl<'a> HouseholdFarm<'a> {
         let land_with_tools = plots > 0 && !equal(self.ledger.value(Field::Tools, actor), zero());
         if land_with_tools {
             if self.date.cultivating() {
-                time -= self.cultivate(plots, time);
+                time -= self.cultivate(control, plots, time);
             }
             if self.date.harvesting()
                 && self.ledger.number(Field::HarvestYear, actor) != self.date.year
             {
-                self.harvest(plots);
+                self.harvest(control, plots);
             }
         }
-        time = self.bake_bread(time);
-        time = self.gather_firewood(plots, time);
+        time = self.bake_bread(control, time);
+        time = self.gather_firewood(control, plots, time);
         let construction = self.ledger.number(Field::HomeMinutes, actor);
         self.ledger
             .set_number(Field::HomeMinutes, actor, construction + available - time);

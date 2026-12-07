@@ -131,6 +131,7 @@ struct CompareFirmQuotesInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     spatial: Box<[u32]>,
     prices: Box<[u32]>,
     parameters: EconomyParameters,
@@ -141,6 +142,7 @@ struct CompareFirmQuotesTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     spatial: Words,
     prices: Words,
     parameters: EconomyParameters,
@@ -153,6 +155,7 @@ impl CompareFirmQuotesTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             spatial: Words::buffer(&input.spatial),
             prices: Words::buffer(&input.prices),
             parameters: input.parameters,
@@ -173,6 +176,7 @@ impl Kernel for CompareFirmQuotes {
                 let members = Members::of(space, &unit);
                 let economy = EconomyView::new(&input.state, &input.actors, &input.config);
                 pricing::index_offer_prices(
+                    &input.tables,
                     &economy,
                     &mut input.spatial,
                     &input.parameters,
@@ -187,16 +191,31 @@ impl Kernel for CompareFirmQuotes {
                         MarketFlag::Consumer(ConsumerMarket::Fuel) => {
                             input.prices.set(
                                 offset_word(quote, pricing::QuotePair::PRIMARY),
-                                pricing::offer_price(&economy, actor, good_word(Good::Coal)),
+                                pricing::offer_price(
+                                    &input.tables,
+                                    &economy,
+                                    actor,
+                                    good_word(Good::Coal),
+                                ),
                             );
                             input.prices.set(
                                 offset_word(quote, pricing::QuotePair::SECONDARY),
-                                pricing::offer_price(&economy, actor, good_word(Good::Wood)),
+                                pricing::offer_price(
+                                    &input.tables,
+                                    &economy,
+                                    actor,
+                                    good_word(Good::Wood),
+                                ),
                             );
                         }
                         _ => input.prices.set(
                             offset_word(quote, pricing::QuotePair::PRIMARY),
-                            pricing::offer_price(&economy, actor, input.parameters.traded_good()),
+                            pricing::offer_price(
+                                &input.tables,
+                                &economy,
+                                actor,
+                                input.parameters.traded_good(),
+                            ),
                         ),
                     }
                 }
@@ -242,6 +261,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                     state: simulation.economy.state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
                     config: simulation.economy.config.launch(),
+                    tables: simulation.economy.config.tables(),
                     spatial: simulation.economy.spatial.buffer_arg(),
                     prices: reference.buffer_arg(),
                     parameters: parameters.launch(),

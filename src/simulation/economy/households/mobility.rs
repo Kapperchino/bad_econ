@@ -55,7 +55,13 @@ impl LocalNeeds {
         record.set_number(LocalNeedsRecord::WOOD, self.wood);
     }
 
-    fn new(economy: &mut EconomyView<'_>, spatial: &Words, destination: u32, day: u32) -> Self {
+    fn new(
+        tables: &MarketTables,
+        economy: &mut EconomyView<'_>,
+        spatial: &Words,
+        destination: u32,
+        day: u32,
+    ) -> Self {
         let config = economy.ledger.config;
         let sites = SpatialView::new(spatial, config);
         let length = sites.firm_count();
@@ -82,7 +88,7 @@ impl LocalNeeds {
                         .code::<EnterpriseState>(seller)
                         .before(EnterpriseState::Liquidating)
                         && trip <= config.search_radius
-                        && household_production::offers(&*economy, seller, good);
+                        && household_production::offers(tables, &*economy, seller, good);
                     let terms = household_production::TradeFields::new(
                         &economy.actors,
                         config,
@@ -114,6 +120,7 @@ impl LocalNeeds {
 
 #[cube]
 pub(in crate::simulation) fn prepare_quotes(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     quotes: &mut Words,
@@ -125,7 +132,11 @@ pub(in crate::simulation) fn prepare_quotes(
     let sites = SpatialView::new(spatial, config);
     if comptime!(config.home_mode == Feature::Enabled) && member < sites.firm_count() {
         let destination = sites.firm(member);
-        LocalNeeds::new(economy, spatial, destination, day).store(quotes, config, destination);
+        LocalNeeds::new(tables, economy, spatial, destination, day).store(
+            quotes,
+            config,
+            destination,
+        );
     }
 }
 
@@ -182,6 +193,7 @@ impl Mover {
 
 #[cube]
 pub(in crate::simulation::economy) fn work_target(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     quotes: &Words,
@@ -309,7 +321,7 @@ pub(in crate::simulation::economy) fn work_target(
                 LocalNeeds::cached(quotes, config, firm)
             }
             crate::simulation::enterprise::EntryQuoteMode::Sampled => {
-                LocalNeeds::new(economy, spatial, firm, day)
+                LocalNeeds::new(tables, economy, spatial, firm, day)
             }
         };
         let relocation = mover.relocation(

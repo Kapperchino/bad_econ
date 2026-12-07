@@ -14,6 +14,7 @@ struct QuoteInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     cells: Box<[u32]>,
     #[cube(comptime)]
     stage: QuoteStage,
@@ -24,6 +25,7 @@ struct QuoteTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     cells: Words,
     #[cube(comptime)]
     stage: QuoteStage,
@@ -36,6 +38,7 @@ impl QuoteTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             cells: Words::buffer(&input.cells),
             stage: comptime!(input.stage),
         }
@@ -93,7 +96,7 @@ impl GpuPass<QuoteInput> for PostQuote {
                             &members,
                         );
                         if members.unit == 0 {
-                            config.set_construction_quote(lowest);
+                            input.tables.set_construction_quote(lowest);
                         }
                     }
                 }
@@ -127,6 +130,7 @@ pub(in crate::simulation) fn refresh(
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 config: config.launch(),
+                tables: config.tables(),
                 cells: cells.buffer_arg(),
                 stage,
             },
@@ -135,13 +139,13 @@ pub(in crate::simulation) fn refresh(
 }
 
 #[cube]
-pub(in crate::simulation) fn cost(config: &EconomyConfig, units: u32) -> Ticks {
-    let quote = config.construction_quote();
+pub(in crate::simulation) fn cost(tables: &MarketTables, units: u32) -> Ticks {
+    let quote = tables.construction_quote();
     times32(
         units,
         select(
             quote == u32::MAX,
-            config.opening_price(comptime!(Good::Construction as u32 - 1)),
+            tables.opening_price(comptime!(Good::Construction as u32 - 1)),
             quote,
         ),
     )

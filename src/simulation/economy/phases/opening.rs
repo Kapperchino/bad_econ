@@ -102,7 +102,7 @@ impl Kernel for OpeningSystem {
                 opening(
                     &mut input.state,
                     &input.config,
-                    &input.control,
+                    &mut input.control,
                     input.day,
                     comptime!(input.stage),
                     &members,
@@ -116,7 +116,7 @@ impl Kernel for OpeningSystem {
 fn opening(
     state: &mut Words,
     config: &EconomyConfig,
-    control: &[u32],
+    control: &mut [u32],
     day: u32,
     #[comptime] stage: OpeningStage,
     members: &Members,

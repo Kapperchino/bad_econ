@@ -2,7 +2,6 @@ use super::*;
 use crate::ledger::TickLayout;
 use crate::simulation::gpu::random::mix;
 use crate::simulation::storage::rows::word_layout;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning};
 
 const EPOCH_DAYS: u32 = 30;
@@ -175,6 +174,7 @@ impl Customer {
     fn locate(
         actors: &ActorTable,
         config: &EconomyConfig,
+        tables: &mut MarketTables,
         searches: &Words,
         parameters: &EconomyParameters,
         slot: u32,
@@ -191,21 +191,26 @@ impl Customer {
         if slot < end {
             let actor = queued_buyer(searches, config.actors, slot, JobQueue::Searches);
             if actor >= config.first_firm && actor < config.actors {
-                refresh_topology(config, actor);
-                let mut mask = topology(config, actor, code);
+                refresh_topology(config, tables, actor);
+                let mut mask = topology(config, tables, actor, code);
                 customer.buyer = actor;
                 customer.zone = customer_zone(actors, config, actor);
                 customer.weight = weight(searches, config.actors, actor);
                 while customer.weight > 0 && mask != 0 {
                     let index = mask.trailing_zeros();
                     mask &= mask - 1;
-                    let member = Relationship::at(config, actor, parameters.day, index, good);
+                    let member =
+                        Relationship::at(config, tables, actor, parameters.day, index, good);
                     if member.code == code
                         && member.peer >= config.first_firm
-                        && broker_slot(config, member.peer) < config.brokers
-                        && topology(config, member.peer, code) != 0
-                        && broker_value(config, member.peer, comptime!(BrokerField::QuotedUnits))
-                            > 0
+                        && broker_slot(config, tables, member.peer) < config.brokers
+                        && topology(config, tables, member.peer, code) != 0
+                        && broker_value(
+                            config,
+                            tables,
+                            member.peer,
+                            comptime!(BrokerField::QuotedUnits),
+                        ) > 0
                     {
                         customer.brokers |= 1u32 << index;
                     }
@@ -218,6 +223,7 @@ impl Customer {
     fn next_key(
         &mut self,
         config: &EconomyConfig,
+        tables: &MarketTables,
         parameters: &EconomyParameters,
         keys: u32,
     ) -> u32 {
@@ -227,13 +233,14 @@ impl Customer {
             self.brokers &= self.brokers - 1;
             let member = Relationship::at(
                 config,
+                tables,
                 self.buyer,
                 parameters.day,
                 index,
                 parameters.traded_good(),
             );
-            let slot =
-                broker_slot(config, member.peer) * comptime!(CUSTOMER_ZONES as u32) + self.zone;
+            let slot = broker_slot(config, tables, member.peer) * comptime!(CUSTOMER_ZONES as u32)
+                + self.zone;
             key = select(slot < keys, slot, ABSENT_KEY.runtime());
         }
         key
@@ -249,6 +256,7 @@ fn owns(key: u32, members: &Members) -> bool {
 pub(super) struct LocateInput {
     pub actors: Box<[u32]>,
     pub config: EconomySettings,
+    pub tables: MarketTables,
     pub searches: Box<[u32]>,
     pub control: Box<[u32]>,
     pub tallies: Box<[u32]>,
@@ -263,7 +271,7 @@ pub(super) struct LocateCustomers;
 impl Kernel for LocateCustomers {
     type Input = LocateInput;
 
-    fn execute(input: LocateInput, space: &Partitioning) {
+    fn execute(mut input: LocateInput, space: &Partitioning) {
         let mut config = EconomyConfig::of(input.config);
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
@@ -293,6 +301,7 @@ impl Kernel for LocateCustomers {
                     let customer = Customer::locate(
                         &actors,
                         &config,
+                        &mut input.tables,
                         &searches,
                         &parameters,
                         block + members.unit,
@@ -313,7 +322,8 @@ impl Kernel for LocateCustomers {
                         };
                         let mut position = placed.inclusive - entries;
                         while walker.brokers != 0 {
-                            let key = walker.next_key(&config, &parameters, input.keys);
+                            let key =
+                                walker.next_key(&config, &input.tables, &parameters, input.keys);
                             if position >= begin && position < stop {
                                 offered[(position - begin) as usize] = key;
                                 owners[(position - begin) as usize] = members.unit;
@@ -325,8 +335,11 @@ impl Kernel for LocateCustomers {
                             let owned = offered[entry as usize];
                             if owns(owned, &members) {
                                 let lane = owners[entry as usize] as usize;
-                                let broker =
-                                    broker_at(&config, owned / comptime!(CUSTOMER_ZONES as u32));
+                                let broker = broker_at(
+                                    &config,
+                                    &input.tables,
+                                    owned / comptime!(CUSTOMER_ZONES as u32),
+                                );
                                 let candidate = Sample::new(
                                     buyers[lane],
                                     weights[lane],
@@ -348,6 +361,7 @@ impl Kernel for LocateCustomers {
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct FoldCustomersInput {
     pub config: EconomySettings,
+    pub tables: MarketTables,
     pub control: Box<[u32]>,
     pub tallies: Box<[u32]>,
     pub keys: u32,
@@ -361,7 +375,8 @@ pub(super) struct FoldCustomers;
 impl Kernel for FoldCustomers {
     type Input = FoldCustomersInput;
 
-    fn execute(input: FoldCustomersInput, space: &Partitioning) {
+    fn execute(mut input: FoldCustomersInput, space: &Partitioning) {
+        let tables = &mut input.tables;
         let mut config = EconomyConfig::of(input.config);
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
@@ -385,16 +400,14 @@ impl Kernel for FoldCustomers {
                         }
                     }
                     if best.buyer != NO_ACTOR {
-                        let broker = broker_at(&config, key / comptime!(CUSTOMER_ZONES as u32));
-                        let at = CustomerZones::of(broker_row(&config, broker))
+                        let broker =
+                            broker_at(&config, tables, key / comptime!(CUSTOMER_ZONES as u32));
+                        let at = CustomerZones::of(broker_row(&config, tables, broker))
                             .zone((key % comptime!(CUSTOMER_ZONES as u32)) as usize);
-                        let customers = &config.commercial().brokers;
-                        customers.store_word(at, total as u32);
-                        customers.store_word(
-                            at + comptime!(CustomerZone::DEMAND + 1),
-                            (total >> 32) as u32,
-                        );
-                        customers.store_word(at + comptime!(CustomerZone::BUYER), best.buyer);
+                        let customers = &mut tables.commercial_mut().brokers;
+                        customers[at] = total as u32;
+                        customers[at + comptime!(CustomerZone::DEMAND + 1)] = (total >> 32) as u32;
+                        customers[at + comptime!(CustomerZone::BUYER)] = best.buyer;
                     }
                 }
             }
@@ -403,26 +416,35 @@ impl Kernel for FoldCustomers {
 }
 
 #[cube]
-pub(super) fn merge(config: &EconomyConfig, searches: &Words, broker: u32, good: u32, day: u32) {
-    let zones = CustomerZones::of(broker_row(config, broker));
+pub(super) fn merge(
+    config: &EconomyConfig,
+    tables: &mut MarketTables,
+    searches: &Words,
+    broker: u32,
+    good: u32,
+    day: u32,
+) {
+    let zones = CustomerZones::of(broker_row(config, tables, broker));
     let salt = salt(broker, good, config.checkout_seed, day);
     for zone in 0..comptime!(CUSTOMER_ZONES) {
-        merge_shards(config, searches, zones.zone(zone), salt);
+        merge_shards(config, tables, searches, zones.zone(zone), salt);
     }
 }
 
 #[cube]
 pub(super) fn merge_zone(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     searches: &Words,
     broker: u32,
     good: u32,
     day: u32,
     zone: u32,
 ) {
-    let at = CustomerZones::of(broker_row(config, broker)).zone(zone as usize);
+    let at = CustomerZones::of(broker_row(config, tables, broker)).zone(zone as usize);
     merge_shards(
         config,
+        tables,
         searches,
         at,
         salt(broker, good, config.checkout_seed, day),
@@ -430,8 +452,14 @@ pub(super) fn merge_zone(
 }
 
 #[cube]
-fn merge_shards(config: &EconomyConfig, searches: &Words, at: usize, salt: u32) {
-    let customers = &config.commercial().brokers;
+fn merge_shards(
+    config: &EconomyConfig,
+    tables: &mut MarketTables,
+    searches: &Words,
+    at: usize,
+    salt: u32,
+) {
+    let customers = &mut tables.commercial_mut().brokers;
     let mut total = 0u64;
     let mut best = Sample::empty();
     for shard in 0..comptime!(CUSTOMER_SHARDS) {
@@ -439,7 +467,7 @@ fn merge_shards(config: &EconomyConfig, searches: &Words, at: usize, salt: u32) 
         let buyer = customers[from + comptime!(CustomerZone::BUYER)];
         if buyer < config.actors {
             total += native(load_tick_pair(
-                customers,
+                &*customers,
                 from,
                 comptime!(CustomerZone::DEMAND),
             ));
@@ -451,12 +479,9 @@ fn merge_shards(config: &EconomyConfig, searches: &Words, at: usize, salt: u32) 
             }
         }
     }
-    customers.store_word(at, total as u32);
-    customers.store_word(
-        at + comptime!(CustomerZone::DEMAND + 1),
-        (total >> 32) as u32,
-    );
-    customers.store_word(at + comptime!(CustomerZone::BUYER), best.buyer);
+    customers[at] = total as u32;
+    customers[at + comptime!(CustomerZone::DEMAND + 1)] = (total >> 32) as u32;
+    customers[at + comptime!(CustomerZone::BUYER)] = best.buyer;
 }
 
 #[cfg(test)]

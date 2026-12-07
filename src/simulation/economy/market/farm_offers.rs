@@ -197,6 +197,7 @@ impl CommercialOrders {
                     state: gpu.state.buffer_arg(),
                     actors: gpu.actors.buffer_arg(),
                     config: gpu.config.launch(),
+                    tables: gpu.config.tables(),
                     spatial: spatial.buffer_arg(),
                     control: control.buffer_arg(),
                     firms: self.firms.buffer_arg(),
@@ -246,6 +247,7 @@ impl CommercialOrders {
                         state: gpu.state.buffer_arg(),
                         actors: gpu.actors.buffer_arg(),
                         config: gpu.config.launch(),
+                        tables: gpu.config.tables(),
                         firms: self.count as u32,
                         first_seller,
                         bids: self.bids.buffer_arg(),
@@ -269,6 +271,7 @@ impl CommercialOrders {
                         state: gpu.state.buffer_arg(),
                         actors: gpu.actors.buffer_arg(),
                         config: gpu.config.launch(),
+                        tables: gpu.config.tables(),
                         firms: self.count as u32,
                         first_seller,
                         bids: self.bids.buffer_arg(),
@@ -297,6 +300,7 @@ impl CommercialOrders {
                             state: gpu.state.buffer_arg(),
                             actors: gpu.actors.buffer_arg(),
                             config: gpu.config.launch(),
+                            tables: gpu.config.tables(),
                             firms: self.count as u32,
                             first_seller,
                             bids: self.bids.buffer_arg(),
@@ -464,6 +468,7 @@ struct PublishInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     spatial: Box<[u32]>,
     control: Box<[u32]>,
     firms: Box<[u32]>,
@@ -479,6 +484,7 @@ struct PublishTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     spatial: Words,
     control: Box<[u32]>,
     firms: Words,
@@ -496,6 +502,7 @@ impl PublishTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             spatial: Words::buffer(&input.spatial),
             control: input.control,
             firms: Words::buffer(&input.firms),
@@ -520,8 +527,9 @@ impl Kernel for PublishBids {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let config = &input.config;
+                let tables = &input.tables;
                 let parameters = &input.parameters;
-                let control = &input.control;
+                let control = &mut input.control;
                 let firms = &input.firms;
                 let table = BidTable::new(firms.len());
                 let slot = members.item;
@@ -542,6 +550,7 @@ impl Kernel for PublishBids {
                             .is(EnterpriseState::Operating)
                     {
                         let order = PurchaseRequest::new(
+                            tables,
                             &mut economy,
                             &input.spatial,
                             control,
@@ -561,7 +570,7 @@ impl Kernel for PublishBids {
                                 unit_price = select(
                                     price > 0,
                                     price,
-                                    config.opening_price(parameters.traded_good() - 1),
+                                    tables.opening_price(parameters.traded_good() - 1),
                                 );
                             } else {
                                 budget = minimum(budget, ticks(u32::MAX, 0));
@@ -767,6 +776,7 @@ impl DistributorSearch {
 
     fn visit(
         &mut self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
         table: &BidTable,
         bids: &Words,
@@ -793,7 +803,7 @@ impl DistributorSearch {
                     && offer.price > 0
                     && offer.price <= bid.unit_price
                 {
-                    let freight = config.price_table
+                    let freight = tables.price_table
                         [comptime!(crate::domain::wholesale::TRIP_FARES) + distance as usize];
                     let road_price = offer.price + freight;
                     let cost = times(offered, road_price);
@@ -846,7 +856,13 @@ impl DistributorSearch {
 
 #[cube]
 impl Ask {
-    fn for_seller(economy: &EconomyView<'_>, seller: u32, good: u32, rotation: u32) -> Ask {
+    fn for_seller(
+        tables: &MarketTables,
+        economy: &EconomyView<'_>,
+        seller: u32,
+        good: u32,
+        rotation: u32,
+    ) -> Ask {
         let terms = household_production::TradeFields::new(
             &economy.actors,
             economy.ledger.config,
@@ -861,7 +877,7 @@ impl Ask {
             price,
             stock: positive(
                 economy.ledger.value_at(terms.stock, seller),
-                household_production::reserve(economy, seller, good),
+                household_production::reserve(tables, economy, seller, good),
             ),
             rotation,
         }
@@ -870,7 +886,7 @@ impl Ask {
     fn notify(
         &self,
         economy: &mut EconomyView<'_>,
-        control: &[u32],
+        control: &mut [u32],
         offers: &mut Words,
         parameters: &EconomyParameters,
         surplus: &SurplusOffer,
@@ -886,11 +902,10 @@ impl Ask {
             );
             let farm = household_production::HouseholdFarm::new(
                 &mut economy.ledger,
-                control,
                 self.seller,
                 parameters.day,
             );
-            urgent = !equal(farm.grain_to_fund_meals(meals), zero());
+            urgent = !equal(farm.grain_to_fund_meals(control, meals), zero());
         }
         ScatterSlots::new(0u32, offer.candidates).store(
             offers,
@@ -903,6 +918,7 @@ impl Ask {
 
     fn visit_row(
         &self,
+        tables: &MarketTables,
         search: &mut DistributorSearch,
         economy: &EconomyView<'_>,
         table: &BidTable,
@@ -929,10 +945,10 @@ impl Ask {
         while (visit_left || visit_right) && search.visits < limit {
             if visit_left {
                 left -= 1;
-                visit_left = search.visit(economy, table, bids, left, self) && left > first;
+                visit_left = search.visit(tables, economy, table, bids, left, self) && left > first;
             }
             if visit_right {
-                let within = search.visit(economy, table, bids, right, self);
+                let within = search.visit(tables, economy, table, bids, right, self);
                 right += 1;
                 visit_right = within && right < past;
             }
@@ -941,6 +957,7 @@ impl Ask {
 
     fn scan_row_plane(
         &self,
+        tables: &MarketTables,
         search: &mut DistributorSearch,
         economy: &EconomyView<'_>,
         table: &BidTable,
@@ -981,7 +998,7 @@ impl Ask {
                 let x = table.x(bids, index);
                 near = max(x, self.x) - min(x, self.x) <= *radius;
                 if near {
-                    search.visit(economy, table, bids, index, self);
+                    search.visit(tables, economy, table, bids, index, self);
                 }
             }
             let last = step == BID_HALF_PLANE - 1;
@@ -995,6 +1012,7 @@ impl Ask {
 
     fn best_bid_plane(
         &self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
         table: &BidTable,
         bids: &Words,
@@ -1004,7 +1022,7 @@ impl Ask {
         let mut search = DistributorSearch::new(config);
         if count <= 16 {
             if UNIT_POS_PLANE < count {
-                search.visit(economy, table, bids, UNIT_POS_PLANE, self);
+                search.visit(tables, economy, table, bids, UNIT_POS_PLANE, self);
             }
         } else {
             let height = ceildiv(config.map_size, comptime!(BID_ROWS));
@@ -1012,7 +1030,7 @@ impl Ask {
             let offset = self.y - row * height;
             let last = (config.map_size - 1) / height;
             let mut radius = config.search_radius;
-            self.scan_row_plane(&mut search, economy, table, bids, row, &mut radius);
+            self.scan_row_plane(tables, &mut search, economy, table, bids, row, &mut radius);
             let mut lower = row;
             let mut upper = row;
             let mut below = offset + 1;
@@ -1021,12 +1039,28 @@ impl Ask {
                 if lower > 0 && below <= radius {
                     lower -= 1;
                     below += height;
-                    self.scan_row_plane(&mut search, economy, table, bids, lower, &mut radius);
+                    self.scan_row_plane(
+                        tables,
+                        &mut search,
+                        economy,
+                        table,
+                        bids,
+                        lower,
+                        &mut radius,
+                    );
                 }
                 if upper < last && above <= radius {
                     upper += 1;
                     above += height;
-                    self.scan_row_plane(&mut search, economy, table, bids, upper, &mut radius);
+                    self.scan_row_plane(
+                        tables,
+                        &mut search,
+                        economy,
+                        table,
+                        bids,
+                        upper,
+                        &mut radius,
+                    );
                 }
             }
         }
@@ -1047,6 +1081,7 @@ impl Ask {
 
     fn best_bid(
         &self,
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
         table: &BidTable,
         bids: &Words,
@@ -1057,7 +1092,7 @@ impl Ask {
         let mut search = DistributorSearch::new(config);
         if count <= 16 {
             for slot in 0..count {
-                search.visit(economy, table, bids, slot, self);
+                search.visit(tables, economy, table, bids, slot, self);
             }
         } else {
             let y = self.y;
@@ -1068,7 +1103,7 @@ impl Ask {
             let mut upper = row;
             let mut below = offset + 1;
             let mut above = height - offset;
-            self.visit_row(&mut search, economy, table, bids, row, limit);
+            self.visit_row(tables, &mut search, economy, table, bids, row, limit);
             let last = (config.map_size - 1) / height;
             let mut radius = search.radius(config, self.stock);
             while ((lower > 0 && below <= radius) || (upper < last && above <= radius))
@@ -1077,12 +1112,12 @@ impl Ask {
                 if lower > 0 && below <= radius {
                     lower -= 1;
                     below += height;
-                    self.visit_row(&mut search, economy, table, bids, lower, limit);
+                    self.visit_row(tables, &mut search, economy, table, bids, lower, limit);
                 }
                 if upper < last && above <= radius {
                     upper += 1;
                     above += height;
-                    self.visit_row(&mut search, economy, table, bids, upper, limit);
+                    self.visit_row(tables, &mut search, economy, table, bids, upper, limit);
                 }
                 radius = search.radius(config, self.stock);
             }
@@ -1106,6 +1141,7 @@ struct SurplusInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     firms: u32,
     first_seller: u32,
     bids: Box<[u32]>,
@@ -1121,6 +1157,7 @@ struct SurplusTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     firms: u32,
     first_seller: u32,
     bids: Words,
@@ -1138,6 +1175,7 @@ impl SurplusTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             firms: input.firms,
             first_seller: input.first_seller,
             bids: Words::buffer(&input.bids),
@@ -1163,6 +1201,7 @@ impl Kernel for SubmitSurplus {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let config = &input.config;
+                let tables = &input.tables;
                 let parameters = &input.parameters;
                 let bids = &input.bids;
                 let table = BidTable::new(input.firms);
@@ -1175,19 +1214,25 @@ impl Kernel for SubmitSurplus {
                 }
                 if seller < config.actors && count > 0 {
                     let mut economy = EconomyView::new(&input.state, &input.actors, config);
-                    let surplus = surplus_offer(&economy, parameters, seller);
+                    let surplus = surplus_offer(tables, &economy, parameters, seller);
                     if surplus.eligible {
                         let good = parameters.traded_good();
-                        let offer =
-                            Ask::for_seller(&economy, seller, good, parameters.settlement_rotation);
-                        let choice = offer.best_bid(&economy, &table, bids, count, input.limit);
+                        let offer = Ask::for_seller(
+                            tables,
+                            &economy,
+                            seller,
+                            good,
+                            parameters.settlement_rotation,
+                        );
+                        let choice =
+                            offer.best_bid(tables, &economy, &table, bids, count, input.limit);
                         let buyer = choice.buyer;
                         if choice.exhausted {
                             input.sellers.set(members.item, 1u32);
                         } else if buyer != NO_ACTOR && offer.price > 0 {
                             offer.notify(
                                 &mut economy,
-                                &input.control,
+                                &mut input.control,
                                 &mut input.offers,
                                 parameters,
                                 &surplus,
@@ -1208,6 +1253,7 @@ impl Kernel for SubmitSurplus {
 
 #[cube]
 fn surplus_offer(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     parameters: &EconomyParameters,
     seller: u32,
@@ -1225,7 +1271,8 @@ fn surplus_offer(
         && !pricing::merchant(&economy.ledger, seller);
     SurplusOffer {
         household,
-        eligible: (household || producer) && household_production::offers(economy, seller, good),
+        eligible: (household || producer)
+            && household_production::offers(tables, economy, seller, good),
     }
 }
 
@@ -1240,6 +1287,7 @@ struct SellerInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     firms: u32,
     first_seller: u32,
     bids: Box<[u32]>,
@@ -1253,6 +1301,7 @@ struct SellerTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     firms: u32,
     first_seller: u32,
     bids: Words,
@@ -1268,6 +1317,7 @@ impl SellerTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             firms: input.firms,
             first_seller: input.first_seller,
             bids: Words::buffer(&input.bids),
@@ -1291,6 +1341,7 @@ impl Kernel for CollectSellers {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let config = &input.config;
+                let tables = &input.tables;
                 let parameters = &input.parameters;
                 let table = BidTable::new(input.firms);
                 let seller = input.first_seller + members.item;
@@ -1302,7 +1353,7 @@ impl Kernel for CollectSellers {
                 }
                 if seller < config.actors && count > 0 {
                     let economy = EconomyView::new(&input.state, &input.actors, config);
-                    if surplus_offer(&economy, parameters, seller).eligible {
+                    if surplus_offer(tables, &economy, parameters, seller).eligible {
                         input.sellers.set(members.item, 1u32);
                     }
                 }
@@ -1316,6 +1367,7 @@ struct PlaneInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     firms: u32,
     first_seller: u32,
     bids: Box<[u32]>,
@@ -1330,6 +1382,7 @@ struct PlaneTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     firms: u32,
     first_seller: u32,
     bids: Words,
@@ -1346,6 +1399,7 @@ impl PlaneTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             firms: input.firms,
             first_seller: input.first_seller,
             bids: Words::buffer(&input.bids),
@@ -1370,6 +1424,7 @@ impl Kernel for SubmitSurplusPlanes {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let config = &input.config;
+                let tables = &input.tables;
                 let parameters = &input.parameters;
                 let bids = &input.bids;
                 let table = BidTable::new(input.firms);
@@ -1380,14 +1435,19 @@ impl Kernel for SubmitSurplusPlanes {
                     let seller = input.first_seller + item;
                     let mut economy = EconomyView::new(&input.state, &input.actors, config);
                     let good = parameters.traded_good();
-                    let offer =
-                        Ask::for_seller(&economy, seller, good, parameters.settlement_rotation);
-                    let buyer = offer.best_bid_plane(&economy, &table, bids, count);
+                    let offer = Ask::for_seller(
+                        tables,
+                        &economy,
+                        seller,
+                        good,
+                        parameters.settlement_rotation,
+                    );
+                    let buyer = offer.best_bid_plane(tables, &economy, &table, bids, count);
                     if buyer != NO_ACTOR && offer.price > 0 && UNIT_POS_PLANE == 0 {
-                        let surplus = surplus_offer(&economy, parameters, seller);
+                        let surplus = surplus_offer(tables, &economy, parameters, seller);
                         offer.notify(
                             &mut economy,
-                            &input.control,
+                            &mut input.control,
                             &mut input.offers,
                             parameters,
                             &surplus,
@@ -1439,6 +1499,7 @@ mod tests {
         state: Box<[u32]>,
         actors: Box<[u32]>,
         config: EconomySettings,
+        tables: MarketTables,
         bids: Box<[u32]>,
         firms: u32,
         stocks: Box<[u32]>,
@@ -1450,6 +1511,7 @@ mod tests {
         state: Words,
         actors: ActorTable,
         config: EconomyConfig,
+        tables: MarketTables,
         bids: Words,
         firms: u32,
         stocks: Words,
@@ -1463,6 +1525,7 @@ mod tests {
                 state: Words::buffer(&input.state),
                 actors: ActorTable::buffer(&input.actors),
                 config: EconomyConfig::of(input.config),
+                tables: input.tables,
                 bids: Words::buffer(&input.bids),
                 firms: input.firms,
                 stocks: Words::buffer(&input.stocks),
@@ -1496,8 +1559,15 @@ mod tests {
                         let table = BidTable::new(input.firms);
                         input.buyers.set(
                             slot,
-                            ask.best_bid(&economy, &table, &input.bids, input.firms, u32::MAX)
-                                .buyer,
+                            ask.best_bid(
+                                &input.tables,
+                                &economy,
+                                &table,
+                                &input.bids,
+                                input.firms,
+                                u32::MAX,
+                            )
+                            .buyer,
                         );
                     }
                 }
@@ -1543,6 +1613,7 @@ mod tests {
                 state: simulation.economy.state.buffer_arg(),
                 actors: simulation.economy.actors.buffer_arg(),
                 config: simulation.economy.config.launch(),
+                tables: simulation.economy.config.tables(),
                 bids: (device.tensor(&bids)).buffer_arg(),
                 firms: firms as u32,
                 stocks: stocks.buffer_arg(),

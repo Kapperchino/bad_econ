@@ -59,7 +59,7 @@ use crate::{
     ledger::{AuthorizationFlags, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS},
 };
 use clearing::{PeerBalances, PeerOffer, actor_settlement};
-use configuration::{EconomyConfig, EconomySettings, Feature};
+use configuration::{EconomyConfig, EconomySettings, Feature, MarketTables};
 use cubecl::prelude::*;
 use events::construct;
 use market::demand::{PurchaseRequest, trial_packet};

@@ -45,9 +45,10 @@ pub(super) fn index_pickups(input: &mut SearchTiles, members: &Members) {
 
 #[cube]
 pub(in crate::simulation::economy) fn staple(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     buyer: u32,
     wanted: Ticks,
@@ -72,7 +73,7 @@ pub(in crate::simulation::economy) fn staple(
             let trip = actors.distance(buyer, seller);
             let offer =
                 OfferRequest::located(economy, buyer, seller, trip, BuyerDemand::new(wanted, cash))
-                    .evaluate(economy, control, parameters);
+                    .evaluate(tables, economy, control, parameters);
             if offer.eligible {
                 proposal.peer = seller;
                 proposal.quantity = offer.quantity;
@@ -100,7 +101,7 @@ pub(in crate::simulation::economy) fn staple(
             let slot = end - 1 - remaining.trailing_zeros();
             let seller = tiles.member(slot);
             if actors.distance(buyer, seller) == 0
-                && indexing::discoverable(economy, parameters, seller)
+                && indexing::discoverable(tables, economy, parameters, seller)
             {
                 let offer = OfferRequest::located(
                     economy,
@@ -109,7 +110,7 @@ pub(in crate::simulation::economy) fn staple(
                     0u32,
                     BuyerDemand::new(wanted, cash),
                 )
-                .evaluate(economy, control, parameters);
+                .evaluate(tables, economy, control, parameters);
                 if offer.eligible {
                     proposal.peer = seller;
                     proposal.quantity = offer.quantity;
@@ -125,6 +126,7 @@ pub(in crate::simulation::economy) fn staple(
 pub(super) fn index_staple_shops(input: &mut SearchTiles, members: &Members) {
     let member = members.item;
     let config = &input.config;
+    let tables = &input.tables;
     let sellers = SpatialView::new(&input.spatial, config);
     let count = sellers.seller_count();
     let mut listed = false;
@@ -132,7 +134,7 @@ pub(super) fn index_staple_shops(input: &mut SearchTiles, members: &Members) {
     if member < count {
         let seller = sellers.seller(member);
         let economy = EconomyView::new(&input.state, &input.actors, config);
-        let supply = index::Supply::new(&economy, seller, input.parameters.traded_good());
+        let supply = index::Supply::new(tables, &economy, seller, input.parameters.traded_good());
         supply.store(&mut input.scratch, member);
         if pricing::shop(&economy.ledger, seller) {
             let mut shops = ColumnsMut::<ShopColumn>::new(&mut input.searches, config.actors);
@@ -283,7 +285,7 @@ impl SearchTiles {
                         record_success(
                             self.config.actors,
                             &self.searches,
-                            &self.successes,
+                            &mut self.successes,
                             &self.parameters,
                             buyer,
                         );

@@ -39,7 +39,9 @@ use crate::domain::{
     codes::StateCode,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
-use crate::simulation::economy::configuration::{EconomyConfig, EconomySettings, Feature};
+use crate::simulation::economy::configuration::{
+    EconomyConfig, EconomySettings, Feature, MarketTables,
+};
 use crate::simulation::gpu::random::mix;
 use crate::simulation::storage::codes::{Code, KernelActorKind, code_word};
 use burn_wgpu::CubeTensor;
@@ -171,6 +173,7 @@ struct ProposalInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     spatial: Box<[u32]>,
     output: Box<[u32]>,
     records: RecordCountBuffers,
@@ -185,6 +188,7 @@ struct ProposalTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     spatial: Words,
     output: Words,
     records: RecordCountTiles,
@@ -201,6 +205,7 @@ impl ProposalTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             spatial: Words::buffer(&input.spatial),
             output: Words::buffer(&input.output),
             records: RecordCountTiles::of(input.records),
@@ -232,6 +237,7 @@ impl Kernel for EntryQuotes {
                     &members,
                 );
                 crate::simulation::economy::households::mobility::prepare_quotes(
+                    &input.tables,
                     &mut economy,
                     &input.spatial,
                     &mut input.records.scratch,
@@ -257,6 +263,7 @@ impl GpuPass<ProposalInput> for ProposeEnterprises {
                 let members = Members::of(space, &unit);
                 let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
                 request = requests(
+                    &input.tables,
                     &mut economy,
                     &input.spatial,
                     &input.records.scratch,
@@ -281,6 +288,7 @@ impl GpuPass<ProposalInput> for ProposeEnterprises {
 )]
 #[cube]
 fn requests(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     quotes: &Words,
@@ -298,7 +306,7 @@ fn requests(
             && economy.actors.kind(actor).is_household()
         {
             crate::simulation::economy::production::enterprises::mobility(
-                economy, spatial, quotes, actor, day, quote_mode,
+                tables, economy, spatial, quotes, actor, day, quote_mode,
             );
         }
         let target = economy.ledger.value(Field::InvestmentGood, actor);
@@ -324,7 +332,8 @@ fn requests(
         let mut proposal = 0;
         let review = !equal(target, zero()) || interest.reviews(actor, day);
         if eligible && review {
-            proposal = opportunities::discover(economy, spatial, quotes, actor, day, quote_mode);
+            proposal =
+                opportunities::discover(tables, economy, spatial, quotes, actor, day, quote_mode);
             let discovered = KernelRequest::load(proposal);
             let source = select(
                 discovered.is(RequestKind::ProducerEntry),
@@ -513,6 +522,7 @@ fn propose_quotes(
         state: state.buffer_arg(),
         actors: actors.buffer_arg(),
         config: config.launch(),
+        tables: config.tables(),
         spatial: spatial.buffer_arg(),
         output: records.requests.buffer_arg(),
         records: RecordCountBuffersLaunch {

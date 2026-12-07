@@ -157,6 +157,7 @@ impl Simulation {
             state: self.economy.state.buffer_arg(),
             actors: self.economy.actors.buffer_arg(),
             config: config.launch(),
+            tables: config.tables(),
             requests: self.market.searches.requests.buffer_arg(),
             proposals: self.market.work.proposals.buffer_arg(),
             outcomes: self.market.work.scratch.buffer_arg(),

@@ -110,9 +110,9 @@ pub(super) struct ResearchSystem;
 impl Kernel for ResearchSystem {
     type Input = ResearchInput;
 
-    fn execute(mut input: ResearchInput, space: &Partitioning) {
+    fn execute(input: ResearchInput, space: &Partitioning) {
         let stage = comptime!(input.stage);
-        let mut research = ResearchView::new(&mut input, space);
+        let mut research = ResearchView::new(input, space);
         for group in space {
             for unit in &group {
                 let id = unit.origin(WORK);

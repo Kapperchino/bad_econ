@@ -36,14 +36,14 @@ impl Kernel for OpeningReference {
     type Input = OpeningReferenceInput;
 
     fn execute(input: OpeningReferenceInput, space: &Partitioning) {
-        let input = OpeningReferenceTiles::of(input);
+        let mut input = OpeningReferenceTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let id = members.item;
                 let mut ledger = Ledger::new(&input.state, &input.config);
                 if id < input.config.actors {
-                    open_day(&mut ledger, &input.control, id, input.day);
+                    open_day(&mut ledger, &mut input.control, id, input.day);
                 }
             }
         }
@@ -51,7 +51,7 @@ impl Kernel for OpeningReference {
 }
 
 #[cube]
-fn open_day(ledger: &mut Ledger<'_>, control: &[u32], id: u32, day: u32) {
+fn open_day(ledger: &mut Ledger<'_>, control: &mut [u32], id: u32, day: u32) {
     let config = ledger.config;
     for good in 1u32..Good::COUNT as u32 + 1 {
         let slot = ledger.delivery_slot(good - 1, day % config.ring);

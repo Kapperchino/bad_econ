@@ -497,7 +497,7 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
             Tiling::whole(ITEMS, (buyers + groups as usize) * 32, 32),
             |_| {
                 simulation.search_input(
-                    simulation.economy.config.commercial_launch(),
+                    simulation.economy.config.commercial_tables(),
                     EconomyParameters {
                         scan,
                         ..probe.parameters
@@ -591,6 +591,7 @@ struct WholesaleSourcesInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     quotes: Box<[u32]>,
     budget: u32,
     #[cube(comptime)]
@@ -602,6 +603,7 @@ struct WholesaleSourcesTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     quotes: Words,
     budget: u32,
     #[cube(comptime)]
@@ -615,6 +617,7 @@ impl WholesaleSourcesTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             quotes: Words::buffer(&input.quotes),
             budget: input.budget,
             search: comptime!(input.search),
@@ -640,6 +643,7 @@ impl Kernel for WholesaleSources {
                 if slot < input.quotes.len() / 2 {
                     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
                     let quote = wholesale::source(
+                        &mut input.tables,
                         &economy,
                         input.config.first_firm + slot as u32,
                         Good::Steel as u32,
@@ -757,6 +761,7 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
                 state: simulation.economy.state.buffer_arg(),
                 actors: simulation.economy.actors.buffer_arg(),
                 config: simulation.economy.config.launch(),
+                tables: simulation.economy.config.tables(),
                 quotes: quotes.buffer_arg(),
                 budget,
                 search,

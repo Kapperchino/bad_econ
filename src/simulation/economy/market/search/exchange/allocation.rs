@@ -1,7 +1,6 @@
 use super::*;
 use crate::domain::codes::word_codes;
 use crate::simulation::capabilities::Backend;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::{
     Device, DeviceEconomy,
     economy::market::sorting::{self, SortKeys},
@@ -75,7 +74,8 @@ impl BrokerOrders {
     ) -> Tiling {
         PrepareDiscovery::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
             PrepareDiscoveryInputLaunch {
-                config: config.commercial_launch(),
+                config: config.launch(),
+                tables: config.commercial_tables(),
                 dispatches: self.dispatches.buffer_arg(),
                 stage,
             }
@@ -126,7 +126,8 @@ impl BrokerOrders {
             device,
             Tiling::whole(ITEMS, brokers + 1, MAX_WORKGROUP_SIZE),
             |_| CompactRequestsInputLaunch {
-                config: gpu.config.commercial_launch(),
+                config: gpu.config.launch(),
+                tables: gpu.config.commercial_tables(),
                 buyers,
                 scan: parameters.scan,
             },
@@ -141,7 +142,8 @@ impl BrokerOrders {
             )
             .persistent(device),
             |_| AllocateGroupsInputLaunch {
-                config: gpu.config.commercial_launch(),
+                config: gpu.config.launch(),
+                tables: gpu.config.commercial_tables(),
                 parameters: parameters.launch(),
                 buyers,
             },
@@ -158,7 +160,8 @@ impl BrokerOrders {
             gpu.device,
             Tiling::whole(ITEMS, firms.div_ceil(32).max(1), gpu.device.workgroup),
             |_| RequestMaskInputLaunch {
-                config: gpu.config.commercial_launch(),
+                config: gpu.config.launch(),
+                tables: gpu.config.commercial_tables(),
                 parameters: parameters.launch(),
             },
         );
@@ -178,7 +181,8 @@ impl BrokerOrders {
                 device,
                 Tiling::whole(ITEMS, firms.div_ceil(32), device.workgroup),
                 |_| RequestFlagsInputLaunch {
-                    config: gpu.config.commercial_launch(),
+                    config: gpu.config.launch(),
+                    tables: gpu.config.commercial_tables(),
                     flags: self.prefixes.buffer_arg(),
                 },
             );
@@ -187,7 +191,8 @@ impl BrokerOrders {
                 device,
                 Tiling::whole(ITEMS, firms.div_ceil(32), device.workgroup),
                 |_| EncodeOrdersInputLaunch {
-                    config: gpu.config.commercial_launch(),
+                    config: gpu.config.launch(),
+                    tables: gpu.config.commercial_tables(),
                     scratch: self.scratch.buffer_arg(),
                     prefix: self.prefixes.buffer_arg(),
                     control: self.control.buffer_arg(),
@@ -243,7 +248,8 @@ impl BrokerOrders {
                 }
             };
             RequestAmounts::launch_tiled(device, dispatch(0), |_| RequestAmountsInputLaunch {
-                config: gpu.config.commercial_launch(),
+                config: gpu.config.launch(),
+                tables: gpu.config.commercial_tables(),
                 scratch: self.scratch.buffer_arg(),
                 sums: self.prefixes.buffer_arg(),
                 control: self.control.buffer_arg(),
@@ -270,7 +276,8 @@ impl BrokerOrders {
                 });
             }
             AcceptOrders::launch_tiled(device, dispatch(0), |_| AcceptOrdersInputLaunch {
-                config: gpu.config.commercial_launch(),
+                config: gpu.config.launch(),
+                tables: gpu.config.commercial_tables(),
                 scratch: self.scratch.buffer_arg(),
                 sums: self.prefixes.buffer_arg(),
                 control: self.control.buffer_arg(),
@@ -397,6 +404,7 @@ impl Kernel for AmountDispatches {
 #[derive(CubeType, CubeLaunch)]
 struct PrepareDiscoveryInput {
     config: EconomySettings,
+    tables: MarketTables,
     dispatches: Box<[u32]>,
     #[cube(comptime)]
     stage: SearchStage,
@@ -405,6 +413,7 @@ struct PrepareDiscoveryInput {
 #[derive(CubeType)]
 struct PrepareDiscoveryTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     dispatches: Words,
     #[cube(comptime)]
     stage: SearchStage,
@@ -415,6 +424,7 @@ impl PrepareDiscoveryTiles {
     fn of(input: PrepareDiscoveryInput) -> PrepareDiscoveryTiles {
         PrepareDiscoveryTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             dispatches: Words::buffer(&input.dispatches),
             stage: comptime!(input.stage),
         }
@@ -429,11 +439,12 @@ impl Kernel for PrepareDiscovery {
 
     fn execute(input: PrepareDiscoveryInput, space: &Partitioning) {
         let mut input = PrepareDiscoveryTiles::of(input);
+        let tables = &input.tables;
         for group in space {
             for _unit in &group {
                 let count = match comptime!(input.stage) {
-                    SearchStage::DiscoverRetryBrokers => retries(&input.config),
-                    _ => discoveries(&input.config),
+                    SearchStage::DiscoverRetryBrokers => retries(&input.config, tables),
+                    _ => discoveries(&input.config, tables),
                 };
                 orders::store_dispatch(&mut input.dispatches, 0, count);
             }
@@ -456,12 +467,14 @@ fn rotated_buyer(config: &EconomyConfig, parameters: &EconomyParameters, slot: u
 #[derive(CubeType, CubeLaunch)]
 struct RequestFlagsInput {
     config: EconomySettings,
+    tables: MarketTables,
     flags: Box<[u32]>,
 }
 
 #[derive(CubeType)]
 struct RequestFlagsTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     flags: Words,
 }
 
@@ -470,6 +483,7 @@ impl RequestFlagsTiles {
     fn of(input: RequestFlagsInput) -> RequestFlagsTiles {
         RequestFlagsTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             flags: Words::buffer(&input.flags),
         }
     }
@@ -489,7 +503,7 @@ impl Kernel for RequestFlags {
                 let word = members.item;
                 if word < ceildiv(input.config.actors - input.config.first_firm, 32) {
                     let requested =
-                        input.config.price_table[request_mask(&input.config) + word as usize];
+                        input.tables.price_table[request_mask(&input.config) + word as usize];
                     input.flags.set(word, requested.count_ones());
                 }
             }
@@ -500,6 +514,7 @@ impl Kernel for RequestFlags {
 #[derive(CubeType, CubeLaunch)]
 struct EncodeOrdersInput {
     config: EconomySettings,
+    tables: MarketTables,
     scratch: Box<[u32]>,
     prefix: Box<[u32]>,
     control: Box<[u32]>,
@@ -509,6 +524,7 @@ struct EncodeOrdersInput {
 #[derive(CubeType)]
 struct EncodeOrdersTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     scratch: Words,
     prefix: Words,
     control: Box<[u32]>,
@@ -520,6 +536,7 @@ impl EncodeOrdersTiles {
     fn of(input: EncodeOrdersInput) -> EncodeOrdersTiles {
         EncodeOrdersTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             scratch: Words::buffer(&input.scratch),
             prefix: Words::buffer(&input.prefix),
             control: input.control,
@@ -544,7 +561,7 @@ impl Kernel for EncodeOrders {
                 let firms = input.config.actors - input.config.first_firm;
                 if word < ceildiv(firms, 32) {
                     let requested =
-                        input.config.price_table[request_mask(&input.config) + word as usize];
+                        input.tables.price_table[request_mask(&input.config) + word as usize];
                     let end = input.prefix.get(word);
                     let mut pos = end - requested.count_ones();
                     let mut requests = SetBits::new(requested);
@@ -554,8 +571,12 @@ impl Kernel for EncodeOrders {
                             rotated_buyer(&input.config, &input.parameters, word * 32 + bit);
                         input.scratch.set(
                             scratch_slot(ScratchRegion::Peers, firms, pos),
-                            read(&input.config, buyer, comptime!(Column::Matched))
-                                - input.config.first_firm,
+                            read(
+                                &input.config,
+                                &input.tables,
+                                buyer,
+                                comptime!(Column::Matched),
+                            ) - input.config.first_firm,
                         );
                         input
                             .scratch
@@ -574,6 +595,7 @@ impl Kernel for EncodeOrders {
 #[derive(CubeType, CubeLaunch)]
 struct RequestAmountsInput {
     config: EconomySettings,
+    tables: MarketTables,
     scratch: Box<[u32]>,
     sums: Box<[u32]>,
     control: Box<[u32]>,
@@ -583,6 +605,7 @@ struct RequestAmountsInput {
 #[derive(CubeType)]
 struct RequestAmountsTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     scratch: Words,
     sums: Words,
     control: Box<[u32]>,
@@ -594,6 +617,7 @@ impl RequestAmountsTiles {
     fn of(input: RequestAmountsInput) -> RequestAmountsTiles {
         RequestAmountsTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             scratch: Words::buffer(&input.scratch),
             sums: Words::buffer(&input.sums),
             control: input.control,
@@ -625,6 +649,7 @@ impl Kernel for RequestAmounts {
                         slot,
                         u64::cast_from(read(
                             &input.config,
+                            &input.tables,
                             buyer,
                             comptime!(Column::RequestQuantity),
                         )),
@@ -768,6 +793,7 @@ impl Kernel for AddAmountOffsets {
 #[derive(CubeType, CubeLaunch)]
 struct AcceptOrdersInput {
     config: EconomySettings,
+    tables: MarketTables,
     scratch: Box<[u32]>,
     sums: Box<[u32]>,
     control: Box<[u32]>,
@@ -777,6 +803,7 @@ struct AcceptOrdersInput {
 #[derive(CubeType)]
 struct AcceptOrdersTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     scratch: Words,
     sums: Words,
     control: Box<[u32]>,
@@ -788,6 +815,7 @@ impl AcceptOrdersTiles {
     fn of(input: AcceptOrdersInput) -> AcceptOrdersTiles {
         AcceptOrdersTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             scratch: Words::buffer(&input.scratch),
             sums: Words::buffer(&input.sums),
             control: input.control,
@@ -803,7 +831,8 @@ impl Kernel for AcceptOrders {
     type Input = AcceptOrdersInput;
 
     fn execute(input: AcceptOrdersInput, space: &Partitioning) {
-        let input = AcceptOrdersTiles::of(input);
+        let mut input = AcceptOrdersTiles::of(input);
+        let tables = &mut input.tables;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -833,13 +862,18 @@ impl Kernel for AcceptOrders {
                             before -= load_sum(&input.sums, first - 1);
                         }
                     }
-                    let labor = BrokerLabor::load(&input.config, broker);
+                    let labor = BrokerLabor::load(&input.config, tables, broker);
                     let accepted = labor.grant(
                         before,
                         slot - first,
-                        read(&input.config, buyer, comptime!(Column::RequestQuantity)),
+                        read(
+                            &input.config,
+                            tables,
+                            buyer,
+                            comptime!(Column::RequestQuantity),
+                        ),
                     );
-                    apply(&input.config, buyer, broker, accepted);
+                    apply(&input.config, tables, buyer, broker, accepted);
                 }
             }
         }
@@ -868,10 +902,10 @@ impl RequestQueue {
 }
 
 #[cube]
-fn requested_broker(config: &EconomyConfig, buyer: u32) -> u32 {
+fn requested_broker(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> u32 {
     let mut broker = no_actor();
     if buyer >= config.first_firm && buyer < config.actors {
-        broker = read(config, buyer, comptime!(Column::Matched));
+        broker = read(config, tables, buyer, comptime!(Column::Matched));
     }
     select(broker < config.actors, broker, NO_ACTOR)
 }
@@ -887,10 +921,10 @@ enum Pass {
 }
 
 #[cube]
-fn request_key(config: &EconomyConfig, broker: u32) -> u32 {
+fn request_key(config: &EconomyConfig, tables: &MarketTables, broker: u32) -> u32 {
     let mut key = no_actor();
     if broker != NO_ACTOR {
-        key = broker_index(config, broker);
+        key = broker_index(config, tables, broker);
     }
     key
 }
@@ -937,7 +971,7 @@ impl RequestCounts {
         }
     }
 
-    fn tally(&mut self, config: &EconomyConfig, first: u32, end: u32) {
+    fn tally(&mut self, config: &EconomyConfig, tables: &mut MarketTables, first: u32, end: u32) {
         let groups = PriceTable::new(config).request_groups();
         let placing = Code::<Pass>::load(self.pass).is(Pass::Place);
         for index in first..end {
@@ -945,10 +979,8 @@ impl RequestCounts {
             let own = key == self.slot && self.slot < self.brokers;
             if own && placing {
                 let at = (self.start + self.rank) as usize;
-                config
-                    .price_table
-                    .store_word(groups.grouped + at, self.stash_buyers[index as usize]);
-                config.price_table.store_word(groups.keys + at, key);
+                tables.price_table[groups.grouped + at] = self.stash_buyers[index as usize];
+                tables.price_table[groups.keys + at] = key;
             }
             if own {
                 self.stash_ranks[index as usize] = self.rank;
@@ -958,7 +990,14 @@ impl RequestCounts {
         }
     }
 
-    fn place(&mut self, config: &EconomyConfig, queue: usize, count: u32, members: &Members) {
+    fn place(
+        &mut self,
+        config: &EconomyConfig,
+        tables: &mut MarketTables,
+        queue: usize,
+        count: u32,
+        members: &Members,
+    ) {
         self.pass = code_word::<Pass>(Pass::Place);
         self.start = self.below;
         self.rank = 0;
@@ -973,10 +1012,8 @@ impl RequestCounts {
                 if key >= first && key < first + members.width && key < self.brokers {
                     let at = (self.starts[(key - first) as usize]
                         + self.stash_ranks[index as usize]) as usize;
-                    config
-                        .price_table
-                        .store_word(groups.grouped + at, self.stash_buyers[index as usize]);
-                    config.price_table.store_word(groups.keys + at, key);
+                    tables.price_table[groups.grouped + at] = self.stash_buyers[index as usize];
+                    tables.price_table[groups.keys + at] = key;
                 }
                 index += members.width;
             }
@@ -984,6 +1021,7 @@ impl RequestCounts {
             self.listed = 0;
             visit_queue::<RequestCounts>(
                 config,
+                tables,
                 queue,
                 count,
                 self,
@@ -996,14 +1034,20 @@ impl RequestCounts {
 
 #[cube]
 impl BatchVisitor for RequestCounts {
-    fn load(&mut self, config: &EconomyConfig, slot: u32, entry: u32) {
-        let broker = requested_broker(config, entry);
+    fn load(&mut self, config: &EconomyConfig, tables: &MarketTables, slot: u32, entry: u32) {
+        let broker = requested_broker(config, tables, entry);
         self.buyers[slot as usize] = entry;
-        self.keys[slot as usize] = request_key(config, broker);
+        self.keys[slot as usize] = request_key(config, tables, broker);
         self.present[slot as usize] = u32::cast_from(broker != NO_ACTOR);
     }
 
-    fn consume(&mut self, config: &EconomyConfig, count: u32, members: &Members) {
+    fn consume(
+        &mut self,
+        config: &EconomyConfig,
+        tables: &mut MarketTables,
+        count: u32,
+        members: &Members,
+    ) {
         let prefix = batch_prefix(
             &self.present,
             count,
@@ -1029,15 +1073,13 @@ impl BatchVisitor for RequestCounts {
             }
         }
         sync_cube();
-        self.tally(config, base, base + prefix.total);
+        self.tally(config, tables, base, base + prefix.total);
         if members.group == 0 && Code::<Pass>::load(self.pass).is(Pass::Count) {
             let entries = PriceTable::new(config).request_entries();
             let mut index = members.unit;
             while index < prefix.total {
-                config.price_table.store_word(
-                    entries + (self.listed + index) as usize,
-                    self.stash_buyers[(base + index) as usize],
-                );
+                tables.price_table[entries + (self.listed + index) as usize] =
+                    self.stash_buyers[(base + index) as usize];
                 index += members.width;
             }
         }
@@ -1048,6 +1090,7 @@ impl BatchVisitor for RequestCounts {
 #[derive(CubeType, CubeLaunch)]
 struct CompactRequestsInput {
     config: EconomySettings,
+    tables: MarketTables,
     #[cube(comptime)]
     buyers: SearchBuyers,
     #[cube(comptime)]
@@ -1057,6 +1100,7 @@ struct CompactRequestsInput {
 #[derive(CubeType)]
 struct CompactRequestsTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     #[cube(comptime)]
     buyers: SearchBuyers,
     #[cube(comptime)]
@@ -1068,6 +1112,7 @@ impl CompactRequestsTiles {
     fn of(input: CompactRequestsInput) -> CompactRequestsTiles {
         CompactRequestsTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             buyers: comptime!(input.buyers),
             scan: comptime!(input.scan),
         }
@@ -1081,18 +1126,20 @@ impl Kernel for CompactRequests {
     type Input = CompactRequestsInput;
 
     fn execute(input: CompactRequestsInput, space: &Partitioning) {
-        let input = CompactRequestsTiles::of(input);
+        let mut input = CompactRequestsTiles::of(input);
         let config = &input.config;
+        let tables = &mut input.tables;
         let table = PriceTable::new(config);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let slot = members.item;
-                let count = config.price_table
+                let count = tables.price_table
                     [counter(config, comptime!(RequestQueue::of(input.buyers).count))];
                 let mut requests = RequestCounts::new(slot, config.brokers, comptime!(input.scan));
                 visit_queue::<RequestCounts>(
                     config,
+                    tables,
                     queue(config),
                     count,
                     &mut requests,
@@ -1100,30 +1147,21 @@ impl Kernel for CompactRequests {
                     &members,
                 );
                 if slot <= config.brokers {
-                    config.price_table.store_word(
-                        table.request_groups().starts + slot as usize,
-                        requests.below,
-                    );
+                    tables.price_table[table.request_groups().starts + slot as usize] =
+                        requests.below;
                 }
                 if slot < config.brokers {
-                    config.commercial().brokers.store_word(
-                        BrokerTable::new(config).row(slot)
-                            + comptime!(RequestQueue::of(input.buyers).size as usize),
-                        requests.rank,
-                    );
+                    tables.commercial_mut().brokers[BrokerTable::new(config).row(slot)
+                        + comptime!(RequestQueue::of(input.buyers).size as usize)] = requests.rank;
                 }
                 if members.item == 0 {
-                    config
-                        .price_table
-                        .store_word(table.requests(), requests.listed);
+                    tables.price_table[table.requests()] = requests.listed;
                     if comptime!(input.buyers == SearchBuyers::BrokerRetries) {
-                        config.price_table.store_word(
-                            counter(config, comptime!(Counter::RetryRequests)),
-                            requests.listed,
-                        );
+                        tables.price_table[counter(config, comptime!(Counter::RetryRequests))] =
+                            requests.listed;
                     }
                 }
-                requests.place(config, queue(config), count, &members);
+                requests.place(config, tables, queue(config), count, &members);
             }
         }
     }
@@ -1144,18 +1182,24 @@ impl RequestTotals {
         }
     }
 
-    fn add(&mut self, config: &EconomyConfig, buyer: u32, broker: u32) {
-        let work = RequestedWork::of(config, buyer, broker);
+    fn add(&mut self, config: &EconomyConfig, tables: &MarketTables, buyer: u32, broker: u32) {
+        let work = RequestedWork::of(config, tables, buyer, broker);
         self.units.add(native(work.units));
         self.fees.add(native(work.fee));
     }
 
-    fn store(&self, config: &EconomyConfig, broker: u32, members: &Members) {
+    fn store(
+        &self,
+        config: &EconomyConfig,
+        tables: &mut MarketTables,
+        broker: u32,
+        members: &Members,
+    ) {
         let units = self.units.total(members);
         let fees = self.fees.total(members);
         if members.unit == 0 {
-            let row = broker_row(config, broker);
-            let brokers = &config.commercial().brokers;
+            let row = broker_row(config, tables, broker);
+            let brokers = &mut tables.commercial_mut().brokers;
             store_tick_pair(
                 brokers,
                 row,
@@ -1168,10 +1212,8 @@ impl RequestTotals {
                 comptime!(BrokerField::RequestedFeesLow as usize),
                 fees.ticks(),
             );
-            brokers.store_word(
-                row + comptime!(BrokerField::RequestedOverflow as usize),
-                units.overflow | fees.overflow,
-            );
+            brokers[row + comptime!(BrokerField::RequestedOverflow as usize)] =
+                units.overflow | fees.overflow;
         }
     }
 }
@@ -1179,6 +1221,7 @@ impl RequestTotals {
 #[cube]
 fn allocate_tile(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     segment: &Segment,
     parameters: &EconomyParameters,
     broker: u32,
@@ -1194,9 +1237,9 @@ fn allocate_tile(
     let mut priority = 0u32;
     let mut wanted = 0u32;
     if members.unit < count {
-        buyer = requests.item(config, segment.start + members.unit);
+        buyer = requests.item(tables, segment.start + members.unit);
         priority = request_priority(parameters, buyer);
-        wanted = read(config, buyer, comptime!(Column::RequestQuantity));
+        wanted = read(config, tables, buyer, comptime!(Column::RequestQuantity));
         priorities[members.unit as usize] = priority;
         amounts[members.unit as usize] = wanted;
     }
@@ -1210,9 +1253,10 @@ fn allocate_tile(
                 preceding += 1;
             }
         }
-        totals.add(config, buyer, broker);
+        totals.add(config, tables, buyer, broker);
         apply(
             config,
+            tables,
             buyer,
             broker,
             labor.grant(before, preceding, wanted),
@@ -1224,6 +1268,7 @@ fn allocate_tile(
 #[cube]
 fn allocate_list(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     segment: &Segment,
     parameters: &EconomyParameters,
     broker: u32,
@@ -1242,11 +1287,16 @@ fn allocate_list(
         let mut orders = 0u32;
         let mut index = segment.start + members.unit;
         while index < segment.end {
-            let buyer = requests.item(config, index);
+            let buyer = requests.item(tables, index);
             let selected = request_priority(parameters, buyer) <= pivot;
             units += select(
                 selected,
-                u64::cast_from(read(config, buyer, comptime!(Column::RequestQuantity))),
+                u64::cast_from(read(
+                    config,
+                    tables,
+                    buyer,
+                    comptime!(Column::RequestQuantity),
+                )),
                 0u64,
             );
             orders += u32::cast_from(selected);
@@ -1266,13 +1316,14 @@ fn allocate_list(
     }
     let mut index = segment.start + members.unit;
     while index < segment.end {
-        let buyer = requests.item(config, index);
+        let buyer = requests.item(tables, index);
         let priority = request_priority(parameters, buyer);
-        let wanted = read(config, buyer, comptime!(Column::RequestQuantity));
+        let wanted = read(config, tables, buyer, comptime!(Column::RequestQuantity));
         let partial = labor.grant(before, preceding, wanted);
-        totals.add(config, buyer, broker);
+        totals.add(config, tables, buyer, broker);
         apply(
             config,
+            tables,
             buyer,
             broker,
             select(priority == low, partial, select(priority < low, wanted, 0)),
@@ -1284,6 +1335,7 @@ fn allocate_list(
 #[derive(CubeType, CubeLaunch)]
 struct AllocateGroupsInput {
     config: EconomySettings,
+    tables: MarketTables,
     parameters: EconomyParameters,
     #[cube(comptime)]
     buyers: SearchBuyers,
@@ -1292,6 +1344,7 @@ struct AllocateGroupsInput {
 #[derive(CubeType)]
 struct AllocateGroupsTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     parameters: EconomyParameters,
     #[cube(comptime)]
     buyers: SearchBuyers,
@@ -1302,6 +1355,7 @@ impl AllocateGroupsTiles {
     fn of(input: AllocateGroupsInput) -> AllocateGroupsTiles {
         AllocateGroupsTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             parameters: input.parameters,
             buyers: comptime!(input.buyers),
         }
@@ -1318,15 +1372,23 @@ impl Kernel for AllocateGroups {
         let mut input = AllocateGroupsTiles::of(input);
         input.parameters.refresh(&mut input.config);
         let config = &input.config;
+        let tables = &mut input.tables;
         let parameters = &input.parameters;
         let requests = PriceTable::new(config).request_groups();
-        let listed = config.price_table[requests.starts + config.brokers as usize];
+        let listed = tables.price_table[requests.starts + config.brokers as usize];
         for group in active_walk(space, listed) {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let slot = requests.key(config, members.group);
-                if members.group == 0 || requests.key(config, max(members.group, 1) - 1) != slot {
-                    allocate_broker(config, parameters, slot, comptime!(input.buyers), &members);
+                let slot = requests.key(tables, members.group);
+                if members.group == 0 || requests.key(tables, max(members.group, 1) - 1) != slot {
+                    allocate_broker(
+                        config,
+                        tables,
+                        parameters,
+                        slot,
+                        comptime!(input.buyers),
+                        &members,
+                    );
                 }
             }
             sync_cube();
@@ -1337,20 +1399,22 @@ impl Kernel for AllocateGroups {
 #[cube]
 fn allocate_broker(
     config: &EconomyConfig,
+    tables: &mut MarketTables,
     parameters: &EconomyParameters,
     slot: u32,
     #[comptime] buyers: SearchBuyers,
     members: &Members,
 ) {
-    let broker = broker_at(config, slot);
+    let broker = broker_at(config, tables, slot);
     let segment = PriceTable::new(config)
         .request_groups()
-        .segment(config, slot);
-    let labor = BrokerLabor::load(config, broker);
+        .segment(tables, slot);
+    let labor = BrokerLabor::load(config, tables, broker);
     let mut totals = RequestTotals::none();
     if segment.end - segment.start <= min(members.width, comptime!(SMALL_BATCH)) {
         allocate_tile(
             config,
+            tables,
             &segment,
             parameters,
             broker,
@@ -1361,6 +1425,7 @@ fn allocate_broker(
     } else {
         allocate_list(
             config,
+            tables,
             &segment,
             parameters,
             broker,
@@ -1370,19 +1435,21 @@ fn allocate_broker(
         );
     }
     if comptime!(buyers == SearchBuyers::Prepared) {
-        totals.store(config, broker, members);
+        totals.store(config, tables, broker, members);
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct RequestMaskInput {
     config: EconomySettings,
+    tables: MarketTables,
     parameters: EconomyParameters,
 }
 
 #[derive(CubeType)]
 struct RequestMaskTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     parameters: EconomyParameters,
 }
 
@@ -1391,6 +1458,7 @@ impl RequestMaskTiles {
     fn of(input: RequestMaskInput) -> RequestMaskTiles {
         RequestMaskTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             parameters: input.parameters,
         }
     }
@@ -1417,14 +1485,15 @@ impl Kernel for RequestMask {
                         let buyer = rotated_buyer(&input.config, &input.parameters, priority);
                         mask |= u32::cast_from(
                             priority < firms
-                                && read(&input.config, buyer, comptime!(Column::Matched))
-                                    < input.config.actors,
+                                && read(
+                                    &input.config,
+                                    &input.tables,
+                                    buyer,
+                                    comptime!(Column::Matched),
+                                ) < input.config.actors,
                         ) << bit;
                     }
-                    input
-                        .config
-                        .price_table
-                        .store_word(request_mask(&input.config) + word as usize, mask);
+                    input.tables.price_table[request_mask(&input.config) + word as usize] = mask;
                 }
             }
         }

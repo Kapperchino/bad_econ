@@ -344,7 +344,7 @@ impl SearchProbe {
                 ),
                 |_| {
                     simulation.search_input(
-                        config.launch(),
+                        config.tables(),
                         parameters,
                         StatusReset::Full,
                         SearchStage::Index.program(config),
@@ -369,7 +369,7 @@ impl SearchProbe {
                         Tiling::whole(ITEMS, invocations, device.workgroup),
                         |_| {
                             simulation.search_input(
-                                config.launch(),
+                                config.tables(),
                                 parameters,
                                 StatusReset::Full,
                                 stage.program(config),
@@ -385,7 +385,7 @@ impl SearchProbe {
                 Tiling::whole(ITEMS, count, device.workgroup),
                 |_| {
                     simulation.search_input(
-                        config.launch(),
+                        config.tables(),
                         parameters,
                         StatusReset::Full,
                         SearchStage::GrainFirms.program(config),
@@ -414,6 +414,7 @@ impl SearchProbe {
                         state: simulation.economy.state.buffer_arg(),
                         actors: simulation.economy.actors.buffer_arg(),
                         config: config.launch(),
+                        tables: config.tables(),
                         spatial: simulation.economy.spatial.buffer_arg(),
                         proposals: simulation.market.work.proposals.buffer_arg(),
                         bundles: simulation.market.work.scratch.buffer_arg(),
@@ -435,7 +436,7 @@ impl SearchProbe {
                 },
                 |_| {
                     simulation.search_input(
-                        config.commercial_launch(),
+                        config.commercial_tables(),
                         parameters,
                         StatusReset::Full,
                         stage.program(config),
@@ -512,7 +513,7 @@ impl SearchProbe {
         };
         MarketSearch::launch_tiled(device, dispatch, |_| {
             simulation.search_input(
-                simulation.economy.config.launch(),
+                simulation.economy.config.tables(),
                 self.parameters,
                 StatusReset::Active,
                 stage.program(&simulation.economy.config),
@@ -568,7 +569,7 @@ impl Simulation {
                 };
                 MarketSearch::launch_tiled(device, tiling, |_| {
                     self.search_input(
-                        config.launch(),
+                        config.tables(),
                         parameters,
                         status_reset,
                         stage.configured(
@@ -586,7 +587,7 @@ impl Simulation {
 
     pub(in crate::simulation) fn search_input(
         &self,
-        config: crate::simulation::economy::configuration::EconomySettingsLaunch,
+        tables: crate::simulation::economy::configuration::MarketTablesLaunch,
         parameters: EconomyParameters,
         status_reset: StatusReset,
         program: SearchProgram,
@@ -594,7 +595,8 @@ impl Simulation {
         SearchInputLaunch {
             state: self.economy.state.buffer_arg(),
             actors: self.economy.actors.buffer_arg(),
-            config,
+            config: self.economy.config.launch(),
+            tables,
             spatial: self.economy.spatial.buffer_arg(),
             proposals: self.market.work.proposals.buffer_arg(),
             searches: self.market.searches.requests.buffer_arg(),

@@ -5,7 +5,6 @@ use crate::simulation::storage::codes::field_word;
 use crate::simulation::storage::flags::{COMPLETED_WORD, PROGRESS_WORD};
 use crate::simulation::storage::state::{Ledger, ReadLedger, ReadLedgerExpand};
 use crate::simulation::storage::tiles::Words;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use cubecl::prelude::*;
 
 pub(in crate::simulation) mod batch;
@@ -114,15 +113,15 @@ impl Evidence {
 
     pub(in crate::simulation::economy) fn commit(
         &self,
-        control: &[u32],
+        control: &mut [u32],
         members: &crate::simulation::system::Members,
     ) {
         let completed = parallel::reduce::<u32>(self.completed, comptime!(Reduction::Sum), members);
         let progress =
             parallel::reduce::<u32>(self.progress, comptime!(Reduction::Maximum), members);
         if members.unit == 0 {
-            control.store_word(COMPLETED_WORD, control[COMPLETED_WORD] + completed);
-            control.store_word(PROGRESS_WORD, max(control[PROGRESS_WORD], progress));
+            control[COMPLETED_WORD] = control[COMPLETED_WORD] + completed;
+            control[PROGRESS_WORD] = max(control[PROGRESS_WORD], progress);
         }
     }
 }
@@ -130,7 +129,7 @@ impl Evidence {
 #[cube]
 pub(in crate::simulation::economy) fn fold_evidence(
     scratch: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     count: u32,
     jobs: u32,
     members: &crate::simulation::system::Members,

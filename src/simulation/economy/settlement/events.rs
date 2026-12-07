@@ -120,10 +120,11 @@ pub(in crate::simulation::economy) fn store_event(
 
 #[cube]
 pub(in crate::simulation::economy) fn construct(
+    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
     bundles: &mut LocalWords,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     id: u32,
 ) {
@@ -299,7 +300,7 @@ pub(in crate::simulation::economy) fn construct(
                     );
                     let price = economy.ledger.value_at(terms.price, other);
                     let cost = times(quantity, price.extract(LOW_WORD)).record(control);
-                    let retained = household_production::reserve(&*economy, other, good);
+                    let retained = household_production::reserve(tables, &*economy, other, good);
                     event.guarded(
                         good,
                         other,
@@ -359,7 +360,7 @@ pub(in crate::simulation::economy) fn construct(
                             positive(freight, cost),
                             positive(cost, freight),
                         );
-                        config.mark_ring_occupancy(actor, good - 1);
+                        tables.mark_ring_occupancy(actor, good - 1);
                         event.transfer(slot, actor, zero, quantity);
                         let delivered = cartage::road_price(
                             config,

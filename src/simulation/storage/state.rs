@@ -68,7 +68,7 @@ impl<'a> Ledger<'a> {
 
     pub fn increase_good(
         &mut self,
-        control: &[u32],
+        control: &mut [u32],
         #[comptime] account: GoodAccount,
         good: u32,
         actor: u32,
@@ -101,14 +101,14 @@ impl<'a> Ledger<'a> {
         self.set_number_at(comptime!(field as u32), actor, amount);
     }
 
-    pub fn increase_at(&mut self, control: &[u32], field: u32, actor: u32, amount: Ticks) {
+    pub fn increase_at(&mut self, control: &mut [u32], field: u32, actor: u32, amount: Ticks) {
         let total = plus(self.value_at(field, actor), amount).record(control);
         self.set_at(field, actor, total);
     }
 
     pub fn increase(
         &mut self,
-        control: &[u32],
+        control: &mut [u32],
         #[comptime] field: Field,
         actor: u32,
         amount: Ticks,

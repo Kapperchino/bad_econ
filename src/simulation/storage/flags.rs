@@ -4,7 +4,6 @@ use super::tiles::Words;
 use super::words::{Ticks, equal, lt};
 use crate::domain::{Good, Market};
 use crate::ledger::{AuthorizationFlags, Decision, TickLayout};
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
@@ -321,16 +320,16 @@ impl KernelFaults {
     pub fn bits(&self) -> u32 {
         self.bits
     }
-    pub fn record(&self, control: &[u32]) {
+    pub fn record(&self, control: &mut [u32]) {
         if !self.is_empty() {
             self.store_kinds(control);
         }
     }
-    fn store_kinds(&self, control: &[u32]) {
+    fn store_kinds(&self, control: &mut [u32]) {
         for kind in 0..FAULT_KINDS as u32 {
             let bit = self.bits & (1u32 << kind);
             if bit != 0 {
-                control.store_word((FAULT_WORD as u32 + kind) as usize, bit);
+                control[(FAULT_WORD as u32 + kind) as usize] = bit;
             }
         }
     }
@@ -348,15 +347,15 @@ impl KernelFaults {
         }
         KernelFaults { bits }
     }
-    pub fn merge(target: &[u32], source: &[u32]) {
+    pub fn merge(target: &mut [u32], source: &[u32]) {
         for kind in 0..FAULT_KINDS as u32 {
             let word = (FAULT_WORD as u32 + kind) as usize;
-            target.store_word(word, target[word] | source[word]);
+            target[word] |= source[word];
         }
     }
-    pub fn clear(control: &[u32]) {
+    pub fn clear(control: &mut [u32]) {
         for kind in 0..FAULT_KINDS as u32 {
-            control.store_word((FAULT_WORD as u32 + kind) as usize, 0);
+            control[(FAULT_WORD as u32 + kind) as usize] = 0;
         }
     }
     pub fn of_bits(bits: u32) -> KernelFaults {
@@ -391,17 +390,14 @@ impl KernelAuthorization {
 }
 
 #[cube]
-pub fn record_dependency(control: &[u32], #[comptime] flag: DependencyFlag) {
+pub fn record_dependency(control: &mut [u32], #[comptime] flag: DependencyFlag) {
     let bits = comptime!(BitFlags::from_flag(flag).bits());
-    control.store_word(
-        comptime!(DEPENDENCY_FLAGS_WORD + bits.trailing_zeros() as usize),
-        bits,
-    );
+    control[comptime!(DEPENDENCY_FLAGS_WORD + bits.trailing_zeros() as usize)] = bits;
 }
 
 #[cube]
 impl KernelEventStatus {
-    pub fn decide(valid: bool, faults: KernelFaults, control: &[u32]) -> KernelEventStatus {
+    pub fn decide(valid: bool, faults: KernelFaults, control: &mut [u32]) -> KernelEventStatus {
         let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
         if valid {
             status.set(comptime!(EventStatus::Accepted));
@@ -417,7 +413,7 @@ impl KernelEventStatus {
         prior: &KernelEventStatus,
         valid: bool,
         faults: KernelFaults,
-        control: &[u32],
+        control: &mut [u32],
     ) -> KernelEventStatus {
         let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
         if valid {
@@ -455,8 +451,8 @@ mod tests {
     impl Kernel for ConcurrentFlags {
         type Input = FlagInput;
 
-        fn execute(input: FlagInput, space: &Partitioning) {
-            let control: &[u32] = &input.control;
+        fn execute(mut input: FlagInput, space: &Partitioning) {
+            let control: &mut [u32] = &mut input.control;
             for group in space {
                 for unit in &group {
                     let id = unit.origin(FLAG) as u32;

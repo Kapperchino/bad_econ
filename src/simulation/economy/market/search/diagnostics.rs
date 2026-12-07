@@ -164,7 +164,8 @@ impl Procurement {
             |_| ClosingStockInputLaunch {
                 state: sim.economy.state.buffer_arg(),
                 actors: sim.economy.actors.buffer_arg(),
-                config: sim.economy.config.commercial_launch(),
+                config: sim.economy.config.launch(),
+                tables: sim.economy.config.commercial_tables(),
                 stock: supply.buffer_arg(),
                 good: good as u32,
             },
@@ -262,7 +263,8 @@ impl Procurement {
             |_| AlternativeProbeInputLaunch {
                 state: sim.economy.state.buffer_arg(),
                 actors: sim.economy.actors.buffer_arg(),
-                config: sim.economy.config.commercial_launch(),
+                config: sim.economy.config.launch(),
+                tables: sim.economy.config.commercial_tables(),
                 buyers: self.buyers.buffer_arg(),
                 sellers: candidates.buffer_arg(),
                 faults: faults.buffer_arg(),
@@ -450,6 +452,7 @@ struct ClosingStockInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     stock: Box<[u32]>,
     good: u32,
 }
@@ -459,6 +462,7 @@ struct ClosingStockTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     stock: Words,
     good: u32,
 }
@@ -470,6 +474,7 @@ impl ClosingStockTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             stock: Words::buffer(&input.stock),
             good: input.good,
         }
@@ -484,13 +489,14 @@ impl Kernel for MeasureClosingStock {
 
     fn execute(input: ClosingStockInput, space: &Partitioning) {
         let mut input = ClosingStockTiles::of(input);
+        let tables = &input.tables;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let id = members.item;
                 if id < input.config.actors {
                     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                    let supply = index::Supply::new(&economy, id, input.good);
+                    let supply = index::Supply::new(tables, &economy, id, input.good);
                     let raw = economy
                         .ledger
                         .value_at(household_production::trade_stock_field(input.good), id);
@@ -513,6 +519,7 @@ struct AlternativeProbeInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     buyers: Box<[u32]>,
     sellers: Box<[u32]>,
     faults: Box<[u32]>,
@@ -525,6 +532,7 @@ struct AlternativeProbeTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     buyers: Words,
     sellers: Words,
     faults: Box<[u32]>,
@@ -539,6 +547,7 @@ impl AlternativeProbeTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             buyers: Words::buffer(&input.buyers),
             sellers: Words::buffer(&input.sellers),
             faults: input.faults,
@@ -567,8 +576,11 @@ impl Kernel for ProbeAlternatives {
                     let mut margin_rejected = false;
                     if input.buyers.wide(at) > input.buyers.wide(at + 2) {
                         let economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                        let mut funds = enterprises::FirmPolicy::new(buyer, &input.faults)
-                            .purchasing_power(&economy);
+                        let mut funds = enterprises::FirmPolicy::new(buyer).purchasing_power(
+                            &input.tables,
+                            &mut input.faults,
+                            &economy,
+                        );
                         if !economy.actors.kind(buyer).is_household() {
                             funds =
                                 positive(funds, economy.ledger.value(Field::CartagePayable, buyer));
@@ -591,11 +603,16 @@ impl Kernel for ProbeAlternatives {
                                     ticks(budget as u32, (budget >> 32) as u32),
                                 ),
                             );
-                            let supply =
-                                index::Supply::new(&economy, peer, input.parameters.traded_good());
-                            let offer = request.with_supply(
+                            let supply = index::Supply::new(
+                                &input.tables,
                                 &economy,
-                                &input.faults,
+                                peer,
+                                input.parameters.traded_good(),
+                            );
+                            let offer = request.with_supply(
+                                &input.tables,
+                                &economy,
+                                &mut input.faults,
                                 &input.parameters,
                                 &supply,
                             );

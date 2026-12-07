@@ -4,7 +4,6 @@ use super::{
     tiles::Words,
 };
 use crate::simulation::economy::policy::{PRICE_INDEX_BITS, PRICE_INDEX_LIMIT};
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use cubecl::prelude::*;
 
 pub type Ticks = Vector<u32, Const<TICK_WORDS>>;
@@ -29,7 +28,7 @@ impl CheckedTicks {
         self.value
     }
 
-    pub fn record(&self, control: &[u32]) -> Ticks {
+    pub fn record(&self, control: &mut [u32]) -> Ticks {
         self.faults.record(control);
         self.value
     }
@@ -320,9 +319,9 @@ pub fn load_tick_pair(words: &[u32], at: usize, #[comptime] offset: usize) -> Ti
 }
 
 #[cube]
-pub fn store_tick_pair(words: &[u32], at: usize, #[comptime] offset: usize, value: Ticks) {
-    words.store_word(at + offset, value.extract(LOW_WORD));
-    words.store_word(at + comptime!(offset + 1), value.extract(HIGH_WORD));
+pub fn store_tick_pair(words: &mut [u32], at: usize, #[comptime] offset: usize, value: Ticks) {
+    words[at + offset] = value.extract(LOW_WORD);
+    words[at + comptime!(offset + 1)] = value.extract(HIGH_WORD);
 }
 
 #[cube]
@@ -719,6 +718,6 @@ mod tests {
 }
 
 #[cube]
-pub fn divide_up(value: Ticks, divisor: u32, control: &[u32]) -> Ticks {
+pub fn divide_up(value: Ticks, divisor: u32, control: &mut [u32]) -> Ticks {
     divide(plus(value, ticks(divisor - 1, 0)).record(control), divisor)
 }

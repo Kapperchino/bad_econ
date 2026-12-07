@@ -104,7 +104,7 @@ impl Claim {
 
 #[cube]
 pub(super) fn demand(words: &[u32], index: usize, overflow: usize) -> Ticks {
-    let amount = WordBalance::at(words, index).load();
+    let amount = load_tick_pair(words, index, 0usize);
     select(words[overflow] == 0, amount, ticks(u32::MAX, u32::MAX))
 }
 
@@ -499,7 +499,7 @@ impl FreightSettlementTiles {
         self.resources[base + ResourceWords::REQUEST_OVERFLOW] != 0
             || lt(
                 self.budget(resource),
-                WordBalance::at(&self.resources, base + ResourceWords::REQUESTED).load(),
+                load_tick_pair(&self.resources, base, comptime!(ResourceWords::REQUESTED)),
             )
     }
 
@@ -520,8 +520,8 @@ impl FreightSettlementTiles {
         index + u32::cast_from(emitted)
     }
 
-    fn seller_claim(&self, booking: &ReadyBooking) -> Claim {
-        let cost = times(booking.quantity, booking.path.fee).record(&self.control);
+    fn seller_claim(&mut self, booking: &ReadyBooking) -> Claim {
+        let cost = times(booking.quantity, booking.path.fee).record(&mut self.control);
         Claim {
             resource: booking.seller,
             priority: booking.priority,
@@ -539,23 +539,27 @@ impl FreightSettlementTiles {
         }
     }
 
-    pub(super) fn claim_emissions(&self, booking: &ReadyBooking) -> u32 {
-        let mut emitted = u32::cast_from(self.emits(&self.seller_claim(booking)));
+    pub(super) fn claim_emissions(&mut self, booking: &ReadyBooking) -> u32 {
+        let seller = self.seller_claim(booking);
+        let mut emitted = u32::cast_from(self.emits(&seller));
         let mut cursor = RegionCursor::new(&booking.path);
         let mut record = cursor.next(&self.config);
         while record < self.config.railway.region_count {
-            emitted += u32::cast_from(self.emits(&self.region_claim(booking, record)));
+            let region = self.region_claim(booking, record);
+            emitted += u32::cast_from(self.emits(&region));
             record = cursor.next(&self.config);
         }
         emitted
     }
 
     pub(super) fn emit_claims(&mut self, booking: &ReadyBooking, start: u32) {
-        let mut index = self.emit_claim(self.seller_claim(booking), start);
+        let seller = self.seller_claim(booking);
+        let mut index = self.emit_claim(seller, start);
         let mut cursor = RegionCursor::new(&booking.path);
         let mut record = cursor.next(&self.config);
         while record < self.config.railway.region_count {
-            index = self.emit_claim(self.region_claim(booking, record), index);
+            let region = self.region_claim(booking, record);
+            index = self.emit_claim(region, index);
             record = cursor.next(&self.config);
         }
     }

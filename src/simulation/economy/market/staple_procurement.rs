@@ -51,6 +51,7 @@ impl Simulation {
                     state: self.economy.state.buffer_arg(),
                     actors: self.economy.actors.buffer_arg(),
                     config: self.economy.config.launch(),
+                    tables: self.economy.config.tables(),
                     spatial: self.economy.spatial.buffer_arg(),
                     control: faults.tensor().buffer_arg(),
                     parameters: parameters.launch(),
@@ -96,6 +97,7 @@ struct FlourDemandInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     spatial: Box<[u32]>,
     control: Box<[u32]>,
     parameters: EconomyParameters,
@@ -107,6 +109,7 @@ struct FlourDemandTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     spatial: Words,
     control: Box<[u32]>,
     parameters: EconomyParameters,
@@ -120,6 +123,7 @@ impl FlourDemandTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             spatial: Words::buffer(&input.spatial),
             control: input.control,
             parameters: input.parameters,
@@ -140,8 +144,9 @@ impl Kernel for BakeryFlourDemand {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let config = &input.config;
+                let tables = &input.tables;
                 let spatial = &input.spatial;
-                let control = &input.control;
+                let control = &mut input.control;
                 let parameters = &input.parameters;
                 let output = &mut input.output;
                 let index = members.item;
@@ -166,6 +171,7 @@ impl Kernel for BakeryFlourDemand {
                         && economy.ledger.number(Field::FirstInput, baker) == flour
                     {
                         let order = PurchaseRequest::new(
+                            tables,
                             &mut economy,
                             spatial,
                             control,
@@ -175,11 +181,13 @@ impl Kernel for BakeryFlourDemand {
                         );
                         let ledger = &economy.ledger;
                         let held = ledger.stock_with_transit(flour, baker).record(control);
-                        let policy = ProducerReplenishment::new(&economy, control, baker, bread);
-                        let unrestrained = policy.units(comptime!(ReplenishmentMargin::Ignore));
+                        let policy = ProducerReplenishment::new(control, &economy, baker, bread);
+                        let unrestrained =
+                            policy.units(control, comptime!(ReplenishmentMargin::Ignore));
                         let without_margin = positive(unrestrained, held);
                         let budget = positive(
-                            enterprises::FirmPolicy::new(baker, control).purchasing_power(&economy),
+                            enterprises::FirmPolicy::new(baker)
+                                .purchasing_power(tables, control, &economy),
                             ledger.value(Field::CartagePayable, baker),
                         );
                         let batch_price = times32(

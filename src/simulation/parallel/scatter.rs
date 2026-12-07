@@ -4,7 +4,6 @@ use super::{
     scan_prefix,
     workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree},
 };
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::{
     Device,
     economy::market::sorting::sort_pairs,
@@ -98,14 +97,14 @@ impl ScatterSlots {
         words.set(self.base + item, 0u32);
     }
 
-    pub fn publish(&self, words: &[u32], item: u32, key: u32, first: u32, second: u32) {
-        words.store_word((self.base + item) as usize, key + 1);
-        words.store_word((self.base + self.items + item) as usize, first);
-        words.store_word((self.base + 2 * self.items + item) as usize, second);
+    pub fn publish(&self, words: &mut [u32], item: u32, key: u32, first: u32, second: u32) {
+        words[(self.base + item) as usize] = key + 1;
+        words[(self.base + self.items + item) as usize] = first;
+        words[(self.base + 2 * self.items + item) as usize] = second;
     }
 
-    pub fn withdraw(&self, words: &[u32], item: u32) {
-        words.store_word((self.base + item) as usize, 0u32);
+    pub fn withdraw(&self, words: &mut [u32], item: u32) {
+        words[(self.base + item) as usize] = 0u32;
     }
 }
 

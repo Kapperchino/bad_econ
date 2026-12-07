@@ -1,6 +1,5 @@
 use super::feedback::{FeedbackEntry, FeedbackJournal, SegmentTotal, add_count};
 use crate::ledger::TickLayout;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::{
     economy::*,
     parallel::group::{Grouped, clear_key, store_key},
@@ -63,10 +62,10 @@ impl FeedbackRecord {
         )
     }
 
-    fn take_count(&self, feedback: &[u32]) -> Ticks {
-        let count = self.count(feedback);
-        feedback.store_word(self.word(LOW_WORD), 0);
-        feedback.store_word(self.word(HIGH_WORD), 0);
+    fn take_count(&self, feedback: &mut [u32]) -> Ticks {
+        let count = self.count(&*feedback);
+        feedback[self.word(LOW_WORD)] = 0;
+        feedback[self.word(HIGH_WORD)] = 0;
         count
     }
 }
@@ -118,7 +117,7 @@ impl StapleJournal {
 
     pub fn observe(
         &self,
-        feedback: &[u32],
+        feedback: &mut [u32],
         journal: &mut FeedbackJournal,
         id: u32,
         order: &StapleOrder,
@@ -144,37 +143,25 @@ impl StapleJournal {
                 feedback[entry.word(StapleRecord::UNMET_HIGH)],
             );
             let visible = maximum(positive(previous, order.filled), shortage);
-            feedback.store_word(
-                entry.word(StapleRecord::UNMET_LOW),
-                visible.extract(LOW_WORD),
-            );
-            feedback.store_word(
-                entry.word(StapleRecord::UNMET_HIGH),
-                visible.extract(HIGH_WORD),
-            );
+            feedback[entry.word(StapleRecord::UNMET_LOW)] = visible.extract(LOW_WORD);
+            feedback[entry.word(StapleRecord::UNMET_HIGH)] = visible.extract(HIGH_WORD);
         }
     }
 
-    pub fn allocate(&self, feedback: &[u32], journal: &FeedbackJournal, id: u32, next: u32) {
+    pub fn allocate(&self, feedback: &mut [u32], journal: &FeedbackJournal, id: u32, next: u32) {
         let capacity = (feedback.len() as u32 - self.records) / comptime!(RECORD_WORDS as u32);
         if next < capacity {
             let actor = journal.field(id, comptime!(FeedbackEntry::ACTOR));
             let head = self.heads + actor;
             let entry = self.entry(next);
-            feedback.store_word(
-                entry.word(StapleRecord::SELLER),
-                journal.field(id, comptime!(FeedbackEntry::SELLER)),
-            );
-            feedback.store_word(
-                entry.word(StapleRecord::UNMET_LOW),
-                journal.field(id, comptime!(FeedbackEntry::SHORTAGE_LOW)),
-            );
-            feedback.store_word(
-                entry.word(StapleRecord::UNMET_HIGH),
-                journal.field(id, comptime!(FeedbackEntry::SHORTAGE_HIGH)),
-            );
-            feedback.store_word(entry.word(StapleRecord::NEXT), feedback[head as usize]);
-            feedback.store_word(head as usize, next + 1);
+            feedback[entry.word(StapleRecord::SELLER)] =
+                journal.field(id, comptime!(FeedbackEntry::SELLER));
+            feedback[entry.word(StapleRecord::UNMET_LOW)] =
+                journal.field(id, comptime!(FeedbackEntry::SHORTAGE_LOW));
+            feedback[entry.word(StapleRecord::UNMET_HIGH)] =
+                journal.field(id, comptime!(FeedbackEntry::SHORTAGE_HIGH));
+            feedback[entry.word(StapleRecord::NEXT)] = feedback[head as usize];
+            feedback[head as usize] = next + 1;
         } else {
             KernelFaults::new(comptime!(FaultFlags::STAPLE_OBSERVATION_CAPACITY)).record(feedback);
         }
@@ -184,11 +171,11 @@ impl StapleJournal {
         feedback[self.cursor as usize]
     }
 
-    pub fn advance_to(&self, feedback: &[u32], records: u32) {
-        feedback.store_word(self.cursor as usize, records);
+    pub fn advance_to(&self, feedback: &mut [u32], records: u32) {
+        feedback[self.cursor as usize] = records;
     }
 
-    pub fn corrected(&self, feedback: &[u32], seller: u32, legacy: Ticks) -> Ticks {
+    pub fn corrected(&self, feedback: &mut [u32], seller: u32, legacy: Ticks) -> Ticks {
         let terminal = FeedbackRecord::at(self.terminal_offset(seller));
         let observed = FeedbackRecord::at(self.observation_offset(seller));
         let exclude = terminal.take_count(feedback);
@@ -346,15 +333,15 @@ pub(in crate::simulation) struct FoldObservations;
 impl Kernel for FoldObservations {
     type Input = FoldObservationsInput;
 
-    fn execute(input: FoldObservationsInput, space: &Partitioning) {
-        let feedback = &input.feedback;
+    fn execute(mut input: FoldObservationsInput, space: &Partitioning) {
+        let feedback = &mut input.feedback;
         let mut groups = Words::buffer(&input.groups);
         let grouped = Grouped::new(input.items, input.region);
         let journal = StapleJournal::new(input.actors);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let run = ObservationRun::scan(feedback, &groups, &grouped, &journal, &members);
+                let run = ObservationRun::scan(&*feedback, &groups, &grouped, &journal, &members);
                 match comptime!(input.pass) {
                     ObservationPass::Partials => {
                         if members.unit + 1 == members.width

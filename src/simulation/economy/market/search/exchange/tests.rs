@@ -100,6 +100,7 @@ fn broker_funding_preserves_rounded_commissions_and_wide_budgets_on_gpu() -> any
 #[derive(CubeType, CubeLaunch)]
 struct SettlePortfolioInput {
     config: EconomySettings,
+    tables: MarketTables,
     buyer: u32,
     trades: Box<[u32]>,
 }
@@ -107,6 +108,7 @@ struct SettlePortfolioInput {
 #[derive(CubeType)]
 struct SettlePortfolioTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     buyer: u32,
     trades: Words,
 }
@@ -116,6 +118,7 @@ impl SettlePortfolioTiles {
     fn of(input: SettlePortfolioInput) -> SettlePortfolioTiles {
         SettlePortfolioTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             buyer: input.buyer,
             trades: Words::buffer(&input.trades),
         }
@@ -129,13 +132,14 @@ impl Kernel for SettlePortfolio {
     type Input = SettlePortfolioInput;
 
     fn execute(input: SettlePortfolioInput, space: &Partitioning) {
-        let input = SettlePortfolioTiles::of(input);
+        let mut input = SettlePortfolioTiles::of(input);
         for group in space {
             for _unit in &group {
-                refresh_topology(&input.config, input.buyer);
+                refresh_topology(&input.config, &mut input.tables, input.buyer);
                 for row in 0..input.trades.len() / 3 {
                     Relationship::record(
                         &input.config,
+                        &mut input.tables,
                         input.buyer,
                         input.trades.get(row * 3 + 1),
                         input.trades.get(row * 3),
@@ -190,7 +194,8 @@ fn indexed_settlement_preserves_eviction_ties_and_dirty_portfolio_updates_on_gpu
     ]);
     SettlePortfolio::launch_tiled(&device, Tiling::whole(ITEMS, 1, 1), |_| {
         SettlePortfolioInputLaunch {
-            config: simulation.economy.config.commercial_launch(),
+            config: simulation.economy.config.launch(),
+            tables: simulation.economy.config.commercial_tables(),
             buyer: buyer as u32,
             trades: trades.buffer_arg(),
         }
@@ -776,6 +781,7 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
 #[derive(CubeType, CubeLaunch)]
 struct SubmitProfiledQuoteInput {
     config: EconomySettings,
+    tables: MarketTables,
     parameters: EconomyParameters,
     control: Box<[u32]>,
     buyer: u32,
@@ -785,6 +791,7 @@ struct SubmitProfiledQuoteInput {
 #[derive(CubeType)]
 struct SubmitProfiledQuoteTiles {
     config: EconomyConfig,
+    tables: MarketTables,
     parameters: EconomyParameters,
     control: Box<[u32]>,
     buyer: u32,
@@ -796,6 +803,7 @@ impl SubmitProfiledQuoteTiles {
     fn of(input: SubmitProfiledQuoteInput) -> SubmitProfiledQuoteTiles {
         SubmitProfiledQuoteTiles {
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             parameters: input.parameters,
             control: input.control,
             buyer: input.buyer,
@@ -811,19 +819,21 @@ impl Kernel for SubmitProfiledQuote {
     type Input = SubmitProfiledQuoteInput;
 
     fn execute(input: SubmitProfiledQuoteInput, space: &Partitioning) {
-        let input = SubmitProfiledQuoteTiles::of(input);
+        let mut input = SubmitProfiledQuoteTiles::of(input);
         for group in space {
             for _unit in &group {
-                mark(&input.config, input.buyer, input.broker);
+                mark(&input.config, &mut input.tables, input.buyer, input.broker);
                 if input.parameters.matching_round == 0 {
-                    let work = RequestedWork::of(&input.config, input.buyer, input.broker);
+                    let work =
+                        RequestedWork::of(&input.config, &input.tables, input.buyer, input.broker);
                     let mut units = Wide::zero();
                     let mut fees = Wide::zero();
                     units.add(native(work.units));
                     fees.add(native(work.fee));
                     post_requests(
                         &input.config,
-                        &input.control,
+                        &mut input.tables,
+                        &mut input.control,
                         input.broker,
                         &units,
                         &fees,
@@ -893,7 +903,8 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         )?;
         SubmitProfiledQuote::launch_tiled(&device, Tiling::whole(ITEMS, 1, 1), |_| {
             SubmitProfiledQuoteInputLaunch {
-                config: sim.economy.config.commercial_launch(),
+                config: sim.economy.config.launch(),
+                tables: sim.economy.config.commercial_tables(),
                 parameters: params.launch(),
                 control: sim.economy.control.buffer_arg(),
                 buyer: buyer as u32,
@@ -1195,7 +1206,8 @@ fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyh
         |_| SearchInputLaunch {
             state: simulation.economy.state.buffer_arg(),
             actors: simulation.economy.actors.buffer_arg(),
-            config: config.commercial_launch(),
+            config: config.launch(),
+            tables: config.commercial_tables(),
             spatial: simulation.economy.spatial.buffer_arg(),
             proposals: simulation.market.work.proposals.buffer_arg(),
             searches: simulation.market.searches.requests.buffer_arg(),
@@ -1540,6 +1552,7 @@ struct CheckSellerInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     proposals: Box<[u32]>,
     control: Box<[u32]>,
     parameters: EconomyParameters,
@@ -1553,6 +1566,7 @@ struct CheckSellerTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    tables: MarketTables,
     proposals: Words,
     control: Box<[u32]>,
     parameters: EconomyParameters,
@@ -1568,6 +1582,7 @@ impl CheckSellerTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             proposals: Words::buffer(&input.proposals),
             control: input.control,
             parameters: input.parameters,
@@ -1590,20 +1605,22 @@ impl Kernel for CheckSeller {
             for _unit in &group {
                 let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
                 let mut balances = PeerBalances::new(
+                    &input.tables,
                     &mut economy,
                     &input.parameters,
                     input.seller,
                     &input.proposals,
-                    &input.control,
+                    &mut input.control,
                 );
                 let mut authorization = KernelEventStatus::new(comptime!(EventStatus::Rejected));
                 if input.prior == comptime!(EventStatus::Accepted as u32) {
                     authorization.set(comptime!(EventStatus::Accepted));
                 }
                 balances.offer(
+                    &mut input.tables,
                     &mut economy,
                     &mut input.proposals,
-                    &input.control,
+                    &mut input.control,
                     &input.parameters,
                     PeerOffer {
                         actor: input.buyer,
@@ -1715,6 +1732,7 @@ fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constrai
                 state: simulation.economy.state.buffer_arg(),
                 actors: simulation.economy.actors.buffer_arg(),
                 config: config.launch(),
+                tables: config.tables(),
                 proposals: simulation.market.work.proposals.buffer_arg(),
                 control: simulation.economy.control.buffer_arg(),
                 parameters: parameters.launch(),

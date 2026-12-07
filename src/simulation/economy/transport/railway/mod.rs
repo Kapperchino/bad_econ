@@ -109,7 +109,7 @@ impl Kernel for RailSystem {
                 match comptime!(input.stage) {
                     RailPass::Infrastructure => infrastructure(
                         &mut EconomyView::new(&input.state, &input.actors, &input.config),
-                        &input.control,
+                        &mut input.control,
                         &members,
                     ),
                     RailPass::DormantDemand => {
@@ -142,7 +142,7 @@ impl Kernel for RailSystem {
                     RailPass::CompleteQuotes => input.config.railway.complete_quotes(&members),
                     RailPass::Close => close(
                         &mut Ledger::new(&input.state, &input.config),
-                        &input.control,
+                        &mut input.control,
                         &members,
                     ),
                 }

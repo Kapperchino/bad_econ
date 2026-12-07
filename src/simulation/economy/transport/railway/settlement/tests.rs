@@ -154,21 +154,42 @@ impl Kernel for FitCheck {
                     let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
                         .candidate(&freight.config, 0);
                     let allowed = match comptime!(method) {
-                        FitMethod::Tracked => {
-                            CapacityRequest::new(&freight, &path, quantity, seller, zero())
-                                .fits_tracked()
-                        }
-                        FitMethod::Exhaustive => {
-                            CapacityRequest::new(&freight, &path, quantity, seller, zero())
-                                .fits_exhaustive()
-                        }
-                        FitMethod::Bounded => {
-                            CapacityRequest::new(&freight, &path, quantity, seller, zero()).fits()
-                        }
-                        FitMethod::Unconstrained => {
-                            CapacityRequest::new(&freight, &path, quantity, seller, zero())
-                                .fits_unconstrained()
-                        }
+                        FitMethod::Tracked => CapacityRequest::new(
+                            &freight.config,
+                            &freight.resources,
+                            &path,
+                            quantity,
+                            seller,
+                            zero(),
+                        )
+                        .fits_tracked(&mut freight.control),
+                        FitMethod::Exhaustive => CapacityRequest::new(
+                            &freight.config,
+                            &freight.resources,
+                            &path,
+                            quantity,
+                            seller,
+                            zero(),
+                        )
+                        .fits_exhaustive(&mut freight.control),
+                        FitMethod::Bounded => CapacityRequest::new(
+                            &freight.config,
+                            &freight.resources,
+                            &path,
+                            quantity,
+                            seller,
+                            zero(),
+                        )
+                        .fits(&mut freight.control),
+                        FitMethod::Unconstrained => CapacityRequest::new(
+                            &freight.config,
+                            &freight.resources,
+                            &path,
+                            quantity,
+                            seller,
+                            zero(),
+                        )
+                        .fits_unconstrained(&mut freight.control),
                     };
                     freight.bookings.set(4 * worker, u32::cast_from(allowed));
                     let mut cursor = RegionCursor::new(&path);

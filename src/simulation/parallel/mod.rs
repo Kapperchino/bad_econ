@@ -564,6 +564,7 @@ pub(super) fn scan_prefix(
                         preceding += count;
                     }
                 }
+                sync_cube();
             }
             PrefixSum {
                 inclusive: inclusive + preceding,

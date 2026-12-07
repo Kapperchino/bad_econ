@@ -2,7 +2,6 @@ use super::owners::used_share_chunks;
 use super::*;
 use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
 use crate::simulation::storage::rows::WordWindow;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 
 #[derive(CubeType, CubeLaunch)]
@@ -94,7 +93,11 @@ impl Kernel for FreightDispatch {
                 );
                 orders::store_dispatch(&mut input.dispatches, INITIALIZE_DISPATCH, initialized);
                 orders::store_dispatch(&mut input.dispatches, RETRY_RESOURCE_DISPATCH, 0);
-                ledger_dispatch(&input.progress, QUEUE_SCATTER_DISPATCH, max(initialized, 1));
+                ledger_dispatch(
+                    &mut input.progress,
+                    QUEUE_SCATTER_DISPATCH,
+                    max(initialized, 1),
+                );
             }
         }
     }
@@ -116,11 +119,11 @@ struct FreightQueue;
 impl Kernel for FreightQueue {
     type Input = QueueInput;
 
-    fn execute(input: QueueInput, space: &Partitioning) {
+    fn execute(mut input: QueueInput, space: &Partitioning) {
         for group in space {
             for _unit in &group {
                 queue_bookings(
-                    &input.progress,
+                    &mut input.progress,
                     &input.control,
                     input.workgroup,
                     input.chunks,
@@ -132,20 +135,12 @@ impl Kernel for FreightQueue {
 }
 
 #[cube]
-fn ledger_dispatch(progress: &[u32], #[comptime] slot: usize, groups: u32) {
+fn ledger_dispatch(progress: &mut [u32], #[comptime] slot: usize, groups: u32) {
     let base = comptime!((LEDGER_DISPATCH + slot) as u32);
-    progress.store_word(
-        (base + comptime!(orders::DispatchGroups::X as u32)) as usize,
-        min(groups, 65535),
-    );
-    progress.store_word(
-        (base + comptime!(orders::DispatchGroups::Y as u32)) as usize,
-        ceildiv(max(groups, 1), 65535),
-    );
-    progress.store_word(
-        (base + comptime!(orders::DispatchGroups::Z as u32)) as usize,
-        1u32,
-    );
+    progress[(base + comptime!(orders::DispatchGroups::X as u32)) as usize] = min(groups, 65535);
+    progress[(base + comptime!(orders::DispatchGroups::Y as u32)) as usize] =
+        ceildiv(max(groups, 1), 65535);
+    progress[(base + comptime!(orders::DispatchGroups::Z as u32)) as usize] = 1u32;
 }
 
 #[cube]
@@ -154,28 +149,28 @@ fn ledger_word(progress: &[u32], #[comptime] slot: usize, word: u32) -> u32 {
 }
 
 #[cube]
-fn copy_ledger_dispatch(progress: &[u32], #[comptime] source: usize, #[comptime] target: usize) {
+fn copy_ledger_dispatch(
+    progress: &mut [u32],
+    #[comptime] source: usize,
+    #[comptime] target: usize,
+) {
     for word in 0..3u32 {
-        progress.store_word(
-            (comptime!((LEDGER_DISPATCH + target) as u32) + word) as usize,
-            ledger_word(progress, source, word),
-        );
+        progress[(comptime!((LEDGER_DISPATCH + target) as u32) + word) as usize] =
+            ledger_word(&*progress, source, word);
     }
 }
 
 #[cube]
-fn empty_ledger_dispatch(progress: &[u32], #[comptime] target: usize) {
+fn empty_ledger_dispatch(progress: &mut [u32], #[comptime] target: usize) {
     for word in 0..3u32 {
-        progress.store_word(
-            (comptime!((LEDGER_DISPATCH + target) as u32) + word) as usize,
-            select(word == 0, 0u32, 1u32),
-        );
+        progress[(comptime!((LEDGER_DISPATCH + target) as u32) + word) as usize] =
+            select(word == 0, 0u32, 1u32);
     }
 }
 
 #[cube]
 pub(super) fn queue_bookings(
-    progress: &[u32],
+    progress: &mut [u32],
     control: &[u32],
     workgroup: u32,
     chunks: u32,
@@ -183,12 +178,12 @@ pub(super) fn queue_bookings(
 ) {
     let mut groups = 0u32;
     let mut shares = 0u32;
-    let enabled = execution_enabled(progress, control, execution);
+    let enabled = execution_enabled(&*progress, control, execution);
     if enabled {
         let count = progress[comptime!(execution.wave().progress())];
-        progress.store_word(CLAIM_COUNT, 0);
-        progress.store_word(CLAIM_COUNT + 1, 0);
-        progress.store_word(CLAIM_CURSOR, 0);
+        progress[CLAIM_COUNT] = 0;
+        progress[CLAIM_COUNT + 1] = 0;
+        progress[CLAIM_CURSOR] = 0;
         groups = ceildiv(count, workgroup);
         shares = used_share_chunks(count, chunks);
     }
@@ -206,26 +201,21 @@ pub(super) fn queue_bookings(
 
 #[cube]
 pub(super) fn admit_bookings(
-    progress: &[u32],
-    control: &[u32],
+    progress: &mut [u32],
+    control: &mut [u32],
     terms: &AdmissionTerms,
     #[comptime] execution: Execution,
 ) {
     let mut count = 0u32;
-    if execution_enabled(progress, control, execution) {
-        let demand = WordBalance::at(progress, CLAIM_COUNT).load();
+    if execution_enabled(&*progress, &*control, execution) {
+        let demand = load_tick_pair(&*progress, CLAIM_COUNT, 0usize);
         count = demand.extract(LOW_WORD);
         if comptime!(matches!(execution, Execution::Buffered(_)))
             && lt(ticks(terms.capacity, 0), demand)
         {
-            control.store_word(
-                crate::simulation::storage::flags::CLAIM_CAPACITY_LOW_WORD,
-                count,
-            );
-            control.store_word(
-                crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD,
-                demand.extract(HIGH_WORD),
-            );
+            control[crate::simulation::storage::flags::CLAIM_CAPACITY_LOW_WORD] = count;
+            control[crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD] =
+                demand.extract(HIGH_WORD);
             KernelFaults::new(comptime!(FaultFlags::CLAIM_CAPACITY)).record(control);
             WordBalance::at(progress, CLAIM_COUNT).store(zero());
             count = 0;
@@ -594,12 +584,12 @@ struct FreightAdmission;
 impl Kernel for FreightAdmission {
     type Input = AdmissionInput;
 
-    fn execute(input: AdmissionInput, space: &Partitioning) {
+    fn execute(mut input: AdmissionInput, space: &Partitioning) {
         for group in space {
             for _unit in &group {
                 admit_bookings(
-                    &input.progress,
-                    &input.control,
+                    &mut input.progress,
+                    &mut input.control,
                     &input.terms,
                     comptime!(input.execution),
                 );

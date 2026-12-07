@@ -63,7 +63,7 @@ impl Kernel for ConsolidationCheck {
     type Input = ConsolidationInput;
 
     fn execute(input: ConsolidationInput, space: &Partitioning) {
-        let input = ConsolidationTiles::of(input);
+        let mut input = ConsolidationTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -71,7 +71,7 @@ impl Kernel for ConsolidationCheck {
                 match comptime!(input.selection) {
                     Selection::Serial => consolidate_serial(
                         &mut economy,
-                        &input.control,
+                        &mut input.control,
                         input.farm,
                         input.required,
                         &members,
@@ -79,7 +79,7 @@ impl Kernel for ConsolidationCheck {
                     Selection::Bulk => consolidate_farm(
                         &mut economy,
                         &input.spatial,
-                        &input.control,
+                        &mut input.control,
                         input.farm,
                         input.required,
                         &members,
@@ -161,7 +161,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
 #[cube]
 fn consolidate_serial(
     economy: &mut EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     farm: u32,
     required: u32,
     members: &Members,

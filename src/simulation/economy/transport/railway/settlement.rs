@@ -69,6 +69,7 @@ word_layout!(pub(super) struct ProgressWords {
 const RESOURCE_WORDS: usize = ResourceWords::WORDS;
 const LEDGER_DISPATCH: usize = FREIGHT_PROGRESS_WORDS;
 const LEDGER_TALLY: usize = LEDGER_DISPATCH + FREIGHT_DISPATCH_WORDS + FREIGHT_FUSED_WORDS;
+const LEDGER_CLAIM_TALLIES: usize = LEDGER_TALLY + FREIGHT_TALLY_WORDS;
 const ACCOUNT_WORDS: usize = AccountWords::WORDS;
 const CLAIM_COUNT: usize = ProgressWords::CLAIM_COUNT;
 const CLAIM_CURSOR: usize = ProgressWords::CLAIM_CURSOR;
@@ -521,8 +522,8 @@ impl FreightSettlementTiles {
             (KernelStage::ClaimTotal, DispatchFusion::Fused, _) => {
                 if members.item == 0 {
                     admit_bookings(
-                        &self.progress,
-                        &self.control,
+                        &mut self.progress,
+                        &mut self.control,
                         &self.terms,
                         comptime!(self.execution),
                     );
@@ -531,7 +532,7 @@ impl FreightSettlementTiles {
             (KernelStage::Queue, DispatchFusion::Fused, _) => {
                 if self.queue_writer(members) {
                     queue_bookings(
-                        &self.progress,
+                        &mut self.progress,
                         &self.control,
                         members.width,
                         self.share_chunks,
@@ -542,7 +543,7 @@ impl FreightSettlementTiles {
             (KernelStage::Release, DispatchFusion::Fused, Wave::Initial) => {
                 if members.item == 0 {
                     queue_bookings(
-                        &self.progress,
+                        &mut self.progress,
                         &self.control,
                         members.width,
                         self.share_chunks,
@@ -565,7 +566,7 @@ impl FreightSettlementTiles {
                     self.progress[comptime!(Wave::Retry.progress())] = 0;
                 }
                 if id < actors {
-                    WordBalance::at(&self.resources, base)
+                    WordBalance::at(&mut self.resources, base)
                         .store(Ledger::new(&self.state, &self.config).value(Field::Cash, id));
                 }
             }
@@ -578,7 +579,7 @@ impl FreightSettlementTiles {
                 if id < actors {
                     let cash = Ledger::new(&self.state, &self.config).value(Field::Cash, id);
                     let available = minimum(cash, self.budget(id));
-                    WordBalance::at(&self.resources, base).store(available);
+                    WordBalance::at(&mut self.resources, base).store(available);
                     for field in 0..ACCOUNT_WORDS {
                         self.accounts[id as usize * ACCOUNT_WORDS + field] = 0;
                     }
@@ -590,7 +591,7 @@ impl FreightSettlementTiles {
                         &Ledger::new(&self.state, &self.config),
                         comptime!(RailCapacityField::Available),
                     );
-                    WordBalance::at(&self.resources, base).store(stock);
+                    WordBalance::at(&mut self.resources, base).store(stock);
                 }
                 self.count_queue(invocation, queued, members);
             }

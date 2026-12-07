@@ -297,7 +297,7 @@ impl Kernel for OwnershipPayments {
                         share.number(DistributionShare::FIRM),
                         share.number(DistributionShare::UNITS),
                         beneficiaries.get(index),
-                        &input.control,
+                        &mut input.control,
                     );
                     RowMut::of(payments.at(&unit)).set_amount(PaymentRecord::AMOUNT, amount);
                 }
@@ -310,7 +310,7 @@ impl Kernel for OwnershipPayments {
 impl Kernel for OwnershipDistribution {
     type Input = DistributionInput;
 
-    fn execute(input: DistributionInput, space: &Partitioning) {
+    fn execute(mut input: DistributionInput, space: &Partitioning) {
         let config = EconomyConfig::of(input.config);
         let mut ledger = StateWords::new(Words::buffer(&input.state), &config);
         let accounts = ShareAccounts {
@@ -325,7 +325,7 @@ impl Kernel for OwnershipDistribution {
                     &mut ledger,
                     &accounts,
                     unit.origin(ITEM) as u32,
-                    &input.control,
+                    &mut input.control,
                 );
             }
         }
@@ -339,7 +339,7 @@ fn payment(
     firm: u32,
     units: u32,
     beneficiary: u32,
-    control: &[u32],
+    control: &mut [u32],
 ) -> Ticks {
     let config = ledger.config;
     let cash = ledger.value(Field::Cash, firm);
@@ -358,7 +358,12 @@ fn payment(
 }
 
 #[cube]
-fn distribute(ledger: &mut StateWords<'_>, accounts: &ShareAccounts, actor: u32, control: &[u32]) {
+fn distribute(
+    ledger: &mut StateWords<'_>,
+    accounts: &ShareAccounts,
+    actor: u32,
+    control: &mut [u32],
+) {
     let start = accounts.offsets.get(actor);
     let end = accounts.offsets.get(actor + 1);
     if actor < ledger.config.actors && start < end {
@@ -384,7 +389,7 @@ fn distribute(ledger: &mut StateWords<'_>, accounts: &ShareAccounts, actor: u32,
 }
 
 #[cube]
-fn account_balance(cash: Ticks, total: Ticks, firm: u32, actor: u32, control: &[u32]) -> Ticks {
+fn account_balance(cash: Ticks, total: Ticks, firm: u32, actor: u32, control: &mut [u32]) -> Ticks {
     let mut balance = minus(cash, total);
     if firm != actor {
         let credited = plus(cash, total);
@@ -412,7 +417,7 @@ struct OriginalDistribution;
 impl Kernel for OriginalDistribution {
     type Input = OriginalDistributionInput;
 
-    fn execute(input: OriginalDistributionInput, space: &Partitioning) {
+    fn execute(mut input: OriginalDistributionInput, space: &Partitioning) {
         let config = EconomyConfig::of(input.config);
         let mut ledger = StateWords::new(Words::buffer(&input.state), &config);
         let actors = ActorKinds {
@@ -423,7 +428,7 @@ impl Kernel for OriginalDistribution {
         for group in space {
             for unit in &group {
                 if unit.origin(ITEM) == 0 {
-                    serial_distribution(&mut ledger, &actors, &shares, &input.control);
+                    serial_distribution(&mut ledger, &actors, &shares, &mut input.control);
                 }
             }
         }
@@ -436,7 +441,7 @@ fn serial_distribution(
     ledger: &mut StateWords<'_>,
     actors: &ActorKinds,
     shares: &Words,
-    control: &[u32],
+    control: &mut [u32],
 ) {
     let config = ledger.config;
     let mut cursor = 1u32;

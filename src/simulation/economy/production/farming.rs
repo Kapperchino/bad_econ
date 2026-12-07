@@ -106,7 +106,7 @@ impl CropDay {
         self.cultivating() || (self.rotates_wheat(good) && self.harvesting())
     }
 
-    pub fn inventory_target(&self, control: &[u32], demand: Ticks) -> Ticks {
+    pub fn inventory_target(&self, control: &mut [u32], demand: Ticks) -> Ticks {
         times(production_target(control, demand), self.days_to_harvest()).record(control)
     }
 }
@@ -126,7 +126,7 @@ impl HarvestYield {
         }
     }
 
-    fn quantity(&self, control: &[u32], completed: Ticks) -> Ticks {
+    fn quantity(&self, control: &mut [u32], completed: Ticks) -> Ticks {
         let whole = divide(completed, self.divisor);
         let remainder = minus(completed, times(whole, self.divisor).record(control));
         plus(
@@ -173,7 +173,7 @@ impl FarmSite {
             )
     }
 
-    pub fn offer_wheat(&self, ledger: &mut Ledger<'_>, control: &[u32], day: u32) {
+    pub fn offer_wheat(&self, ledger: &mut Ledger<'_>, control: &mut [u32], day: u32) {
         let date = CropCalendar::new(ledger.config).on(day);
         if date.rotates_wheat(self.good) && !date.continuous() && self.is_farm(&*ledger) {
             let firm = self.actor;
@@ -192,7 +192,7 @@ impl FarmSite {
         }
     }
 
-    fn hectares(&self, ledger: &Ledger<'_>, control: &[u32]) -> Ticks {
+    fn hectares(&self, ledger: &Ledger<'_>, control: &mut [u32]) -> Ticks {
         plus(
             ledger.value(Field::FarmHectares, self.actor),
             ledger.value(Field::OccupiedPlots, self.actor),
@@ -200,7 +200,7 @@ impl FarmSite {
         .record(control)
     }
 
-    fn rotation_yield(&self, ledger: &Ledger<'_>, control: &[u32]) -> Ticks {
+    fn rotation_yield(&self, ledger: &Ledger<'_>, control: &mut [u32]) -> Ticks {
         let config = ledger.config;
         ratio(
             self.hectares(ledger, control),
@@ -229,26 +229,23 @@ pub(in crate::simulation::economy) struct FarmOutput {
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct FarmPlan<'a, 'b> {
     ledger: &'a Ledger<'b>,
-    control: &'a [u32],
     site: FarmSite,
     day: CropDay,
 }
 
 #[cube]
 impl<'a, 'b> FarmPlan<'a, 'b> {
-    pub fn new(ledger: &'a Ledger<'b>, control: &'a [u32], site: FarmSite, day: u32) -> Self {
+    pub fn new(ledger: &'a Ledger<'b>, site: FarmSite, day: u32) -> Self {
         let date = CropCalendar::new(ledger.config).on(day);
         FarmPlan::<'a, 'b> {
             ledger,
-            control,
             site,
             day: date,
         }
     }
 
-    pub fn funded_shifts(&self, budget: &employment::ShiftBudget) -> Ticks {
+    pub fn funded_shifts(&self, control: &mut [u32], budget: &employment::ShiftBudget) -> Ticks {
         let actor = self.site.actor;
-        let control = self.control;
         let ledger = self.ledger;
         let good = self.site.good;
         let config = ledger.config;
@@ -276,9 +273,8 @@ impl<'a, 'b> FarmPlan<'a, 'b> {
         funded
     }
 
-    pub fn starts(&self) -> Ticks {
+    pub fn starts(&self, control: &mut [u32]) -> Ticks {
         let actor = self.site.actor;
-        let control = self.control;
         let ledger = self.ledger;
         let good = self.site.good;
         let config = ledger.config;
@@ -340,26 +336,23 @@ impl<'a, 'b> FarmPlan<'a, 'b> {
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct FarmProduction<'a> {
     ledger: Ledger<'a>,
-    control: &'a [u32],
     site: FarmSite,
     day: CropDay,
 }
 
 #[cube]
 impl<'a> FarmProduction<'a> {
-    pub fn new(ledger: &'a mut Ledger<'_>, control: &'a [u32], site: FarmSite, day: u32) -> Self {
+    pub fn new(ledger: &'a mut Ledger<'_>, site: FarmSite, day: u32) -> Self {
         let date = CropCalendar::new(ledger.config).on(day);
         FarmProduction::<'a> {
             ledger: Ledger::new(&ledger.words, ledger.config),
-            control,
             site,
             day: date,
         }
     }
 
-    fn harvest(&mut self, completed: Ticks) -> Ticks {
+    fn harvest(&mut self, control: &mut [u32], completed: Ticks) -> Ticks {
         let actor = self.site.actor;
-        let control = self.control;
         let ledger = &mut self.ledger;
         let pending = plus(ledger.value(Field::CropWork, actor), completed).record(control);
         let ready = self.day.harvesting();
@@ -372,9 +365,8 @@ impl<'a> FarmProduction<'a> {
         yield_ticks
     }
 
-    fn reap(&mut self, completed: Ticks) -> Ticks {
+    fn reap(&mut self, control: &mut [u32], completed: Ticks) -> Ticks {
         let actor = self.site.actor;
-        let control = self.control;
         let ledger = &mut self.ledger;
         let standing = ledger.value(Field::CropWork, actor);
         let reaped = times(
@@ -393,9 +385,8 @@ impl<'a> FarmProduction<'a> {
         recovered
     }
 
-    pub fn finish(&mut self, completed: Ticks) -> FarmOutput {
+    pub fn finish(&mut self, control: &mut [u32], completed: Ticks) -> FarmOutput {
         let actor = self.site.actor;
-        let control = self.control;
         let good = self.site.good;
         let config = self.ledger.config;
         let crop = self.site.is_farm(&self.ledger);
@@ -403,9 +394,9 @@ impl<'a> FarmProduction<'a> {
         let mut available = completed;
         if crop {
             available = if self.day.rotates_wheat(good) && ready && !self.day.continuous() {
-                self.reap(completed)
+                self.reap(control, completed)
             } else {
-                self.harvest(completed)
+                self.harvest(control, completed)
             };
         }
         let ledger = &mut self.ledger;
@@ -454,7 +445,10 @@ impl<'a> FarmProduction<'a> {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn production_target(control: &[u32], demand: Ticks) -> Ticks {
+pub(in crate::simulation::economy) fn production_target(
+    control: &mut [u32],
+    demand: Ticks,
+) -> Ticks {
     divide(
         plus(times(demand, 5).record(control), ticks(3, 0)).record(control),
         4,

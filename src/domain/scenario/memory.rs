@@ -96,7 +96,7 @@ fn railway_words(scenario: &Scenario, actors: u64) -> u64 {
             let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
             let freight_actors = (actors + growth).next_multiple_of(growth);
             (freight_actors + scenario.rail_geography.regions.len() as u64)
-                * (railway::FREIGHT_RESOURCE_WORDS + 1) as u64
+                * (railway::FREIGHT_RESOURCE_WORDS + 2) as u64
                 + freight_actors
                     * (railway::FREIGHT_ACCOUNT_WORDS
                         + railway::FREIGHT_BOOKING_WORDS

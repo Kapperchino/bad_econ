@@ -48,18 +48,18 @@ impl Kernel for RequestTotals {
     type Input = TotalsInput;
 
     fn execute(input: TotalsInput, space: &Partitioning) {
-        let input = TotalsTiles::of(input);
+        let mut input = TotalsTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                request_totals(&input, &members);
+                request_totals(&mut input, &members);
             }
         }
     }
 }
 
 #[cube]
-fn request_totals(input: &TotalsTiles, members: &Members) {
+fn request_totals(input: &mut TotalsTiles, members: &Members) {
     let resource = members.item;
     if resource < input.owners {
         let mut total = ShareTotal::empty();
@@ -69,7 +69,7 @@ fn request_totals(input: &TotalsTiles, members: &Members) {
         }
         let base = resource as usize * RESOURCE_WORDS;
         accrue_demand(
-            &input.resources,
+            &mut input.resources,
             base + ResourceWords::REQUESTED,
             base + ResourceWords::REQUEST_OVERFLOW,
             &total,

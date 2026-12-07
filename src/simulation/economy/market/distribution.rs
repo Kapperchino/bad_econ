@@ -52,7 +52,14 @@ pub(super) struct FlourClearance {
 
 #[cube]
 impl FlourClearance {
-    pub(super) fn new(ledger: &Ledger<'_>, firm: u32, output: u32, good: u32, ask: u32) -> Self {
+    pub(super) fn new(
+        tables: &MarketTables,
+        ledger: &Ledger<'_>,
+        firm: u32,
+        output: u32,
+        good: u32,
+        ask: u32,
+    ) -> Self {
         let config = ledger.config;
         let mut clearance = FlourClearance {
             forecast_reserve: zero(),
@@ -87,7 +94,7 @@ impl FlourClearance {
             );
             let units = max(ledger.number(Field::OutputTicks, firm), 1);
             let cost = ledger.number_at(pricing::cost_field(config, output, good), firm);
-            let booked = select(cost == 0, config.opening_price(good - 1), cost);
+            let booked = select(cost == 0, tables.opening_price(good - 1), cost);
             let basis = plus(pricing::batch_pay(ledger, firm), times32(booked, units));
             clearance.forecast_reserve = reserve;
             clearance.surplus = lt(reserve, stock);
@@ -108,6 +115,7 @@ impl FlourClearance {
 
 #[cube]
 pub(in crate::simulation::economy) fn flour_reserve(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     firm: u32,
     good: u32,
@@ -118,7 +126,7 @@ pub(in crate::simulation::economy) fn flour_reserve(
         let output = economy.actors.kind(firm).output();
         let field = pricing::retail_field(ledger.config, good, comptime!(RetailAccount::Quote));
         let ask = ledger.number_at(field, firm);
-        let clearance = FlourClearance::new(ledger, firm, output, good, ask);
+        let clearance = FlourClearance::new(tables, ledger, firm, output, good, ask);
         reserve = select(clearance.marked_down, clearance.forecast_reserve, zero());
     }
     reserve
@@ -151,7 +159,7 @@ struct RetailTerms {
 
 #[cube]
 impl RetailTerms {
-    fn new(economy: &EconomyView<'_>, control: &[u32], firm: u32) -> Self {
+    fn new(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Self {
         let ledger = &economy.ledger;
         let payroll = pricing::batch_pay(ledger, firm);
         RetailTerms {
@@ -170,8 +178,9 @@ impl RetailTerms {
 
     fn quote(
         &self,
+        tables: &MarketTables,
         ledger: &Ledger<'_>,
-        control: &[u32],
+        control: &mut [u32],
         good: u32,
         #[comptime] basis: QuoteBasis,
     ) -> u32 {
@@ -180,7 +189,7 @@ impl RetailTerms {
         let mut quote = handling;
         if !comptime!(matches!(basis, QuoteBasis::Clearance)) {
             let cost = ledger.number_at(pricing::cost_field(config, self.output, good), self.firm);
-            let replacement = select(cost == 0, config.opening_price(good - 1), cost);
+            let replacement = select(cost == 0, tables.opening_price(good - 1), cost);
             quote = plus(ticks(replacement, 0), handling).record(control);
         }
         if comptime!(matches!(basis, QuoteBasis::TargetMargin)) {
@@ -194,7 +203,13 @@ impl RetailTerms {
         .extract(LOW_WORD)
     }
 
-    fn pass_through_replacement_cost(&self, ledger: &mut Ledger<'_>, control: &[u32], good: u32) {
+    fn pass_through_replacement_cost(
+        &self,
+        tables: &MarketTables,
+        ledger: &mut Ledger<'_>,
+        control: &mut [u32],
+        good: u32,
+    ) {
         let config = ledger.config;
         let incoming = ledger.good_value(GoodAccount::Transit, good, self.firm);
         if !equal(incoming, zero()) {
@@ -204,7 +219,13 @@ impl RetailTerms {
                 pricing::retail_field(config, good, comptime!(RetailAccount::Quote)),
             );
             let posted = ledger.number_at(field, self.firm);
-            let target = self.quote(&*ledger, control, good, comptime!(QuoteBasis::TargetMargin));
+            let target = self.quote(
+                tables,
+                &*ledger,
+                control,
+                good,
+                comptime!(QuoteBasis::TargetMargin),
+            );
             let premium = posted - min(posted, target);
             let discount = ceildiv(premium * config.price_response, POLICY_SCALE);
             ledger.set_number_at(field, self.firm, posted - discount);
@@ -213,8 +234,9 @@ impl RetailTerms {
 
     fn reprice(
         &self,
+        tables: &MarketTables,
         ledger: &mut Ledger<'_>,
-        control: &[u32],
+        control: &mut [u32],
         good: u32,
         orders: Ticks,
         target: Ticks,
@@ -228,7 +250,7 @@ impl RetailTerms {
         if config.price_response > 0 && price > 0 {
             let stale =
                 lt(target, stock) && lt(demand, ledger.value(Field::BasicOutputTicks, firm));
-            let clearance = FlourClearance::new(&*ledger, firm, self.output, good, price);
+            let clearance = FlourClearance::new(tables, &*ledger, firm, self.output, good, price);
             let carry_clearance = clearance.preserves_closing_quote();
             let rule = Code::<RetailQuoteRule>::select(
                 !equal(orders, zero()) && !carry_clearance,
@@ -252,8 +274,13 @@ impl RetailTerms {
                     max(price, min_price + step) - step
                 }
                 RetailQuoteRule::COVER_COST_WORD => {
-                    let goal =
-                        self.quote(&*ledger, control, good, comptime!(QuoteBasis::TargetMargin));
+                    let goal = self.quote(
+                        tables,
+                        &*ledger,
+                        control,
+                        good,
+                        comptime!(QuoteBasis::TargetMargin),
+                    );
                     let movement = ceildiv(
                         (max(goal, price) - min(goal, price)) * config.price_response,
                         POLICY_SCALE,
@@ -330,9 +357,10 @@ fn delivery_to_store(economy: &EconomyView<'_>, stores: &Words, warehouse: u32) 
 
 #[cube]
 pub(in crate::simulation::economy) fn open(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     stores: &Words,
-    control: &[u32],
+    control: &mut [u32],
     firm: u32,
 ) {
     let mut terms = RetailTerms::new(&*economy, control, firm);
@@ -364,16 +392,34 @@ pub(in crate::simulation::economy) fn open(
         );
         let posted = ledger.number_at(quote_field, firm);
         if posted == 0 && (wholesale || good != terms.output) {
-            let initial = terms.quote(&*ledger, control, good, comptime!(QuoteBasis::TargetMargin));
+            let initial = terms.quote(
+                tables,
+                &*ledger,
+                control,
+                good,
+                comptime!(QuoteBasis::TargetMargin),
+            );
             ledger.set_number_at(quote_field, firm, initial);
         } else {
-            let clearance = FlourClearance::new(&*ledger, firm, terms.output, good, posted);
+            let clearance = FlourClearance::new(tables, &*ledger, firm, terms.output, good, posted);
             let exhausted_clearance = clearance.marked_down && !clearance.surplus;
             if wholesale || exhausted_clearance {
                 let floor = if wholesale && clearance.preserves_opening_quote() {
-                    terms.quote(&*ledger, control, good, comptime!(QuoteBasis::Clearance))
+                    terms.quote(
+                        tables,
+                        &*ledger,
+                        control,
+                        good,
+                        comptime!(QuoteBasis::Clearance),
+                    )
                 } else {
-                    terms.quote(&*ledger, control, good, comptime!(QuoteBasis::BreakEven))
+                    terms.quote(
+                        tables,
+                        &*ledger,
+                        control,
+                        good,
+                        comptime!(QuoteBasis::BreakEven),
+                    )
                 };
                 ledger.set_number_at(quote_field, firm, max(posted, floor));
             }
@@ -384,7 +430,7 @@ pub(in crate::simulation::economy) fn open(
 #[cube]
 pub(in crate::simulation::economy) fn record(
     economy: &mut EconomyView<'_>,
-    feedback: &[u32],
+    feedback: &mut [u32],
     good: u32,
     firm: u32,
 ) {
@@ -398,7 +444,7 @@ pub(in crate::simulation::economy) fn record(
         let units = minus(sales, ledger.value_at(prior_sales, firm));
         ledger.set_at(prior_sales, firm, sales);
         let unfilled =
-            FeedbackRecord::at(market::staple_feedback::unfilled_offset(firm)).count(feedback);
+            FeedbackRecord::at(market::staple_feedback::unfilled_offset(firm)).count(&*feedback);
         let prior_unfilled = config.fields - comptime!(RetailAccount::PRIOR_UNFILLED as u32);
         let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
         let rejected = if comptime!(config.separate_stores == Feature::Enabled) {
@@ -411,25 +457,18 @@ pub(in crate::simulation::economy) fn record(
         }
         ledger.set_at(prior_unfilled, firm, unfilled);
         let orders = pricing::retail_field(config, good, comptime!(RetailAccount::Orders));
-        ledger.increase_at(
-            feedback,
-            orders,
-            firm,
-            plus(units, rejected).record(feedback),
-        );
+        let ordered = plus(units, rejected).record(feedback);
+        ledger.increase_at(feedback, orders, firm, ordered);
         let price = ledger.number_at(terms.price, firm);
         let cost = ledger.number_at(pricing::cost_field(config, output, good), firm);
-        ledger.increase(
-            feedback,
-            Field::BusinessRevenue,
-            firm,
-            times(units, price).record(feedback),
-        );
+        let revenue = times(units, price).record(feedback);
+        ledger.increase(feedback, Field::BusinessRevenue, firm, revenue);
+        let expense = times(units, cost).record(feedback);
         ledger.increase_at(
             feedback,
             config.fields - comptime!(RetailAccount::REPLACEMENT_EXPENSE as u32),
             firm,
-            times(units, cost).record(feedback),
+            expense,
         );
     }
 }
@@ -453,8 +492,9 @@ pub(in crate::simulation::economy) fn daily_handling_capacity(
 
 #[cube]
 pub(in crate::simulation::economy) fn plan_shifts(
+    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     firm: u32,
     day: u32,
 ) -> Ticks {
@@ -467,7 +507,8 @@ pub(in crate::simulation::economy) fn plan_shifts(
             == crate::domain::enterprise::CommercialNetworks::Enabled
     ) && pricing::distributor(&economy.ledger, firm)
     {
-        let service = market::search::relationships::staffing(&economy.ledger, control, firm, day);
+        let service =
+            market::search::relationships::staffing(tables, &economy.ledger, control, firm, day);
         demand = plus(demand, service).record(control);
     }
     let units = minimum(demand, daily_handling_capacity(&*economy, firm));
@@ -495,7 +536,7 @@ pub(in crate::simulation::economy) fn plan_shifts(
 #[cube]
 pub(in crate::simulation::economy) fn handling_demand(
     economy: &EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     firm: u32,
 ) -> Ticks {
     let ledger = &economy.ledger;
@@ -529,8 +570,9 @@ pub(in crate::simulation::economy) fn handling_demand(
 
 #[cube]
 pub(in crate::simulation::economy) fn close(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     firm: u32,
     day: u32,
 ) {
@@ -557,6 +599,7 @@ pub(in crate::simulation::economy) fn close(
         if good != terms.output {
             let target = times(demand, coverage.secondary_days(good)).record(control);
             terms.reprice(
+                tables,
                 &mut economy.ledger,
                 control,
                 good,
@@ -566,7 +609,7 @@ pub(in crate::simulation::economy) fn close(
             );
         }
         if wholesale {
-            terms.pass_through_replacement_cost(&mut economy.ledger, control, good);
+            terms.pass_through_replacement_cost(tables, &mut economy.ledger, control, good);
         }
     }
 }

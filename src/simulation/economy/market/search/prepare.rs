@@ -1,6 +1,5 @@
 use super::*;
 use crate::domain::{enterprise::EnterpriseModel, property::ProjectStatus};
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 #[cube]
 fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
@@ -41,7 +40,7 @@ impl SearchTiles {
             let reserve = consumption::ConsumerFoodReserve::capture(
                 &Ledger::new(&self.state, &self.config),
                 &self.actors.clone(),
-                &self.control,
+                &mut self.control,
                 invocation,
                 self.parameters.day,
             );
@@ -58,9 +57,9 @@ impl SearchTiles {
         let spatial = &self.spatial;
         let proposals = &mut self.proposals;
         let searches = &mut self.searches;
-        let successes: &[u32] = &self.successes;
+        let successes: &mut [u32] = &mut self.successes;
         let scratch = &mut self.scratch;
-        let control: &[u32] = &self.control;
+        let control: &mut [u32] = &mut self.control;
         let status_reset = comptime!(self.status_reset);
         let config = economy.ledger.config;
         let mut id = invocation;
@@ -68,13 +67,13 @@ impl SearchTiles {
         let mut eligible = false;
         let masks = ceildiv(config.actors, 32);
         if invocation < masks + ceildiv(config.actors, orders::COMPACTION_BLOCK) {
-            successes.store_word(invocation as usize, 0);
+            successes[invocation as usize] = 0;
         }
         let flags = orders::success_flag(config.actors, 0u32);
         let cleared = config.actors + min(comptime!(orders::PREFIX_BUYERS), config.actors);
         let mut word = select(invocation < span, invocation, cleared);
         while word < cleared {
-            successes.store_word((flags + word) as usize, 0);
+            successes[(flags + word) as usize] = 0;
             word += span;
         }
         let count = match comptime!(round) {
@@ -153,6 +152,7 @@ impl SearchTiles {
                     match market {
                         MarketFlag::Labor => {
                             let labor = employment::LaborSearch::new(
+                                &self.tables,
                                 &*economy,
                                 control,
                                 parameters,
@@ -166,6 +166,7 @@ impl SearchTiles {
                         }
                         MarketFlag::Input(_) | MarketFlag::Consumer(_) | MarketFlag::Household => {
                             let order = PurchaseRequest::with_reserves(
+                                &self.tables,
                                 economy,
                                 spatial,
                                 control,
@@ -268,6 +269,7 @@ impl SearchTiles {
                                 candidates = local::pickup_mask(&*economy, &*searches, id);
                             }
                             local::staple(
+                                &self.tables,
                                 &*economy,
                                 spatial,
                                 control,

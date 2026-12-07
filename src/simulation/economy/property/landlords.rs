@@ -67,7 +67,7 @@ impl Kernel for RentalBusinesses {
     type Input = RentalInput;
 
     fn execute(input: RentalInput, space: &Partitioning) {
-        let input = RentalTiles::of(input);
+        let mut input = RentalTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -87,19 +87,23 @@ impl Kernel for RentalBusinesses {
                             economy.ledger.set_number(Field::Landlord, group, 0);
                         }
                         RentalStage::Supply => {
-                            RentalGroup::new(&input.config, &input.control, group)
-                                .open(&mut economy.ledger);
+                            RentalGroup::new(&input.config, group)
+                                .open(&mut input.control, &mut economy.ledger);
                         }
                         RentalStage::Allocate => {
-                            RentalGroup::new(&input.config, &input.control, group).allocate(
+                            RentalGroup::new(&input.config, group).allocate(
+                                &mut input.control,
                                 &mut economy,
                                 input.scan,
                                 &members,
                             );
                         }
                         RentalStage::Accounts => {
-                            RentalGroup::new(&input.config, &input.control, group)
-                                .settle(&mut economy, &members);
+                            RentalGroup::new(&input.config, group).settle(
+                                &mut input.control,
+                                &mut economy,
+                                &members,
+                            );
                         }
                     }
                 }
@@ -168,7 +172,7 @@ fn construction_price(ledger: &Ledger<'_>, firm: u32) -> u32 {
 }
 
 #[cube]
-fn upkeep_cost(ledger: &Ledger<'_>, control: &[u32], firm: u32) -> Ticks {
+fn upkeep_cost(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
     times(maintenance(ledger, firm), construction_price(ledger, firm)).record(control)
 }
 
@@ -193,7 +197,7 @@ fn maintenance_expired(ledger: &Ledger<'_>, firm: u32) -> bool {
 }
 
 #[cube]
-pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &[u32], firm: u32) {
+pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32) {
     let due = maintenance_due(&*ledger, firm);
     let work = minimum(due, ledger.value(Field::Construction, firm));
     if !equal(work, zero()) {
@@ -227,30 +231,27 @@ struct RentalReceipts {
 }
 
 #[derive(CubeType)]
-struct RentalGroup<'a> {
+struct RentalGroup {
     firm: u32,
     start: u32,
     end: u32,
-    control: &'a [u32],
 }
 
 #[cube]
-impl<'a> RentalGroup<'a> {
-    fn new(config: &EconomyConfig, control: &'a [u32], group: u32) -> Self {
+impl RentalGroup {
+    fn new(config: &EconomyConfig, group: u32) -> Self {
         let account = RecordView::at(
             &config.rental_accounts,
             (group * comptime!(RentalAccountRecord::WORDS as u32)) as usize,
         );
-        RentalGroup::<'a> {
+        RentalGroup {
             firm: account.number(RentalAccountRecord::FIRM),
             start: account.number(RentalAccountRecord::START),
             end: account.number(RentalAccountRecord::END),
-            control,
         }
     }
 
-    fn open(&self, ledger: &mut Ledger<'_>) {
-        let control = self.control;
+    fn open(&self, control: &mut [u32], ledger: &mut Ledger<'_>) {
         let firm = self.firm;
         let expired = ledger.value(Field::Housing, firm);
         property::PropertySite::new(firm).consume(
@@ -281,11 +282,11 @@ impl<'a> RentalGroup<'a> {
 
     fn allocate(
         &self,
+        control: &mut [u32],
         economy: &mut EconomyView<'_>,
         #[comptime] scan: parallel::ScanMode,
         members: &Members,
     ) {
-        let control = self.control;
         let firm = self.firm;
         let config = economy.ledger.config;
         let start = self.start;
@@ -319,7 +320,7 @@ impl<'a> RentalGroup<'a> {
         if members.unit == 0 {
             let occupied = minimum(supply, ticks(households, 0));
             economy.ledger.set(Field::Sales, firm, occupied);
-            self.post_rent(&mut economy.ledger, occupied.extract(LOW_WORD));
+            self.post_rent(control, &mut economy.ledger, occupied.extract(LOW_WORD));
             property::PropertySite::new(firm).consume(
                 &mut economy.ledger,
                 control,
@@ -329,8 +330,7 @@ impl<'a> RentalGroup<'a> {
         }
     }
 
-    fn post_rent(&self, ledger: &mut Ledger<'_>, units: u32) {
-        let control = self.control;
+    fn post_rent(&self, control: &mut [u32], ledger: &mut Ledger<'_>, units: u32) {
         let firm = self.firm;
         let config = ledger.config;
         let mut quote = config.household_rent;
@@ -350,8 +350,12 @@ impl<'a> RentalGroup<'a> {
         );
     }
 
-    fn receipts(&self, economy: &mut EconomyView<'_>, members: &Members) -> RentalReceipts {
-        let control = self.control;
+    fn receipts(
+        &self,
+        control: &mut [u32],
+        economy: &mut EconomyView<'_>,
+        members: &Members,
+    ) -> RentalReceipts {
         let config = economy.ledger.config;
         let start = self.start;
         let end = self.end;
@@ -383,15 +387,14 @@ impl<'a> RentalGroup<'a> {
         }
     }
 
-    fn settle(&self, economy: &mut EconomyView<'_>, members: &Members) {
-        let collected = self.receipts(economy, members);
+    fn settle(&self, control: &mut [u32], economy: &mut EconomyView<'_>, members: &Members) {
+        let collected = self.receipts(control, economy, members);
         if members.unit == 0 {
-            self.close(economy, collected);
+            self.close(control, economy, collected);
         }
     }
 
-    fn close(&self, economy: &mut EconomyView<'_>, collected: RentalReceipts) {
-        let control = self.control;
+    fn close(&self, control: &mut [u32], economy: &mut EconomyView<'_>, collected: RentalReceipts) {
         let firm = self.firm;
         economy
             .ledger

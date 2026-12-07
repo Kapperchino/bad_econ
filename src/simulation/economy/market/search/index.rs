@@ -1,6 +1,5 @@
 use super::*;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use spatial::Bounds;
 
 const FIELDS: u32 = 10;
@@ -80,6 +79,7 @@ pub(super) struct Supply {
 #[cube]
 impl Supply {
     pub fn for_search(
+        tables: &MarketTables,
         economy: &EconomyView<'_>,
         scratch: &Words,
         parameters: &EconomyParameters,
@@ -89,14 +89,14 @@ impl Supply {
     ) -> Self {
         match comptime!(SupplyRead::of(source, parameters.market)) {
             SupplyRead::Congestion => {
-                exchange::congestion::supply(economy, actor, parameters.traded_good())
+                exchange::congestion::supply(tables, economy, actor, parameters.traded_good())
             }
             SupplyRead::Recorded => Self::load(scratch, member),
-            SupplyRead::Ledger => Self::new(economy, actor, parameters.traded_good()),
+            SupplyRead::Ledger => Self::new(tables, economy, actor, parameters.traded_good()),
         }
     }
 
-    pub fn new(economy: &EconomyView<'_>, actor: u32, good: u32) -> Self {
+    pub fn new(tables: &MarketTables, economy: &EconomyView<'_>, actor: u32, good: u32) -> Self {
         let kind = economy.actors.kind(actor);
         let producer = !kind.is_household()
             && (kind.output() == good || pricing::merchant(&economy.ledger, actor));
@@ -109,7 +109,7 @@ impl Supply {
         );
         let available = positive(
             economy.ledger.value_at(terms.stock, actor),
-            household_production::reserve(economy, actor, good),
+            household_production::reserve(tables, economy, actor, good),
         );
         Supply {
             quote: economy.ledger.number_at(terms.price, actor),
@@ -269,7 +269,7 @@ impl SearchTiles {
         if member < sellers.seller_count() {
             let firm = sellers.seller(member);
             let economy = EconomyView::new(&self.state, &self.actors, &self.config);
-            Supply::new(&economy, firm, self.parameters.traded_good())
+            Supply::new(&self.tables, &economy, firm, self.parameters.traded_good())
                 .store(&mut self.scratch, member);
         }
     }
@@ -310,7 +310,7 @@ impl SearchTiles {
         let spatial = &mut self.spatial;
         let scratch = &mut self.scratch;
         let searches = &mut self.searches;
-        let successes: &[u32] = &self.successes;
+        let successes: &mut [u32] = &mut self.successes;
         let parameters = &self.parameters;
         let collection = comptime!(self.program.collection);
         let config = economy.ledger.config;
@@ -318,7 +318,7 @@ impl SearchTiles {
         let slots = indexing::SellerSlots::new(config);
         let count = SpatialView::new(&*spatial, config).seller_count();
         if comptime!(self.program.quote_source != QuoteSource::FromLedger) {
-            pricing::index_offer_prices(economy, spatial, parameters, members);
+            pricing::index_offer_prices(&self.tables, economy, spatial, parameters, members);
         }
         let start = members.group * (DISCOVERY_BLOCK / BLOCK);
         let end = min(start + DISCOVERY_BLOCK / BLOCK, ceildiv(count, BLOCK));
@@ -349,14 +349,14 @@ impl SearchTiles {
                     parameters.empty_orders == EmptyOrderMode::FeedbackOnly
                         && matches!(parameters.market, MarketFlag::Consumer(_))
                 ) {
-                    successes.store_word(orders::filtered_count(config.actors, actor) as usize, 0);
+                    successes[orders::filtered_count(config.actors, actor) as usize] = 0;
                     if comptime!(collection == OrderCollection::ConsumerMask) {
-                        let slot = filter::prefix_slot(successes, config.actors, actor);
-                        successes.store_word(slot, 0);
-                        successes.store_word(slot + 1, 0);
+                        let slot = filter::prefix_slot(&*successes, config.actors, actor);
+                        successes[slot] = 0;
+                        successes[slot + 1] = 0;
                     }
                 }
-                let supply = Supply::new(economy, actor, good);
+                let supply = Supply::new(&self.tables, economy, actor, good);
                 supply.store(scratch, member);
                 let quote = supply.quote;
                 if good == good_word(Good::Bread) {

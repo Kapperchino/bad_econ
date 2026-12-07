@@ -18,9 +18,9 @@ impl SearchTiles {
         let spatial = &self.spatial;
         let proposals = &mut self.proposals;
         let searches = &mut self.searches;
-        let successes: &[u32] = &self.successes;
+        let successes: &mut [u32] = &mut self.successes;
         let scratch = &self.scratch;
-        let control: &[u32] = &self.control;
+        let control: &mut [u32] = &mut self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
         let pooled = comptime!(plan.pooling == Pooling::Pooled);

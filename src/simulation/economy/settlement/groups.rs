@@ -5,7 +5,6 @@ use crate::simulation::parallel::{
     sort::{BitonicStep, BitonicStepExpand, MergeRun, bitonic_network},
 };
 use crate::simulation::storage::scratch::block_slot;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 #[cube]
 fn rotated_precedes(
@@ -105,7 +104,6 @@ fn rotated_rank<'a>(
 pub(in crate::simulation::economy) struct GroupedOrders<'a> {
     proposals: &'a mut Words,
     scratch: &'a mut Words,
-    control: &'a [u32],
     parameters: &'a EconomyParameters,
 }
 
@@ -114,19 +112,19 @@ impl<'a> GroupedOrders<'a> {
     pub(in crate::simulation::economy) fn new(
         proposals: &'a mut Words,
         scratch: &'a mut Words,
-        control: &'a [u32],
         parameters: &'a EconomyParameters,
     ) -> Self {
         GroupedOrders::<'a> {
             proposals,
             scratch,
-            control,
             parameters,
         }
     }
 
     pub(in crate::simulation::economy) fn dispatch(
         &mut self,
+        control: &mut [u32],
+        tables: &mut MarketTables,
         economy: &mut EconomyView<'_>,
         #[comptime] stage: EconomyStage,
         id: u32,
@@ -134,18 +132,20 @@ impl<'a> GroupedOrders<'a> {
     ) {
         match comptime!(stage) {
             EconomyStage::GroupInitialize => self.initialize(id, members),
-            EconomyStage::ScanInitialize => self.scan_initialize(members),
+            EconomyStage::ScanInitialize => self.scan_initialize(control, members),
             EconomyStage::GroupInitializeFill => self.initialize_fill(id, members),
-            EconomyStage::GroupSort => self.sort(id, members),
-            EconomyStage::GroupMerge => self.merge(id),
-            EconomyStage::SettleInputTile => self.settle_input_tile(economy, members),
+            EconomyStage::GroupSort => self.sort(&*control, id, members),
+            EconomyStage::GroupMerge => self.merge(&*control, id),
+            EconomyStage::SettleInputTile => {
+                self.settle_input_tile(control, tables, economy, members)
+            }
             EconomyStage::GroupExecute => {
-                let completed = self.execute(economy, id, comptime!(stage));
+                let completed = self.execute(tables, control, economy, id, comptime!(stage));
                 if id < self.parameters.count {
                     record_evidence(&mut self.scratch, self.parameters.count, id, completed);
                 }
             }
-            EconomyStage::GroupRemainder => self.fill_remainder(economy, id),
+            EconomyStage::GroupRemainder => self.fill_remainder(control, tables, economy, id),
             _ => (),
         }
     }
@@ -181,9 +181,9 @@ impl<'a> GroupedOrders<'a> {
         peer
     }
 
-    fn scan_initialize(&mut self, members: &Members) {
+    fn scan_initialize(&mut self, control: &mut [u32], members: &Members) {
         let count = self.parameters.count;
-        let origin = self.control[CONSTRUCTED_EVENTS_WORD];
+        let origin = control[CONSTRUCTED_EVENTS_WORD];
         let total = parallel::scan_blocks(
             &mut self.scratch,
             block_slot(0u32, count, 0u32),
@@ -192,7 +192,7 @@ impl<'a> GroupedOrders<'a> {
             members,
         );
         if members.unit == 0 {
-            self.control.store_word(CONSTRUCTED_EVENTS_WORD, total);
+            control[CONSTRUCTED_EVENTS_WORD] = total;
         }
     }
 
@@ -210,8 +210,7 @@ impl<'a> GroupedOrders<'a> {
         }
     }
 
-    fn sort(&mut self, id: u32, members: &Members) {
-        let control = self.control;
+    fn sort(&mut self, control: &[u32], id: u32, members: &Members) {
         let parameters = self.parameters;
         let count = parameters.count;
         let active = orders::active(control, parameters);
@@ -249,8 +248,7 @@ impl<'a> GroupedOrders<'a> {
         }
     }
 
-    fn merge(&mut self, id: u32) {
-        let control = self.control;
+    fn merge(&mut self, control: &[u32], id: u32) {
         let parameters = self.parameters;
         let count = parameters.count;
         let active = orders::active(control, parameters);
@@ -279,23 +277,32 @@ impl<'a> GroupedOrders<'a> {
 
     pub(in crate::simulation::economy) fn execute_job(
         &mut self,
+        tables: &mut MarketTables,
+        control: &mut [u32],
         economy: &mut EconomyView<'_>,
         job: u32,
     ) -> u32 {
-        self.execute(economy, job, comptime!(EconomyStage::GroupExecute))
+        self.execute(
+            tables,
+            control,
+            economy,
+            job,
+            comptime!(EconomyStage::GroupExecute),
+        )
     }
 
     fn execute(
         &mut self,
+        tables: &mut MarketTables,
+        control: &mut [u32],
         economy: &mut EconomyView<'_>,
         id: u32,
         #[comptime] stage: EconomyStage,
     ) -> u32 {
-        let control = self.control;
         let parameters = self.parameters;
         let range = id;
         let count = parameters.count;
-        let active_count = orders::active(control, parameters);
+        let active_count = orders::active(&*control, parameters);
         let mut completed = 0u32;
         let mut invocation = id;
         if comptime!(parameters.discovery == Discovery::Indexed) {
@@ -320,7 +327,7 @@ impl<'a> GroupedOrders<'a> {
                 let mut active = true;
                 let mut event = LocalWords::new(EVENT_WORDS);
                 let mut peer =
-                    PeerBalances::new(economy, parameters, key, &*self.proposals, control);
+                    PeerBalances::new(tables, economy, parameters, key, &*self.proposals, control);
                 let opening_stock = peer.available_stock();
                 let remainder = comptime!(
                     stage == EconomyStage::GroupExecute
@@ -345,6 +352,7 @@ impl<'a> GroupedOrders<'a> {
                                 || parameters.market == MarketFlag::Distribution
                         ) {
                             construct(
+                                tables,
                                 economy,
                                 &mut self.proposals,
                                 &mut event,
@@ -363,6 +371,7 @@ impl<'a> GroupedOrders<'a> {
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
                             let status = peer.offer(
+                                tables,
                                 economy,
                                 &mut self.proposals,
                                 control,
@@ -397,7 +406,7 @@ impl<'a> GroupedOrders<'a> {
                 if comptime!(parameters.market == MarketFlag::Household)
                     && lt(peer.available_stock(), opening_stock)
                 {
-                    control.store_word(orders::BREAD_FILLED_WORD, 1);
+                    control[orders::BREAD_FILLED_WORD] = 1;
                 }
                 completed = cursor - low;
                 peer.store(economy, parameters, key);
@@ -406,11 +415,16 @@ impl<'a> GroupedOrders<'a> {
         completed
     }
 
-    fn fill_remainder(&mut self, economy: &mut EconomyView<'_>, id: u32) {
-        let control = self.control;
+    fn fill_remainder(
+        &mut self,
+        control: &mut [u32],
+        tables: &mut MarketTables,
+        economy: &mut EconomyView<'_>,
+        id: u32,
+    ) {
         let parameters = self.parameters;
         let count = parameters.count;
-        if id < orders::active(control, parameters) {
+        if id < orders::active(&*control, parameters) {
             let sorted = SortedOrders::of(parameters);
             let key = self.scratch.get(sorted.peer(id));
             if id
@@ -424,8 +438,9 @@ impl<'a> GroupedOrders<'a> {
                     scratch_slot(ScratchRegion::Statuses, count, actor),
                 );
                 let mut peer =
-                    PeerBalances::new(economy, parameters, key, &*self.proposals, control);
+                    PeerBalances::new(tables, economy, parameters, key, &*self.proposals, control);
                 peer.offer(
+                    tables,
                     economy,
                     &mut self.proposals,
                     control,
@@ -444,16 +459,23 @@ impl<'a> GroupedOrders<'a> {
         }
     }
 
-    fn settle_input_tile(&mut self, economy: &mut EconomyView<'_>, members: &Members) {
-        let orders = orders::active(self.control, self.parameters);
-        if self.control[LATCH_WORD] == 0 {
+    fn settle_input_tile(
+        &mut self,
+        control: &mut [u32],
+        tables: &mut MarketTables,
+        economy: &mut EconomyView<'_>,
+        members: &Members,
+    ) {
+        let orders = orders::active(&*control, self.parameters);
+        if control[LATCH_WORD] == 0 {
             let mut slot = members.unit;
             while slot < orders {
                 actor_settlement(
+                    tables,
                     economy,
                     &mut self.proposals,
                     &mut self.scratch,
-                    self.control,
+                    control,
                     self.parameters,
                     slot,
                     comptime!(Posting::CheckActor),
@@ -464,24 +486,30 @@ impl<'a> GroupedOrders<'a> {
             let mut evidence = Evidence::empty();
             let mut slot = members.unit;
             while slot < orders {
-                evidence.add(self.execute(economy, slot, comptime!(EconomyStage::SettleInputTile)));
+                evidence.add(self.execute(
+                    tables,
+                    control,
+                    economy,
+                    slot,
+                    comptime!(EconomyStage::SettleInputTile),
+                ));
                 slot += members.width;
             }
-            evidence.commit(self.control, members);
+            evidence.commit(control, members);
             sync_storage();
             if members.unit == 0 {
-                self.control
-                    .store_word(LATCH_WORD, KernelFaults::load(self.control).bits());
+                control[LATCH_WORD] = KernelFaults::load(&*control).bits();
             }
             sync_storage();
-            if self.control[LATCH_WORD] == 0 {
+            if control[LATCH_WORD] == 0 {
                 let mut slot = members.unit;
                 while slot < orders {
                     actor_settlement(
+                        tables,
                         economy,
                         &mut self.proposals,
                         &mut self.scratch,
-                        self.control,
+                        control,
                         self.parameters,
                         slot,
                         comptime!(Posting::ApplyActor),

@@ -1,5 +1,4 @@
 use super::{ranking::MatchSelection, *};
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 #[cube]
 impl SearchTiles {
@@ -11,23 +10,23 @@ impl SearchTiles {
         let spatial = &mut self.spatial;
         let proposals = &mut self.proposals;
         let searches = &mut self.searches;
-        let successes: &[u32] = &self.successes;
+        let successes: &mut [u32] = &mut self.successes;
         let scratch = &mut self.scratch;
-        let control: &[u32] = &self.control;
+        let control: &mut [u32] = &mut self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
         let config = economy.ledger.config;
         let retry = comptime!(self.program.buyers == SearchBuyers::BrokerRetries);
         let jobs = if retry {
-            exchange::retries(config)
+            exchange::retries(config, &self.tables)
         } else {
-            orders::job_count(control, comptime!(plan.queue.count_word()))
+            orders::job_count(&*control, comptime!(plan.queue.count_word()))
         };
         let job = members.group;
         if !retry {
             open_purchases(
                 scratch,
-                control,
+                &*control,
                 config.actors,
                 comptime!(collection),
                 members,
@@ -35,7 +34,7 @@ impl SearchTiles {
         }
         if job < jobs {
             let id = if retry {
-                exchange::queued(config, job)
+                exchange::queued(config, &self.tables, job)
             } else {
                 queued_buyer(&*searches, config.actors, job, comptime!(plan.queue))
             };
@@ -83,28 +82,41 @@ impl SearchTiles {
                     proposals.get(slot + comptime!(ProposalLayout::QUANTITY_HIGH as u32)),
                 );
                 if retry {
-                    selection.score = exchange::fallback_score(config, id);
+                    selection.score = exchange::fallback_score(config, &self.tables, id);
                     if equal(selection.score, ticks(u32::MAX, u32::MAX)) {
                         selection.proposal.peer = NO_ACTOR;
                     }
                 } else if economy.actors.kind(id).is_household()
                     || pricing::distributor(&economy.ledger, id)
                 {
-                    selection.score = selection
-                        .proposal
-                        .input_score(&*economy, parameters, id, wanted);
+                    selection.score = selection.proposal.input_score(
+                        &self.tables,
+                        &*economy,
+                        parameters,
+                        id,
+                        wanted,
+                    );
                 } else {
                     if comptime!(!config.commercial_networks.is_disabled()) {
-                        selection.score = selection
-                            .proposal
-                            .input_score(&*economy, parameters, id, wanted);
+                        selection.score = selection.proposal.input_score(
+                            &self.tables,
+                            &*economy,
+                            parameters,
+                            id,
+                            wanted,
+                        );
                     }
                     let mut complete = true;
-                    if exchange::commercial_input(config, parameters, id) {
+                    if exchange::commercial_input(config, &self.tables, parameters, id) {
                         complete = !lt(
                             exchange::congestion::expected(
                                 selection.proposal.quantity,
-                                exchange::congestion::risk(config, id, selection.proposal.peer),
+                                exchange::congestion::risk(
+                                    config,
+                                    &self.tables,
+                                    id,
+                                    selection.proposal.peer,
+                                ),
                             ),
                             wanted,
                         );
@@ -124,7 +136,8 @@ impl SearchTiles {
                         )
                     )
             ) {
-                let commercial = exchange::consider(&*economy, parameters, &buyer, &mut selection);
+                let commercial =
+                    exchange::consider(&self.tables, &*economy, parameters, &buyer, &mut selection);
                 broker = commercial.broker;
                 broker_score = commercial.score;
                 compare_market = commercial.compare_market;
@@ -134,6 +147,7 @@ impl SearchTiles {
             }
             if y <= rows.last {
                 let complete = wholesale::consider(
+                    &mut self.tables,
                     &*economy,
                     control,
                     parameters,
@@ -153,7 +167,14 @@ impl SearchTiles {
                 && selection.proposal.peer == NO_ACTOR
             {
                 let trade = grain::search(
-                    &*economy, &*spatial, &*searches, scratch, control, parameters, &buyer,
+                    &self.tables,
+                    &*economy,
+                    &*spatial,
+                    &*searches,
+                    scratch,
+                    control,
+                    parameters,
+                    &buyer,
                 );
                 selection.proposal.peer = trade.seller;
                 selection.proposal.quantity = trade.quantity;
@@ -272,6 +293,7 @@ impl SearchTiles {
                                 if offset + members.unit < visibility {
                                     let seller = sellers.seller(rotated + offset + members.unit);
                                     let supply = index::Supply::for_search(
+                                        &self.tables,
                                         &*economy,
                                         scratch,
                                         parameters,
@@ -315,11 +337,24 @@ impl SearchTiles {
                                 let rotated = scan.strided(cursor, members.unit);
                                 firm = sellers.seller(rotated);
                                 let supply = index::Supply::for_search(
-                                    &*economy, scratch, parameters, rotated, firm, source,
+                                    &self.tables,
+                                    &*economy,
+                                    scratch,
+                                    parameters,
+                                    rotated,
+                                    firm,
+                                    source,
                                 );
                                 offer.replace(candidates.evaluate(
-                                    &*economy, parameters, &buyer, &selection, firm, &supply,
-                                    source, members,
+                                    &self.tables,
+                                    &*economy,
+                                    parameters,
+                                    &buyer,
+                                    &selection,
+                                    firm,
+                                    &supply,
+                                    source,
+                                    members,
                                 ));
                             }
                             candidates.store(lane, &offer, firm);
@@ -388,6 +423,7 @@ impl SearchTiles {
                     && selection.proposal.peer != NO_ACTOR
                 {
                     let supply = index::Supply::new(
+                        &self.tables,
                         &*economy,
                         selection.proposal.peer,
                         parameters.traded_good(),
@@ -417,12 +453,19 @@ impl SearchTiles {
                 if comptime!(config.commercial_networks == CommercialNetworks::Information)
                     && deferred
                 {
-                    let introduced = exchange::introduction(config, &economy.actors, id, broker);
+                    let introduced = exchange::introduction(
+                        config,
+                        &mut self.tables,
+                        &economy.actors,
+                        id,
+                        broker,
+                    );
                     selection.proposal.assign(&introduced);
                 }
                 if paid || retry {
                     exchange::save_fallback(
                         config,
+                        &mut self.tables,
                         id,
                         select(
                             missing_supply || selection.proposal.peer == NO_ACTOR,
@@ -432,10 +475,10 @@ impl SearchTiles {
                     );
                 }
                 if !retry {
-                    exchange::list_request(config, parameters, job, jobs, id);
+                    exchange::list_request(config, &mut self.tables, parameters, job, jobs, id);
                 }
                 if paid {
-                    exchange::mark(config, id, broker);
+                    exchange::mark(config, &mut self.tables, id, broker);
                 }
                 selection.proposal.store(proposals, id);
                 let purchased = !retry && !paid && selection.proposal.peer != NO_ACTOR;
@@ -479,8 +522,8 @@ pub(super) fn record_purchase(
     config: &EconomyConfig,
     actors: &ActorTable,
     searches: &mut Words,
-    successes: &[u32],
-    control: &[u32],
+    successes: &mut [u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     id: u32,
     delivery: &railway::DeliveryRequest,
@@ -495,7 +538,7 @@ pub(super) fn record_purchase(
         && control[INPUT_RAIL_WORD] == 0
         && delivery.may_book(config)
     {
-        control.store_word(INPUT_RAIL_WORD, 1);
+        control[INPUT_RAIL_WORD] = 1;
     }
     if comptime!(collection != OrderCollection::InputQueue) {
         record_success(config.actors, &*searches, successes, parameters, id);

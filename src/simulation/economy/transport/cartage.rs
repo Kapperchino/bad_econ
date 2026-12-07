@@ -53,7 +53,7 @@ impl FreightPayment {
         }
     }
 
-    pub fn buyer_cost(&self, quantity: Ticks, quote: u32, control: &[u32]) -> Ticks {
+    pub fn buyer_cost(&self, quantity: Ticks, quote: u32, control: &mut [u32]) -> Ticks {
         plus(
             times(quantity, quote).record(control),
             times(quantity, self.buyer_rate).record(control),
@@ -135,7 +135,7 @@ impl TransportQuote {
 #[cube]
 pub(in crate::simulation::economy) fn road_price(
     config: &EconomyConfig,
-    control: &[u32],
+    control: &mut [u32],
     quote: Ticks,
     distance: u32,
     days: u32,
@@ -194,6 +194,7 @@ struct CartageInput {
     roster: Box<[u32]>,
     manifest: Box<[u32]>,
     config: EconomySettings,
+    tables: MarketTables,
     control: Box<[u32]>,
     day: u32,
     offset: u32,
@@ -213,6 +214,7 @@ struct CartageTiles {
     roster: Words,
     manifest: Words,
     config: EconomyConfig,
+    tables: MarketTables,
     control: Box<[u32]>,
     day: u32,
     offset: u32,
@@ -234,6 +236,7 @@ impl CartageTiles {
             roster: Words::buffer(&input.roster),
             manifest: Words::buffer(&input.manifest),
             config: EconomyConfig::of(input.config),
+            tables: input.tables,
             control: input.control,
             day: input.day,
             offset: input.offset,
@@ -464,8 +467,9 @@ impl Kernel for IndexPickups {
 
 #[cube]
 fn collect(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     manifest: &Words,
     #[comptime] manifest_mode: Feature,
     driver: u32,
@@ -493,7 +497,7 @@ fn collect(
         let mut days = 1u32;
         let candidate_goods = match comptime!(manifest_mode) {
             Feature::Enabled => 0u32,
-            Feature::Disabled => config.ring_goods(client),
+            Feature::Disabled => tables.ring_goods(client),
         };
         while days < config.ring
             && !equal(waiting, zero())
@@ -565,8 +569,9 @@ fn first_client(index: u32, offset: u32, round: u32, count: u32) -> u32 {
 
 #[cube]
 fn haul_plane(
+    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     manifest: &Words,
     #[comptime] manifest_mode: Feature,
     driver: u32,
@@ -595,6 +600,7 @@ fn haul_plane(
             let next = pending.trailing_zeros();
             if lane == 0 {
                 collect(
+                    tables,
                     economy,
                     control,
                     manifest,
@@ -620,7 +626,8 @@ impl Kernel for Cartage {
     type Input = CartageInput;
 
     fn execute(input: CartageInput, space: &Partitioning) {
-        let input = CartageTiles::of(input);
+        let mut input = CartageTiles::of(input);
+        let tables = &input.tables;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -655,8 +662,9 @@ impl Kernel for Cartage {
                                 if client < input.config.actors && (client != driver || count == 1)
                                 {
                                     collect(
+                                        tables,
                                         &mut economy,
-                                        &input.control,
+                                        &mut input.control,
                                         &input.manifest,
                                         comptime!(input.manifest_mode),
                                         driver,
@@ -669,8 +677,9 @@ impl Kernel for Cartage {
                             }
                         }
                         CartageStage::FleetPlane => haul_plane(
+                            tables,
                             &mut economy,
-                            &input.control,
+                            &mut input.control,
                             &input.manifest,
                             comptime!(input.manifest_mode),
                             driver,
@@ -682,7 +691,7 @@ impl Kernel for Cartage {
                             let fee = economy.ledger.value(Field::FreightEscrow, driver);
                             economy
                                 .ledger
-                                .increase(&input.control, Field::Cash, driver, fee);
+                                .increase(&mut input.control, Field::Cash, driver, fee);
                             economy.ledger.set(Field::CartageIncome, driver, fee);
                             economy.ledger.set_number(Field::FreightEscrow, driver, 0);
                         }
@@ -815,6 +824,7 @@ pub(in crate::simulation) fn dispatch(
                 manifest: manifest.buffer_arg(),
                 manifest_mode,
                 config: config.launch(),
+                tables: config.tables(),
                 control: control.buffer_arg(),
                 day,
                 offset,

@@ -116,7 +116,7 @@ impl PriceQuote {
     pub(in crate::simulation::economy) fn adjust(
         &self,
         ledger: &mut Ledger<'_>,
-        control: &[u32],
+        control: &mut [u32],
         multiplier: u32,
     ) {
         let actor = self.actor;
@@ -157,7 +157,7 @@ pub(in crate::simulation::economy) struct ProductOrders {
 
 #[cube]
 impl ProductOrders {
-    pub fn load(ledger: &Ledger<'_>, control: &[u32], firm: u32, primary: u32) -> Self {
+    pub fn load(ledger: &Ledger<'_>, control: &mut [u32], firm: u32, primary: u32) -> Self {
         let config = ledger.config;
         let mut unfilled = ledger.value(Field::Unfilled, firm);
         let mut requested = plus(ledger.value(Field::Sales, firm), unfilled).record(control);
@@ -229,26 +229,20 @@ impl MerchantCoverage {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FirmPricing<'a> {
+pub(in crate::simulation::economy) struct FirmPricing {
     firm: u32,
     good: u32,
-    control: &'a [u32],
 }
 
 #[cube]
-impl<'a> FirmPricing<'a> {
-    pub(in crate::simulation::economy) fn new(firm: u32, good: u32, control: &'a [u32]) -> Self {
-        FirmPricing::<'a> {
-            firm,
-            good,
-            control,
-        }
+impl FirmPricing {
+    pub(in crate::simulation::economy) fn new(firm: u32, good: u32) -> Self {
+        FirmPricing { firm, good }
     }
 
-    fn packet_cost(&self, ledger: &Ledger<'_>) -> Ticks {
+    fn packet_cost(&self, control: &mut [u32], ledger: &Ledger<'_>) -> Ticks {
         let firm = self.firm;
         let good = self.good;
-        let control = self.control;
         let config = ledger.config;
         let payroll = batch_pay(ledger, firm);
         let mut cost = select(
@@ -286,6 +280,8 @@ impl<'a> FirmPricing<'a> {
 
     pub(in crate::simulation::economy) fn offers_delivery(
         &self,
+        tables: &MarketTables,
+        control: &mut [u32],
         economy: &EconomyView<'_>,
         buyer: u32,
         trip: u32,
@@ -293,11 +289,20 @@ impl<'a> FirmPricing<'a> {
     ) -> bool {
         let delivery = railway::DeliveryRequest::new(economy, buyer, self.firm, trip);
         let quote = cartage::TransportQuote::new(economy, &delivery);
-        self.offers_at_fare(economy, buyer, price, quote.payment.seller_rate)
+        self.offers_at_fare(
+            tables,
+            control,
+            economy,
+            buyer,
+            price,
+            quote.payment.seller_rate,
+        )
     }
 
     pub(in crate::simulation::economy) fn offers_at_fare(
         &self,
+        tables: &MarketTables,
+        control: &mut [u32],
         economy: &EconomyView<'_>,
         buyer: u32,
         price: u32,
@@ -307,6 +312,7 @@ impl<'a> FirmPricing<'a> {
         let config = ledger.config;
         let kind = economy.actors.kind(self.firm);
         let clearance = super::distribution::FlourClearance::new(
+            tables,
             ledger,
             self.firm,
             kind.output(),
@@ -337,9 +343,9 @@ impl<'a> FirmPricing<'a> {
                     let payroll = batch_pay(ledger, self.firm);
                     let basis =
                         ledger.number_at(cost_field(config, kind.output(), self.good), self.firm);
-                    plus(payroll, times32(output, basis)).record(self.control)
+                    plus(payroll, times32(output, basis)).record(control)
                 } else {
-                    self.packet_cost(ledger)
+                    self.packet_cost(control, ledger)
                 };
             }
             let net = max(price, seller_fare) - seller_fare;
@@ -358,13 +364,17 @@ impl<'a> FirmPricing<'a> {
         ticks(average as u32, (average >> 32) as u32)
     }
 
-    pub(in crate::simulation::economy) fn covers_batch(&self, ledger: &Ledger<'_>) -> bool {
+    pub(in crate::simulation::economy) fn covers_batch(
+        &self,
+        control: &mut [u32],
+        ledger: &Ledger<'_>,
+    ) -> bool {
         let firm = self.firm;
         let revenue = times32(
             ledger.number(Field::Price, firm),
             ledger.number(Field::OutputTicks, firm),
         );
-        !lt(revenue, self.packet_cost(ledger))
+        !lt(revenue, self.packet_cost(control, ledger))
     }
 
     fn quote_rule(
@@ -406,13 +416,13 @@ impl<'a> FirmPricing<'a> {
 
     fn response(
         &self,
+        control: &mut [u32],
         ledger: &Ledger<'_>,
         excess: Ticks,
         orders: &ProductOrders,
         inventory_response: u32,
     ) -> u32 {
         let firm = self.firm;
-        let control = self.control;
         let config = ledger.config;
         let mut response = inventory_response;
         let repricing = self.quote_rule(ledger, excess, orders);
@@ -426,7 +436,7 @@ impl<'a> FirmPricing<'a> {
                 ledger.number(Field::OutputTicks, firm),
             )
             .record(control);
-            let cost = plus(self.packet_cost(ledger), freight).record(control);
+            let cost = plus(self.packet_cost(control, ledger), freight).record(control);
             let labor = batch_pay(ledger, firm);
             let margin_base = select(
                 self.good <= good_word(Good::Bread)
@@ -502,6 +512,8 @@ impl<'a> FirmPricing<'a> {
 
     pub(in crate::simulation::economy) fn reprice(
         &self,
+        tables: &MarketTables,
+        control: &mut [u32],
         ledger: &mut Ledger<'_>,
         excess: Ticks,
         orders: &ProductOrders,
@@ -512,23 +524,23 @@ impl<'a> FirmPricing<'a> {
             FinishedStockPolicy::FIRST_OFFER_WORD => u32::new(comptime!(i64::from(PRICE_SCALE))),
             FinishedStockPolicy::CLEARANCE_WORD => {
                 PRICE_SCALE
-                    - (PRICE_SCALE - config.price_table[0usize]) * config.price_response
+                    - (PRICE_SCALE - tables.price_table[0usize]) * config.price_response
                         / POLICY_SCALE
             }
-            _ => self.response(&*ledger, excess, orders, inventory_response),
+            _ => self.response(control, &*ledger, excess, orders, inventory_response),
         };
         let quote = PriceQuote::load(&*ledger, self.firm);
-        quote.adjust(ledger, self.control, response);
+        quote.adjust(ledger, control, response);
     }
 
     pub(in crate::simulation::economy) fn distributor_target(
         &self,
+        control: &mut [u32],
         economy: &EconomyView<'_>,
         demand: Ticks,
         day: u32,
     ) -> Ticks {
         let actor = self.firm;
-        let control = self.control;
         let config = economy.ledger.config;
         let coverage = MerchantCoverage::new(&economy.ledger, actor, day);
         let days = if self.good == good_word(Good::Grain) && shop(&economy.ledger, actor) {
@@ -551,13 +563,13 @@ impl<'a> FirmPricing<'a> {
 
     pub(in crate::simulation::economy) fn inventory_target(
         &self,
+        control: &mut [u32],
         economy: &EconomyView<'_>,
         demand: Ticks,
         day: u32,
     ) -> Ticks {
         let firm = self.firm;
         let good = self.good;
-        let control = self.control;
         let config = economy.ledger.config;
         let policy = Code::<InventoryPolicy>::select(
             farming::FarmSite::new(firm, good).is_farm(&economy.ledger),
@@ -582,7 +594,9 @@ impl<'a> FirmPricing<'a> {
                 )
                 .record(control)
             }
-            InventoryPolicy::DISTRIBUTOR_WORD => self.distributor_target(economy, demand, day),
+            InventoryPolicy::DISTRIBUTOR_WORD => {
+                self.distributor_target(control, economy, demand, day)
+            }
             _ => farming::CropCalendar::new(config)
                 .on(day)
                 .inventory_target(control, demand),
@@ -618,6 +632,7 @@ pub(in crate::simulation) enum QuoteSource {
 
 #[cube]
 pub(in crate::simulation::economy) fn offer_price(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     seller: u32,
     good: u32,
@@ -626,7 +641,7 @@ pub(in crate::simulation::economy) fn offer_price(
     let offered = if good == good_word(Good::Construction) {
         status.is(EnterpriseState::Operating)
     } else {
-        household_production::offers(economy, seller, good)
+        household_production::offers(tables, economy, seller, good)
     };
     let available = (economy.actors.kind(seller).output() == good
         || merchant(&economy.ledger, seller))
@@ -696,6 +711,7 @@ fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
 
 #[cube]
 pub(in crate::simulation::economy) fn index_offer_prices(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &mut Words,
     parameters: &EconomyParameters,
@@ -714,16 +730,16 @@ pub(in crate::simulation::economy) fn index_offer_prices(
             MarketFlag::Consumer(ConsumerMarket::Fuel) => {
                 spatial.set(
                     offset_word(quote, QuotePair::PRIMARY),
-                    offer_price(economy, seller, good_word(Good::Coal)),
+                    offer_price(tables, economy, seller, good_word(Good::Coal)),
                 );
                 spatial.set(
                     offset_word(quote, QuotePair::SECONDARY),
-                    offer_price(economy, seller, good_word(Good::Wood)),
+                    offer_price(tables, economy, seller, good_word(Good::Wood)),
                 );
             }
             _ => spatial.set(
                 offset_word(quote, QuotePair::PRIMARY),
-                offer_price(economy, seller, parameters.traded_good()),
+                offer_price(tables, economy, seller, parameters.traded_good()),
             ),
         }
         member += members.width;
@@ -833,26 +849,19 @@ pub(in crate::simulation::economy) fn replacement_field(input: u32) -> u32 {
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct ReplacementMarket<'a> {
     spatial: &'a Words,
-    control: &'a [u32],
     day: u32,
 }
 
 #[cube]
 impl<'a> ReplacementMarket<'a> {
-    pub(in crate::simulation::economy) fn new(
-        spatial: &'a Words,
-        control: &'a [u32],
-        day: u32,
-    ) -> Self {
-        ReplacementMarket::<'a> {
-            spatial,
-            control,
-            day,
-        }
+    pub(in crate::simulation::economy) fn new(spatial: &'a Words, day: u32) -> Self {
+        ReplacementMarket::<'a> { spatial, day }
     }
 
     pub(in crate::simulation::economy) fn replacement(
         &self,
+        tables: &MarketTables,
+        control: &mut [u32],
         economy: &EconomyView<'_>,
         buyer: u32,
         input: u32,
@@ -875,7 +884,7 @@ impl<'a> ReplacementMarket<'a> {
                 .code::<EnterpriseState>(buyer)
                 .before(EnterpriseState::Liquidating)
         {
-            let stock = ledger.stock_with_transit(good, buyer).record(self.control);
+            let stock = ledger.stock_with_transit(good, buyer).record(control);
             let batch = max(ledger.number(Field::InputTicks, buyer), 1);
             let stocked = comptime!(ledger.config.economy == Economy::Industrial)
                 && input < 2
@@ -885,6 +894,8 @@ impl<'a> ReplacementMarket<'a> {
                 || !equal(ledger.value(Field::Unfilled, buyer), zero());
             if !stocked || orders {
                 quote = self.quote(
+                    tables,
+                    control,
                     economy,
                     buyer,
                     good,
@@ -898,6 +909,8 @@ impl<'a> ReplacementMarket<'a> {
 
     pub(in crate::simulation::economy) fn quote(
         &self,
+        tables: &MarketTables,
+        control: &mut [u32],
         economy: &EconomyView<'_>,
         buyer: u32,
         good: u32,
@@ -905,7 +918,6 @@ impl<'a> ReplacementMarket<'a> {
         #[comptime] lanes: SearchLanes,
     ) -> u32 {
         let spatial = self.spatial;
-        let control = self.control;
         let config = economy.ledger.config;
         let grid = indexing::market_grid(config);
         let cells = grid.cell_count();
@@ -946,7 +958,7 @@ impl<'a> ReplacementMarket<'a> {
                             let firms = spatial.get(segment.total());
                             spatial.get(FirmQuotes::new(cells, firms).offer(begin + rotated))
                         }
-                        QuoteSource::FromLedger => offer_price(economy, seller, good),
+                        QuoteSource::FromLedger => offer_price(tables, economy, seller, good),
                     };
                     if price > 0 && seller != buyer {
                         let trip = economy.actors.distance(buyer, seller);
@@ -955,8 +967,8 @@ impl<'a> ReplacementMarket<'a> {
                             && household_production::counterparty(
                                 economy, buyer, seller, good, price, trip,
                             )
-                            && FirmPricing::new(seller, good, control)
-                                .offers_delivery(economy, buyer, trip, price)
+                            && FirmPricing::new(seller, good)
+                                .offers_delivery(tables, control, economy, buyer, trip, price)
                         {
                             let shelf_price = economy.actors.kind(buyer).is_household();
                             let mut days = 0u32;

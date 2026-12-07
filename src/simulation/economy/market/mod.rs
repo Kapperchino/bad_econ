@@ -1,4 +1,3 @@
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 pub(in crate::simulation) mod construction;
 pub(super) mod demand;
@@ -122,7 +121,7 @@ impl Kernel for StartMarket {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let control = &input.control;
+                let control = &mut input.control;
                 let clock = &mut input.clock;
                 let parameters = &input.parameters;
                 let start = comptime!(input.start);
@@ -138,55 +137,55 @@ impl Kernel for StartMarket {
                     } else {
                         parameters.write_clock(clock, input.heating);
                     }
-                    control.store_word(LATCH_WORD, KernelFaults::load(control).bits());
+                    control[LATCH_WORD] = KernelFaults::load(&*control).bits();
                     if comptime!(start == MarketStart::ContinueInput)
                         && control[CONSTRUCTED_EVENTS_WORD] == 0
                     {
-                        control.store_word(orders::PREPARATION_ACTORS_WORD, 0);
+                        control[orders::PREPARATION_ACTORS_WORD] = 0;
                     }
                     if comptime!(start == MarketStart::ContinueCheckout)
                         && control[orders::BREAD_FILLED_WORD] == 0
                     {
-                        control.store_word(orders::PREPARATION_ACTORS_WORD, 0);
+                        control[orders::PREPARATION_ACTORS_WORD] = 0;
                     }
-                    control.store_word(CONSTRUCTED_EVENTS_WORD, 0);
-                    control.store_word(RANGE_SLOTS_WORD, 0);
+                    control[CONSTRUCTED_EVENTS_WORD] = 0;
+                    control[RANGE_SLOTS_WORD] = 0;
                     if comptime!(parameters.market == MarketFlag::Household) {
-                        control.store_word(orders::BREAD_FILLED_WORD, 0);
+                        control[orders::BREAD_FILLED_WORD] = 0;
                     }
-                    control.store_word(orders::SEARCHES_WORD, 0);
+                    control[orders::SEARCHES_WORD] = 0;
                     if comptime!(parameters.market != MarketFlag::Input(InputMarket::Grain))
                         || parameters.matching_round == 0
                     {
-                        control.store_word(search::MINIMUM_QUOTE_WORD, u32::MAX);
+                        control[search::MINIMUM_QUOTE_WORD] = u32::MAX;
                     }
                     if comptime!(matches!(parameters.market, MarketFlag::Input(_))) {
-                        control.store_word(search::INPUT_RAIL_WORD, 0);
+                        control[search::INPUT_RAIL_WORD] = 0;
                         if control.len() > search::UNMATCHED_WORD {
-                            control.store_word(search::UNMATCHED_WORD, 0);
+                            control[search::UNMATCHED_WORD] = 0;
                         }
                     }
                     if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))
                         && parameters.matching_round == 0
                     {
-                        control.store_word(search::GRAIN_FIRMS_WORD, 0);
+                        control[search::GRAIN_FIRMS_WORD] = 0;
                     }
                     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
-                        control.store_word(orders::WIDE_ORDERS_WORD, 0);
-                        control.store_word(orders::EMPTY_ORDERS_WORD, 0);
+                        control[orders::WIDE_ORDERS_WORD] = 0;
+                        control[orders::EMPTY_ORDERS_WORD] = 0;
                     }
                     if comptime!(matches!(
                         start,
                         MarketStart::ResetCandidatesAndOrders | MarketStart::PrepareCandidates
                     )) {
-                        control.store_word(orders::PREPARATION_ACTORS_WORD, 0);
+                        control[orders::PREPARATION_ACTORS_WORD] = 0;
                     }
                 }
                 if comptime!(matches!(
                     start,
                     MarketStart::ResetCandidatesAndOrders | MarketStart::ResetOrders
                 )) && id < parameters.count
-                    && KernelFaults::load(control).is_empty()
+                    && KernelFaults::load(&*control).is_empty()
                 {
                     KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
                         &mut input.outcomes,
@@ -198,42 +197,28 @@ impl Kernel for StartMarket {
     }
 }
 
-#[derive(CubeType)]
-pub(super) struct MarketControl<'a> {
-    control: &'a [u32],
+#[cube]
+pub(super) fn is_open(control: &[u32]) -> bool {
+    control[LATCH_WORD] == 0
 }
 
 #[cube]
-impl<'a> MarketControl<'a> {
-    pub(super) fn new(control: &'a [u32]) -> Self {
-        MarketControl::<'a> { control }
+pub(super) fn record_activity(
+    control: &mut [u32],
+    proposals: &Words,
+    first: u32,
+    end: u32,
+    members: &Members,
+) {
+    let mut active = 0u32;
+    let mut actor = first + members.unit;
+    while actor < end {
+        active +=
+            u32::cast_from(proposals.get(proposal_word(actor, ProposalLayout::ACTOR)) != NO_ACTOR);
+        actor += members.width;
     }
-
-    pub(super) fn is_open(&self) -> bool {
-        self.control[LATCH_WORD] == 0
-    }
-
-    pub(super) fn record_activity(
-        &self,
-        proposals: &Words,
-        first: u32,
-        end: u32,
-        members: &Members,
-    ) {
-        let mut active = 0u32;
-        let mut actor = first + members.unit;
-        while actor < end {
-            active += u32::cast_from(
-                proposals.get(proposal_word(actor, ProposalLayout::ACTOR)) != NO_ACTOR,
-            );
-            actor += members.width;
-        }
-        let total = parallel::reduce::<u32>(active, comptime!(Reduction::Sum), members);
-        if members.unit == 0 {
-            self.control.store_word(
-                CONSTRUCTED_EVENTS_WORD,
-                self.control[CONSTRUCTED_EVENTS_WORD] + total,
-            );
-        }
+    let total = parallel::reduce::<u32>(active, comptime!(Reduction::Sum), members);
+    if members.unit == 0 {
+        control[CONSTRUCTED_EVENTS_WORD] += total;
     }
 }

@@ -1,6 +1,5 @@
 use super::*;
 use crate::simulation::Device;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{AsBufferArg, ITEMS, Kernel, Partitioning, System, Tiling};
 use burn_wgpu::CubeTensor;
 
@@ -72,15 +71,6 @@ impl<'a> SuccessBitmap<'a> {
         self.masks
     }
 
-    pub(super) fn mark(&self, position: u32) {
-        self.keep(position, 1);
-    }
-
-    pub(super) fn keep(&self, position: u32, kept: u32) {
-        self.words
-            .store_word(orders::success_flag(self.actors, position) as usize, kept);
-    }
-
     pub(super) fn marked(&self, word: u32, count: u32) -> u32 {
         let mut mask = 0u32;
         #[unroll]
@@ -110,6 +100,11 @@ impl<'a> SuccessBitmap<'a> {
     }
 }
 
+#[cube]
+pub(super) fn keep_success(words: &mut [u32], actors: u32, position: u32, kept: u32) {
+    words[orders::success_flag(actors, position) as usize] = kept;
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct AssemblyInput {
     successes: Box<[u32]>,
@@ -123,9 +118,8 @@ struct AssembleSuccesses;
 impl Kernel for AssembleSuccesses {
     type Input = AssemblyInput;
 
-    fn execute(input: AssemblyInput, space: &Partitioning) {
-        let bitmap = SuccessBitmap::new(&input.successes, input.count, input.actors);
-        let masks = bitmap.mask_words();
+    fn execute(mut input: AssemblyInput, space: &Partitioning) {
+        let masks = SuccessBitmap::new(&input.successes, input.count, input.actors).mask_words();
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -136,7 +130,10 @@ impl Kernel for AssembleSuccesses {
                     Shared::<[u32]>::new_slice(comptime!((orders::COMPACTION_BLOCK / 32) as usize));
                 let mut flag = 0u32;
                 if position < input.count {
-                    flag = u32::cast_from(bitmap.flagged(position));
+                    flag = u32::cast_from(
+                        SuccessBitmap::new(&input.successes, input.count, input.actors)
+                            .flagged(position),
+                    );
                 }
                 bits[members.unit as usize] = flag << (members.unit % 32);
                 sync_cube();
@@ -148,7 +145,7 @@ impl Kernel for AssembleSuccesses {
                     }
                     let word = position / 32;
                     if word < masks {
-                        input.successes.store_word(word as usize, mask);
+                        input.successes[word as usize] = mask;
                     }
                     counts[(members.unit / 32) as usize] = mask.count_ones();
                 }
@@ -161,9 +158,7 @@ impl Kernel for AssembleSuccesses {
                     for word in 0..comptime!(orders::COMPACTION_BLOCK / 32) {
                         total += counts[word as usize];
                     }
-                    input
-                        .successes
-                        .store_word((masks + members.group) as usize, total);
+                    input.successes[(masks + members.group) as usize] = total;
                 }
             }
         }

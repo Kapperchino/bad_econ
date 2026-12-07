@@ -107,6 +107,7 @@ impl Listing {
 
 #[cube]
 pub(super) fn discoverable(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     parameters: &EconomyParameters,
     firm: u32,
@@ -130,7 +131,7 @@ pub(super) fn discoverable(
                 Listing::Producers => producer && !distributor,
                 Listing::Suppliers => {
                     producer
-                        || household_production::offers(economy, firm, good)
+                        || household_production::offers(tables, economy, firm, good)
                         || (distributor
                             && ((firm + parameters.day + good)
                                 % economy.ledger.config.retail_rotation
@@ -197,6 +198,7 @@ impl SellerSlots {
 
 #[cube]
 pub(in crate::simulation::economy) fn index_count(
+    tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &mut Words,
     scratch: &mut Words,
@@ -210,7 +212,7 @@ pub(in crate::simulation::economy) fn index_count(
     let mut eligible = 0u32;
     if member < listed {
         let firm = spatial.get(segment.member(member));
-        eligible = u32::cast_from(discoverable(economy, parameters, firm));
+        eligible = u32::cast_from(discoverable(tables, economy, parameters, firm));
     }
     let prefix = parallel::scan_prefix(eligible, comptime!(parameters.scan), members);
     if member < config.actors {

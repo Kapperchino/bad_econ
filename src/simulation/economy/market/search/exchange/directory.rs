@@ -1,7 +1,6 @@
 use super::*;
 use crate::domain::{ActorRows, State, enterprise::EnterpriseModel};
 use crate::simulation::parallel::bits::SetBits;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use std::sync::Arc;
 
 #[cube]
@@ -10,10 +9,10 @@ pub(in crate::simulation) fn broker_map_words(firms: usize) -> usize {
 }
 
 #[cube]
-pub(super) fn index(input: &SearchTiles, members: &Members) {
+pub(super) fn index(input: &mut SearchTiles, members: &Members) {
     let config = &input.config;
+    let tables = &mut input.tables;
     if members.group == 0 && config.brokers > 0 {
-        let brokers = &config.commercial().brokers;
         let table = BrokerTable::new(config);
         let words = ceildiv(config.brokers, u32::BITS);
         let ranks = table.ranks();
@@ -24,23 +23,26 @@ pub(super) fn index(input: &SearchTiles, members: &Members) {
             let word = block + members.unit;
             let mut mask = 0u32;
             if word < words {
-                mask = active_mask(config, word);
+                mask = active_mask(config, tables, word);
             }
             let count = mask.count_ones();
             let scan = parallel::scan_prefix(count, comptime!(input.parameters.scan), members);
             let mut rank = total + scan.inclusive - count;
             if word < words {
-                brokers.store_word(ranks + word as usize, rank);
+                tables.commercial_mut().brokers[ranks + word as usize] = rank;
             }
             let mut bits = SetBits::new(mask);
             while bits.any() {
                 let slot = word * 32 + bits.next();
-                let broker = broker_at(config, slot);
-                brokers.store_word(list + rank as usize, broker);
-                brokers.store_word(
-                    table.masks() + rank as usize,
-                    broker_value(config, broker, comptime!(BrokerField::EligibleListings)),
+                let broker = broker_at(config, tables, slot);
+                tables.commercial_mut().brokers[list + rank as usize] = broker;
+                let eligible = broker_value(
+                    config,
+                    tables,
+                    broker,
+                    comptime!(BrokerField::EligibleListings),
                 );
+                tables.commercial_mut().brokers[table.masks() + rank as usize] = eligible;
                 rank += 1;
             }
             total += scan.total;
@@ -50,15 +52,15 @@ pub(super) fn index(input: &SearchTiles, members: &Members) {
         sync_storage();
         let mut region = members.unit;
         while region <= comptime!(REGIONS as u32) {
-            let end = brokers[table.region_starts() + region as usize];
+            let end = tables.commercial().brokers[table.region_starts() + region as usize];
             let mut offset = total;
             if end < config.brokers {
                 let word = end / 32;
-                let mask = active_mask(config, word);
-                offset = brokers[ranks + word as usize]
+                let mask = active_mask(config, tables, word);
+                offset = tables.commercial().brokers[ranks + word as usize]
                     + (mask & ((1u32 << (end % 32)) - 1)).count_ones();
             }
-            brokers.store_word(table.region_offsets() + region as usize, offset);
+            tables.commercial_mut().brokers[table.region_offsets() + region as usize] = offset;
             region += members.width;
         }
     }

@@ -10,6 +10,7 @@ impl Kernel for PayrollSettlement {
 
     fn execute(input: SettlementInput, space: &Partitioning) {
         let mut input = SettlementTiles::of(input);
+        let tables = &mut input.tables;
         input.parameters.refresh(&mut input.config);
         let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
         for group in active_walk(space, active) {
@@ -43,17 +44,18 @@ impl Kernel for PayrollSettlement {
                                 .scratch
                                 .get(SortedOrders::new(source, count).buyer(index));
                             construct(
+                                tables,
                                 &mut economy,
                                 &mut input.proposals,
                                 &mut event,
-                                &input.control,
+                                &mut input.control,
                                 &input.parameters,
                                 actor,
                             );
                             status.replace(settle::<LocalWords>(
                                 &mut economy.ledger.words,
                                 &event,
-                                &input.control,
+                                &mut input.control,
                                 0,
                                 actor + input.parameters.offset,
                                 input.config.state_stride,
@@ -94,7 +96,7 @@ impl Kernel for PayrollSettlement {
                             status.replace(settle::<LocalWords>(
                                 &mut economy.ledger.words,
                                 &event,
-                                &input.control,
+                                &mut input.control,
                                 0,
                                 actor + input.parameters.offset,
                                 input.config.state_stride,
@@ -231,6 +233,7 @@ mod tests {
                         state: expected.economy.state.buffer_arg(),
                         actors: expected.economy.actors.buffer_arg(),
                         config: expected.economy.config.launch(),
+                        tables: expected.economy.config.tables(),
                         spatial: expected.economy.spatial.buffer_arg(),
                         proposals: expected.market.work.proposals.buffer_arg(),
                         bundles: expected.market.work.scratch.buffer_arg(),

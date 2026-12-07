@@ -5,7 +5,6 @@ use crate::simulation::economy::market::orders::{
 use crate::simulation::orders::{DispatchShape, DispatchTiles};
 use crate::simulation::parallel::scatter::ScatterSlots;
 use crate::simulation::storage::scratch::block_slot;
-use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning};
 
 #[cube]
@@ -29,7 +28,7 @@ pub(super) fn prefix_slot(successes: &[u32], count: u32, peer: u32) -> usize {
 #[cube]
 pub(super) fn sample_order(
     economy: &EconomyView<'_>,
-    successes: &[u32],
+    successes: &mut [u32],
     parameters: &EconomyParameters,
     actor: u32,
     seller: u32,
@@ -60,7 +59,7 @@ pub(super) fn stock_limits(
     ledger: &Ledger<'_>,
     spatial: &Words,
     scratch: &Words,
-    successes: &[u32],
+    successes: &mut [u32],
     members: &Members,
 ) {
     let config = ledger.config;
@@ -68,7 +67,7 @@ pub(super) fn stock_limits(
     let sellers = SpatialView::new(spatial, config);
     if member < sellers.seller_count() {
         let peer = sellers.seller(member);
-        let slot = prefix_slot(successes, config.actors, peer);
+        let slot = prefix_slot(&*successes, config.actors, peer);
         let demand = successes[slot];
         let largest = successes[slot + 1];
         let supply = index::Supply::load(scratch, member);
@@ -82,8 +81,8 @@ pub(super) fn stock_limits(
         {
             limit = max(stock - min(demand, stock), largest - 1);
         }
-        successes.store_word(slot, limit);
-        successes.store_word(slot + 1, 0);
+        successes[slot] = limit;
+        successes[slot + 1] = 0;
     }
 }
 
@@ -115,7 +114,7 @@ pub(super) fn buyers(
     economy: &EconomyView<'_>,
     proposals: &Words,
     searches: &Words,
-    successes: &[u32],
+    successes: &mut [u32],
     control: &[u32],
     parameters: &EconomyParameters,
     members: &Members,
@@ -138,7 +137,7 @@ pub(super) fn buyers(
             let peer = proposals.get(base + comptime!(ProposalLayout::ACTOR as u32));
             kept = peer != NO_ACTOR;
             if kept && wide_orders(control) == 0 {
-                let slot = prefix_slot(successes, count, peer);
+                let slot = prefix_slot(&*successes, count, peer);
                 let limit = successes[slot];
                 let units = proposals.get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32));
                 let exhausted = position >= comptime!(PREFIX_BUYERS) && units > limit;
@@ -154,7 +153,7 @@ pub(super) fn buyers(
                 }
             }
         }
-        SuccessBitmap::new(successes, count, count).keep(position, u32::cast_from(kept));
+        keep_success(successes, count, position, u32::cast_from(kept));
     }
 }
 
@@ -162,7 +161,7 @@ pub(super) fn buyers(
 pub(super) fn orders(
     economy: &EconomyView<'_>,
     proposals: &Words,
-    successes: &[u32],
+    successes: &mut [u32],
     control: &[u32],
     parameters: &EconomyParameters,
     members: &Members,
@@ -180,12 +179,12 @@ pub(super) fn orders(
         && wide_orders(control) == 0
         && parameters.traded_good() != good_word(Good::Bread)
     {
-        let bitmap = SuccessBitmap::new(successes, parameters.count, config.actors);
         let rotation = SettlementRotation::new(parameters.settlement_rotation, parameters.count);
-        let masks = bitmap.mask_words();
+        let masks = SuccessBitmap::new(&*successes, parameters.count, config.actors).mask_words();
         let word = members.item;
         if word < masks {
-            let mut remaining = bitmap.marked(word, parameters.count);
+            let mut remaining = SuccessBitmap::new(&*successes, parameters.count, config.actors)
+                .marked(word, parameters.count);
             while remaining != 0 {
                 let bit = remaining.trailing_zeros();
                 let position = word * 32 + bit;
@@ -194,7 +193,7 @@ pub(super) fn orders(
                 let peer = proposals.get(base + comptime!(ProposalLayout::ACTOR as u32));
                 let filtered = empty_order(economy, proposals, parameters, actor, peer);
                 if filtered {
-                    bitmap.keep(position, 0);
+                    keep_success(successes, config.actors, position, 0);
                     filters.publish(successes, position, peer, 1u32, 0u32);
                 }
                 remaining &= remaining - 1;
@@ -243,13 +242,13 @@ pub(super) fn fold_finished(
     config: &EconomyConfig,
     spatial: &Words,
     scratch: &Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     members: &Members,
 ) {
     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
-        && wide_orders(control) == 0
-        && KernelFaults::load(control).is_empty()
+        && wide_orders(&*control) == 0
+        && KernelFaults::load(&*control).is_empty()
     {
         if members.group == 0 {
             let groups = ceildiv(
@@ -267,8 +266,8 @@ pub(super) fn fold_finished(
             let total = parallel::reduce::<u32>(total, comptime!(Reduction::Sum), members);
             let maximum = parallel::reduce::<u32>(maximum, comptime!(Reduction::Maximum), members);
             if members.unit == 0 {
-                control.store_word(COMPLETED_WORD, control[COMPLETED_WORD] + total);
-                control.store_word(PROGRESS_WORD, max(control[PROGRESS_WORD], maximum));
+                control[COMPLETED_WORD] = control[COMPLETED_WORD] + total;
+                control[PROGRESS_WORD] = max(control[PROGRESS_WORD], maximum);
             }
         }
     }
@@ -313,7 +312,7 @@ impl Kernel for FilteredBoundary {
                         &config,
                         &spatial,
                         &scratch,
-                        &tiles.control,
+                        &mut tiles.control,
                         &parameters,
                         &members,
                     );

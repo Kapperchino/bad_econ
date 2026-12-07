@@ -77,7 +77,8 @@ pub(super) fn list_offers(
                 let offer = if comptime!(listing == OfferListing::Refresh) {
                     let seller = shops.seller(member);
                     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                    let supply = index::Supply::new(&economy, seller, good_word(Good::Bread));
+                    let supply =
+                        index::Supply::new(&input.tables, &economy, seller, good_word(Good::Bread));
                     supply.store(&mut input.scratch, member);
                     supply
                 } else {
@@ -239,7 +240,7 @@ pub(super) fn search(input: &mut SearchTiles, members: &Members) {
             record_success(
                 input.config.actors,
                 &input.searches,
-                &input.successes,
+                &mut input.successes,
                 &input.parameters,
                 buyer,
             );
@@ -318,9 +319,10 @@ pub(super) fn place(input: &mut SearchTiles, members: &Members) {
         let priority =
             Columns::<BreadColumn>::new(&input.searches, actors).get(BreadColumn::Priority, buyer);
         let order = PurchaseRequest::new(
+            &input.tables,
             &mut EconomyView::new(&input.state, &input.actors, &input.config),
             &input.spatial,
-            &input.control,
+            &mut input.control,
             &input.parameters,
             buyer,
             comptime!(QuoteSource::FromLedger),
@@ -338,9 +340,10 @@ pub(super) fn place(input: &mut SearchTiles, members: &Members) {
                     buyer,
                 );
                 let status = clearing::buyer_settlement(
+                    &mut input.tables,
                     &mut EconomyView::new(&input.state, &input.actors, &input.config),
                     &mut input.proposals,
-                    &input.control,
+                    &mut input.control,
                     &input.parameters,
                     buyer,
                     proposal.peer,
@@ -394,11 +397,12 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
                 .get(SortedOrders::new(source, count).peer(start) as u32);
             let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
             let mut shop = PeerBalances::new(
+                &input.tables,
                 &mut economy,
                 &input.parameters,
                 seller,
                 &input.proposals,
-                &input.control,
+                &mut input.control,
             );
             if shop.checkout_batch_fits() {
                 let opening = shop.available_stock().extract(LOW_WORD);
@@ -473,10 +477,14 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
                 completed = groups::GroupedOrders::new(
                     &mut input.proposals,
                     &mut input.scratch,
-                    &input.control,
                     &input.parameters,
                 )
-                .execute_job(&mut economy, group);
+                .execute_job(
+                    &mut input.tables,
+                    &mut input.control,
+                    &mut economy,
+                    group,
+                );
             }
         }
         if members.unit == 0 {
@@ -490,23 +498,21 @@ pub(super) fn post(input: &mut SearchTiles, members: &Members) {
     let slot = members.item;
     if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
         let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-        groups::GroupedOrders::new(
-            &mut input.proposals,
-            &mut input.scratch,
-            &input.control,
-            &input.parameters,
-        )
-        .dispatch(
-            &mut economy,
-            comptime!(EconomyStage::GroupRemainder),
-            slot,
-            members,
-        );
+        groups::GroupedOrders::new(&mut input.proposals, &mut input.scratch, &input.parameters)
+            .dispatch(
+                &mut input.control,
+                &mut input.tables,
+                &mut economy,
+                comptime!(EconomyStage::GroupRemainder),
+                slot,
+                members,
+            );
         clearing::actor_settlement(
+            &mut input.tables,
             &mut economy,
             &mut input.proposals,
             &mut input.scratch,
-            &input.control,
+            &mut input.control,
             &input.parameters,
             slot,
             comptime!(scheduler::Posting::ApplyActor),

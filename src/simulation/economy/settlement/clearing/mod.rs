@@ -1,5 +1,5 @@
 use super::{INPUT_SLOTS, InputGoods, input_cost_field, input_good_field};
-use crate::simulation::economy::configuration::{EconomyConfig, Feature};
+use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
 use crate::simulation::economy::*;
 use crate::simulation::scheduler::settle;
 
@@ -8,10 +8,11 @@ mod tests;
 
 #[cube]
 pub(in crate::simulation::economy) fn actor_settlement(
+    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
     scratch: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     id: u32,
     #[comptime] posting: Posting,
@@ -40,9 +41,9 @@ pub(in crate::simulation::economy) fn actor_settlement(
                 MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
                 | MarketFlag::Consumer(_)
                 | MarketFlag::Household => buyer_settlement(
-                    economy, proposals, control, parameters, actor, other, posting,
+                    tables, economy, proposals, control, parameters, actor, other, posting,
                 ),
-                _ => event_settlement(economy, proposals, control, parameters, id, posting),
+                _ => event_settlement(tables, economy, proposals, control, parameters, id, posting),
             };
             status.store(
                 scratch,
@@ -54,16 +55,19 @@ pub(in crate::simulation::economy) fn actor_settlement(
 
 #[cube]
 fn event_settlement(
+    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     id: u32,
     #[comptime] posting: Posting,
 ) -> KernelEventStatus {
     let config = economy.ledger.config;
     let mut event = LocalWords::new(EVENT_WORDS);
-    construct(economy, proposals, &mut event, control, parameters, id);
+    construct(
+        tables, economy, proposals, &mut event, control, parameters, id,
+    );
     settle::<LocalWords>(
         &mut economy.ledger.words,
         &event,
@@ -77,9 +81,10 @@ fn event_settlement(
 
 #[cube]
 pub(in crate::simulation::economy) fn buyer_settlement(
+    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     actor: u32,
     other: u32,
@@ -91,10 +96,16 @@ pub(in crate::simulation::economy) fn buyer_settlement(
         proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_HIGH)),
     );
     if comptime!(posting == Posting::ApplyActor)
-        && market::search::exchange::commercial_input(economy.ledger.config, parameters, actor)
+        && market::search::exchange::commercial_input(
+            economy.ledger.config,
+            tables,
+            parameters,
+            actor,
+        )
     {
         quantity = market::search::exchange::filled_quantity(
             economy.ledger.config,
+            tables,
             actor,
             other,
             quantity,
@@ -111,7 +122,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
     let terms =
         household_production::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
     let price = economy.ledger.value_at(terms.price, other);
-    let retained = household_production::reserve(&*economy, other, good);
+    let retained = household_production::reserve(tables, &*economy, other, good);
     plus(retained, quantity).faults.record(control);
     let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
     if market_is_purchase_for_household(&economy.actors, actor, comptime!(parameters.market)) {
@@ -133,6 +144,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
         }
     } else {
         status.replace(receive_shipment(
+            tables,
             economy,
             control,
             parameters,
@@ -148,8 +160,9 @@ pub(in crate::simulation::economy) fn buyer_settlement(
 
 #[cube]
 fn receive_shipment(
+    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     actor: u32,
     other: u32,
@@ -162,8 +175,14 @@ fn receive_shipment(
     let route = railway::FreightRoute::by_road(&economy.actors, config, actor, other);
     let trip = economy.actors.distance(actor, other);
     let payment = cartage::FreightPayment::new(&*economy, actor, other, trip);
-    let commission =
-        market::search::exchange::charge(config, actor, other, good, comptime!(parameters.market));
+    let commission = market::search::exchange::charge(
+        config,
+        tables,
+        actor,
+        other,
+        good,
+        comptime!(parameters.market),
+    );
     let cost = plus(
         payment.buyer_cost(quantity, price.extract(LOW_WORD), control),
         commission,
@@ -197,7 +216,7 @@ fn receive_shipment(
     if comptime!(posting == Posting::ApplyActor)
         && status.contains(comptime!(EventStatus::Accepted))
     {
-        config.mark_ring_occupancy(actor, good - 1);
+        tables.mark_ring_occupancy(actor, good - 1);
         economy.ledger.set(Field::Cash, actor, minus(cash, cost));
         economy.ledger.set_at(slot, actor, incoming.value);
         if trip > 0 {
@@ -294,7 +313,7 @@ pub(in crate::simulation::economy) fn empty_seller_safe(
 pub(in crate::simulation::economy) fn empty_seller_settlement(
     economy: &mut EconomyView<'_>,
     proposals: &Words,
-    control: &[u32],
+    control: &mut [u32],
     parameters: &EconomyParameters,
     actor: u32,
     peer: u32,
@@ -355,11 +374,12 @@ impl PeerBalances {
     }
 
     pub fn new(
+        tables: &MarketTables,
         economy: &mut EconomyView<'_>,
         parameters: &EconomyParameters,
         peer: u32,
         proposals: &Words,
-        control: &[u32],
+        control: &mut [u32],
     ) -> Self {
         let mut balances = PeerBalances {
             cash: zero(),
@@ -427,6 +447,7 @@ impl PeerBalances {
                         );
                         let commission = market::search::exchange::charge(
                             economy.ledger.config,
+                            tables,
                             peer,
                             supplier,
                             good,
@@ -441,7 +462,7 @@ impl PeerBalances {
                     }
                 }
                 balances.outbound_freight = economy.ledger.value(Field::OutboundFreight, peer);
-                balances.reserve = household_production::reserve(&*economy, peer, good);
+                balances.reserve = household_production::reserve(tables, &*economy, peer, good);
                 let terms = household_production::TradeFields::new(
                     &economy.actors,
                     economy.ledger.config,
@@ -474,9 +495,10 @@ impl PeerBalances {
 
     pub fn offer(
         &mut self,
+        tables: &mut MarketTables,
         economy: &mut EconomyView<'_>,
         proposals: &mut Words,
-        control: &[u32],
+        control: &mut [u32],
         parameters: &EconomyParameters,
         offer: PeerOffer,
     ) -> KernelEventStatus {
@@ -593,11 +615,13 @@ impl PeerBalances {
                 ) && valid
                 {
                     market::search::exchange::seller_decision(
-                        ledger, actor, peer, self.stock, available, self.sales, quantity, funds,
-                        short_rate,
+                        tables, ledger, actor, peer, self.stock, available, self.sales, quantity,
+                        funds, short_rate,
                     );
                 }
-                if market::search::exchange::commercial_input(config, parameters, actor) && valid {
+                if market::search::exchange::commercial_input(config, tables, parameters, actor)
+                    && valid
+                {
                     let stock_fill = minimum(quantity, available);
                     let fill = select(
                         short_rate > 0,
@@ -615,6 +639,7 @@ impl PeerBalances {
                         );
                         market::search::exchange::seller_shortfall(
                             config,
+                            tables,
                             actor,
                             peer,
                             minus(quantity, fill),

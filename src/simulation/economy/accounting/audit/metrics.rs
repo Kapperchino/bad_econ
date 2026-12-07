@@ -517,7 +517,7 @@ impl Metric {
         &self,
         ledger: &TickLedger<'_>,
         actors: &ActorTable,
-        control: &[u32],
+        control: &mut [u32],
         actor: u32,
         actor_kind: u32,
     ) -> u64 {
@@ -674,17 +674,21 @@ impl SummaryTiles {
         }
     }
 
-    fn member_actor(&self, firms: u32, member: u32) -> u32 {
-        match comptime!(self.population) {
+    fn member_actor(
+        spatial: &Words,
+        #[comptime] population: MetricPopulation,
+        firms: u32,
+        member: u32,
+    ) -> u32 {
+        match comptime!(population) {
             MetricPopulation::Actors => member,
-            MetricPopulation::Firms => WordWindow::at(&self.spatial, firms + 1).get(member),
+            MetricPopulation::Firms => WordWindow::at(spatial, firms + 1).get(member),
         }
     }
 
-    fn measure(&self, metric: u32, group: u32, members: &Members) -> u64 {
+    fn measure(&mut self, metric: u32, group: u32, members: &Members) -> u64 {
         let ledger = TickLedger::new(&self.state, &self.config);
         let actors = self.actors.clone();
-        let control: &[u32] = &self.control;
         let definition = Metric::of(&self.metrics, metric);
         let mut total = definition.identity();
         let firms = self.firm_index_offset();
@@ -692,7 +696,8 @@ impl SummaryTiles {
         let mut member = group * TILE_ACTORS as u32 + members.unit;
         if definition.source == code_word::<Source>(Source::Field) {
             while member < end {
-                let actor = self.member_actor(firms, member);
+                let actor =
+                    Self::member_actor(&self.spatial, comptime!(self.population), firms, member);
                 let mut selected = true;
                 if definition.kind != NO_ACTOR {
                     selected = definition.includes_kind(actors.kind(actor).bits());
@@ -701,7 +706,7 @@ impl SummaryTiles {
                     total = checked_sum(
                         total,
                         native(ledger.value_at(definition.field, actor)),
-                        control,
+                        &mut self.control,
                     );
                 }
                 member += members.width;
@@ -710,7 +715,8 @@ impl SummaryTiles {
         let priced = definition.needs_stock();
         let quoted = definition.needs_quote();
         while member < end {
-            let actor = self.member_actor(firms, member);
+            let actor =
+                Self::member_actor(&self.spatial, comptime!(self.population), firms, member);
             let actor_kind = actors.kind(actor).bits();
             let mut selected = definition.includes_kind(actor_kind);
             if quoted && selected {
@@ -720,12 +726,9 @@ impl SummaryTiles {
                 selected = pricing::stocked::<TickLedger>(&ledger, actor, actor_kind);
             }
             if selected {
-                total = combine_metrics(
-                    total,
-                    definition.value(&ledger, &actors, control, actor, actor_kind),
-                    definition.operation,
-                    control,
-                );
+                let value =
+                    definition.value(&ledger, &actors, &mut self.control, actor, actor_kind);
+                total = combine_metrics(total, value, definition.operation, &mut self.control);
             }
             if priced
                 && ledger
@@ -754,8 +757,12 @@ impl SummaryTiles {
                                     Source::PRICE_SQUARE => price * price,
                                     _ => price,
                                 };
-                                total =
-                                    combine_metrics(total, amount, definition.operation, control);
+                                total = combine_metrics(
+                                    total,
+                                    amount,
+                                    definition.operation,
+                                    &mut self.control,
+                                );
                             }
                         }
                     }
@@ -764,8 +771,10 @@ impl SummaryTiles {
             member += members.width;
         }
         match comptime!(self.reduction) {
-            MetricReduction::Shared => reduce_metric(total, definition.operation, control, members),
-            MetricReduction::PlaneSum => reduce_actor_sum(total, control, members),
+            MetricReduction::Shared => {
+                reduce_metric(total, definition.operation, &mut self.control, members)
+            }
+            MetricReduction::PlaneSum => reduce_actor_sum(total, &mut self.control, members),
         }
     }
 }
@@ -776,7 +785,7 @@ fn sum_plane_word(word: u32) -> u64 {
 }
 
 #[cube]
-fn reduce_actor_sum(value: u64, control: &[u32], members: &Members) -> u64 {
+fn reduce_actor_sum(value: u64, control: &mut [u32], members: &Members) -> u64 {
     let low = sum_plane_word(u32::cast_from(value));
     let high = sum_plane_word(u32::cast_from(value >> 32)) + (low >> 32);
     let mut subtotals = WorkgroupTree::planes::<u64>();

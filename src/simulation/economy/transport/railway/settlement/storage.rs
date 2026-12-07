@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::railway::{FREIGHT_CLAIM_SORT_WORDS, freight_share_chunks, freight_share_words};
 use crate::simulation::gpu::tensor::word_slice;
+use crate::simulation::storage::layout::TICK_WORDS;
 
 const CLAIM_RECORD_WORDS: usize = FREIGHT_CLAIM_WORDS + FREIGHT_CLAIM_SORT_WORDS;
 
@@ -86,6 +87,15 @@ impl Buffers {
         actors * FREIGHT_QUEUE_WORDS + freight_share_words(keys)
     }
 
+    fn ledger(device: &Device, actors: usize, regions: usize) -> CubeTensor {
+        let sellers = actors;
+        let carriers = actors;
+        let claim_groups = (sellers + carriers + regions)
+            .div_ceil(device.workgroup as usize)
+            .max(1);
+        device.tensor(&vec![0; LEDGER_CLAIM_TALLIES + claim_groups * TICK_WORDS])
+    }
+
     pub(super) fn admission_terms(&self, device: &Device) -> AdmissionTermsLaunch {
         AdmissionTermsLaunch {
             capacity: self.claim_capacity as u32,
@@ -117,12 +127,7 @@ impl Buffers {
             _ => crate::simulation::registry::entries::state_capacity(actors),
         };
         let claim_capacity = 0;
-        let ledger = device.tensor(
-            &[0; FREIGHT_PROGRESS_WORDS
-                + FREIGHT_DISPATCH_WORDS
-                + FREIGHT_FUSED_WORDS
-                + FREIGHT_TALLY_WORDS],
-        );
+        let ledger = Self::ledger(device, actors, regions);
         Self {
             sorting: claims::SortMethod::Block2048.for_device(device),
             resources: device.empty((actors + regions) * RESOURCE_WORDS),
