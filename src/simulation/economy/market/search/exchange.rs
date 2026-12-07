@@ -1652,7 +1652,7 @@ pub(super) fn list(input: &mut SearchTiles, members: &Members) {
             tables.commercial_mut().brokers[at] = 0;
         }
         if input.parameters.matching_round == 0 {
-            for zone in 0..comptime!(CUSTOMER_ZONES * CUSTOMER_SHARDS) {
+            for zone in 0..comptime!(CUSTOMER_ZONES) {
                 let zones = CustomerZones::of(broker_row(config, tables, broker));
                 clear_customers(tables, zones.zone(zone));
             }
@@ -1766,9 +1766,7 @@ pub(super) fn list_plane(input: &mut SearchTiles, members: &Members) {
         if lane < comptime!(BrokerField::COUNT as u32) {
             tables.commercial_mut().brokers[row + lane as usize] = 0u32;
         }
-        if input.parameters.matching_round == 0
-            && lane < comptime!((CUSTOMER_ZONES * CUSTOMER_SHARDS) as u32)
-        {
+        if input.parameters.matching_round == 0 && lane < comptime!(CUSTOMER_ZONES as u32) {
             clear_customers(tables, CustomerZones::of(row).zone(lane as usize));
         }
         sync_plane_storage();
@@ -1972,14 +1970,6 @@ pub(super) fn share(input: &mut SearchTiles, #[comptime] pass: Propagation, memb
             && partners != 0
             && available > 0
         {
-            geography::merge(
-                config,
-                tables,
-                &input.searches,
-                broker,
-                good,
-                input.parameters.day,
-            );
             for i in 0..comptime!(CUSTOMER_ZONES) {
                 let from = CustomerZones::of(broker_row(config, tables, broker)).zone(i);
                 let modified = book.track_zone(config, tables, &economy, from, i);
@@ -2086,15 +2076,6 @@ pub(super) fn share_plane(
             && available > 0
         {
             if lane < comptime!(CUSTOMER_ZONES as u32) {
-                geography::merge_zone(
-                    config,
-                    tables,
-                    &input.searches,
-                    broker,
-                    good,
-                    input.parameters.day,
-                    lane,
-                );
                 let from =
                     CustomerZones::of(broker_row(config, tables, broker)).zone(lane as usize);
                 let modified = book.track_zone(config, tables, &economy, from, lane as usize);

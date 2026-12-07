@@ -7,7 +7,7 @@ use crate::simulation::system::{Kernel, Partitioning};
 const EPOCH_DAYS: u32 = 30;
 
 #[cube]
-pub(super) fn weight(searches: &Words, actors: u32, buyer: u32) -> u32 {
+fn weight(searches: &Words, actors: u32, buyer: u32) -> u32 {
     let wanted = BuyerDemand::load(searches, actors, buyer).wanted;
     select(
         wanted.extract(HIGH_WORD) > 0,
@@ -17,10 +17,10 @@ pub(super) fn weight(searches: &Words, actors: u32, buyer: u32) -> u32 {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(super) struct Sample {
-    pub(super) buyer: u32,
-    pub(super) weight: u32,
-    pub(super) log: u32,
+struct Sample {
+    buyer: u32,
+    weight: u32,
+    log: u32,
 }
 
 #[cube]
@@ -30,7 +30,7 @@ fn salt(broker: u32, good: u32, seed: u32, day: u32) -> u32 {
 
 #[cube]
 impl Sample {
-    pub(super) fn empty() -> Self {
+    fn empty() -> Self {
         Sample {
             buyer: NO_ACTOR,
             weight: 0,
@@ -38,7 +38,7 @@ impl Sample {
         }
     }
 
-    pub(super) fn new(buyer: u32, weight: u32, salt: u32) -> Self {
+    fn new(buyer: u32, weight: u32, salt: u32) -> Self {
         let draw = max(mix(salt ^ buyer), 1);
         let exponent = draw.leading_zeros();
         let mut mantissa = (draw << exponent) >> 16;
@@ -57,7 +57,7 @@ impl Sample {
         }
     }
 
-    pub(super) fn precedes(&self, other: &Sample) -> bool {
+    fn precedes(&self, other: &Sample) -> bool {
         let left = times32(self.log, other.weight);
         let right = times32(other.log, self.weight);
         lt(left, right) || (equal(left, right) && self.buyer < other.buyer)
@@ -413,75 +413,6 @@ impl Kernel for FoldCustomers {
             }
         }
     }
-}
-
-#[cube]
-pub(super) fn merge(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    searches: &Words,
-    broker: u32,
-    good: u32,
-    day: u32,
-) {
-    let zones = CustomerZones::of(broker_row(config, tables, broker));
-    let salt = salt(broker, good, config.checkout_seed, day);
-    for zone in 0..comptime!(CUSTOMER_ZONES) {
-        merge_shards(config, tables, searches, zones.zone(zone), salt);
-    }
-}
-
-#[cube]
-pub(super) fn merge_zone(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    searches: &Words,
-    broker: u32,
-    good: u32,
-    day: u32,
-    zone: u32,
-) {
-    let at = CustomerZones::of(broker_row(config, tables, broker)).zone(zone as usize);
-    merge_shards(
-        config,
-        tables,
-        searches,
-        at,
-        salt(broker, good, config.checkout_seed, day),
-    );
-}
-
-#[cube]
-fn merge_shards(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    searches: &Words,
-    at: usize,
-    salt: u32,
-) {
-    let customers = &mut tables.commercial_mut().brokers;
-    let mut total = 0u64;
-    let mut best = Sample::empty();
-    for shard in 0..comptime!(CUSTOMER_SHARDS) {
-        let from = at + shard * comptime!(CustomerZone::WORDS * CUSTOMER_ZONES);
-        let buyer = customers[from + comptime!(CustomerZone::BUYER)];
-        if buyer < config.actors {
-            total += native(load_tick_pair(
-                &*customers,
-                from,
-                comptime!(CustomerZone::DEMAND),
-            ));
-            let candidate = Sample::new(buyer, weight(searches, config.actors, buyer), salt);
-            if candidate.precedes(&best) {
-                best.buyer = candidate.buyer;
-                best.log = candidate.log;
-                best.weight = candidate.weight;
-            }
-        }
-    }
-    customers[at] = total as u32;
-    customers[at + comptime!(CustomerZone::DEMAND + 1)] = (total >> 32) as u32;
-    customers[at + comptime!(CustomerZone::BUYER)] = best.buyer;
 }
 
 #[cfg(test)]

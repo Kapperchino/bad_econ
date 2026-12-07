@@ -1231,8 +1231,6 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
     let first = scenario.population_rows();
     let broker = scenario.index_of(10).unwrap();
     let buyers = [3, 7, 12].map(|id| scenario.index_of(id).unwrap());
-    assert_eq!(buyers[0] % CUSTOMER_SHARDS, buyers[1] % CUSTOMER_SHARDS);
-    assert_ne!(buyers[0] % CUSTOMER_SHARDS, buyers[2] % CUSTOMER_SHARDS);
     let mut initial = scenario.initial()?;
     initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
     for buyer in buyers {

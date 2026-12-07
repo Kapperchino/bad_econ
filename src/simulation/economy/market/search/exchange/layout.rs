@@ -8,7 +8,6 @@ pub(super) const REGIONS: usize = crate::domain::wholesale::REGIONS;
 pub(super) const LISTINGS: usize = 8;
 pub(super) const FIRM_LANES: usize = 32;
 pub(super) const FIRM_BLOCK: u32 = 256;
-pub(super) const CUSTOMER_SHARDS: usize = 4;
 pub(super) const PARTNER_CAP: usize = 4;
 pub(super) const PARTNER_LANES: u32 = PARTNER_CAP as u32;
 pub(super) const BROKER_TERMS: usize = 10;
@@ -206,7 +205,7 @@ word_layout!(pub(super) struct ListingQuote {
 
 word_layout!(pub(super) struct BrokerRow {
     fields: [u32; BrokerField::COUNT] => FIELDS,
-    customers: [CustomerZone; CUSTOMER_ZONES * CUSTOMER_SHARDS] => CUSTOMERS,
+    customers: [CustomerZone; CUSTOMER_ZONES] => CUSTOMERS,
     quotes: [ListingQuote; LISTINGS] => QUOTES,
 });
 
