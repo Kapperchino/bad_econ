@@ -749,7 +749,7 @@ impl DemographyRuntime {
             &input,
             0,
             cubek::reduce::ReduceOperation::Sum,
-            <u64 as cubecl::prelude::Scalar>::elem_type_native(),
+            super::parallel::reduction::Reduced::U64,
         )?;
         let sums = CubeTensor::new_contiguous(
             device.client.clone(),

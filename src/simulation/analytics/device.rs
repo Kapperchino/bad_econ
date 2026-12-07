@@ -269,7 +269,7 @@ impl DeviceOperator {
                 &input,
                 0,
                 ReduceOperation::All,
-                u32::elem_type_native(),
+                reduction::Reduced::U32,
             )?,
             DType::U32,
         );
@@ -345,7 +345,7 @@ impl DeviceOperator {
                 &residuals,
                 0,
                 ReduceOperation::Max,
-                f32::elem_type_native(),
+                reduction::Reduced::F32,
             )?,
             DType::F32,
         );

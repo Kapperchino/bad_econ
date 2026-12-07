@@ -75,14 +75,45 @@ impl ReductionShape {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reduced {
+    U32,
+    U64,
+    F32,
+}
+
+impl Reduced {
+    pub(crate) fn elem_type(self) -> ElemType {
+        match self {
+            Self::U32 => u32::elem_type_native(),
+            Self::U64 => u64::elem_type_native(),
+            Self::F32 => f32::elem_type_native(),
+        }
+    }
+
+    fn identity(self, operation: ReduceOperation) -> u64 {
+        match (self, operation) {
+            (Self::F32, ReduceOperation::Min) => u64::from(f32::INFINITY.to_bits()),
+            (Self::F32, ReduceOperation::Max) => u64::from(f32::NEG_INFINITY.to_bits()),
+            (Self::F32, ReduceOperation::All | ReduceOperation::Prod) => {
+                u64::from(1.0f32.to_bits())
+            }
+            (Self::U32 | Self::U64, ReduceOperation::Min) => u64::MAX,
+            (Self::U32 | Self::U64, ReduceOperation::All | ReduceOperation::Prod) => 1,
+            _ => 0,
+        }
+    }
+}
+
 pub(crate) fn reduce(
     device: &Device,
     input: &TensorHandle,
     axis: usize,
     operation: ReduceOperation,
-    dtype: ElemType,
+    reduced: Reduced,
 ) -> Result<TensorHandle> {
     let shape = ReductionShape::new(input, axis)?;
+    let dtype = reduced.elem_type();
     let elements = ReduceElements {
         input: input.dtype,
         accumulator: dtype,
@@ -90,19 +121,7 @@ pub(crate) fn reduce(
     };
     let output = match (shape.length, shape.elements) {
         (0, _) | (_, 0) => {
-            let identity = match (dtype, operation) {
-                (ElemType::Float(_), ReduceOperation::Min) => u64::from(f32::INFINITY.to_bits()),
-                (ElemType::Float(_), ReduceOperation::Max) => {
-                    u64::from(f32::NEG_INFINITY.to_bits())
-                }
-                (ElemType::Float(_), ReduceOperation::All | ReduceOperation::Prod) => {
-                    u64::from(1.0f32.to_bits())
-                }
-                (_, ReduceOperation::Min) => u64::MAX,
-                (_, ReduceOperation::All | ReduceOperation::Prod) => 1,
-                _ => 0,
-            };
-            let bytes = identity.to_le_bytes();
+            let bytes = reduced.identity(operation).to_le_bytes();
             let values = bytes[..dtype.size()].repeat(shape.elements.max(1));
             TensorHandle::new_contiguous(
                 shape.output,
@@ -150,13 +169,7 @@ pub(crate) fn sum_ticks(
         strides,
         u32::elem_type_native(),
     );
-    let sums = reduce(
-        device,
-        &words,
-        axis,
-        ReduceOperation::Sum,
-        u64::elem_type_native(),
-    )?;
+    let sums = reduce(device, &words, axis, ReduceOperation::Sum, Reduced::U64)?;
     let mut shape = input.shape().to_vec();
     shape[axis] = 1;
     let elements = shape.iter().product::<usize>();
@@ -533,7 +546,7 @@ mod tests {
                 f32::elem_type_native(),
             );
             for operation in [ReduceOperation::Sum, ReduceOperation::Max] {
-                let output = reduce(&device, &input, 1, operation, f32::elem_type_native())?;
+                let output = reduce(&device, &input, 1, operation, Reduced::F32)?;
                 let bytes = device.client.read_one(output.handle)?;
                 let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
                 for (row, &actual) in actual.iter().enumerate().take(case.outputs) {
@@ -572,13 +585,7 @@ mod tests {
                     .create_from_slice(bytemuck::cast_slice(&values)),
                 u32::elem_type_native(),
             );
-            let output = reduce(
-                &device,
-                &input,
-                0,
-                ReduceOperation::All,
-                u32::elem_type_native(),
-            )?;
+            let output = reduce(&device, &input, 0, ReduceOperation::All, Reduced::U32)?;
             let bytes = device.client.read_one(output.handle)?;
             assert_eq!(bytemuck::cast_slice::<u8, u32>(&bytes), [0, 1]);
         }
@@ -597,7 +604,7 @@ mod tests {
             ReduceOperation::Min,
             ReduceOperation::Max,
         ] {
-            let output = reduce(&device, &input, 0, operation, f32::elem_type_native())?;
+            let output = reduce(&device, &input, 0, operation, Reduced::F32)?;
             assert_eq!(output.shape().to_vec(), [1, 3]);
             let bytes = device.client.read_one(output.handle)?;
             let expected = match operation {
@@ -610,14 +617,34 @@ mod tests {
         }
         let input =
             TensorHandle::new_contiguous([3, 0], device.client.empty(4), u32::elem_type_native());
-        let output = reduce(
-            &device,
-            &input,
-            0,
-            ReduceOperation::Sum,
-            u64::elem_type_native(),
-        )?;
+        let output = reduce(&device, &input, 0, ReduceOperation::Sum, Reduced::U64)?;
         assert_eq!(output.shape().to_vec(), [1, 0]);
+        let input =
+            TensorHandle::new_contiguous([0, 2], device.client.empty(4), u32::elem_type_native());
+        for operation in [
+            ReduceOperation::Sum,
+            ReduceOperation::Prod,
+            ReduceOperation::All,
+            ReduceOperation::Min,
+            ReduceOperation::Max,
+        ] {
+            let expected = match operation {
+                ReduceOperation::Min => u64::MAX,
+                ReduceOperation::All | ReduceOperation::Prod => 1,
+                _ => 0,
+            };
+            let words = device
+                .client
+                .read_one(reduce(&device, &input, 0, operation, Reduced::U32)?.handle)?;
+            assert_eq!(
+                bytemuck::cast_slice::<u8, u32>(&words),
+                [expected as u32; 2]
+            );
+            let ticks = device
+                .client
+                .read_one(reduce(&device, &input, 0, operation, Reduced::U64)?.handle)?;
+            assert_eq!(bytemuck::cast_slice::<u8, u64>(&ticks), [expected; 2]);
+        }
         Ok(())
     }
 
