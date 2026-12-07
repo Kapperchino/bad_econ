@@ -1090,6 +1090,57 @@ mod tests {
     }
 
     #[test]
+    fn every_consumer_lane_captures_the_reserves_sequential_clearing_reuses_on_gpu() -> Result<()> {
+        use crate::domain::{Checkpoint, PhaseEvidence};
+        use crate::simulation::economy::market::producer_bids::MAILBOX_START;
+        let device = Device::headless(64)?;
+        assert_eq!(device.capabilities.backend, Backend::Metal);
+        let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
+        let mut warm = Simulation::new(scenario, device.clone())?;
+        warm.advance()?;
+        let saved = serde_json::to_vec(&warm.checkpoint()?)?;
+        let restore = || -> Result<Simulation> {
+            Simulation::from_checkpoint(
+                serde_json::from_slice::<Checkpoint>(&saved)?,
+                device.clone(),
+            )
+        };
+        let actors = warm.economy.config.actors as usize;
+        let reserves = |table: &CubeTensor| device.read_range(table, MAILBOX_START, 2 * actors);
+        let capture = Provisioning::Nonfuel {
+            reserves: ConsumerReserves::Capture,
+        };
+        let mut batched = restore()?;
+        let batch = LaneBatch::plan(BatchPlan::Consumer, &batched, Trace::Discard)
+            .ok_or_else(|| anyhow!("non-fuel consumer markets batch above the lane threshold"))?;
+        let mut sequential = restore()?;
+        sequential.run_market(
+            MarketTurn::provision(
+                BatchPlan::Consumer.market(batch.goods[0]),
+                Trace::Discard,
+                MatchingRound::FIRST,
+                capture,
+            ),
+            &mut PhaseEvidence::default(),
+        )?;
+        let expected = reserves(&sequential.economy.config.market_table)?;
+        assert_ne!(reserves(&batched.economy.config.market_table)?, expected);
+        batch.clear(&mut batched, Trace::Discard, capture)?;
+        let words = batched.economy.config.market_table.meta.num_elements();
+        let tables = batched.market.lanes.tables[BatchPlan::Consumer as usize]
+            .as_ref()
+            .ok_or_else(|| anyhow!("the consumer batch keeps its lane tables"))?;
+        batch.goods.iter().enumerate().try_for_each(|(lane, good)| {
+            assert_eq!(
+                reserves(&tables.slots[LaneSlot::Markets as usize].view(lane, words))?,
+                expected,
+                "{good:?}"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     fn paid_brokerage_clears_input_markets_one_at_a_time_on_gpu() -> Result<()> {
         let batched = batched_markets(CommercialNetworks::Enabled)?;
         assert!(
