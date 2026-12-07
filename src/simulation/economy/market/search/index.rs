@@ -99,7 +99,7 @@ impl Supply {
     pub fn new(tables: &MarketTables, economy: &EconomyView<'_>, actor: u32, good: u32) -> Self {
         let kind = economy.actors.kind(actor);
         let producer = !kind.is_household()
-            && (kind.output() == good || pricing::merchant(&economy.ledger, actor));
+            && (kind.bits() == good || pricing::merchant(&economy.ledger, actor));
         let supplier = household_production::supplier(economy, actor, good);
         let terms = household_production::TradeFields::new(
             &economy.actors,

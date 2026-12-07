@@ -1,11 +1,10 @@
 pub mod analytics;
-pub mod bargaining;
+mod bargaining;
 mod demography;
 mod economy;
 mod enterprise;
 pub mod finance;
 mod gpu;
-pub mod households;
 mod market;
 mod parallel;
 mod registry;
@@ -20,7 +19,6 @@ mod tests;
 use crate::domain::Market;
 use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};
-pub use bargaining::negotiation;
 use burn_wgpu::CubeTensor;
 #[cfg(test)]
 use economy::settlement::ledger::Execution;
@@ -35,11 +33,6 @@ use market::{
     FreightActivity, FreightExecution, MarketExecution, MarketReplay, MarketWork, Provisioning,
 };
 use parallel::reduction;
-use registry::RegistryAudit;
-#[cfg(test)]
-use registry::RegistryExecution;
-#[cfg(test)]
-use reporting::observation::AuditExecution;
 use reporting::observation::ObservationBuffers;
 use runtime::checkpoint::{CopyDirection, Recovery};
 use runtime::clock::Clock;
@@ -87,10 +80,6 @@ pub(in crate::simulation) struct ExecutionModes {
     pub(in crate::simulation) freight_execution: FreightExecution,
     pub(in crate::simulation) market_execution: MarketExecution,
     pub(in crate::simulation) provisioning: Provisioning,
-    #[cfg(test)]
-    pub(in crate::simulation) audit_execution: AuditExecution,
-    #[cfg(test)]
-    pub(in crate::simulation) registry_execution: RegistryExecution,
 }
 
 impl ExecutionModes {
@@ -101,10 +90,6 @@ impl ExecutionModes {
             freight_execution: FreightExecution::Synchronous,
             market_execution: MarketExecution::Grouped,
             provisioning: Provisioning::Standard,
-            #[cfg(test)]
-            audit_execution: AuditExecution::Tiled,
-            #[cfg(test)]
-            registry_execution: RegistryExecution::Gpu,
         }
     }
 

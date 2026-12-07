@@ -18,9 +18,6 @@ use crate::simulation::parallel::search::{
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use burn_wgpu::CubeTensor;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum PropertyStage {
     Initialize,

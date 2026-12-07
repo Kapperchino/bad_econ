@@ -2,12 +2,6 @@ use crate::simulation::{
     Simulation, economy, research,
     storage::{flags::FaultFlags, layout::*},
 };
-#[cfg(test)]
-use crate::simulation::{
-    gpu::tensor,
-    reduction,
-    system::{AsBufferArg, ITEMS, System, Tiling},
-};
 use crate::{arithmetic::add, domain::*, ledger::TickLayout};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
@@ -36,13 +30,6 @@ fn quote_distribution(
     }
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy)]
-pub(in crate::simulation) enum AuditExecution {
-    Tiled,
-    Original,
-}
-
 impl Simulation {
     pub fn observe(&mut self) -> Result<ObservationSnapshot> {
         self.observe_rings(economy::accounting::audit::RingValidation::All)
@@ -68,58 +55,6 @@ impl Simulation {
             ring_mask: self.recovery.snapshot_copy.ring_mask(),
             rings,
         };
-        #[cfg(test)]
-        match self.modes.audit_execution {
-            AuditExecution::Original => {
-                if let Some(mask) = self.recovery.snapshot_copy.ring_mask() {
-                    tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
-                }
-                let groups = self
-                    .metadata
-                    .actors
-                    .len()
-                    .div_ceil(SummaryLayout::ACTORS_PER_GROUP as usize);
-                let economy = self.gpu();
-                economy::accounting::observation::SummaryReference::launch_tiled(
-                    economy.device,
-                    Tiling::whole(ITEMS, groups, economy.device.workgroup),
-                    |_| economy::accounting::observation::SummaryReferenceInputLaunch {
-                        state: economy.state.buffer_arg(),
-                        actors: economy.actors.buffer_arg(),
-                        config: economy.config.launch(),
-                        bundles: self.market.work.events.buffer_arg(),
-                        control: self.economy.control.buffer_arg(),
-                    },
-                );
-                economy::accounting::observation::HistogramReference::launch_tiled(
-                    economy.device,
-                    Tiling::whole(
-                        ITEMS,
-                        economy::accounting::observation::HISTOGRAM_BINS,
-                        economy.device.workgroup,
-                    ),
-                    |_| economy::accounting::observation::SummaryReferenceInputLaunch {
-                        state: economy.state.buffer_arg(),
-                        actors: economy.actors.buffer_arg(),
-                        config: economy.config.launch(),
-                        bundles: self.market.work.events.buffer_arg(),
-                        control: self.economy.control.buffer_arg(),
-                    },
-                );
-                let groups = self
-                    .device
-                    .tensor(&vec![groups as u32; SummaryLayout::METRICS]);
-                reduction::summary(
-                    &self.device,
-                    &self.market.work.events,
-                    &self.observation.summary,
-                    &self.economy.control,
-                    &groups,
-                )
-            }
-            AuditExecution::Tiled => self.observation.audit.summarize(input),
-        }?;
-        #[cfg(not(test))]
         self.observation.audit.summarize(input)?;
         let population_buffer = self.runtimes.demography.observation_totals(
             &self.device,

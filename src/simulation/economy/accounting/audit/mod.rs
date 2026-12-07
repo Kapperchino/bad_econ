@@ -43,12 +43,10 @@ pub(in crate::simulation) enum RegistryObservation {
 
 impl RegistryObservation {
     pub(in crate::simulation) fn new(
-        audit: crate::simulation::RegistryAudit,
         records: &[crate::simulation::registry::records::PendingRecord],
         settlement: Option<&crate::simulation::registry::settlement::SettlementBatch>,
     ) -> Self {
         match (
-            audit,
             settlement,
             records.iter().all(|record| {
                 matches!(
@@ -61,9 +59,7 @@ impl RegistryObservation {
                 )
             }),
         ) {
-            #[cfg(test)]
-            (crate::simulation::RegistryAudit::Full, _, _) => Self::Updated,
-            (_, None, true) => Self::Existing,
+            (None, true) => Self::Existing,
             _ => Self::Updated,
         }
     }
@@ -425,7 +421,7 @@ impl Kernel for ActorValidation {
 
 #[derive(CubeType)]
 struct LedgerAudit<'a> {
-    ledger: TickLedger<'a>,
+    ledger: Ledger<'a>,
     #[cube(comptime)]
     tracking: RingTracking,
     #[cube(comptime)]
@@ -492,7 +488,7 @@ impl<'a> LedgerAudit<'a> {
         #[comptime] seeding: RingSeeding,
     ) -> Self {
         LedgerAudit::<'a> {
-            ledger: TickLedger::new(state, config),
+            ledger: Ledger::new(state, config),
             tracking,
             seeding,
         }
@@ -700,7 +696,7 @@ impl<'a> LedgerAudit<'a> {
                 self.ledger.number(Field::LivingMembers, actor),
                 1,
             );
-            wealth.bin = observation::wealth_bin::<TickLedger>(&self.ledger, actor, living);
+            wealth.bin = observation::wealth_bin::<Ledger>(&self.ledger, actor, living);
             wealth.count = living;
             let shortage = self.ledger.number(Field::Shortage, actor);
             if shortage > 0 {

@@ -45,8 +45,8 @@ fn records(simulation: &Simulation) -> RecordBuffers<'_> {
     }
 }
 
-fn propose(simulation: &Simulation, device: &Device, day: u32, mode: EntryQuoteMode) {
-    propose_quotes(
+fn propose(simulation: &Simulation, device: &Device, day: u32) {
+    super::propose(
         DeviceEconomy {
             device,
             ..simulation.gpu()
@@ -54,13 +54,11 @@ fn propose(simulation: &Simulation, device: &Device, day: u32, mode: EntryQuoteM
         &simulation.economy.spatial,
         records(simulation),
         day,
-        mode,
     );
 }
 
 #[test]
-fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -> anyhow::Result<()>
-{
+fn cached_migration_needs_select_reachable_destinations_on_gpu() -> anyhow::Result<()> {
     #[derive(Clone, Copy, Debug)]
     enum Supplies {
         Available,
@@ -76,7 +74,6 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
             Supplies::MissingFood,
             Supplies::MissingHeat,
         ] {
-            let expected = Simulation::new(scenario.clone(), device.clone())?;
             let actual = Simulation::new(scenario.clone(), device.clone())?;
             let mut initial = scenario.initial()?;
             let firms = initial.actors.firm_indices().collect::<Vec<_>>();
@@ -160,27 +157,16 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                     );
                 }
             }
-            for (simulation, mode) in [
-                (&expected, EntryQuoteMode::Sampled),
-                (&actual, EntryQuoteMode::Cached),
-            ] {
-                device.write(
-                    &simulation.economy.state,
-                    bytemuck::cast_slice(&encode(&crate::simulation::gpu::tensor::state_values(
-                        &initial.values,
-                        initial.actors.len(),
-                        simulation.economy.config.state_stride as usize,
-                    ))),
-                );
-                propose(simulation, &device, day, mode);
-            }
-            let values = device.read(&actual.economy.state)?;
-            assert_eq!(
-                values,
-                device.read(&expected.economy.state)?,
-                "day {day}, {supplies:?}"
+            device.write(
+                &actual.economy.state,
+                bytemuck::cast_slice(&encode(&crate::simulation::gpu::tensor::state_values(
+                    &initial.values,
+                    initial.actors.len(),
+                    actual.economy.config.state_stride as usize,
+                ))),
             );
-            let values = decode(&values);
+            propose(&actual, &device, day);
+            let values = decode(&device.read(&actual.economy.state)?);
             let start = Field::MoveTarget as usize * actual.economy.config.state_stride as usize;
             let targets = &values[start..start + scenario.config().households as usize];
             assert!(targets[100..].iter().all(|&target| target == 0));
@@ -199,14 +185,6 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                 }
                 _ => assert!(targets.iter().all(|&target| target == 0)),
             }
-            let pending = |simulation: &Simulation| {
-                crate::simulation::registry::records::PendingRecords::read(
-                    &device,
-                    records(simulation),
-                    &simulation.market.searches.requests,
-                )
-            };
-            assert_eq!(pending(&actual)?.records, pending(&expected)?.records);
         }
     }
     Ok(())
@@ -285,7 +263,7 @@ fn migrants_pass_over_unaffordable_top_wages_for_affordable_work_on_gpu() -> any
         }
     }
     initial.set(Field::Wage, top, 20);
-    let targets = |rent: TopEmployerRent, mode: EntryQuoteMode| -> anyhow::Result<Vec<u64>> {
+    let targets = |rent: TopEmployerRent| -> anyhow::Result<Vec<u64>> {
         let mut state = initial.clone();
         state.set(
             Field::Landlord,
@@ -305,21 +283,17 @@ fn migrants_pass_over_unaffordable_top_wages_for_affordable_work_on_gpu() -> any
                 simulation.economy.config.state_stride as usize,
             ))),
         );
-        propose(&simulation, &device, 1, mode);
+        propose(&simulation, &device, 1);
         let values = decode(&device.read(&simulation.economy.state)?);
         let start = Field::MoveTarget as usize * simulation.economy.config.state_stride as usize;
         Ok(values[start..start + landlord].to_vec())
     };
-    let ordinary = targets(TopEmployerRent::Ordinary, EntryQuoteMode::Cached)?;
+    let ordinary = targets(TopEmployerRent::Ordinary)?;
     let drawn = (0..landlord)
         .filter(|&owner| ordinary[owner] == top as u64 + 1)
         .collect::<Vec<_>>();
     assert!(!drawn.is_empty());
-    let unaffordable = targets(TopEmployerRent::Unaffordable, EntryQuoteMode::Cached)?;
-    assert_eq!(
-        unaffordable,
-        targets(TopEmployerRent::Unaffordable, EntryQuoteMode::Sampled)?
-    );
+    let unaffordable = targets(TopEmployerRent::Unaffordable)?;
     assert!(unaffordable.iter().all(|&target| target != top as u64 + 1));
     assert!(drawn.iter().all(|&owner| {
         unaffordable[owner]
@@ -403,12 +377,7 @@ fn pooled_founding_reviews_scale_with_interested_adults_on_gpu() -> anyhow::Resu
                 &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
-            propose(
-                &simulation,
-                &device,
-                day,
-                opportunities::EntryQuoteMode::Cached,
-            );
+            propose(&simulation, &device, day);
             let requests = device.read(&simulation.runtimes.enterprise_requests)?;
             founding_days
                 .iter_mut()
@@ -498,12 +467,7 @@ fn producer_entry_budgets_construction_at_the_cheapest_operating_builder_or_open
             &simulation.economy.state,
             bytemuck::cast_slice(&encode(&initial.values)),
         );
-        propose(
-            &simulation,
-            &device,
-            1,
-            opportunities::EntryQuoteMode::Cached,
-        );
+        propose(&simulation, &device, 1);
         let values = decode(&device.read(&simulation.economy.state)?);
         let stride = simulation.economy.config.state_stride as usize;
         let producers = (0..scenario.config().households as usize)
@@ -521,8 +485,8 @@ fn producer_entry_budgets_construction_at_the_cheapest_operating_builder_or_open
 }
 
 #[test]
-fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -> anyhow::Result<()>
-{
+fn cached_entry_quotes_admit_producers_only_for_stocked_inputs_and_unserved_demand_on_gpu()
+-> anyhow::Result<()> {
     let device = crate::simulation::tests::device(64)?;
     let scenario = entry_scenario()?;
     for (day, inputs, demand) in [1, 20, 30, 120].into_iter().flat_map(|day| {
@@ -534,7 +498,6 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
                     .map(move |demand| (day, inputs, demand))
             })
     }) {
-        let expected = Simulation::new(scenario.clone(), device.clone())?;
         let actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut initial = scenario.initial()?;
         for owner in 0..scenario.config().households as usize {
@@ -598,28 +561,12 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
                 _ => (),
             }
         }
-        for (simulation, quote_mode) in [
-            (&expected, opportunities::EntryQuoteMode::Sampled),
-            (&actual, opportunities::EntryQuoteMode::Cached),
-        ] {
-            device.write(
-                &simulation.economy.state,
-                bytemuck::cast_slice(&encode(&initial.values)),
-            );
-            propose(&simulation, &device, day, quote_mode);
-        }
-        let state = device.read(&actual.economy.state)?;
-        assert_eq!(
-            state,
-            device.read(&expected.economy.state)?,
-            "day {day}, {inputs:?}, {demand:?}"
+        device.write(
+            &actual.economy.state,
+            bytemuck::cast_slice(&encode(&initial.values)),
         );
-        assert_eq!(
-            device.read(&actual.runtimes.enterprise_requests)?,
-            device.read(&expected.runtimes.enterprise_requests)?,
-            "day {day}, {inputs:?}, {demand:?}"
-        );
-        let values = decode(&state);
+        propose(&actual, &device, day);
+        let values = decode(&device.read(&actual.economy.state)?);
         let stride = actual.economy.config.state_stride as usize;
         let producers = (0..scenario.config().households as usize)
             .filter(|&owner| {

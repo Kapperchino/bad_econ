@@ -12,7 +12,9 @@ pub(super) mod settlement;
 mod systems;
 pub(super) mod transport;
 use accounting::observation;
-use households::{consumption, employment, food, production as household_production};
+use households::{
+    KernelFatigue, blend, consumption, employment, food, production as household_production,
+};
 use market::{feedback, indexing, orders, pricing, proposals, search, sorting};
 use production::{enterprises, farming, milling};
 use property::{landlords, rent};
@@ -21,8 +23,7 @@ use transport::{cartage, railway};
 
 use super::gpu::lanes::{LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words};
 use super::{
-    households::{KernelFatigue, KernelObservation, ObservationKind},
-    negotiation::{NegotiationRequest, NegotiationStatus, legal_grid_rate, negotiate},
+    bargaining::{NegotiationRequest, NegotiationStatus, legal_grid_rate, negotiate},
     parallel::{
         self, Reduction,
         workgroup::{self, TickTree, WorkgroupTree},

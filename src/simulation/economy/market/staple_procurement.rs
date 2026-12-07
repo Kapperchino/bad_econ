@@ -159,7 +159,7 @@ impl Kernel for BakeryFlourDemand {
                     for field in 0..comptime!(METRICS as u32) {
                         output.set_wide(2 * (start + field), 0);
                     }
-                    if economy.actors.kind(baker).output() == bread
+                    if economy.actors.kind(baker).bits() == bread
                         && economy
                             .ledger
                             .code::<EnterpriseModel>(baker)

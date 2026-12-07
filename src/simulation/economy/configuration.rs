@@ -7,8 +7,8 @@ use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
     Device,
+    bargaining::BargainingConfig,
     gpu::tensor,
-    negotiation::BargainingConfig,
     storage::{layout::WORD_BITS, tiles::Words},
     system::AsBufferArg,
 };

@@ -304,7 +304,7 @@ impl FreightSettlementTiles {
                 }
             }
             if pricing::merchant(&ledger, buyer) {
-                let field = pricing::cost_field(&self.config, actors.kind(buyer).output(), good);
+                let field = pricing::cost_field(&self.config, actors.kind(buyer).bits(), good);
                 ledger.set_at(field, buyer, price);
             }
             let payable = ledger.value(Field::CartagePayable, buyer);

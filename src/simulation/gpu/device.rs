@@ -65,17 +65,10 @@ pub struct Device {
     pub capabilities: Capabilities,
     pub readbacks: ReadbackMeter,
 }
-thread_local! {
-    static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
 impl Device {
     pub fn metered(mut self) -> Self {
         self.readbacks = ReadbackMeter::default();
         self
-    }
-
-    pub fn thread_readback_calls() -> u64 {
-        READS.get()
     }
     #[cfg(target_os = "macos")]
     pub fn headless(workgroup: u32) -> Result<Self> {
@@ -229,15 +222,7 @@ impl Device {
         self.upload(words, TensorAllocation::Dedicated)
     }
     fn upload(&self, words: &[u32], allocation: TensorAllocation) -> CubeTensor {
-        #[cfg(target_endian = "little")]
         let bytes: &[u8] = bytemuck::cast_slice(words);
-        #[cfg(target_endian = "big")]
-        let encoded = words
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect::<Vec<_>>();
-        #[cfg(target_endian = "big")]
-        let bytes = encoded.as_slice();
         let handle = match allocation {
             TensorAllocation::Dedicated => self
                 .client
@@ -350,7 +335,6 @@ impl Device {
                     })
             })
             .collect::<Result<Vec<_>>>()?;
-        READS.set(READS.get() + 1);
         let data = self.client.read(handles)?;
         self.readbacks
             .record(data.iter().map(|bytes| bytes.len()).sum::<usize>());
@@ -420,7 +404,6 @@ impl Device {
                 .clone()
                 .offset_start(((start + base) * BYTES) as u64)
                 .offset_end(size - ((start + base + span) * BYTES) as u64);
-            READS.set(READS.get() + 1);
             let bytes = self.client.read_one(handle)?;
             output.extend(
                 bytes
@@ -438,15 +421,7 @@ impl Device {
                 && size_of_val(words) as u64 <= tensor.handle.size_in_used(),
             "write exceeds GPU tensor bounds"
         );
-        #[cfg(target_endian = "little")]
         let bytes = burn::tensor::Bytes::from_elems(words.to_vec());
-        #[cfg(target_endian = "big")]
-        let bytes = burn::tensor::Bytes::from_elems(
-            words
-                .iter()
-                .flat_map(|word| word.to_le_bytes())
-                .collect::<Vec<_>>(),
-        );
         self.client.write(&tensor.handle, bytes);
     }
     pub fn sync(&self) -> Result<()> {

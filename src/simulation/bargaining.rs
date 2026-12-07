@@ -1,6 +1,3 @@
-use super::{
-    KernelBargainingFactors, KernelWageBounds, MAXIMUM_COVER_MILLIDAYS, REFUSAL_SCALE, refusal_rate,
-};
 use crate::domain::{PAYROLL_SCALE, bargaining::BargainingPolicy, codes::word_codes};
 use crate::simulation::{
     economy::{
@@ -10,6 +7,95 @@ use crate::simulation::{
     storage::{codes::code_word, flags::KernelFaults, layout::LOW_WORD, words::*},
 };
 use cubecl::prelude::*;
+
+const BARGAINING_SCALE: u32 = 1000;
+const REFUSAL_SCALE: u32 = 35_000;
+const UNFUNDED_REFUSAL: u32 = 42_000;
+const BASE_REFUSAL: u32 = 21_000;
+const MAXIMUM_COVER_MILLIDAYS: u32 = 10_500;
+
+#[cube]
+fn kept(checked: CheckedTicks, faults: &mut KernelFaults) -> Ticks {
+    faults.insert(checked.faults);
+    checked.value
+}
+
+#[cube]
+fn ceil_ratio(value: Ticks, numerator: u32, denominator: u32, faults: &mut KernelFaults) -> Ticks {
+    kept(
+        CheckedTicks::ceiling_ratio(value, numerator, denominator),
+        faults,
+    )
+}
+
+#[cube]
+fn grid_floor(value: Ticks, quantum: u32, faults: &mut KernelFaults) -> Ticks {
+    kept(times(divide(value, quantum), quantum), faults)
+}
+
+#[cube]
+fn grid_ceil(value: Ticks, quantum: u32, faults: &mut KernelFaults) -> Ticks {
+    let ceiling = ceil_ratio(value, 1, quantum, faults);
+    kept(times(ceiling, quantum), faults)
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct KernelWageBounds {
+    legal: Ticks,
+    gross_needed: Ticks,
+    funded: Ticks,
+    payable_hours: u32,
+    quantum: u32,
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct WageQuote {
+    minimum: Ticks,
+    maximum: Ticks,
+}
+
+#[cube]
+impl KernelWageBounds {
+    fn quote(&self, faults: &mut KernelFaults) -> WageQuote {
+        let hourly = ceil_ratio(self.gross_needed, 1, self.payable_hours, faults);
+        let floor = grid_ceil(maximum(self.legal, hourly), self.quantum, faults);
+        let cap = kept(
+            ratio(
+                self.funded,
+                BARGAINING_SCALE,
+                BARGAINING_SCALE * self.payable_hours,
+            ),
+            faults,
+        );
+        WageQuote {
+            minimum: floor,
+            maximum: grid_floor(cap, self.quantum, faults),
+        }
+    }
+}
+
+#[cube]
+impl WageQuote {
+    fn second_offer(
+        &self,
+        first: Ticks,
+        desired: Ticks,
+        weight: u32,
+        quantum: u32,
+        faults: &mut KernelFaults,
+    ) -> Ticks {
+        let difference = minus(maximum(first, desired), minimum(first, desired));
+        let upward = kept(ratio(difference, weight, BARGAINING_SCALE), faults);
+        let downward = ceil_ratio(difference, weight, BARGAINING_SCALE, faults);
+        let rising = plus(first, upward);
+        faults.insert(KernelFaults::when(!lt(desired, first), rising.faults));
+        let blended = select(lt(desired, first), minus(first, downward), rising.value);
+        minimum(
+            maximum(grid_floor(blended, quantum, faults), self.minimum),
+            self.maximum,
+        )
+    }
+}
 
 #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
 pub struct BargainingConfig {
@@ -73,14 +159,14 @@ impl BargainingConfig {
 
 #[cube]
 impl BargainingConfig {
-    pub fn factors(&self) -> KernelBargainingFactors {
-        KernelBargainingFactors {
-            mandate: self.mandate,
-            withdrawal: self.withdrawal,
-            alternatives: self.alternatives,
-            concentration: self.concentration,
-            replacements: self.replacements,
-        }
+    fn weight(&self) -> u32 {
+        let positive_score =
+            7 * BARGAINING_SCALE + 5 * self.mandate + 4 * self.withdrawal + 3 * self.alternatives;
+        let negative_score = 4 * self.concentration + 3 * self.replacements;
+        max(
+            BARGAINING_SCALE,
+            positive_score - min(positive_score, negative_score),
+        ) / 20
     }
 }
 
@@ -104,10 +190,6 @@ pub enum NegotiationStatus {
 #[derive(CubeType, Clone, Copy)]
 pub struct NegotiationQuote {
     pub wage: Ticks,
-    pub minimum: Ticks,
-    pub maximum: Ticks,
-    pub required_net_rate: Ticks,
-    pub gross_needed: Ticks,
     pub status: u32,
 }
 
@@ -254,7 +336,7 @@ pub fn negotiate(
         cover = min(scaled.value.extract(LOW_WORD), MAXIMUM_COVER_MILLIDAYS);
     }
     let base = cash_cost - min(cash_cost, config.bargaining.funded_other);
-    let refusal = refusal_rate(cash_cost == 0, cover);
+    let refusal = select(cash_cost == 0, UNFUNDED_REFUSAL, BASE_REFUSAL + 2 * cover);
     let denominator = REFUSAL_SCALE
         * config.bargaining.participating_adults
         * config.bargaining.normal_day_minutes;
@@ -289,13 +371,12 @@ pub fn negotiate(
         gross_needed: gross,
         funded: request.funded_per_packet,
         payable_hours: request.payable_minutes,
-        employer_charge: 0,
         quantum: config.bargaining.quantum,
     }
     .quote(&mut faults);
     let quantum = config.bargaining.quantum;
     quote.maximum = minimum(quote.maximum, ticks(MAXIMUM_WAGE / quantum * quantum, 0));
-    let weight = config.bargaining.factors().weight();
+    let weight = config.bargaining.weight();
     let desired = maximum(
         quote.minimum,
         ticks(
@@ -324,14 +405,7 @@ pub fn negotiate(
         code_word::<NegotiationStatus>(NegotiationStatus::Agreed),
         code_word::<NegotiationStatus>(NegotiationStatus::Unavailable),
     );
-    NegotiationQuote {
-        wage,
-        minimum: quote.minimum,
-        maximum: quote.maximum,
-        required_net_rate: displayed.value,
-        gross_needed: gross,
-        status,
-    }
+    NegotiationQuote { wage, status }
 }
 
 #[cfg(test)]
@@ -411,7 +485,7 @@ mod tests {
                             &probe.config,
                             &mut probe.control,
                         );
-                        write_tick_words(&mut probe.output, id * TICK_WORDS, gross);
+                        probe.output.set_amount((id * TICK_WORDS) as u32, gross);
                     }
                 }
             }

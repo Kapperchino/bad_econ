@@ -515,7 +515,7 @@ impl Metric {
 
     fn value(
         &self,
-        ledger: &TickLedger<'_>,
+        ledger: &Ledger<'_>,
         actors: &ActorTable,
         control: &mut [u32],
         actor: u32,
@@ -687,7 +687,7 @@ impl SummaryTiles {
     }
 
     fn measure(&mut self, metric: u32, group: u32, members: &Members) -> u64 {
-        let ledger = TickLedger::new(&self.state, &self.config);
+        let ledger = Ledger::new(&self.state, &self.config);
         let actors = self.actors.clone();
         let definition = Metric::of(&self.metrics, metric);
         let mut total = definition.identity();
@@ -723,7 +723,7 @@ impl SummaryTiles {
                 selected = ledger.code::<EnterpriseState>(actor).is_trading();
             }
             if priced && selected {
-                selected = pricing::stocked::<TickLedger>(&ledger, actor, actor_kind);
+                selected = pricing::stocked::<Ledger>(&ledger, actor, actor_kind);
             }
             if selected {
                 let value =

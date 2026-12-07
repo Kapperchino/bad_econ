@@ -1,4 +1,4 @@
-use super::commit::{RegistryAudit, apply_records, newborn_count};
+use super::commit::{apply_records, newborn_count, ring_validation};
 use super::{
     self as registry, records::PendingRecord, request::RequestKind, settlement::SettlementBatch,
 };
@@ -130,19 +130,10 @@ impl SettlementRuntimes {
 }
 
 impl Simulation {
-    #[cfg(test)]
     pub(in crate::simulation) fn commit_registry(
-        &mut self,
-        plan: registry::RegistryPlan,
-        births: &[PendingRecord],
-    ) -> Result<()> {
-        self.commit_registry_audited(plan, births, RegistryAudit::Full)
-    }
-    pub(in crate::simulation) fn commit_registry_audited(
         &mut self,
         mut plan: registry::RegistryPlan,
         births: &[PendingRecord],
-        audit: RegistryAudit,
     ) -> Result<()> {
         let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let mut settlement = registry::settlement::SettlementBatch::new(
@@ -219,12 +210,9 @@ impl Simulation {
             .transpose();
         checkpoint("RegistryPopulation");
         let bindings = RegistryBindings::install(self, plan.actors.take(), buffers);
-        let rings = audit.rings(None, settlement.as_ref());
-        let registry_observation = economy::accounting::audit::RegistryObservation::new(
-            audit,
-            births,
-            settlement.as_ref(),
-        );
+        let rings = ring_validation(None, settlement.as_ref());
+        let registry_observation =
+            economy::accounting::audit::RegistryObservation::new(births, settlement.as_ref());
         if ProfileChannel::Registry.enabled() {
             eprintln!(
                 "REGISTRY {} Observation {registry_observation:?}",

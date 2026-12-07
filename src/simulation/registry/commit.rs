@@ -23,38 +23,19 @@ enum RegistryChange {
     Rebuild,
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::simulation) enum RegistryAudit {
-    #[cfg(test)]
-    Full,
-    Validated,
-}
-
-impl RegistryAudit {
-    pub(super) fn rings<'a>(
-        self,
-        entries: Option<&'a CubeTensor>,
-        settlement: Option<&'a SettlementBatch>,
-    ) -> RingValidation<'a> {
-        match (self, entries, settlement) {
-            #[cfg(test)]
-            (Self::Full, _, _) => RingValidation::All,
-            (Self::Validated, None, None) => RingValidation::Unchanged,
-            (Self::Validated, None, Some(batch)) => RingValidation::Selected(batch.indices()),
-            (Self::Validated, Some(entries), None) => RingValidation::Selected(entries),
-            (Self::Validated, Some(entries), Some(batch)) => RingValidation::Changed {
-                entries,
-                settlements: batch.indices(),
-            },
-        }
+pub(super) fn ring_validation<'a>(
+    entries: Option<&'a CubeTensor>,
+    settlement: Option<&'a SettlementBatch>,
+) -> RingValidation<'a> {
+    match (entries, settlement) {
+        (None, None) => RingValidation::Unchanged,
+        (None, Some(batch)) => RingValidation::Selected(batch.indices()),
+        (Some(entries), None) => RingValidation::Selected(entries),
+        (Some(entries), Some(batch)) => RingValidation::Changed {
+            entries,
+            settlements: batch.indices(),
+        },
     }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy)]
-pub(in crate::simulation) enum RegistryExecution {
-    Gpu,
-    Reference,
 }
 
 pub(super) fn newborn_count(records: &[PendingRecord]) -> usize {
@@ -170,36 +151,14 @@ impl Simulation {
         &self,
         births: &[PendingRecord],
     ) -> Result<demography::DemographyRuntime> {
-        #[cfg(test)]
-        let grown = match self.modes.registry_execution {
-            RegistryExecution::Reference => {
-                let mut dense = vec![0; self.metadata.actors.len()];
-                for record in births {
-                    dense[record.actor as usize] = record.birth;
-                }
-                self.runtimes.demography.reference_births(
-                    &self.device,
-                    &dense,
-                    self.metadata.next_identity,
-                )
-            }
-            RegistryExecution::Gpu => self.runtimes.demography.grow_births(
-                &self.device,
-                births,
-                self.metadata.next_identity,
-                &self.market.work.scratch,
-            ),
-        };
-        #[cfg(not(test))]
-        let grown = self.runtimes.demography.grow_births(
+        self.runtimes.demography.grow_births(
             &self.device,
             births,
             self.metadata.next_identity,
             &self.market.work.scratch,
-        );
-        grown
+        )
     }
-    pub(in crate::simulation) fn commit_enterprises(&mut self, audit: RegistryAudit) -> Result<()> {
+    pub(in crate::simulation) fn commit_enterprises(&mut self) -> Result<()> {
         let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let records = registry::records::RecordBuffers {
             requests: &self.runtimes.enterprise_requests,
@@ -217,14 +176,6 @@ impl Simulation {
             records,
             &self.market.searches.requests,
         )?;
-        #[cfg(test)]
-        let pending = match self.modes.registry_execution {
-            RegistryExecution::Gpu => pending,
-            RegistryExecution::Reference => registry::records::PendingRecords::from_dense(
-                bytemuck::cast_slice(&self.device.read(&self.runtimes.enterprise_requests)?),
-                &self.device.read(self.runtimes.demography.birth_buffer())?,
-            )?,
-        };
         checkpoint("PendingRecords");
         let records = &pending.records;
         if ProfileChannel::Registry.enabled() {
@@ -271,20 +222,12 @@ impl Simulation {
                 }
             }
         };
-        #[cfg(test)]
-        let change = match (self.modes.registry_execution, change) {
-            (
-                RegistryExecution::Reference,
-                RegistryChange::Transitions(_) | RegistryChange::Entries(_),
-            ) => RegistryChange::Rebuild,
-            (_, change) => change,
-        };
         match change {
             RegistryChange::Unchanged => Ok(()),
             RegistryChange::Births => self.commit_births(records, newborns),
-            RegistryChange::Transitions(plan) => self.commit_registry_audited(plan, records, audit),
+            RegistryChange::Transitions(plan) => self.commit_registry(plan, records),
             RegistryChange::Entries(growth) => {
-                self.commit_entries(&growth.requests, growth.plan, records, audit)
+                self.commit_entries(&growth.requests, growth.plan, records)
             }
             RegistryChange::Rebuild => self.rebuild_enterprises(records, count, newborns),
         }

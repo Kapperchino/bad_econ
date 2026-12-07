@@ -5,13 +5,13 @@ use super::{
 };
 use crate::simulation::economy::{
     configuration::{EconomyConfig, Feature},
-    households::food::{BreadDemand, HomeKitchen},
+    households::{
+        DAY_MINUTES, HOUSEHOLD_SCALE, NORMAL_WORK_MINUTES,
+        food::{BreadDemand, HomeKitchen},
+    },
     property::rent,
 };
-use crate::simulation::households::{DAY_MINUTES, HOUSEHOLD_SCALE, NORMAL_WORK_MINUTES};
 use crate::simulation::storage::tiles::Words;
-#[cfg(test)]
-use crate::simulation::system::Partitioning;
 use crate::{
     domain::{
         Economy, Field, Good, HousingState,
@@ -25,15 +25,6 @@ use crate::{
     },
 };
 use cubecl::prelude::*;
-
-#[cfg(test)]
-use super::{HouseholdRange, systems::newborn};
-#[cfg(test)]
-use crate::simulation::storage::tiles::Row;
-#[cfg(test)]
-use crate::simulation::system::Kernel;
-#[cfg(test)]
-use cubecl::tile::TileTensor;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -964,61 +955,5 @@ mod tests {
             );
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct OriginalGrowthInput {
-    pub source: TileTensor<'static>,
-    pub target: TileTensor<'static>,
-    pub old_ranges: TileTensor<'static>,
-    pub new_ranges: TileTensor<'static>,
-    pub births: TileTensor<'static>,
-    pub next_low: u32,
-    pub next_high: u32,
-    pub count: u32,
-}
-
-#[cfg(test)]
-pub(super) struct OriginalGrowth;
-
-#[cfg(test)]
-#[cube]
-impl Kernel for OriginalGrowth {
-    type Input = OriginalGrowthInput;
-
-    fn execute(mut input: OriginalGrowthInput, space: &Partitioning) {
-        let source = People::of(&input.source.tile(space));
-        let target = People::of(&input.target.tile_mut(space));
-        let old_ranges = input.old_ranges.tile(space);
-        let new_ranges = input.new_ranges.tile(space);
-        let births = Births::of(&input.births.tile(space));
-        for group in space {
-            for unit in &group {
-                let household = unit.origin(HOUSEHOLD) as u32;
-                if household < input.count {
-                    let old = Row::of(&old_ranges.at(&unit), RANGE_WORD);
-                    let start = old.number(HouseholdRange::START);
-                    let count = old.number(HouseholdRange::COUNT);
-                    let destination =
-                        Row::of(&new_ranges.at(&unit), RANGE_WORD).number(HouseholdRange::START);
-                    for person in 0..count {
-                        let mut record = target.at(destination + person);
-                        record.copy_from(&source.at(start + person));
-                    }
-                    let birth = births.get(household);
-                    if birth > 0 {
-                        let identity = plus(
-                            ticks(input.next_low, input.next_high),
-                            ticks(destination - start, 0),
-                        )
-                        .value;
-                        let mut record = target.at(destination + count);
-                        newborn(&mut record, identity, household, birth);
-                    }
-                }
-            }
-        }
     }
 }

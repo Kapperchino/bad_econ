@@ -362,7 +362,7 @@ pub(super) fn input_target(
     if comptime!(
         parameters.market == MarketFlag::Input(InputMarket::Grain)
             && ledger.config.economy == Economy::Industrial
-    ) && economy.actors.kind(buyer).output() == good_word(Good::Flour)
+    ) && economy.actors.kind(buyer).bits() == good_word(Good::Flour)
     {
         let output = max(ledger.number(Field::OutputTicks, buyer), 1);
         let needed = maximum(ledger.value(Field::Demand, buyer), ticks(1, 0));
@@ -410,7 +410,7 @@ pub(in crate::simulation::economy) fn accepts_input_quote(
 ) -> bool {
     let ledger = &economy.ledger;
     let config = ledger.config;
-    let output = economy.actors.kind(buyer).output();
+    let output = economy.actors.kind(buyer).bits();
     let processor = output == good_word(Good::Flour) || output == good_word(Good::Bread);
     let mut accepts = true;
     if comptime!(

@@ -18,7 +18,6 @@ mod tests;
 mod transitions;
 
 pub(super) use formation::{HouseholdFormation, enter, form_households};
-pub(in crate::simulation) use opportunities::EntryQuoteMode;
 pub(super) use settlement::nearest_living_household;
 pub(super) use transitions::{transitions, transitions_in_rows};
 
@@ -179,8 +178,6 @@ struct ProposalInput {
     records: RecordCountBuffers,
     day: u32,
     entrepreneurship: u32,
-    #[cube(comptime)]
-    quote_mode: opportunities::EntryQuoteMode,
 }
 
 #[derive(CubeType)]
@@ -194,8 +191,6 @@ struct ProposalTiles {
     records: RecordCountTiles,
     day: u32,
     entrepreneurship: u32,
-    #[cube(comptime)]
-    quote_mode: opportunities::EntryQuoteMode,
 }
 
 #[cube]
@@ -211,7 +206,6 @@ impl ProposalTiles {
             records: RecordCountTiles::of(input.records),
             day: input.day,
             entrepreneurship: input.entrepreneurship,
-            quote_mode: comptime!(input.quote_mode),
         }
     }
 }
@@ -270,7 +264,6 @@ impl GpuPass<ProposalInput> for ProposeEnterprises {
                     &mut input.output,
                     input.day,
                     input.entrepreneurship,
-                    comptime!(input.quote_mode),
                     &members,
                 );
             }
@@ -295,7 +288,6 @@ fn requests(
     output: &mut Words,
     day: u32,
     entrepreneurship: u32,
-    #[comptime] quote_mode: opportunities::EntryQuoteMode,
     members: &Members,
 ) -> u32 {
     let config = economy.ledger.config;
@@ -306,7 +298,7 @@ fn requests(
             && economy.actors.kind(actor).is_household()
         {
             crate::simulation::economy::production::enterprises::mobility(
-                tables, economy, spatial, quotes, actor, day, quote_mode,
+                tables, economy, spatial, quotes, actor, day,
             );
         }
         let target = economy.ledger.value(Field::InvestmentGood, actor);
@@ -332,8 +324,7 @@ fn requests(
         let mut proposal = 0;
         let review = !equal(target, zero()) || interest.reviews(actor, day);
         if eligible && review {
-            proposal =
-                opportunities::discover(tables, economy, spatial, quotes, actor, day, quote_mode);
+            proposal = opportunities::discover(tables, economy, spatial, quotes, actor, day);
             let discovered = KernelRequest::load(proposal);
             let source = select(
                 discovered.is(RequestKind::ProducerEntry),
@@ -485,21 +476,6 @@ fn requests(
 }
 
 pub(super) fn propose(
-    economy: DeviceEconomy<'_>,
-    spatial: &CubeTensor,
-    records: RecordBuffers<'_>,
-    day: u32,
-) {
-    propose_quotes(
-        economy,
-        spatial,
-        records,
-        day,
-        opportunities::EntryQuoteMode::Cached,
-    );
-}
-
-fn propose_quotes(
     DeviceEconomy {
         device,
         state,
@@ -509,7 +485,6 @@ fn propose_quotes(
     spatial: &CubeTensor,
     records: RecordBuffers<'_>,
     day: u32,
-    quote_mode: opportunities::EntryQuoteMode,
 ) {
     crate::simulation::economy::market::construction::refresh(DeviceEconomy {
         device,
@@ -533,7 +508,6 @@ fn propose_quotes(
         },
         day,
         entrepreneurship: config.entrepreneurship,
-        quote_mode,
     };
     let tiling = || Tiling::whole(ITEMS, elements, device.workgroup);
     EntryQuotes::launch_tiled(device, tiling(), input);

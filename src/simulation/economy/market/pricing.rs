@@ -315,7 +315,7 @@ impl FirmPricing {
             tables,
             ledger,
             self.firm,
-            kind.output(),
+            kind.bits(),
             self.good,
             price,
         )
@@ -339,10 +339,10 @@ impl FirmPricing {
             if !kind.is_household() {
                 cost = if clearance {
                     batch_pay(ledger, self.firm)
-                } else if merchant(ledger, self.firm) && self.good != kind.output() {
+                } else if merchant(ledger, self.firm) && self.good != kind.bits() {
                     let payroll = batch_pay(ledger, self.firm);
                     let basis =
-                        ledger.number_at(cost_field(config, kind.output(), self.good), self.firm);
+                        ledger.number_at(cost_field(config, kind.bits(), self.good), self.firm);
                     plus(payroll, times32(output, basis)).record(control)
                 } else {
                     self.packet_cost(control, ledger)
@@ -643,7 +643,7 @@ pub(in crate::simulation::economy) fn offer_price(
     } else {
         household_production::offers(tables, economy, seller, good)
     };
-    let available = (economy.actors.kind(seller).output() == good
+    let available = (economy.actors.kind(seller).bits() == good
         || merchant(&economy.ledger, seller))
         && status.before(EnterpriseState::Liquidating)
         && offered;
@@ -868,7 +868,7 @@ impl<'a> ReplacementMarket<'a> {
         #[comptime] lanes: SearchLanes,
     ) -> u32 {
         let ledger = &economy.ledger;
-        let output = economy.actors.kind(buyer).output();
+        let output = economy.actors.kind(buyer).bits();
         let good = match input {
             0 | 1 => ledger.number_at(field_word(Field::FirstInput) + input, buyer),
             _ => select(

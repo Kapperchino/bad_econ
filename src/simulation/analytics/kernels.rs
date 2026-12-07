@@ -136,30 +136,6 @@ pub(super) struct Bounds {
     pub(super) upper: f32,
 }
 
-#[cube]
-impl Bounds {
-    pub fn zero() -> Bounds {
-        Bounds {
-            lower: 0.0,
-            upper: 0.0,
-        }
-    }
-
-    pub fn quotient(&self, divisor: &Bounds, scale: u32, range: &RangeCheck) -> Bounds {
-        Bounds {
-            lower: divide_product(self.lower, scale as f32, divisor.upper, range).lower,
-            upper: divide_product(self.upper, scale as f32, divisor.lower, range).upper,
-        }
-    }
-
-    pub fn product_quotient(&self, right: Bounds, divisor: &Bounds, range: &RangeCheck) -> Bounds {
-        Bounds {
-            lower: divide_product(self.lower, right.lower, divisor.upper, range).lower,
-            upper: divide_product(self.upper, right.upper, divisor.lower, range).upper,
-        }
-    }
-}
-
 #[derive(CubeType, Clone)]
 pub(super) struct IntervalCell {
     values: MemoryValues,
@@ -238,18 +214,6 @@ impl IntervalCells {
             ),
         }
     }
-
-    pub fn store(&mut self, index: u32, bounds: Bounds) {
-        let mut view = self.tile.view_mut::<f32, Const<1>>();
-        view.write(
-            coordinates(0u32, index),
-            Vector::<f32, Const<1>>::cast_from(bounds.lower),
-        );
-        view.write(
-            coordinates(1u32, index),
-            Vector::<f32, Const<1>>::cast_from(bounds.upper),
-        );
-    }
 }
 
 #[derive(CubeType)]
@@ -278,15 +242,6 @@ pub(super) fn value_word(tile: &Tile, index: u32) -> f32 {
 #[cube]
 pub(super) fn sum(left: f32, right: f32, range: &RangeCheck) -> f32 {
     range.checked(left + right)
-}
-
-#[cube]
-pub(super) fn scaled(value: f32, numerator: u32, denominator: u32, range: &RangeCheck) -> Bounds {
-    let value = range.checked(value * numerator as f32 / denominator as f32);
-    Bounds {
-        lower: value,
-        upper: value,
-    }
 }
 
 #[cube]

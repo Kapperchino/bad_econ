@@ -100,7 +100,7 @@ impl PurchaseRequest {
                 let ledger = &economy.ledger;
                 let project = property::PropertySite::new(id).construction_due(ledger);
                 let maintenance = select(
-                    kind.output() == good_word(Good::Housing),
+                    kind.bits() == good_word(Good::Housing),
                     landlords::maintenance_due(ledger, id),
                     zero(),
                 );
@@ -169,7 +169,7 @@ impl PurchaseRequest {
             if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain)) {
                 let dealer = pricing::distributor(&economy.ledger, id);
                 let mill = comptime!(config.economy == Economy::Industrial)
-                    && kind.output() == good_word(Good::Flour)
+                    && kind.bits() == good_word(Good::Flour)
                     && !dealer
                     && economy.ledger.number(Field::FirstInput, id) == good;
                 let units = select(
@@ -222,7 +222,7 @@ impl PurchaseRequest {
         day: u32,
     ) {
         let config = economy.ledger.config;
-        let pricing = pricing::FirmPricing::new(id, k.output());
+        let pricing = pricing::FirmPricing::new(id, k.bits());
         let mut search = !k.is_household()
             && (economy.ledger.number(Field::FirstInput, id) == good
                 || economy.ledger.number(Field::SecondInput, id) == good);
@@ -237,9 +237,9 @@ impl PurchaseRequest {
                 pricing::retail_field(config, good, comptime!(RetailAccount::Demand)),
                 id,
             );
-            search = good == k.output() || !equal(secondary, zero());
+            search = good == k.bits() || !equal(secondary, zero());
             let forecast = maximum(economy.ledger.value(Field::Demand, id), ticks(1, 0));
-            wanted = if good == k.output() {
+            wanted = if good == k.bits() {
                 pricing.distributor_target(control, &*economy, forecast, day)
             } else {
                 let coverage = pricing::MerchantCoverage::new(&economy.ledger, id, day);
@@ -250,7 +250,7 @@ impl PurchaseRequest {
             && economy.ledger.number(Field::EnterpriseModel, id) == 0
             && comptime!(config.home_mode == Feature::Enabled)
         {
-            wanted = ProducerReplenishment::new(control, &*economy, id, k.output())
+            wanted = ProducerReplenishment::new(control, &*economy, id, k.bits())
                 .units(control, comptime!(ReplenishmentMargin::Apply));
         }
         if k.is_household()

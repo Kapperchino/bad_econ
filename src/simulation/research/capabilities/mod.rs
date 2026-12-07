@@ -1,4 +1,3 @@
-pub mod boundary;
 mod systems;
 
 use super::super::{
@@ -16,7 +15,6 @@ use systems::*;
 
 const NODE: Dimension = Dimension(2);
 const WORD: Dimension = Dimension(3);
-const CELL: Dimension = Dimension(4);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CapabilityEdge {

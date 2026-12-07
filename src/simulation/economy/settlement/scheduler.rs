@@ -444,7 +444,7 @@ pub(in crate::simulation) fn settle<S: WordStore>(
             || cell % actors == actor;
         if cell != EMPTY && relevant {
             if cell < balances.len() as u32 / TICK_WORDS as u32 {
-                let balance = load(balances, cell);
+                let balance = read_ticks(balances, cell);
                 let debit = ticks(
                     events.word(base + comptime!(LegLayout::DEBIT_LOW as u32)),
                     events.word(base + comptime!(LegLayout::DEBIT_HIGH as u32)),

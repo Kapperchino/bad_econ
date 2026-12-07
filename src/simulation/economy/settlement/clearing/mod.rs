@@ -236,7 +236,7 @@ fn receive_shipment(
             }
         }
         if pricing::merchant(&economy.ledger, actor) {
-            let cost_field = pricing::cost_field(config, economy.actors.kind(actor).output(), good);
+            let cost_field = pricing::cost_field(config, economy.actors.kind(actor).bits(), good);
             economy.ledger.set_at(cost_field, actor, delivered);
         }
         economy

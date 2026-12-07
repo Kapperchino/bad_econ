@@ -1,6 +1,5 @@
 use crate::domain::codes::word_codes;
 use crate::simulation::economy::*;
-use crate::simulation::enterprise::EntryQuoteMode;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 
 word_codes! {
@@ -75,7 +74,7 @@ impl LocalNeeds {
         for sample in 0..samples {
             let offset = sample_offset(sample, length, samples);
             let seller = firms.get((offset + day + destination) % length);
-            let output = economy.actors.kind(seller).output();
+            let output = economy.actors.kind(seller).bits();
             let dealer = pricing::merchant(&economy.ledger, seller);
             #[unroll]
             for good in [Good::Bread as u32, Good::Coal as u32, Good::Wood as u32] {
@@ -193,13 +192,11 @@ impl Mover {
 
 #[cube]
 pub(in crate::simulation::economy) fn work_target(
-    tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     quotes: &Words,
     household: u32,
     day: u32,
-    #[comptime] quote_mode: EntryQuoteMode,
 ) -> u32 {
     let config = economy.ledger.config;
     let sites = SpatialView::new(spatial, config);
@@ -279,7 +276,7 @@ pub(in crate::simulation::economy) fn work_target(
             assigned_row(employer),
             firms.get((offset + day + household) % length),
         );
-        let good = economy.actors.kind(firm).output();
+        let good = economy.actors.kind(firm).bits();
         let shifts = match comptime!(config.cohorts) {
             Feature::Enabled => select(
                 employer > 0,
@@ -316,14 +313,7 @@ pub(in crate::simulation::economy) fn work_target(
                 .code::<EnterpriseState>(firm)
                 .is(EnterpriseState::Operating)
             && !lt(economy.ledger.value(Field::Cash, firm), paid);
-        let needs = match comptime!(quote_mode) {
-            crate::simulation::enterprise::EntryQuoteMode::Cached => {
-                LocalNeeds::cached(quotes, config, firm)
-            }
-            crate::simulation::enterprise::EntryQuoteMode::Sampled => {
-                LocalNeeds::new(tables, economy, spatial, firm, day)
-            }
-        };
+        let needs = LocalNeeds::cached(quotes, config, firm);
         let relocation = mover.relocation(
             config,
             &needs,

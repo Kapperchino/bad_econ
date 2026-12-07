@@ -1,5 +1,3 @@
-#[cfg(target_endian = "big")]
-use crate::simulation::encode;
 use crate::simulation::{
     Clock, CopyDirection, Device, ExecutionModes, MarketWork, ObservationBuffers, Recovery,
     Runtimes, Simulation, demography,
@@ -63,14 +61,11 @@ impl Simulation {
         let actor_layouts = ActorMetadataRows::from_actors(&scenario, &initial.actors);
         let actors = device.tensor(&actor_layouts.words());
         let spatial = device.tensor(&SpatialIndex::new(&scenario, &initial).words);
-        let state = {
-            let values = tensor::state_values(&initial.values, count, stride);
-            #[cfg(target_endian = "little")]
-            let state = device.tensor(bytemuck::cast_slice(&values));
-            #[cfg(target_endian = "big")]
-            let state = device.tensor(bytemuck::cast_slice(&encode(&values)));
-            state
-        };
+        let state = device.tensor(bytemuck::cast_slice(&tensor::state_values(
+            &initial.values,
+            count,
+            stride,
+        )));
         let recovery = Recovery::new(&device, state.meta.num_elements());
         let research = scenario
             .config()
@@ -174,13 +169,7 @@ impl Simulation {
         state: State,
     ) -> Result<()> {
         let device = self.device.clone();
-        #[cfg(test)]
-        let registry_execution = self.modes.registry_execution;
         *self = Self::from_state(scenario, state, device)?;
-        #[cfg(test)]
-        {
-            self.modes.registry_execution = registry_execution;
-        }
         Ok(())
     }
 }

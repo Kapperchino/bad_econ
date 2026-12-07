@@ -1,6 +1,6 @@
 use super::{
     codes::{Code, KernelActorKind},
-    layout::{ActorLayout, LOW_WORD, TICK_WORDS},
+    layout::{ActorLayout, LOW_WORD},
     tiles::Words,
     words::*,
 };
@@ -30,14 +30,6 @@ impl<'a> EconomyView<'a> {
 pub(in crate::simulation) struct Ledger<'a> {
     pub words: Words,
     pub config: &'a EconomyConfig,
-}
-
-#[cfg(test)]
-#[cube]
-impl<'a> Ledger<'a> {
-    pub fn delivery_slot(&self, good_index: u32, slot: u32) -> u32 {
-        self.config.delivery_column(good_index, slot)
-    }
 }
 
 #[cube]
@@ -189,32 +181,6 @@ read_ledger!(
     ['a],
     fn value_at(&self, field: u32, actor: u32) -> Ticks {
         read_ticks(&self.words, self.config.coordinate(field, actor))
-    }
-);
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub(in crate::simulation) struct TickLedger<'a> {
-    balances: Words,
-    pub config: &'a EconomyConfig,
-}
-
-#[cube]
-impl<'a> TickLedger<'a> {
-    pub fn new(balances: &Words, config: &'a EconomyConfig) -> Self {
-        TickLedger::<'a> {
-            balances: balances.clone(),
-            config,
-        }
-    }
-}
-
-read_ledger!(
-    TickLedger<'a>,
-    ['a],
-    fn value_at(&self, field: u32, actor: u32) -> Ticks {
-        self.balances
-            .amount(self.config.coordinate(field, actor) * comptime!(TICK_WORDS as u32))
     }
 );
 

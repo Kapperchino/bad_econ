@@ -62,7 +62,7 @@ impl StandingJob {
         if self.active && economy.ledger.number(Field::Plan, firm) == 0 {
             let budget = ShiftBudget::new(&economy.ledger, control, firm);
             let seasonal = config.home.harvest_days < 365
-                && farming::FarmSite::new(firm, economy.actors.kind(firm).output())
+                && farming::FarmSite::new(firm, economy.actors.kind(firm).bits())
                     .is_farm(&economy.ledger);
             let funded = Code::<OutsideWork>::select(
                 seasonal,
@@ -157,7 +157,7 @@ pub(in crate::simulation::economy) fn finish_day(
     let mut days = select(continuing, job.days, 0);
     if employer > 0 && !continuing {
         let firm = employer - 1;
-        let good = economy.actors.kind(firm).output();
+        let good = economy.actors.kind(firm).bits();
         let producer = economy
             .ledger
             .code::<EnterpriseModel>(firm)

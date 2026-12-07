@@ -1259,7 +1259,7 @@ fn surplus_offer(
     seller: u32,
 ) -> SurplusOffer {
     let config = economy.ledger.config;
-    let output = economy.actors.kind(seller).output();
+    let output = economy.actors.kind(seller).bits();
     let good = parameters.traded_good();
     let household = output == 0 && economy.ledger.number(Field::LandPlots, seller) > 0;
     let producer = (good == good_word(Good::Grain)
