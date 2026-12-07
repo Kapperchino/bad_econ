@@ -19,12 +19,22 @@ struct PreparedRequests {
 impl SearchProbe {
     fn first_round(&self, sparse: &SearchProbe, context: Arguments) -> Result<PreparedInputs> {
         let start = MarketStart::ResetCandidatesAndOrders;
-        self.matches(sparse, start, SearchStage::PrepareCandidates, context)
+        self.matches(
+            sparse,
+            start,
+            SearchStage::Prepare(PreparationRound::Capture),
+            context,
+        )
     }
 
     fn next_round(&self, sparse: &SearchProbe, context: Arguments) -> Result<PreparedInputs> {
         let start = MarketStart::ResetOrders;
-        self.matches(sparse, start, SearchStage::PrepareSelected, context)
+        self.matches(
+            sparse,
+            start,
+            SearchStage::Prepare(PreparationRound::Selected),
+            context,
+        )
     }
 
     fn matches(
@@ -34,7 +44,8 @@ impl SearchProbe {
         stage: SearchStage,
         context: Arguments,
     ) -> Result<PreparedInputs> {
-        let expected = self.prepared_inputs(start, SearchStage::Prepare)?;
+        let expected =
+            self.prepared_inputs(start, SearchStage::Prepare(PreparationRound::First))?;
         assert_eq!(sparse.prepared_inputs(start, stage)?, expected, "{context}");
         Ok(expected)
     }
@@ -132,17 +143,20 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
-            device.write(&simulation.economy.control, &vec![0; CONTROL_WORDS + 4]);
+            device.write(&simulation.economy.control, &[0; CONTROL_WORDS + 4]);
             device.write(&simulation.market.searches.requests, &vec![37; 6 * count]);
             device.write(
                 &simulation.market.work.scratch,
                 &vec![u32::MAX; scratch::scratch_words(count)],
             );
             let mut observations = Vec::new();
-            for stage in [SearchStage::PrepareCandidates, SearchStage::PrepareSelected] {
+            for stage in [
+                SearchStage::Prepare(PreparationRound::Capture),
+                SearchStage::Prepare(PreparationRound::Selected),
+            ] {
                 let workgroup = device.workgroup;
                 let dispatch = match stage {
-                    SearchStage::PrepareSelected => {
+                    SearchStage::Prepare(PreparationRound::Selected) => {
                         orders::prepare_dispatch(
                             &device,
                             &simulation.economy.control,
@@ -164,10 +178,11 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 let resets = orders::search_counts_offset(count) + orders::search_blocks(count);
                 device.write(&simulation.market.searches.successes, &vec![37; resets]);
                 let mut program = stage.program(&simulation.economy.config);
-                program.consumer_reserves = match (stage, reserves) {
-                    (SearchStage::PrepareSelected, ConsumerReserves::Capture) => {
-                        ConsumerReserves::Cached
-                    }
+                program.options.consumer_reserves = match (stage, reserves) {
+                    (
+                        SearchStage::Prepare(PreparationRound::Selected),
+                        ConsumerReserves::Capture,
+                    ) => ConsumerReserves::Cached,
                     _ => reserves,
                 };
                 MarketSearch::launch_tiled(&device, dispatch, |_| {
@@ -437,7 +452,7 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
     probe.clear_preparation();
     let first = probe.prepared_inputs(
         MarketStart::ResetCandidatesAndOrders,
-        SearchStage::PrepareCandidates,
+        SearchStage::Prepare(PreparationRound::Capture),
     )?;
     assert_ne!(first.faults, 0);
     let sentinel = 0x1234_5678;
@@ -445,7 +460,10 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
         &probe.simulation.market.work.scratch,
         &vec![sentinel; probe.simulation.market.work.scratch.meta.num_elements()],
     );
-    let repeated = probe.prepared_inputs(MarketStart::ResetOrders, SearchStage::PrepareSelected)?;
+    let repeated = probe.prepared_inputs(
+        MarketStart::ResetOrders,
+        SearchStage::Prepare(PreparationRound::Selected),
+    )?;
     assert_eq!(repeated.faults, first.faults);
     assert_eq!(repeated.statuses, vec![sentinel; count]);
     assert!(repeated.queue.is_empty());

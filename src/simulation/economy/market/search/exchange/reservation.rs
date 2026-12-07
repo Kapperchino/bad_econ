@@ -478,7 +478,7 @@ pub(in crate::simulation::economy::market::search) fn publish(
                         buyer_access: BuyerLocation::new(&actors, config, buyer).access,
                     },
                     amount,
-                    comptime!(input.program.collection),
+                    comptime!(input.program.options.collection),
                 );
                 purchased = buyer;
             }

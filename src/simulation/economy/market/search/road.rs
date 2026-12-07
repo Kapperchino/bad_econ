@@ -2,21 +2,10 @@ use super::*;
 use crate::simulation::parallel::bits::pack_pair;
 
 pub(in crate::simulation) const SIDE: u32 = 32;
+pub(in crate::simulation) const CANDIDATE_BUYERS: usize = 262_144;
 const CAPACITY: u32 = 128;
 const RECORD: u32 = CAPACITY + 1;
-
-#[cube]
-pub(super) fn nearest(start: u32, end: u32, coordinate: u32) -> u32 {
-    max(start, coordinate) - min(end, coordinate)
-}
-
-#[cube]
-pub(super) fn farthest_axis(start: u32, end: u32, coordinate: u32) -> u32 {
-    max(
-        max(start, coordinate) - min(start, coordinate),
-        max(end, coordinate) - min(end, coordinate),
-    )
-}
+pub(super) const STOCKED_LIMIT: u32 = 8;
 
 #[cube]
 fn base(config: &EconomyConfig, tile: u32) -> u32 {
@@ -24,63 +13,39 @@ fn base(config: &EconomyConfig, tile: u32) -> u32 {
         + tile * comptime!(RECORD)
 }
 
-#[derive(CubeType, Clone, Copy)]
-struct RoadTile {
-    start: u32,
-}
-
 #[cube]
-impl RoadTile {
-    fn at(start: u32) -> RoadTile {
-        RoadTile { start }
-    }
-
-    fn count(&self) -> u32 {
-        self.start
-    }
-
-    fn entry(&self, position: u32) -> u32 {
-        self.start + position
-    }
-}
-
-#[cube]
-pub(super) fn prepare(
-    actors: &ActorTable,
-    config: &EconomyConfig,
-    spatial: &Words,
-    scratch: &Words,
-    searches: &mut Words,
-    control: &[u32],
-    members: &Members,
-) {
+pub(super) fn prepare(input: &mut SearchTiles, members: &Members) {
     let tile = members.group;
-    let sellers = SpatialView::single_cell(spatial, config);
+    let radius = input.config.search_radius;
+    let map = input.config.map_size;
+    let sellers = SpatialView::single_cell(&input.spatial, &input.config);
     let count = sellers.seller_count();
-    let record = RoadTile::at(base(config, tile));
+    let start = base(&input.config, tile);
     let active = count > 0
         && count <= empty::LIMIT
-        && control[SEARCHES_WORD] > config.actors / 16
-        && empty::EmptySuppliers::new(config, spatial, scratch, count).stocked_count() <= 8;
+        && input.control[SEARCHES_WORD] > input.config.actors / 16
+        && empty::EmptySuppliers::new(&input.config, &input.spatial, &input.scratch, count)
+            .stocked_count()
+            <= STOCKED_LIMIT;
     if members.unit == 0 {
-        searches.set(record.count(), u32::MAX);
+        input.searches.set(start, u32::MAX);
     }
     if active {
-        let span = ceildiv(config.map_size, comptime!(SIDE));
+        let span = ceildiv(map, comptime!(SIDE));
         let x = (tile % comptime!(SIDE)) * span;
         let y = (tile / comptime!(SIDE)) * span;
-        let last_x = min(x + span - 1, config.map_size - 1);
-        let last_y = min(y + span - 1, config.map_size - 1);
+        let last_x = min(x + span - 1, map - 1);
+        let last_y = min(y + span - 1, map - 1);
         let mut best = max_word();
         let mut member = members.unit;
         while member < count {
-            let supply = index::Supply::load(scratch, member);
+            let supply = index::Supply::load(&input.scratch, member);
             if supply.empty_listing() {
                 let seller = sellers.seller(member);
-                let sx = actors.x(seller);
-                let sy = actors.y(seller);
-                let far = farthest_axis(x, last_x, sx) + farthest_axis(y, last_y, sy);
-                if far <= config.search_radius {
+                let sx = input.actors.x(seller);
+                let sy = input.actors.y(seller);
+                let far = geometry::farthest(x, last_x, sx) + geometry::farthest(y, last_y, sy);
+                if far <= radius {
                     best = min(best, supply.quote);
                 }
             }
@@ -93,13 +58,13 @@ pub(super) fn prepare(
             let member = block + members.unit;
             let mut candidate = false;
             if member < count {
-                let supply = index::Supply::load(scratch, member);
+                let supply = index::Supply::load(&input.scratch, member);
                 if supply.empty_listing() {
                     let seller = sellers.seller(member);
-                    let sx = actors.x(seller);
-                    let sy = actors.y(seller);
-                    let near = nearest(x, last_x, sx) + nearest(y, last_y, sy);
-                    candidate = near <= config.search_radius && supply.quote <= bound;
+                    let sx = input.actors.x(seller);
+                    let sy = input.actors.y(seller);
+                    let near = geometry::nearest(x, last_x, sx) + geometry::nearest(y, last_y, sy);
+                    candidate = near <= radius && supply.quote <= bound;
                 }
             }
             let prefix = parallel::scan_prefix(
@@ -109,13 +74,13 @@ pub(super) fn prepare(
             );
             let slot = stored + prefix.inclusive;
             if candidate && slot <= comptime!(CAPACITY) {
-                searches.set(record.entry(slot), member);
+                input.searches.set(start + slot, member);
             }
             stored += prefix.total;
             block += members.width;
         }
         if members.unit == 0 {
-            searches.set(record.count(), stored);
+            input.searches.set(start, stored);
         }
     }
 }
@@ -128,7 +93,7 @@ pub(super) fn candidates(config: &EconomyConfig, x: u32, y: u32) -> u32 {
 
 #[cube]
 pub(super) fn available(searches: &Words, start: u32) -> bool {
-    searches.get(RoadTile::at(start).count()) <= comptime!(CAPACITY)
+    searches.get(start) <= comptime!(CAPACITY)
 }
 
 #[cube]
@@ -139,25 +104,22 @@ pub(super) fn query(
     scratch: &Words,
     searches: &Words,
     start: u32,
-    buyer: u32,
-    rotation: u32,
-    cash: Ticks,
+    buyer: &empty::Buyer,
 ) -> empty::Offer {
     let sellers = SpatialView::single_cell(spatial, config);
     let count = sellers.seller_count();
-    let offset = (rotation + buyer) % max(count, 1);
+    let offset = buyer.rotation % max(count, 1);
     let mut best = u64::new(-1);
     let mut chosen = no_actor();
     let mut trip = 0u32;
-    let record = RoadTile::at(start);
-    for slot in 0..searches.get(record.count()) {
-        let member = searches.get(record.entry(1 + slot));
+    for slot in 0..searches.get(start) {
+        let member = searches.get(start + 1 + slot);
         let seller = sellers.seller(member);
-        let distance = actors.distance(buyer, seller);
+        let distance = actors.distance(buyer.actor, seller);
         let price = index::Supply::load(scratch, member).quote;
         let rank = select(member >= offset, member - offset, member + count - offset);
         let key = pack_pair(price, rank);
-        if distance <= config.search_radius && !lt(cash, ticks(price, 0)) && key < best {
+        if distance <= config.search_radius && !lt(buyer.cash, ticks(price, 0)) && key < best {
             best = key;
             chosen = seller;
             trip = distance;

@@ -264,7 +264,7 @@ impl SearchProbe {
         searches[..count * 6].fill(0);
         searches[0] = buyer as u32;
         if parameters.market == MarketFlag::Household {
-            searches[BREAD_PRIORITY_FIELD as usize * count + buyer] = buyer as u32 + 1;
+            searches[BreadColumn::Priority as usize * count + buyer] = buyer as u32 + 1;
         }
         let coverage = match parameters.market {
             MarketFlag::Input(_) if parameters.good == Good::Grain as u32 => {
@@ -312,19 +312,22 @@ impl SearchProbe {
                         config.tables(),
                         parameters,
                         StatusReset::Full,
-                        SearchStage::Index.program(config),
+                        SearchStage::Supply(SupplyStep::Index).program(config),
                     )
                 },
             );
             simulation.search_followups(
                 parameters,
                 StatusReset::Full,
-                SearchStage::Index.program(config),
+                SearchStage::Supply(SupplyStep::Index).program(config),
             );
             if matches!(parameters.market, MarketFlag::Consumer(_)) {
-                for stage in [SearchStage::EmptySort, SearchStage::EmptyBounds] {
+                for stage in [
+                    SearchStage::Supply(SupplyStep::EmptySort),
+                    SearchStage::Supply(SupplyStep::EmptyBounds),
+                ] {
                     let invocations = match stage {
-                        SearchStage::EmptyBounds => {
+                        SearchStage::Supply(SupplyStep::EmptyBounds) => {
                             empty_bounds_invocations(count, parameters.scan)
                         }
                         _ => count,
@@ -353,22 +356,31 @@ impl SearchProbe {
                         config.tables(),
                         parameters,
                         StatusReset::Full,
-                        SearchStage::GrainFirms.program(config),
+                        SearchStage::Supply(SupplyStep::GrainFirms).program(config),
                     )
                 },
             );
             simulation.search_followups(
                 parameters,
                 StatusReset::Full,
-                SearchStage::GrainFirms.program(config),
+                SearchStage::Supply(SupplyStep::GrainFirms).program(config),
             );
         }
         let stage = match execution {
-            SearchExecution::Prepare => SearchStage::Prepare,
-            SearchExecution::SpatialFuel => SearchStage::SearchSpatialFuel,
-            SearchExecution::Cached => SearchStage::SearchIndexed,
-            SearchExecution::Grain => SearchStage::SearchGrain,
-            _ => SearchStage::Search,
+            SearchExecution::Prepare => SearchStage::Prepare(PreparationRound::First),
+            SearchExecution::SpatialFuel => SearchStage::Fuel,
+            SearchExecution::Cached => SearchStage::Match(MatchPlan {
+                source: SupplySource::Index,
+                queue: JobQueue::Searches,
+            }),
+            SearchExecution::Grain => SearchStage::Match(MatchPlan {
+                source: SupplySource::Grain,
+                queue: JobQueue::Searches,
+            }),
+            _ => SearchStage::Match(MatchPlan {
+                source: SupplySource::State,
+                queue: JobQueue::Searches,
+            }),
         };
         MarketSearch::launch_tiled(
             device,
@@ -393,9 +405,8 @@ impl SearchProbe {
         let proposals = device.read(&simulation.market.work.proposals)?;
         let mut proposal =
             proposals[buyer * ProposalLayout::WORDS..(buyer + 1) * ProposalLayout::WORDS].to_vec();
-        match proposal[ProposalLayout::ACTOR] {
-            NO_ACTOR => proposal[ProposalLayout::QUANTITY_LOW..].fill(0),
-            _ => (),
+        if proposal[ProposalLayout::ACTOR] == NO_ACTOR {
+            proposal[ProposalLayout::QUANTITY_LOW..].fill(0);
         }
         Ok(SearchOutcome {
             proposal,
@@ -445,7 +456,7 @@ impl SearchProbe {
         );
         initialization.launch(simulation.market_buffers(), &self.parameters);
         let dispatch = match stage {
-            SearchStage::PrepareSelected => Tiling::whole(
+            SearchStage::Prepare(PreparationRound::Selected) => Tiling::whole(
                 ITEMS,
                 count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
                 device.workgroup,
@@ -499,15 +510,17 @@ impl Simulation {
         let config = &self.economy.config;
         program
             .stage
-            .followups(program.collection, program.buyers)
+            .followups(program.options.collection, program.options.buyers)
             .into_iter()
             .chain(match program.stage {
-                SearchStage::Index => vec![SearchStage::FoldQuotes],
+                SearchStage::Supply(SupplyStep::Index) => {
+                    vec![SearchStage::Supply(SupplyStep::FoldQuotes)]
+                }
                 _ => Vec::new(),
             })
             .for_each(|stage| {
                 let tiling = match stage {
-                    SearchStage::FoldQuotes => {
+                    SearchStage::Supply(SupplyStep::FoldQuotes) => {
                         Tiling::whole(ITEMS, device.workgroup as usize, device.workgroup)
                     }
                     _ => Tiling::whole(ITEMS, config.actors as usize, device.workgroup),
@@ -520,10 +533,11 @@ impl Simulation {
                         stage.configured(
                             config,
                             ProgramOptions {
-                                collection: program.collection,
-                                buyers: program.buyers,
+                                collection: program.options.collection,
+                                buyers: program.options.buyers,
                                 ..ProgramOptions::default()
                             },
+                            BrokerLanes::Serial,
                         ),
                     )
                 });

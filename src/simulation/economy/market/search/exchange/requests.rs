@@ -242,11 +242,11 @@ fn request_slots(
     tables: &mut MarketTables,
     actor: u32,
     good: u32,
-    #[comptime] stage: SearchStage,
+    #[comptime] lanes: BrokerLanes,
     members: &Members,
 ) -> u32 {
     let cells = FirmCells::of(config, actor);
-    let plane = comptime!(stage == SearchStage::RequestBrokerPlane);
+    let plane = comptime!(lanes == BrokerLanes::Plane);
     let mut suppliers = 0u32;
     let mut brokers = 0u32;
     if !plane || members.unit == 0 {
@@ -257,11 +257,9 @@ fn request_slots(
             relationships::code(good, comptime!(Connection::Broker)),
         );
     }
-    match comptime!(stage) {
-        SearchStage::RequestBrokerPlane => {
-            plane_broadcast(suppliers | brokers, 0u32) & (1u32 << members.unit)
-        }
-        _ => suppliers | brokers,
+    match comptime!(lanes) {
+        BrokerLanes::Plane => plane_broadcast(suppliers | brokers, 0u32) & (1u32 << members.unit),
+        BrokerLanes::Serial => suppliers | brokers,
     }
 }
 
@@ -312,16 +310,16 @@ struct DirectWinner {
 
 #[cube]
 impl DirectWinner {
-    fn select(choice: &RequestChoice, #[comptime] stage: SearchStage, members: &Members) -> Self {
-        match comptime!(stage) {
-            SearchStage::RequestBrokerPlane => {
+    fn select(choice: &RequestChoice, #[comptime] lanes: BrokerLanes, members: &Members) -> Self {
+        match comptime!(lanes) {
+            BrokerLanes::Plane => {
                 let best = plane_best(choice.score, choice.venue, choice.seller);
                 DirectWinner {
                     lane: plane_min(select(best.chosen, members.unit, u32::MAX)),
                     score: best.score,
                 }
             }
-            _ => DirectWinner {
+            BrokerLanes::Serial => DirectWinner {
                 lane: members.unit,
                 score: choice.score,
             },
@@ -334,7 +332,7 @@ pub(in crate::simulation::economy::market::search) fn request(
     input: &mut SearchTiles,
     members: &Members,
 ) {
-    let plane = comptime!(input.program.stage == SearchStage::RequestBrokerPlane);
+    let plane = comptime!(input.program.lanes == BrokerLanes::Plane);
     let slot = if plane { members.group } else { members.item };
     let count = input.control[SEARCHES_WORD];
     if slot < count {
@@ -358,8 +356,8 @@ pub(in crate::simulation::economy::market::search) fn request(
 
 #[cube]
 fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
-    let request_stage = comptime!(input.program.stage);
-    let plane = comptime!(request_stage == SearchStage::RequestBrokerPlane);
+    let lanes = comptime!(input.program.lanes);
+    let plane = comptime!(lanes == BrokerLanes::Plane);
     let config = &input.config;
     let cells = FirmCells::of(config, actor);
     let tables = &mut input.tables;
@@ -379,7 +377,7 @@ fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
         tables,
         actor,
         good,
-        comptime!(request_stage),
+        comptime!(lanes),
         members,
     ));
     while slots.any() {
@@ -433,7 +431,7 @@ fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
         best.amount = chosen.amount;
         best.score = chosen.score;
     }
-    let winner = DirectWinner::select(&direct, comptime!(request_stage), members);
+    let winner = DirectWinner::select(&direct, comptime!(lanes), members);
     if members.unit == winner.lane && direct.seller != NO_ACTOR {
         cells.set(tables, comptime!(Column::DirectSeller), direct.seller);
         cells.set_wide(tables, comptime!(WideColumn::DirectQuantity), direct.amount);
@@ -639,25 +637,31 @@ pub(in crate::simulation::economy::market::search) fn discoveries(
 #[cube]
 pub(in crate::simulation::economy::market::search) fn discover(
     input: &mut SearchTiles,
+    #[comptime] buyers: SearchBuyers,
     members: &Members,
 ) {
     let slot = members.group;
-    let count = match comptime!(input.program.stage) {
-        SearchStage::DiscoverRetryBrokers => retries(&input.config, &input.tables),
-        _ => discoveries(&input.config, &input.tables),
+    let count = match comptime!(buyers) {
+        SearchBuyers::BrokerRetries => retries(&input.config, &input.tables),
+        SearchBuyers::Prepared => discoveries(&input.config, &input.tables),
     };
     let actor = queued(&input.config, &input.tables, min(slot, max(count, 1) - 1));
     if slot < count {
-        discover_buyer(input, actor, members);
+        discover_buyer(input, actor, buyers, members);
     }
 }
 
 #[cube]
-fn discover_buyer(input: &mut SearchTiles, actor: u32, members: &Members) {
+fn discover_buyer(
+    input: &mut SearchTiles,
+    actor: u32,
+    #[comptime] buyers: SearchBuyers,
+    members: &Members,
+) {
     let config = &input.config;
     let cells = FirmCells::of(config, actor);
     let tables = &mut input.tables;
-    let retry = comptime!(input.program.stage == SearchStage::DiscoverRetryBrokers);
+    let retry = comptime!(buyers == SearchBuyers::BrokerRetries);
     let economy = EconomyView::new(&input.state, &input.actors, config);
     let buyer = buyer(&economy, &input.searches, &input.parameters, actor);
     let region = observation::histogram_region(&economy.actors, config, actor);

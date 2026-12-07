@@ -35,7 +35,7 @@ pub(super) fn index_pickups(input: &mut SearchTiles, members: &Members) {
             let seller = tiles.member(end - 1 - offset);
             mask |= u32::cast_from(pricing::shop(&ledger, seller)) << offset;
         }
-        ColumnsMut::<InputColumn>::new(&mut input.searches, config.actors).set(
+        ColumnsMut::<InputColumn>::new(&input.searches, config.actors).set(
             InputColumn::LocalShops,
             cell,
             mask,
@@ -125,21 +125,21 @@ pub(in crate::simulation::economy) fn staple(
 #[cube]
 pub(super) fn index_staple_shops(input: &mut SearchTiles, members: &Members) {
     let member = members.item;
-    let config = &input.config;
-    let tables = &input.tables;
-    let sellers = SpatialView::new(&input.spatial, config);
+    let actors = input.config.actors;
+    let sellers = SpatialView::new(&input.spatial, &input.config);
     let count = sellers.seller_count();
     let mut listed = false;
     let mut stocked = false;
     if member < count {
+        let good = input.parameters.traded_good();
+        let supply = input.refresh_supply(&sellers, member, good);
         let seller = sellers.seller(member);
-        let economy = EconomyView::new(&input.state, &input.actors, config);
-        let supply = index::Supply::new(tables, &economy, seller, input.parameters.traded_good());
-        supply.store(&mut input.scratch, member);
-        if pricing::shop(&economy.ledger, seller) {
-            let mut shops = ColumnsMut::<ShopColumn>::new(&mut input.searches, config.actors);
-            shops.set(ShopColumn::X, member, economy.actors.x(seller));
-            shops.set(ShopColumn::Y, member, economy.actors.y(seller));
+        if pricing::shop(&Ledger::new(&input.state, &input.config), seller) {
+            let x = input.actors.x(seller);
+            let y = input.actors.y(seller);
+            let mut shops = ColumnsMut::<ShopColumn>::new(&input.searches, actors);
+            shops.set(ShopColumn::X, member, x);
+            shops.set(ShopColumn::Y, member, y);
             stocked = supply.quote > 0 && supply.offered;
             listed = stocked || (supply.quote > 0 && supply.producer);
         }
@@ -147,7 +147,7 @@ pub(super) fn index_staple_shops(input: &mut SearchTiles, members: &Members) {
     let listed_mask = plane_ballot(listed).extract(0usize);
     let stocked_mask = plane_ballot(stocked).extract(0usize);
     if UNIT_POS_PLANE == 0 && member < count {
-        let slot = column_word::<ShopColumn>(ShopColumn::Masks, config.actors, 2 * (member / 32));
+        let slot = column_word::<ShopColumn>(ShopColumn::Masks, actors, 2 * (member / 32));
         input.searches.set(slot, listed_mask);
         input.searches.set(slot + 1, stocked_mask);
     }
@@ -281,7 +281,7 @@ impl SearchTiles {
                             self.control[INPUT_RAIL_WORD] = 1;
                         }
                     }
-                    if comptime!(self.program.collection != OrderCollection::InputQueue) {
+                    if comptime!(self.program.options.collection != OrderCollection::InputQueue) {
                         record_success(
                             self.config.actors,
                             &self.searches,
@@ -299,11 +299,11 @@ impl SearchTiles {
                 comptime!(AppendBlock::Plane),
                 job,
                 count,
-                select(unmatched != 0, buyer, ABSENT),
+                select(unmatched != 0, buyer, NO_ACTOR),
                 members,
             );
             if comptime!(matches!(
-                self.program.collection,
+                self.program.options.collection,
                 OrderCollection::InputTile | OrderCollection::InputQueue
             )) {
                 self.append_item(
@@ -311,7 +311,7 @@ impl SearchTiles {
                     comptime!(AppendBlock::Plane),
                     job,
                     count,
-                    select(matched != 0, buyer, ABSENT),
+                    select(matched != 0, buyer, NO_ACTOR),
                     members,
                 );
             }

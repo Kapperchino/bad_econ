@@ -63,12 +63,12 @@ pub(super) fn sort(input: &mut SearchTiles, #[comptime] ranges: TileRanges, memb
         let key = keys[i as usize];
         let seller = pair_high(key);
         if orders > width {
-            let mut tiles = ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count);
+            let mut tiles = ColumnsMut::<ScratchRegion>::new(&input.scratch, count);
             tiles.set(ScratchRegion::Peers, base + i, seller);
             tiles.set(ScratchRegion::Buyers, base + i, pair_low(key));
         } else {
             let buyer = buyer_at(&*input, pair_low(key));
-            let mut sorted = ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count);
+            let mut sorted = ColumnsMut::<ScratchRegion>::new(&input.scratch, count);
             sorted.set(ScratchRegion::AlternatePeers, i, seller);
             sorted.set(ScratchRegion::AlternateBuyers, i, buyer);
         }
@@ -90,6 +90,10 @@ fn range_head(keys: &Shared<[u64]>, i: u32) -> bool {
 }
 
 #[cube]
+#[allow(
+    clippy::manual_is_multiple_of,
+    reason = "CubeCL lowers explicit integer remainder"
+)]
 fn tile_ranges(
     input: &mut SearchTiles,
     keys: &Shared<[u64]>,
@@ -198,13 +202,13 @@ pub(super) fn merge(input: &mut SearchTiles, members: &Members) {
             }
             base += width;
         }
-        ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count).set(
+        ColumnsMut::<ScratchRegion>::new(&input.scratch, count).set(
             ScratchRegion::AlternatePeers,
             rank,
             seller,
         );
         let buyer = buyer_at(&*input, priority);
-        ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count).set(
+        ColumnsMut::<ScratchRegion>::new(&input.scratch, count).set(
             ScratchRegion::AlternateBuyers,
             rank,
             buyer,

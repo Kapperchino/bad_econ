@@ -46,7 +46,8 @@ use layout::*;
 use lists::*;
 use masks::*;
 pub(in crate::simulation) use masks::{invalidate_topology_everywhere, restore_topology};
-pub(super) use quotes::{Propagation, list, list_plane, reset, share, share_plane};
+pub(in crate::simulation) use quotes::Propagation;
+pub(super) use quotes::{list, list_plane, reset, share, share_plane};
 use relationships::{Connection, Relationship, Trade};
 use requests::*;
 pub(super) use requests::{

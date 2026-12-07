@@ -129,8 +129,8 @@ impl ListingClasses {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::simulation::economy::market::search) enum Propagation {
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum Propagation {
     First,
     Second,
     Third,

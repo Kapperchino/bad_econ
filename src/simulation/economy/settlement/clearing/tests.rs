@@ -371,7 +371,7 @@ fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> 
             let blocks = orders::search_blocks(count);
             let position = count - parameters.settlement_rotation as usize;
             let mut requests = vec![0; simulation.market.searches.requests.meta.num_elements()];
-            requests[search::BREAD_PRIORITY_FIELD as usize * count] = (position + 1) as u32;
+            requests[search::BreadColumn::Priority as usize * count] = (position + 1) as u32;
             device.write(&simulation.market.searches.requests, &requests);
             let mut successes = vec![0; simulation.market.searches.successes.meta.num_elements()];
             successes[position / 32] = 1 << (position % 32);

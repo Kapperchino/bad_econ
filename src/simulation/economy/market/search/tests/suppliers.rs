@@ -248,7 +248,7 @@ fn bitonic_empty_sort_matches_across_scan_modes_and_preserves_stocked_order_on_g
                     if count > 0 && count <= empty::LIMIT as usize {
                         let capacity = simulation.economy.config.actors as usize;
                         let expected = (0..count)
-                            .filter(|member| member % 4 & 1 != 0)
+                            .filter(|member| (member % 4) & 1 != 0)
                             .map(|member| member as u32)
                             .collect::<Vec<_>>();
                         assert_eq!(bitonic.scratch[7 * capacity + count], expected.len() as u32);

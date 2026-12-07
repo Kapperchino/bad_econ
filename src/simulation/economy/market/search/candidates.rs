@@ -1,5 +1,7 @@
-use super::{ranking::MatchSelection, spatial::Bounds, *};
+use super::{ranking::MatchSelection, *};
 use crate::simulation::economy::proposals::MarketProposalExpand;
+
+const SAMPLED_MARKET_ACTORS: u32 = 4096;
 
 #[derive(CubeType, Clone, Copy)]
 pub(in crate::simulation::economy) struct Candidate {
@@ -78,6 +80,10 @@ impl CandidateTile {
         *self.visited
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "CubeCL cannot bundle mutable buffers in a struct"
+    )]
     pub(super) fn evaluate(
         &mut self,
         tables: &MarketTables,
@@ -293,7 +299,7 @@ pub(in crate::simulation::economy) fn supplier_samples(
     let staple = parameters.traded_good() == good_word(Good::Grain)
         || parameters.traded_good() == good_word(Good::Flour);
     let bounded = comptime!(parameters.market == MarketFlag::Household)
-        || (industrial && (staple || config.actors >= 4096));
+        || (industrial && (staple || config.actors >= SAMPLED_MARKET_ACTORS));
     select(bounded, min(length, HOUSEHOLD_SEARCH_SAMPLES), length)
 }
 
@@ -622,6 +628,10 @@ impl OfferRequest {
         offer
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "CubeCL cannot bundle mutable buffers in a struct"
+    )]
     pub(super) fn with_broker_price(
         &self,
         tables: &MarketTables,
@@ -646,6 +656,10 @@ impl OfferRequest {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "CubeCL cannot bundle mutable buffers in a struct"
+    )]
     fn with_price(
         &self,
         tables: &MarketTables,
@@ -815,36 +829,6 @@ impl OfferRequest {
             score,
             trip: dist,
         }
-    }
-}
-
-#[derive(CubeType)]
-pub(super) struct BuyerLocation {
-    pub x: u32,
-    pub y: u32,
-    pub access: u32,
-}
-
-#[cube]
-impl BuyerLocation {
-    pub(super) fn new(actors: &ActorTable, config: &EconomyConfig, buyer: u32) -> Self {
-        let mut access = 0u32;
-        if config.railway.has_routes() {
-            access = rail_access(config, buyer);
-        }
-        BuyerLocation {
-            x: actors.x(buyer),
-            y: actors.y(buyer),
-            access,
-        }
-    }
-
-    pub(super) fn distance_to(&self, x: u32, y: u32) -> u32 {
-        max(self.x, x) - min(self.x, x) + max(self.y, y) - min(self.y, y)
-    }
-
-    pub(super) fn distance_to_bounds(&self, bounds: &Bounds) -> u32 {
-        bounds.distance_from(self.x, self.y)
     }
 }
 

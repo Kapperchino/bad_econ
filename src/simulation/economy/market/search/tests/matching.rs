@@ -437,7 +437,11 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
                         ..probe.parameters
                     },
                     StatusReset::Full,
-                    SearchStage::Search.program(&simulation.economy.config),
+                    SearchStage::Match(MatchPlan {
+                        source: SupplySource::State,
+                        queue: JobQueue::Searches,
+                    })
+                    .program(&simulation.economy.config),
                 )
             },
         );
@@ -571,7 +575,7 @@ impl Kernel for WholesaleSources {
                     let quote = wholesale::source(
                         &mut input.tables,
                         &economy,
-                        input.config.first_firm + slot as u32,
+                        input.config.first_firm + slot,
                         Good::Steel as u32,
                         ticks(input.budget, 0),
                         comptime!(ScanMode::Shared),
@@ -671,7 +675,7 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
             expected.len() * device.workgroup as usize,
             device.workgroup,
         );
-        WholesaleSources::launch_tiled(&device, tiling, |_| WholesaleSourcesInputLaunch {
+        WholesaleSources::launch_tiled(device, tiling, |_| WholesaleSourcesInputLaunch {
             state: simulation.economy.state.buffer_arg(),
             actors: simulation.economy.actors.buffer_arg(),
             config: simulation.economy.config.launch(),

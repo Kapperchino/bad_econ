@@ -1,3 +1,4 @@
+use super::ranking::MatchSelection;
 use super::*;
 use crate::domain::{enterprise::EnterpriseState, wholesale::*};
 use crate::simulation::DeviceEconomy;
@@ -5,7 +6,6 @@ use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 use crate::simulation::parallel::group::{Grouped, KeyGroups, clear_key, store_key};
 use crate::simulation::storage::rows::word_layout;
 use crate::simulation::system::{Partitioning, System, Tiling};
-use spatial::Bounds;
 
 word_layout!(struct WarehouseListing {
     next: u32 => NEXT,
@@ -1006,13 +1006,13 @@ impl WarehouseRegion {
         tables: &MarketTables,
         economy: &EconomyView<'_>,
         dir: &RegionDirectory,
-        location: &BuyerLocation,
-        buyer: u32,
-        good: u32,
-        first: u32,
+        query: &RegionQuery,
         incumbent: u64,
     ) -> u64 {
         let config = economy.ledger.config;
+        let location = &query.location;
+        let buyer = query.buyer;
+        let good = query.good;
         let base = start(config.actors);
         let bounds =
             base + comptime!(WAREHOUSE_BOUNDS as u32) + comptime!(BOUND_WORDS as u32) * self.cell;
@@ -1034,13 +1034,13 @@ impl WarehouseRegion {
         let near = max(
             location.distance_to_bounds(&area),
             max(
-                road::nearest(min_sum, max_sum, sum),
-                road::nearest(min_difference, max_difference, difference),
+                geometry::nearest(min_sum, max_sum, sum),
+                geometry::nearest(min_difference, max_difference, difference),
             ),
         );
         let far = max(
-            road::farthest_axis(min_sum, max_sum, sum),
-            road::farthest_axis(min_difference, max_difference, difference),
+            geometry::farthest(min_sum, max_sum, sum),
+            geometry::farthest(min_difference, max_difference, difference),
         );
         let freight = tables.price_table[fare_slot(min(max(near, 1), config.search_radius))];
         let index = good - 1;
@@ -1063,7 +1063,7 @@ impl WarehouseRegion {
                     .get(record + comptime!(WarehouseListing::ASK as u32));
                 let floor = bid_key(u64::cast_from(quote) + u64::cast_from(freight), seller);
                 if floor < best
-                    && seller != first
+                    && seller != query.first
                     && seller != buyer
                     && can_sell(economy, seller, good)
                 {
@@ -1079,6 +1079,14 @@ impl WarehouseRegion {
         }
         best
     }
+}
+
+#[derive(CubeType)]
+struct RegionQuery {
+    location: BuyerLocation,
+    buyer: u32,
+    good: u32,
+    first: u32,
 }
 
 #[cube]
@@ -1149,14 +1157,19 @@ fn search_regions(
             }
         }
     }
+    let query = RegionQuery {
+        location,
+        buyer,
+        good,
+        first,
+    };
     let mut slot = members.unit;
     let stride = members.width;
     if count > 0 && first_bound < best {
         while slot < count {
             let region = WarehouseRegion::at(config, tables, base, row, slot, index, origin);
             if region.bound < best && region.live != 0 {
-                best =
-                    region.best_offer(tables, economy, &dir, &location, buyer, good, first, best);
+                best = region.best_offer(tables, economy, &dir, &query, best);
             }
             slot = select(region.bound >= best, count, slot + stride);
         }
@@ -1325,19 +1338,19 @@ pub(super) fn source(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn consider(
+pub(super) fn consider(
     tables: &mut MarketTables,
     economy: &EconomyView<'_>,
     control: &mut [u32],
     parameters: &EconomyParameters,
-    buyer: u32,
-    wanted: Ticks,
-    cash: Ticks,
-    proposal: &mut MarketProposal,
-    score: &mut Ticks,
+    request: &MatchingBuyer,
+    selection: &mut MatchSelection,
     members: &Members,
 ) -> bool {
     let config = economy.ledger.config;
+    let buyer = request.id;
+    let wanted = request.demand.wanted;
+    let cash = request.demand.purchasing_power;
     let mut complete = false;
     if comptime!(exchange::brokered(parameters.market))
         && buyer >= config.first_firm
@@ -1359,20 +1372,22 @@ pub(in crate::simulation::economy) fn consider(
                 buyer,
                 seller,
                 economy.actors.distance(buyer, seller),
-                BuyerDemand::new(wanted, cash),
+                request.demand,
             )
             .evaluate(tables, economy, control, parameters);
-            if offer.eligible && (proposal.peer == NO_ACTOR || lt(offer.score, *score)) {
-                proposal.peer = seller;
-                proposal.trip = offer.trip;
-                proposal.quantity = offer.quantity;
-                *score = offer.score;
+            if offer.eligible
+                && (selection.proposal.peer == NO_ACTOR || lt(offer.score, selection.score))
+            {
+                selection.proposal.peer = seller;
+                selection.proposal.trip = offer.trip;
+                selection.proposal.quantity = offer.quantity;
+                selection.score = offer.score;
             }
         }
         if comptime!(
             parameters.market == MarketFlag::Input(InputMarket::Grain)
                 && config.separate_stores == Feature::Enabled
-        ) && proposal.peer != NO_ACTOR
+        ) && selection.proposal.peer != NO_ACTOR
         {
             let published = config.market_table.get(
                 start(config.actors) + comptime!((LOWEST_ASKS + Good::Grain as usize - 1) as u32),
@@ -1388,8 +1403,8 @@ pub(in crate::simulation::economy) fn consider(
             if exchange::commercial_input(config, tables, parameters, buyer) {
                 reliable = !lt(
                     exchange::congestion::expected(
-                        proposal.quantity,
-                        exchange::congestion::risk(config, tables, buyer, proposal.peer),
+                        selection.proposal.quantity,
+                        exchange::congestion::risk(config, tables, buyer, selection.proposal.peer),
                     ),
                     wanted,
                 );
@@ -1398,7 +1413,7 @@ pub(in crate::simulation::economy) fn consider(
                 && reliable
                 && (seller == NO_ACTOR
                     || (maximum_score <= u64::cast_from(u32::MAX)
-                        && native(*score) <= u64::cast_from(quote.delivered) + penalty));
+                        && native(selection.score) <= u64::cast_from(quote.delivered) + penalty));
         }
     }
     complete
