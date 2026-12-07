@@ -23,7 +23,7 @@ impl Simulation {
         let index = request.row(&self.metadata.actors)?;
         let parameters = EconomyParameters {
             offset: index as u32,
-            ..self.parameters(Phase::Audit, Market::Labor, 1)?
+            ..self.phase_parameters(Phase::Audit, Market::Labor, 1)?
         };
         self.run_stage(
             EconomyStage::Inspect,

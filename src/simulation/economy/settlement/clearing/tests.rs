@@ -260,8 +260,11 @@ fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> R
             proposals[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] =
                 (quantity >> 32) as u32;
         }
-        let parameters =
-            simulation.parameters(Phase::ProvisionPurchase, Market::Consumer(good), 64)?;
+        let parameters = simulation.first_round_parameters(
+            Phase::ProvisionPurchase,
+            Market::Consumer(good),
+            64,
+        )?;
         let mut outcomes = Vec::new();
         for execution in [EmptySellerExecution::Direct, EmptySellerExecution::Peer] {
             let mut requests = proposals.clone();
@@ -351,7 +354,8 @@ fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> 
             let encoded = bytemuck::cast_slice(&encode(&state.values)).to_vec();
             device.write(&simulation.economy.state, &encoded);
             let expected_state = device.tensor(&encoded);
-            let mut parameters = simulation.parameters(Phase::ProvisionPurchase, market, count)?;
+            let mut parameters =
+                simulation.first_round_parameters(Phase::ProvisionPurchase, market, count)?;
             parameters.day = 23;
             parameters.settlement_rotation = 5;
             let mut proposals = vec![NO_ACTOR; count * ProposalLayout::WORDS];

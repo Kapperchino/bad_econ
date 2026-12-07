@@ -6,7 +6,6 @@ pub(in crate::simulation) struct Clock {
     pub(in crate::simulation) day: u64,
     pub(in crate::simulation) audited_day: u64,
     pub(in crate::simulation) next_phase: Phase,
-    pub(in crate::simulation) matching_round: usize,
 }
 
 impl Clock {
@@ -15,7 +14,6 @@ impl Clock {
             day,
             audited_day: day,
             next_phase: Phase::Opening,
-            matching_round: 0,
         }
     }
 

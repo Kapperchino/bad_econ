@@ -97,7 +97,7 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     let simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
     let count = simulation.metadata.actors.len();
     let mut parameters =
-        simulation.parameters(Phase::Commitment, Market::Input(Good::Grain), count)?;
+        simulation.first_round_parameters(Phase::Commitment, Market::Input(Good::Grain), count)?;
     parameters.settlement_rotation = 0;
     let mut control = vec![0; simulation.economy.control.meta.num_elements()];
     control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
@@ -168,7 +168,7 @@ fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
     let count = initial.actors.len();
     let firm = 97;
     let mut parameters =
-        simulation.parameters(Phase::ProvisionPurchase, Market::Household, count)?;
+        simulation.first_round_parameters(Phase::ProvisionPurchase, Market::Household, count)?;
     parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
     parameters.sort_source = ScratchRegion::AlternatePeers.start(count) as u32;
     let mut proposals = vec![0; simulation.market.work.proposals.meta.num_elements()];

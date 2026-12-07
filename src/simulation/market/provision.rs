@@ -1,16 +1,16 @@
 use super::batch::{BatchAction, Batches};
 use super::submission::MarketBuyers;
 use super::{
-    CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MatchingState,
-    ProvisionMarket, Provisioning,
+    CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MarketTurn,
+    MatchingRound, MatchingState, ProvisionMarket, Provisioning,
 };
 use crate::domain::{Good, Market, Phase, PhaseEvidence};
 use crate::simulation::{
     Simulation, Trace,
     economy::{
         self, EconomyStage,
+        configuration::CHECKOUT_BATCH_ROUNDS,
         market::search::exchange::{self, SellerRecovery},
-        policy::MATCHING_ROUNDS,
         transport::railway::{self, RailStage},
     },
     freight,
@@ -27,7 +27,6 @@ impl ProvisionMarket {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        simulation.modes.provisioning = self.provisioning;
         let market = self.market;
         let observes = simulation.observes_staple_requests(market);
         if let (
@@ -37,10 +36,12 @@ impl ProvisionMarket {
         {
             simulation.clear_staple_observations();
         }
-        match market {
-            Market::Household => simulation.clear_bread_orders(trace, evidence)?,
+        let last = match market {
+            Market::Household => {
+                simulation.clear_bread_orders(trace, self.provisioning, evidence)?
+            }
             _ => self.clear_rounds(simulation, trace, evidence)?,
-        }
+        };
         if let (
             true,
             Provisioning::Standard | Provisioning::Choice | Provisioning::Nonfuel { .. },
@@ -48,12 +49,17 @@ impl ProvisionMarket {
         {
             simulation.publish_staple_observations();
         }
-        simulation.retail_feedback(market)?;
-        simulation.clock.matching_round = MATCHING_ROUNDS - 1;
+        simulation.retail_feedback(market, last, self.provisioning)?;
         if let (Market::Household, Some(_), Provisioning::Standard | Provisioning::Choice) =
             (market, simulation.scenario.config().rent, self.provisioning)
         {
-            let parameters = simulation.provision_parameters(market)?;
+            let parameters = simulation.parameters(
+                Phase::ProvisionPurchase,
+                market,
+                simulation.metadata.actors.len(),
+                MatchingRound::LAST,
+                self.provisioning,
+            )?;
             simulation.run_stage(
                 EconomyStage::HouseholdRent,
                 simulation.metadata.actors.len(),
@@ -69,76 +75,80 @@ impl ProvisionMarket {
         simulation: &mut Simulation,
         trace: Trace,
         evidence: &mut PhaseEvidence,
-    ) -> Result<()> {
+    ) -> Result<MatchingRound> {
         let market = self.market;
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
-        (0..rounds).try_fold(MatchingState::Searching, |state, round| {
-            match (state, self.provisioning, market, round + 1 == rounds) {
+        let turn = |round| MarketTurn::provision(market, trace, round, self.provisioning);
+        let (_, last) = (0..rounds).map(MatchingRound::new).try_fold(
+            (MatchingState::Searching, MatchingRound::FIRST),
+            |(state, last), round| match (
+                state,
+                self.provisioning,
+                market,
+                round.next().index() == rounds,
+            ) {
                 (MatchingState::Searching, _, _, _)
                 | (
                     MatchingState::Exhausted,
                     Provisioning::Standard,
                     Market::Consumer(Good::Coal | Good::Wood),
                     true,
-                ) => {
-                    simulation.clock.matching_round = round;
-                    simulation.run_market(market, Phase::ProvisionPurchase, trace, evidence)
-                }
+                ) => Ok((simulation.run_market(turn(round), evidence)?, round)),
                 (MatchingState::DeviceInput { capacity }, _, _, _) => {
-                    simulation.clock.matching_round = round;
-                    simulation.continue_input(market, capacity)
+                    Ok((simulation.continue_input(turn(round), capacity)?, round))
                 }
-                _ => Ok(MatchingState::Exhausted),
-            }
-        })?;
-        if let Provisioning::Standard = self.provisioning {
-            let recovery = SellerRecovery::for_market(
+                _ => Ok::<_, anyhow::Error>((MatchingState::Exhausted, last)),
+            },
+        )?;
+        let recovery = match self.provisioning {
+            Provisioning::Standard => SellerRecovery::for_market(
                 simulation.economy.config.commercial_networks,
                 market,
                 rounds,
-            );
-            let buyers = recovery.prepare(simulation)?;
-            if buyers > 0 {
-                simulation.clock.matching_round = rounds;
+            )
+            .prepare(simulation)?,
+            _ => 0,
+        };
+        match recovery {
+            0 => Ok(last),
+            buyers => {
+                let round = MatchingRound::new(rounds);
                 simulation.clear_device_market(
-                    market,
-                    Phase::ProvisionPurchase,
-                    trace,
+                    turn(round),
                     evidence,
                     MarketBuyers::SellerRetries(buyers),
                 )?;
+                Ok(round)
             }
         }
-        Ok(())
     }
 }
 
 impl Simulation {
-    fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
-        self.clock.matching_round = 0;
+    fn clear_bread_orders(
+        &mut self,
+        trace: Trace,
+        provisioning: Provisioning,
+        evidence: &mut PhaseEvidence,
+    ) -> Result<MatchingRound> {
+        let mut round = MatchingRound::FIRST;
         let mut matching = MatchingState::Searching;
         while !matches!(matching, MatchingState::Exhausted) {
-            matching = match matching {
-                MatchingState::BreadOrders { capacity, queue } => {
-                    self.continue_checkout(capacity, queue)?
-                }
-                _ => {
-                    let state = self.device_market(
-                        Market::Household,
-                        Phase::ProvisionPurchase,
-                        trace,
-                        evidence,
-                    )?;
-                    self.clock.matching_round += 1;
-                    state
-                }
+            let turn = MarketTurn::provision(Market::Household, trace, round, provisioning);
+            (matching, round) = match matching {
+                MatchingState::BreadOrders { capacity, queue } => (
+                    self.continue_checkout(turn, capacity, queue)?,
+                    round.after(CHECKOUT_BATCH_ROUNDS),
+                ),
+                _ => (self.device_market(turn, evidence)?, round.next()),
             };
         }
-        Ok(())
+        Ok(round)
     }
 
     fn continue_checkout(
         &mut self,
+        turn: MarketTurn,
         capacity: usize,
         queue: CheckoutQueue,
     ) -> Result<MatchingState> {
@@ -147,9 +157,10 @@ impl Simulation {
         };
         let mut round = MarketRound::new(
             self,
-            Market::Household,
-            Phase::ProvisionPurchase,
-            Trace::Discard,
+            MarketTurn {
+                trace: Trace::Discard,
+                ..turn
+            },
         )?;
         round.parameters.sort_count = capacity as u32;
         round.parameters.clock = MarketClock::Device;
@@ -157,11 +168,16 @@ impl Simulation {
             cursor: 0,
             rotations: Default::default(),
         };
-        for rotation in &mut clock.rotations {
+        for (offset, rotation) in clock.rotations.iter_mut().enumerate() {
             *rotation = self
-                .parameters(Phase::ProvisionPurchase, Market::Household, round.count)?
+                .parameters(
+                    Phase::ProvisionPurchase,
+                    Market::Household,
+                    round.count,
+                    turn.round.after(offset),
+                    turn.provisioning,
+                )?
                 .settlement_rotation;
-            self.clock.matching_round += 1;
         }
         let table = word_slice(
             &self.economy.config.market_table,
@@ -221,7 +237,6 @@ impl Simulation {
                 BatchAction::Skip => Ok(()),
                 BatchAction::Market => request.clear(self, trace, evidence),
             });
-        self.modes.provisioning = Provisioning::Standard;
         if let (FreightExecution::Buffered, Trace::Discard) = (self.modes.freight_execution, trace)
         {
             self.railways(RailStage::DormantDemand);
@@ -231,7 +246,7 @@ impl Simulation {
             .railway
             .replace_route_availability(routing);
         result?;
-        let parameters = self.parameters(Phase::ProvisionPurchase, Market::Household, 0)?;
+        let parameters = self.phase_parameters(Phase::ProvisionPurchase, Market::Household, 0)?;
         self.feedback_operation(
             EconomyStage::ApplyFeedback,
             self.metadata.actors.len(),
@@ -372,9 +387,12 @@ mod tests {
         upload(&simulation, initial);
         simulation.clock.day = day;
         simulation.device_market(
-            Market::Input(Good::Tools),
-            Phase::ProvisionPurchase,
-            Trace::Discard,
+            crate::simulation::market::MarketTurn::standard(
+                Market::Input(Good::Tools),
+                Phase::ProvisionPurchase,
+                Trace::Discard,
+                crate::simulation::market::MatchingRound::FIRST,
+            ),
             &mut PhaseEvidence::default(),
         )?;
         simulation.download()
@@ -772,9 +790,8 @@ mod seller_feedback_canary {
                 state.set_code(seller, EnterpriseState::Operating);
                 state.set(Field::RetailOpen, seller, 24);
             }
-            let mut simulation = Simulation::new(scenario, device.clone())?;
+            let simulation = Simulation::new(scenario, device.clone())?;
             super::tests::upload(&simulation, &state);
-            simulation.modes.provisioning = Provisioning::Choice;
             Ok(simulation)
         }
     }
@@ -803,9 +820,15 @@ mod seller_feedback_canary {
             for trace in [Trace::Discard, Trace::Record] {
                 let mut first = fixture(&device, case)?;
                 let matching = first.device_market(
-                    Market::Household,
-                    Phase::ProvisionPurchase,
-                    trace,
+                    crate::simulation::market::MarketTurn {
+                        provisioning: Provisioning::Choice,
+                        ..crate::simulation::market::MarketTurn::standard(
+                            Market::Household,
+                            Phase::ProvisionPurchase,
+                            trace,
+                            crate::simulation::market::MatchingRound::FIRST,
+                        )
+                    },
                     &mut PhaseEvidence::default(),
                 )?;
                 let path = match (trace, matching) {
@@ -1002,8 +1025,15 @@ mod continuation {
         let feedback = vec![0; simulation.market.work.feedback.meta.num_elements()];
         device.write(&simulation.market.work.feedback, &feedback);
         for round in 1..simulation.economy.config.grain_rounds {
-            simulation.clock.matching_round = round as usize;
-            simulation.continue_input(crate::domain::Market::Input(Good::Grain), capacity)?;
+            simulation.continue_input(
+                crate::simulation::market::MarketTurn::standard(
+                    crate::domain::Market::Input(Good::Grain),
+                    Phase::ProvisionPurchase,
+                    Trace::Discard,
+                    crate::simulation::market::MatchingRound::new(round as usize),
+                ),
+                capacity,
+            )?;
         }
         let control = device.read(&simulation.economy.control)?;
         assert_eq!(control[PREPARATION_ACTORS_WORD], 0);

@@ -240,7 +240,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     let reference = device.empty(2 * firms.len());
     let cells = SpatialGrid::market(simulation.scenario.config()).cells() as usize;
     for good in [Good::Coal, Good::LuxuryClothes] {
-        let parameters = simulation.parameters(
+        let parameters = simulation.first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Consumer(good),
             state.actors.len(),
@@ -659,23 +659,27 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
         let mut filtered = initialize()?;
         let mut removed = 0u32;
         for round in 0..4 {
-            full.clock.matching_round = round;
-            filtered.clock.matching_round = round;
             let mut full_evidence = crate::domain::PhaseEvidence::default();
             let mut filtered_evidence = crate::domain::PhaseEvidence::default();
             let reference = full
                 .device_market(
-                    Market::Consumer(good),
-                    Phase::ProvisionPurchase,
-                    Trace::Record,
+                    crate::simulation::market::MarketTurn::standard(
+                        Market::Consumer(good),
+                        Phase::ProvisionPurchase,
+                        Trace::Record,
+                        crate::simulation::market::MatchingRound::new(round),
+                    ),
                     &mut full_evidence,
                 )
                 .and_then(|_| full.fault_check());
             let actual = filtered
                 .device_market(
-                    Market::Consumer(good),
-                    Phase::ProvisionPurchase,
-                    Trace::Discard,
+                    crate::simulation::market::MarketTurn::standard(
+                        Market::Consumer(good),
+                        Phase::ProvisionPurchase,
+                        Trace::Discard,
+                        crate::simulation::market::MatchingRound::new(round),
+                    ),
                     &mut filtered_evidence,
                 )
                 .and_then(|_| filtered.fault_check());

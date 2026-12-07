@@ -1,4 +1,4 @@
-use super::{InputOrders, MarketRound};
+use super::{CheckoutPool, InputOrders, MarketRound, MarketScale};
 use crate::simulation::capabilities::{Backend, Platform};
 use crate::simulation::storage::scratch;
 use crate::simulation::system::ITEMS;
@@ -105,11 +105,8 @@ impl MarketRound {
             _ => self.prepare_ranges(simulation, observed, limit),
         }
         let batch = self.settlement_batch(simulation);
-        match (
-            self.pools_checkout(simulation),
-            simulation.device.capabilities.platform,
-        ) {
-            (true, Platform::MetalSimdgroups) => self.fill_checkout(simulation),
+        match (self.checkout, simulation.device.capabilities.platform) {
+            (CheckoutPool::Pooled, Platform::MetalSimdgroups) => self.fill_checkout(simulation),
             _ => self.execute_orders(simulation, batch, limit),
         }
         if let Market::Household | Market::Input(Good::Flour) = self.market {
@@ -142,13 +139,13 @@ impl MarketRound {
             simulation.economy.config.home_mode,
         );
         match (
-            self.pools_checkout(simulation),
-            self.index,
+            self.checkout,
+            self.round.index(),
             limit,
             simulation.device.capabilities.backend,
             observed,
         ) {
-            (true, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _) => {
+            (CheckoutPool::Pooled, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _) => {
                 sorting::sort_checkout(
                     &simulation.device,
                     &simulation.market.work.scratch,
@@ -244,8 +241,8 @@ impl MarketRound {
         match (self.market, config.bargaining.as_ref()) {
             (Market::Payroll, _) => MarketBatch::Batched(BatchSettlement::Payroll),
             (Market::Labor, None) => MarketBatch::Batched(BatchSettlement::Labor(
-                match (simulation.economy.config.cohorts, self.count) {
-                    (Feature::Enabled, 4096..) => LaborExecution::Deferred,
+                match (simulation.economy.config.cohorts, self.scale) {
+                    (Feature::Enabled, MarketScale::Large(_)) => LaborExecution::Deferred,
                     _ => LaborExecution::Complete,
                 },
             )),

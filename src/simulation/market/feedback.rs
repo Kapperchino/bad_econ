@@ -1,5 +1,5 @@
-use super::{MarketRound, Provisioning};
-use crate::domain::{Good, Market};
+use super::{MarketRound, MatchingRound, Provisioning};
+use crate::domain::{Good, Market, Phase};
 use crate::simulation::{
     Simulation,
     economy::{
@@ -29,8 +29,19 @@ pub(super) enum FeedbackTiming {
 }
 
 impl Simulation {
-    pub(super) fn retail_feedback(&self, market: Market) -> Result<()> {
-        let parameters = self.provision_parameters(market)?;
+    pub(super) fn retail_feedback(
+        &self,
+        market: Market,
+        round: MatchingRound,
+        provisioning: Provisioning,
+    ) -> Result<()> {
+        let parameters = self.parameters(
+            Phase::ProvisionPurchase,
+            market,
+            self.metadata.actors.len(),
+            round,
+            provisioning,
+        )?;
         self.feedback_operation(
             EconomyStage::RetailOrders,
             self.metadata.actors.len() - self.economy.config.first_firm as usize,
@@ -107,15 +118,6 @@ impl Simulation {
             && matches!(market, Market::Household | Market::Input(Good::Flour))
     }
 
-    pub(super) fn records_market_feedback(&self, market: Market) -> bool {
-        match (market, self.modes.provisioning) {
-            (Market::Labor | Market::Payroll | Market::Distribution, _)
-            | (_, Provisioning::Minimum) => false,
-            (Market::Household, _) | (_, Provisioning::Choice) => true,
-            _ => self.clock.matching_round + 1 >= self.matching_rounds(market),
-        }
-    }
-
     pub(super) fn clear_staple_observations(&self) {
         let actors = self.economy.config.actors as usize;
         let reset = word_slice(&self.market.work.feedback, fixed_words(actors), actors + 1);
@@ -157,10 +159,19 @@ impl Simulation {
 }
 
 impl MarketRound {
+    pub(super) fn records_market_feedback(&self, simulation: &Simulation) -> bool {
+        match (self.market, self.provisioning) {
+            (Market::Labor | Market::Payroll | Market::Distribution, _)
+            | (_, Provisioning::Minimum) => false,
+            (Market::Household, _) | (_, Provisioning::Choice) => true,
+            _ => self.round.next().index() >= simulation.matching_rounds(self.market),
+        }
+    }
+
     pub(super) fn record_feedback(self, simulation: &Simulation, timing: FeedbackTiming) {
         let source = match (
             timing,
-            simulation.records_market_feedback(self.market),
+            self.records_market_feedback(simulation),
             simulation.observes_staple_requests(self.market),
         ) {
             (FeedbackTiming::Terminal, true, _) => Some(match self.parameters.empty_orders {

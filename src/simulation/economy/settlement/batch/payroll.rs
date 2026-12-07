@@ -212,7 +212,8 @@ mod tests {
                     device.write(&simulation.market.work.scratch, &scratch);
                     device.write(&simulation.economy.control, &control);
                 }
-                let parameters = actual.parameters(Phase::WorkPayment, Market::Payroll, count)?;
+                let parameters =
+                    actual.first_round_parameters(Phase::WorkPayment, Market::Payroll, count)?;
                 EconomySystem::launch_tiled(&device, Tiling::whole(ITEMS, 1, workgroup), |_| {
                     EconomyInputLaunch {
                         state: expected.economy.state.buffer_arg(),

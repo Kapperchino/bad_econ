@@ -7,7 +7,7 @@ use crate::simulation::{
         policy::{self, MATCHING_ROUNDS},
     },
     finance, freight,
-    market::FreightExecution,
+    market::{FreightExecution, MarketTurn, MatchingRound},
     research::PhaseSlot,
     storage::{
         flags::{self, CONTROL_WORDS, FaultFlags},
@@ -247,14 +247,24 @@ impl Simulation {
                 std::iter::once(policy::RETAINED_LABOR_ROUND)
                     .chain(0..MATCHING_ROUNDS)
                     .try_for_each(|round| {
-                        self.clock.matching_round = round;
-                        self.run_market(Market::Labor, phase, trace, &mut evidence)
-                            .map(|_| ())
+                        self.run_market(
+                            MarketTurn::standard(
+                                Market::Labor,
+                                phase,
+                                trace,
+                                MatchingRound::new(round),
+                            ),
+                            &mut evidence,
+                        )
+                        .map(|_| ())
                     })?;
                 self.market_result(&mut evidence)
             }
             Phase::WorkPayment => {
-                self.run_market(Market::Payroll, phase, trace, &mut evidence)?;
+                self.run_market(
+                    MarketTurn::standard(Market::Payroll, phase, trace, MatchingRound::LAST),
+                    &mut evidence,
+                )?;
                 self.local(phase)?;
                 self.market_result(&mut evidence)
             }
@@ -268,7 +278,15 @@ impl Simulation {
                     }
                     None => {
                         self.fault_check()?;
-                        self.run_market(Market::Distribution, phase, trace, &mut evidence)?;
+                        self.run_market(
+                            MarketTurn::standard(
+                                Market::Distribution,
+                                phase,
+                                trace,
+                                MatchingRound::LAST,
+                            ),
+                            &mut evidence,
+                        )?;
                         self.market_result(&mut evidence)
                     }
                 }
@@ -362,7 +380,7 @@ impl Simulation {
     }
 
     fn local(&mut self, phase: Phase) -> Result<()> {
-        let parameters = self.parameters(phase, Market::Labor, self.metadata.actors.len())?;
+        let parameters = self.phase_parameters(phase, Market::Labor, self.metadata.actors.len())?;
         LocalStep::plan(phase)
             .iter()
             .try_for_each(|&step| self.local_step(step, phase, &parameters))

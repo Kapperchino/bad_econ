@@ -1674,8 +1674,11 @@ mod tests {
         let seller = scenario.index_of(3).expect("seeded producer");
         let simulation = Simulation::new(scenario, device.clone())?;
         let count = simulation.scenario.actors();
-        let parameters =
-            simulation.parameters(Phase::ProvisionPurchase, Market::Input(Good::Tools), count)?;
+        let parameters = simulation.first_round_parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(Good::Tools),
+            count,
+        )?;
         let orders = &simulation.economy.config.producer_bids;
         orders.collect(
             simulation.gpu(),

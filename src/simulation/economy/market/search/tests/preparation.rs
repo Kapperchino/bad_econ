@@ -123,8 +123,11 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
         let mut expected = Vec::new();
         let cached = (good.consumption_interval() > 1).then_some(ConsumerReserves::Capture);
         for reserves in [ConsumerReserves::Ledger].into_iter().chain(cached) {
-            let parameters =
-                simulation.parameters(Phase::ProvisionPurchase, Market::Consumer(good), count)?;
+            let parameters = simulation.first_round_parameters(
+                Phase::ProvisionPurchase,
+                Market::Consumer(good),
+                count,
+            )?;
             device.write(
                 &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
@@ -563,7 +566,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
             for firm in households..state.actors.len() {
                 state.set(Field::inventory(good), firm, 1_000);
             }
-            let parameters = simulation.parameters(
+            let parameters = simulation.first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Consumer(good),
                 state.actors.len(),

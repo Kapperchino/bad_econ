@@ -1,4 +1,4 @@
-use super::{InputOrders, MarketRound, MatchingState};
+use super::{InputOrders, MarketFreight, MarketRound, MatchingState};
 use crate::simulation::{
     Simulation, Trace,
     economy::transport::railway::{
@@ -41,32 +41,19 @@ impl FreightExecution {
     }
 }
 impl MarketRound {
-    pub(super) fn has_unallocated_freight(&self, simulation: &Simulation) -> bool {
-        match (
-            simulation.market_has_freight(self.market),
-            simulation.modes.freight_activity,
-            simulation.modes.freight_execution,
-            ClaimStorage::new(&simulation.economy.config),
-        ) {
-            (true, FreightActivity::Dormant, _, _) => false,
-            (true, _, FreightExecution::Buffered, ClaimStorage::Unallocated) => true,
-            _ => false,
-        }
-    }
-
     pub(super) fn freight_settlement(
         &self,
         simulation: &Simulation,
         observed: Option<&InputOrders>,
     ) -> Option<Execution> {
         match (
-            simulation.market_has_freight(self.market),
+            self.freight,
             observed.map(|orders| orders.routing),
             simulation.modes.freight_activity,
             simulation.modes.freight_execution,
             self.trace,
         ) {
-            (false, _, _, _, _)
+            (MarketFreight::Unrailed, _, _, _, _)
             | (_, Some(RouteAvailability::Dormant), _, _, _)
             | (_, _, FreightActivity::Dormant, FreightExecution::Buffered, Trace::Discard) => None,
             (_, _, _, execution, trace) => Some(execution.initial(trace)),

@@ -431,7 +431,7 @@ impl FitFixture {
         for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
             simulation.railways(stage);
         }
-        let parameters = simulation.parameters(
+        let parameters = simulation.first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Bread),
             state.actors.len(),
@@ -908,8 +908,11 @@ impl FreightFixture {
                 state.values[coordinate] = amount;
             }
         }
-        let mut parameters =
-            simulation.parameters(Phase::ProvisionPurchase, Market::Input(good), count)?;
+        let mut parameters = simulation.first_round_parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(good),
+            count,
+        )?;
         parameters.sort_count = shipments as u32;
         let mut proposals = vec![NO_ACTOR; count * ProposalLayout::WORDS];
         let mut scratch = vec![0; scratch::scratch_words(count)];
@@ -1423,7 +1426,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
     let capacity = buffers.claim_capacity as u64;
-    let parameters = simulation.parameters(
+    let parameters = simulation.first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
         simulation.economy.config.actors as usize,
@@ -1539,7 +1542,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
     device.write(&buffers.dispatches, &[0; DISPATCH_WORDS]);
-    let parameters = simulation.parameters(
+    let parameters = simulation.first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
         simulation.economy.config.actors as usize,
