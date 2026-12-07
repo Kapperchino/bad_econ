@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     domain::{
-        Field, Good, GoodAccount, ProductionMethod,
+        Field, Good, GoodAccount, MillModel, ProductionMethod,
         research::{AdoptionPolicy, Consent, HAZARD_LIMIT, RESEARCH_SCALE},
     },
     simulation::storage::{
@@ -41,9 +41,9 @@ impl ResearchView {
                 let required = self.records.number(&method, MethodLayout::REQUIREMENTS);
                 if self.state.lab_access(&lab.saved) & required == required {
                     let identity = self.records.number(&method, MethodLayout::IDENTITY);
-                    let mill = identity
-                        == code_word::<ProductionMethod>(ProductionMethod::SteamMilling)
-                        && self.parameters.historical_mills > 0;
+                    let mill = comptime!(self.parameters.mills == MillModel::Historical)
+                        && identity
+                            == code_word::<ProductionMethod>(ProductionMethod::SteamMilling);
                     if mill {
                         self.main.set_number(Field::MillSteamAccess, owner, 1);
                     } else {

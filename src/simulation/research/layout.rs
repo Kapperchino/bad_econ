@@ -1,4 +1,4 @@
-use crate::domain::Good;
+use crate::domain::{Good, MillModel};
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::{row_layout, word_layout};
 use bytemuck::{Pod, Zeroable};
@@ -84,9 +84,9 @@ pub struct Header {
 impl Header {
     pub const WORDS: usize = size_of::<Self>() / size_of::<u32>();
 
-    pub fn launch(self, state_stride: u32, historical_mills: u32) -> ResearchParametersLaunch {
+    pub fn launch(self, state_stride: u32, mills: MillModel) -> ResearchParametersLaunch {
         ResearchParametersLaunch {
-            historical_mills,
+            mills,
             state_stride,
             tables: self.tables.launch(Self::WORDS as u32),
         }
@@ -95,7 +95,8 @@ impl Header {
 
 #[derive(CubeType, CubeLaunch)]
 pub struct ResearchParameters {
-    pub historical_mills: u32,
+    #[cube(comptime)]
+    pub mills: MillModel,
     pub state_stride: u32,
     pub tables: ResearchTables,
 }

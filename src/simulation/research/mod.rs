@@ -480,7 +480,7 @@ impl EncodedResearch {
 
 #[derive(Clone)]
 pub struct ResearchRuntime {
-    historical_mills: u32,
+    mills: MillModel,
     header: Header,
     state_stride: u32,
     configuration: CubeTensor,
@@ -526,7 +526,7 @@ impl ResearchRuntime {
             })
             .collect::<Result<Arc<[_]>>>()?;
         let runtime = Self {
-            historical_mills: u32::from(scenario.config().mill_model() == MillModel::Historical),
+            mills: scenario.config().mill_model(),
             header: encoded.header,
             state_stride: initial.actors.len() as u32,
             configuration: device.tensor(&encoded.configuration[Header::WORDS..]),
@@ -649,7 +649,7 @@ impl ResearchRuntime {
                 main: binder.bind(launch.main, &[WORD], &[word_count(launch.main)]),
                 state: binder.bind(launch.state, &[WORD], &[word_count(launch.state)]),
                 config: KernelResearchConfigLaunch {
-                    parameters: self.header.launch(self.state_stride, self.historical_mills),
+                    parameters: self.header.launch(self.state_stride, self.mills),
                     records: binder.bind(
                         &self.configuration,
                         &[WORD],
