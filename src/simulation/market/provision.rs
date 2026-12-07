@@ -13,9 +13,9 @@ use crate::simulation::{
         policy::MATCHING_ROUNDS,
         transport::railway::{self, RailStage},
     },
+    freight,
     gpu::{control::ControlWords, tensor::word_slice},
     runtime::lifecycle::StapleCapacityDemand,
-    settlement,
     storage::flags::{CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
 };
 use anyhow::Result;
@@ -245,7 +245,7 @@ impl Simulation {
             self.modes.freight_execution,
             trace,
         ) {
-            settlement::reserve_active_market(&self.device, &mut self.economy.config)?;
+            freight::reserve_active_market(&self.device, &mut self.economy.config)?;
         }
         let heating = self.economy.config.heating_per_person;
         let availability = match self.modes.freight_activity {

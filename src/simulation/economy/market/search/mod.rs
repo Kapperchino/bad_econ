@@ -287,7 +287,7 @@ impl SearchTiles {
     fn fold_range_evidence(&mut self, members: &Members) {
         if members.group == 0 {
             let jobs = orders::job_count(&self.control, orders::RANGE_SLOTS_WORD);
-            settlement::fold_evidence(
+            settlement::batch::fold_evidence(
                 &mut self.scratch,
                 &mut self.control,
                 self.parameters.count,

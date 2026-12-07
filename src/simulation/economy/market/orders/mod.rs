@@ -391,7 +391,7 @@ impl Kernel for FoldedDispatch {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let jobs = job_count(&tiles.control, RANGE_SLOTS_WORD);
-                crate::simulation::economy::settlement::fold_evidence(
+                crate::simulation::economy::settlement::batch::fold_evidence(
                     &mut scratch,
                     &mut tiles.control,
                     count,

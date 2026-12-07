@@ -15,7 +15,7 @@ fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
     (tensor.meta.num_elements() >= words).then(|| tensor.clone())
 }
 
-pub(in crate::simulation) mod settlement;
+pub(in crate::simulation) mod freight;
 
 const UNREACHABLE: u32 = u32::MAX / 4;
 const ROUTE_PLANE: u32 = 32;

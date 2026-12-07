@@ -3,7 +3,7 @@ use crate::simulation::{
     Simulation, Trace,
     economy::transport::railway::{
         RouteAvailability,
-        settlement::{
+        freight::{
             self, ClaimPreparation, ClaimStorage, ClaimWork, DispatchFusion, Execution,
             ResourceSelection, Stage, Wave,
         },
@@ -79,9 +79,9 @@ impl MarketRound {
         stage: Stage,
         execution: Execution,
     ) {
-        settlement::launch_buffered(
+        freight::launch_buffered(
             simulation.gpu(),
-            settlement::FreightLaunch {
+            freight::FreightLaunch {
                 spatial: &simulation.economy.spatial,
                 proposals: &simulation.market.work.proposals,
                 scratch: &simulation.market.work.scratch,
@@ -139,7 +139,7 @@ impl MarketRound {
     fn finish_buffered_freight(&self, simulation: &mut Simulation) -> Result<()> {
         let counted = ClaimStorage::new(&simulation.economy.config);
         if let ClaimStorage::Unallocated = counted {
-            settlement::reserve_market_claims(
+            freight::reserve_market_claims(
                 &simulation.device,
                 &mut simulation.economy.config,
                 &simulation.economy.control,
@@ -166,7 +166,7 @@ impl MarketRound {
         while let Some(wave) = next_wave {
             let execution = Execution::Immediate(wave);
             self.prepare_freight_retry(simulation, execution);
-            let ClaimPreparation { claims, searches } = settlement::prepare_market_claims(
+            let ClaimPreparation { claims, searches } = freight::prepare_market_claims(
                 &simulation.device,
                 &mut simulation.economy.config,
                 &simulation.economy.control,

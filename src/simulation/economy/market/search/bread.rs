@@ -488,7 +488,7 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
             }
         }
         if members.unit == 0 {
-            settlement::record_evidence(&mut input.scratch, count, group, completed);
+            settlement::batch::record_evidence(&mut input.scratch, count, group, completed);
         }
     }
 }

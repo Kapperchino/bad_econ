@@ -132,7 +132,7 @@ pub(super) struct RailTopology {
 
 pub struct Network {
     availability: RouteAvailability,
-    pub(super) freight: settlement::Buffers,
+    pub(super) freight: freight::Buffers,
     pub(super) firms: u32,
     pub(super) topology: RailTopology,
     pub(super) companies: CompanyBuffers,
@@ -345,7 +345,7 @@ impl Network {
         let companies = CompanyBuffers::new(device, scenario, CompanyRecords::new(scenario, state));
         let topology = NetworkTopology::new(config, geography, stations);
         let tables = topology.route_tables(device, config.companies.len(), storage);
-        let freight = settlement::Buffers::new(
+        let freight = freight::Buffers::new(
             device,
             freight_actors(config.companies.len(), state.actors.len()),
             geography.regions.len(),

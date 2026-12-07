@@ -6,9 +6,8 @@ use crate::simulation::{
         market::staple_feedback,
         policy::{self, MATCHING_ROUNDS},
     },
-    finance,
+    finance, freight,
     market::FreightExecution,
-    settlement,
     storage::{
         flags::{self, CONTROL_WORDS, FaultFlags},
         layout::*,
@@ -460,7 +459,7 @@ impl Simulation {
         let mut result = self.run_day();
         while let Some(replay) = result.as_ref().err().and_then(DayReplay::from_error) {
             match replay {
-                DayReplay::Freight(records) => settlement::reserve_claims_for_replay(
+                DayReplay::Freight(records) => freight::reserve_claims_for_replay(
                     &self.device,
                     &mut self.economy.config,
                     records,

@@ -19,7 +19,7 @@ use crate::{
                 payroll::PayrollSettlement,
                 quantity::QuantitySettlement,
             },
-            transport::railway::{RouteAvailability, settlement::Stage as FreightStage},
+            transport::railway::{RouteAvailability, freight::Stage as FreightStage},
         },
         system::{AsBufferArg, System, Tiling},
     },

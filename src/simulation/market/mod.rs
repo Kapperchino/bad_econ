@@ -22,7 +22,7 @@ use crate::{
             },
             parameters::{EconomyParameters, EmptyOrderMode, MarketClock},
             policy::MATCHING_ROUNDS,
-            transport::railway::{RouteAvailability, settlement::ResourceSelection},
+            transport::railway::{RouteAvailability, freight::ResourceSelection},
         },
         gpu::control::ControlWords,
         storage::{
