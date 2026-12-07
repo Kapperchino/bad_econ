@@ -2,7 +2,7 @@ use crate::simulation::capabilities::PlaneProfile;
 use crate::simulation::economy::*;
 use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
-use crate::simulation::{Device, DeviceEconomy};
+use crate::simulation::{Device, economy::buffers::DeviceEconomy};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 mod metrics;

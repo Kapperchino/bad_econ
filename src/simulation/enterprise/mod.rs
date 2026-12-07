@@ -1,4 +1,4 @@
-use crate::simulation::DeviceEconomy;
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::system::Partitioning;
 use crate::simulation::{economy::state::*, storage::tiles::Words};
 pub(super) mod acquisitions;

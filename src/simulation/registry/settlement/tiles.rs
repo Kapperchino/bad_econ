@@ -1,11 +1,11 @@
 use super::super::views::{ITEM, SelectedWords, WORD};
 use super::super::{Device, Ticks, Words, zero};
 use crate::simulation::capabilities::PlaneWidth;
-#[cfg(test)]
-use crate::simulation::decode;
-use crate::simulation::encode;
 use crate::simulation::parallel::{self, ScanHierarchy, ScanMode};
 use crate::simulation::storage::layout::TICK_WORDS;
+#[cfg(test)]
+use crate::simulation::storage::layout::decode;
+use crate::simulation::storage::layout::encode;
 use crate::simulation::system::{Kernel, Members, Partitioning, System, Tiling};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn sparse_settlement_tiles_preserve_field_boundaries_and_zeroed_rows_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?.metered();
+        let device = crate::tests::support::device(64)?.metered();
         let stride = 80;
         let fields = 3;
         let rows = (1..stride).step_by(2).collect::<Vec<_>>();

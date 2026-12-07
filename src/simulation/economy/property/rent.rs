@@ -199,13 +199,14 @@ mod tests {
     use super::*;
     use crate::domain::{Experiment, RentPolicy, Scenario, State};
     use crate::simulation::system::Partitioning;
-    use crate::simulation::{
-        decode,
-        economy::configuration::Configuration,
-        encode,
-        gpu::control::ControlBuffer,
-        system::{Kernel, System},
-        tests::device,
+    use crate::{
+        simulation::{
+            economy::configuration::Configuration,
+            gpu::control::ControlBuffer,
+            storage::layout::{decode, encode},
+            system::{Kernel, System},
+        },
+        tests::support::device,
     };
     use anyhow::Result;
 

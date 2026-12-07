@@ -640,7 +640,7 @@ mod tests {
             }))
             .collect::<Vec<_>>();
         for workgroup in [32, 256] {
-            let device = crate::simulation::tests::device(workgroup)?;
+            let device = crate::tests::support::device(workgroup)?;
             let input = device.tensor(bytemuck::cast_slice(&cases));
             let output = device.empty(cases.len() * TICK_WORDS);
             DivisionProbe::launch_tiled(
@@ -710,13 +710,13 @@ mod tests {
 
     #[test]
     fn portable_words_match_wide_oracle_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(TEST_WORKGROUP)?;
+        let device = crate::tests::support::device(TEST_WORKGROUP)?;
         check(&device, None)
     }
 
     #[test]
     fn fixed_divisors_match_wide_oracle_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(TEST_WORKGROUP)?;
+        let device = crate::tests::support::device(TEST_WORKGROUP)?;
         [1, 90, 180, 1000, 7000, 30_000, 65_536, 65_537]
             .into_iter()
             .try_for_each(|divisor| check(&device, Some(divisor)))

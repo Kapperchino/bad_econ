@@ -3,12 +3,13 @@ use crate::simulation::capabilities::PlaneWidth;
 use crate::{
     domain::{Experiment, Scenario},
     simulation::{
-        Simulation, encode,
+        Simulation,
         gpu::control::ControlWords,
         registry,
         registry::request::{RequestKind, RequestWord},
-        tests::device,
+        storage::layout::encode,
     },
+    tests::support::device,
 };
 
 #[test]

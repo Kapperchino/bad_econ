@@ -1,15 +1,17 @@
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::{
-    CopyDirection, Simulation, Trace,
+    Simulation, Trace,
     economy::{
         self, EconomyStage,
         flags::CLAIM_CAPACITY_LOW_WORD,
         market::{feedback, pricing::REPLACEMENT_QUOTES, search::quotes::SEARCH_PLANE},
         policy::{self, MATCHING_ROUNDS},
+        transport::railway::freight,
     },
-    finance, freight,
+    finance,
     market::{FreightExecution, MarketTurn, MatchingRound},
     research::PhaseSlot,
+    runtime::checkpoint::CopyDirection,
     storage::{
         flags::{self, CONTROL_WORDS, FaultFlags},
         layout::*,

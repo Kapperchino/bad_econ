@@ -13,9 +13,8 @@ use crate::simulation::{
         configuration::CHECKOUT_BATCH_ROUNDS,
         flags,
         market::search::exchange::{self, SellerRecovery},
-        transport::railway::{self, RailStage},
+        transport::railway::{self, RailStage, freight},
     },
-    freight,
     gpu::{control::ControlWords, tensor::word_slice},
     runtime::lifecycle::StapleCapacityDemand,
     storage::flags::{CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
@@ -298,7 +297,9 @@ mod tests {
         enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState, MerchantSite},
     };
     use crate::simulation::{
-        CopyDirection, encode, gpu::tensor::state_values, storage::layout::TICK_WORDS,
+        gpu::tensor::state_values,
+        runtime::checkpoint::CopyDirection,
+        storage::layout::{TICK_WORDS, encode},
     };
 
     const SITE: Position = Position { x: 500, y: 500 };
@@ -376,8 +377,7 @@ mod tests {
     }
 
     fn trade(scenario: &Scenario, initial: &State, day: u64) -> Result<State> {
-        let mut simulation =
-            Simulation::new(scenario.clone(), crate::simulation::tests::device(64)?)?;
+        let mut simulation = Simulation::new(scenario.clone(), crate::tests::support::device(64)?)?;
         simulation.device.write(
             &simulation
                 .economy
@@ -589,7 +589,7 @@ mod tests {
                 }
             }
         }
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let mut actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut reference = Simulation::new(scenario, device.clone())?;
         for simulation in [&actual, &reference] {
@@ -996,11 +996,12 @@ mod seller_feedback_canary {
 mod continuation {
     use crate::domain::{Experiment, Field, Good, Phase, Scenario};
     use crate::simulation::{
-        FreightActivity, FreightExecution, Simulation, Trace,
+        Simulation, Trace,
         economy::{
             flags::{FEEDBACK_EVENTS_WORD, INPUT_RAIL_WORD, PREPARATION_ACTORS_WORD},
             transport::railway::RouteAvailability,
         },
+        market::{FreightActivity, FreightExecution},
         storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS},
     };
     use anyhow::Result;
@@ -1008,7 +1009,7 @@ mod continuation {
     #[test]
     fn exhausted_grain_continuations_keep_candidates_and_final_feedback_empty_on_gpu() -> Result<()>
     {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
         simulation
@@ -1049,7 +1050,7 @@ mod continuation {
 
     #[test]
     fn dormant_rail_markets_restore_route_availability_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
         let mut simulation = Simulation::new(scenario, device)?;
         for _ in 0..2 {
@@ -1142,7 +1143,7 @@ mod shop_knowledge {
 
     #[test]
     fn households_compare_bread_prices_only_at_shops_they_know_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         for information in [Information::Unaware, Information::Informed] {
             let checkout = shop(&device, information, Trace::Discard)?;
             let traced = shop(&device, information, Trace::Record)?;

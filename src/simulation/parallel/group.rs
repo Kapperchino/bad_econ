@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn key_groups_sort_stably_and_skip_absent_items_on_gpu() -> Result<()> {
         for workgroup in [32, 64, 256] {
-            let device = crate::simulation::tests::device(workgroup)?;
+            let device = crate::tests::support::device(workgroup)?;
             for (items, bits) in [
                 (1usize, 1u32),
                 (33, 0),

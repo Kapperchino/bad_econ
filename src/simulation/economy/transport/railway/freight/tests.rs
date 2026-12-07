@@ -12,7 +12,7 @@ use anyhow::Result;
 
 #[test]
 fn freight_capacity_reuse_refreshes_claim_offsets_after_actor_growth_on_gpu() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let actors = 17;
     let regions = 3;
     let companies = 2;
@@ -72,7 +72,7 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
         }
     }
     let scenario = Scenario::new(config)?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut reused = Simulation::new(scenario.clone(), device.clone())?;
     let mut rebuilt = Simulation::new(scenario.clone(), device.clone())?;
     reused.advance()?;
@@ -103,7 +103,7 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
     {
         assert!(crate::simulation::gpu::tensor::same_buffer(before, after));
     }
-    reused.copy_audited(crate::simulation::CopyDirection::Save)?;
+    reused.copy_audited(crate::simulation::runtime::checkpoint::CopyDirection::Save)?;
     let mut expected = rebuilt.download()?;
     enterprise::enter(&mut expected, &scenario, &requests)?;
     rebuilt.replace(scenario.clone(), expected)?;
@@ -403,9 +403,9 @@ impl Kernel for RouteGeometry {
 
 impl FitFixture {
     fn new(route: FitRoute, workgroup: u32, workers: u32) -> Result<Self> {
-        use crate::simulation::encode;
+        use crate::simulation::storage::layout::encode;
         let scenario = route.scenario()?;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         let simulation = Simulation::new(scenario.clone(), device.clone())?;
         let mut state = scenario.initial()?;
         for company in &scenario.config().railway.companies {
@@ -826,7 +826,7 @@ struct FreightFixture {
 impl FreightFixture {
     fn new(source: Seller, load: FreightLoad, buyers: usize, workgroup: u32) -> Result<Self> {
         use crate::domain::{HouseholdSeed, Position, ScenarioConfig};
-        use crate::simulation::{Market, encode};
+        use crate::{domain::Market, simulation::storage::layout::encode};
         let mut config: ScenarioConfig =
             serde_json::from_str(include_str!("../../../../../../scenarios/railway.json"))?;
         config.railway.units_per_level = load.capacity().max(1) as u32;
@@ -865,7 +865,7 @@ impl FreightFixture {
         };
         let shipments = buyers.min(seller);
         let scenario = Scenario::new(config)?;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
         let capacity = simulation
             .economy
@@ -1021,7 +1021,7 @@ fn freight_execution(
         accepted,
         delivered_buyers,
     } = FreightFixture::new(source, load, buyers, workgroup)?;
-    use crate::simulation::decode;
+    use crate::simulation::storage::layout::decode;
     let delivered = delivered_buyers.len();
     let wave = std::cell::Cell::new(execution);
     let advance = |stage| {
@@ -1302,7 +1302,7 @@ fn carrier_revenue_overflow_disables_the_retry_wave_on_gpu() -> Result<()> {
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
     assert!(
         error
-            .downcast_ref::<crate::simulation::ClaimCapacityDemand>()
+            .downcast_ref::<crate::simulation::runtime::lifecycle::ClaimCapacityDemand>()
             .is_none()
     );
     Ok(())
@@ -1366,7 +1366,7 @@ fn market_claim_preparation_reads_gpu_searches_and_propagates_prior_faults() -> 
     let scenario = Scenario::new(serde_json::from_str(include_str!(
         "../../../../../../scenarios/railway.json"
     ))?)?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
     let mut control = vec![0; CONTROL_WORDS + 4];
     control[flags::SEARCHES_WORD] = 17;
@@ -1421,7 +1421,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
     let scenario = Scenario::new(serde_json::from_str(include_str!(
         "../../../../../../scenarios/railway.json"
     ))?)?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
@@ -1526,7 +1526,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
     assert!(
         error
-            .downcast_ref::<crate::simulation::ClaimCapacityDemand>()
+            .downcast_ref::<crate::simulation::runtime::lifecycle::ClaimCapacityDemand>()
             .is_none()
     );
     Ok(())
@@ -1537,7 +1537,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     let scenario = Scenario::new(serde_json::from_str(include_str!(
         "../../../../../../scenarios/railway.json"
     ))?)?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
@@ -1703,7 +1703,7 @@ enum ClaimContention {
 
 fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContention) -> Result<()> {
     use crate::domain::{HouseholdSeed, Position};
-    use crate::simulation::{CopyDirection, Trace, registry};
+    use crate::simulation::{Trace, registry, runtime::checkpoint::CopyDirection};
 
     fn enter_bakery(simulation: &mut Simulation) -> Result<()> {
         let count = simulation.metadata.actors.len();
@@ -1757,7 +1757,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     config.households = population.households.len() as u32;
     crate::tests::fixtures::add_bread_shops(&mut config, 500..524, Position { x: 900, y: 0 }, 0)?;
     let scenario = Scenario::new(config)?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut warmup = Simulation::new(scenario.clone(), device.clone())?;
     warmup.advance()?;
     let mut state = warmup.download()?;

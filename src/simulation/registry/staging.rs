@@ -4,8 +4,12 @@ use crate::simulation::capabilities::Backend;
 use crate::simulation::gpu::device::WordRange;
 use crate::simulation::system::{Kernel, Members, Partitioning};
 use crate::simulation::{
-    decode, parallel,
-    storage::{layout::TICK_WORDS, rows::word_layout, tiles::CellMut},
+    parallel,
+    storage::{
+        layout::{TICK_WORDS, decode},
+        rows::word_layout,
+        tiles::CellMut,
+    },
 };
 use cubecl::tile::{Tile, TileTensor};
 
@@ -449,7 +453,7 @@ mod tests {
 
     #[test]
     fn packed_entry_read_preserves_sparse_and_dense_wide_values_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?.metered();
+        let device = crate::tests::support::device(64)?.metered();
         let selected = [5u32, 2, 0];
         let rows = StagedRows {
             indices: device.tensor(&selected),
@@ -460,7 +464,9 @@ mod tests {
         mixed[5] = u64::MAX;
         mixed[70] = 65_536;
         for values in [mixed, vec![1u64 << 48; 77]] {
-            let state = device.tensor(bytemuck::cast_slice(&crate::simulation::encode(&values)));
+            let state = device.tensor(bytemuck::cast_slice(
+                &crate::simulation::storage::layout::encode(&values),
+            ));
             let expected = values
                 .chunks_exact(7)
                 .flat_map(|row| selected.map(|id| row[id as usize]))

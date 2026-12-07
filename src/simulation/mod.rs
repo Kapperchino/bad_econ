@@ -15,25 +15,16 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-use crate::domain::Market;
 use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};
-use crate::simulation::economy::buffers::{DeviceEconomy, EconomyTensors};
 use burn_wgpu::CubeTensor;
-use economy::{market::orders, transport::railway::freight};
-use enterprise::{management, ownership};
-#[cfg(test)]
-use gpu::tensor;
+use economy::buffers::{DeviceEconomy, EconomyTensors};
+use enterprise::{management::EnterpriseManagement, ownership::OwnershipRuntime};
 pub use gpu::{capabilities, device::Device, memory::MemoryBudget, system};
 use market::{FreightActivity, FreightExecution, MarketReplay, MarketWork};
-use parallel::reduction;
 use reporting::observation::ObservationBuffers;
-use runtime::checkpoint::{CopyDirection, Recovery};
+use runtime::checkpoint::Recovery;
 use runtime::clock::Clock;
-#[cfg(test)]
-use runtime::lifecycle::ClaimCapacityDemand;
-use storage::layout::{decode, encode};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Trace {
@@ -61,8 +52,8 @@ pub(in crate::simulation) struct Runtimes {
     pub(in crate::simulation) demography: demography::DemographyRuntime,
     pub(in crate::simulation) research: Option<research::ResearchRuntime>,
     pub(in crate::simulation) finance: Option<finance::FinanceRuntime>,
-    pub(in crate::simulation) ownership: Option<ownership::OwnershipRuntime>,
-    pub(in crate::simulation) management: management::EnterpriseManagement,
+    pub(in crate::simulation) ownership: Option<OwnershipRuntime>,
+    pub(in crate::simulation) management: EnterpriseManagement,
     pub(in crate::simulation) migrations: registry::MigrationRegistry,
     pub(in crate::simulation) enterprise_requests: CubeTensor,
 }

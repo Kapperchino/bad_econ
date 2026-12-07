@@ -369,7 +369,7 @@ pub(super) fn totals(
         totals.handle,
         dtype,
     );
-    let sums = crate::simulation::reduction::reduce(
+    let sums = crate::simulation::parallel::reduction::reduce(
         device,
         &input,
         0,

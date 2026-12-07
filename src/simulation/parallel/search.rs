@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn partition_points_match_host_binary_search_on_gpu() -> anyhow::Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let values = [1u32, 3, 3, 3, 7, 9, 12, 12, 40];
         let targets = [0u32, 1, 2, 3, 4, 12, 13, 41];
         let output = device.empty(targets.len() * 2);

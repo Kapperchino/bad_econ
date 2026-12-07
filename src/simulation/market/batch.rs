@@ -1106,7 +1106,7 @@ mod tests {
         config.commercial_networks = networks;
         let scenario = Scenario::new(config)?;
         let markets = scenario.goods_markets();
-        let mut simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
+        let mut simulation = Simulation::new(scenario, crate::tests::support::device(64)?)?;
         simulation.modes.freight_execution = FreightExecution::Buffered;
         let batches = Batches::plan(&simulation, Trace::Discard);
         Ok(markets

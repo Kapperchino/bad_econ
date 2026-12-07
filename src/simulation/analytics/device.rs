@@ -15,7 +15,7 @@ use super::systems::{
 use crate::simulation::{
     Device,
     gpu::floats,
-    reduction,
+    parallel::reduction,
     storage::layout::MIN_BUFFER_WORDS,
     system::{System, Tiling},
 };

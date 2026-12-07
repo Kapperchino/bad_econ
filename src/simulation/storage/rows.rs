@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn column_selected_row_and_record_views_address_the_declared_words_on_gpu() -> anyhow::Result<()>
     {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let stride = 5usize;
         let columns = (0..3 * stride as u32)
             .map(|word| word * 7 + 1)

@@ -3,7 +3,11 @@ use crate::domain::{
     Checkpoint, Experiment, Field,
     demography::{LivingState, Occupation, Person, PersonSeed, Sex},
 };
-use crate::simulation::{CopyDirection, Simulation, decode, encode};
+use crate::simulation::{
+    Simulation,
+    runtime::checkpoint::CopyDirection,
+    storage::layout::{decode, encode},
+};
 
 fn fixture() -> Result<Simulation> {
     let mut config = Scenario::industrial(4, 42, Experiment::Baseline)?
@@ -27,10 +31,8 @@ fn fixture() -> Result<Simulation> {
                 })
         })
         .collect();
-    let mut simulation = Simulation::new(
-        Scenario::new(config)?,
-        crate::simulation::tests::device(64)?,
-    )?;
+    let mut simulation =
+        Simulation::new(Scenario::new(config)?, crate::tests::support::device(64)?)?;
     simulation.advance()?;
     Ok(simulation)
 }

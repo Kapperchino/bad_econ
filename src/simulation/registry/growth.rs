@@ -3,8 +3,11 @@ use super::{self as registry, records::PendingRecord};
 use crate::{
     domain::ActorRows,
     simulation::{
-        Device, DeviceEconomy, EconomyTensors, Runtimes, Simulation, economy,
-        economy::layout::ActorMetadataRows,
+        Device, Runtimes, Simulation, economy,
+        economy::{
+            buffers::{DeviceEconomy, EconomyTensors},
+            layout::ActorMetadataRows,
+        },
         enterprise::{management, ownership},
         reporting::observation::ObservationBuffers,
         runtime::{checkpoint::Recovery, snapshot::SnapshotCopy},
@@ -259,13 +262,13 @@ struct RegistryRuntimes {
     ownership: Option<ownership::OwnershipRuntime>,
     management: management::EnterpriseManagement,
     audit: economy::accounting::audit::AuditBuffers,
-    scenario: crate::simulation::Scenario,
+    scenario: crate::domain::Scenario,
 }
 
 impl RegistryRuntimes {
     fn new(
         device: &crate::simulation::Device,
-        scenario: &crate::simulation::Scenario,
+        scenario: &crate::domain::Scenario,
         metadata: &crate::domain::State,
     ) -> Result<Self> {
         std::thread::scope(|scope| {

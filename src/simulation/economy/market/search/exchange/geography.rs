@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn integer_sampling_respects_market_epochs_and_ties_on_gpu() -> anyhow::Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let reference = samples(&device, 42, 3, 0)?;
         assert_eq!(reference, samples(&device, 42, 3, 29)?);
         for (seed, good, day) in [(42, 3, 30), (42, 4, 0), (43, 3, 0)] {
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn sampling_matches_native_metal_and_wgsl_on_gpu() -> anyhow::Result<()> {
         use cubecl::wgpu::WgpuDeviceKind;
-        let native = crate::simulation::tests::device(64)?;
+        let native = crate::tests::support::device(64)?;
         let adapter = cubecl::Device::metal_msl(WgpuDeviceKind::DefaultDevice)?;
         let client = adapter.client();
         assert_eq!(client.name(), "wgpu<wgsl-metal>");

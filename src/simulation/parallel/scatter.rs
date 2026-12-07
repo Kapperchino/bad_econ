@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn scatter_groups_fold_each_key_once_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         for case in [Case::Minimum, Case::Totals, Case::Counts] {
             for (items, keys) in [
                 (1usize, 1u32),

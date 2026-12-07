@@ -1,4 +1,4 @@
-use crate::simulation::DeviceEconomy;
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::configuration::{Configuration, Feature};
 mod commit;
 pub(super) mod entries;

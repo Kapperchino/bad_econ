@@ -1,5 +1,5 @@
 use crate::domain::enterprise::{EnterpriseModel, EnterpriseState};
-use crate::simulation::DeviceEconomy;
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::*;
 use crate::simulation::system::{Kernel, Partitioning};
 

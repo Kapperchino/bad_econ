@@ -20,10 +20,11 @@ use crate::domain::{
 };
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
-    CopyDirection, Device,
+    Device,
     bargaining::BargainingConfig,
     economy::spatial::SpatialSegments,
     gpu::{lanes::LaneMode, tensor},
+    runtime::checkpoint::CopyDirection,
     storage::{layout::WORD_BITS, tiles::Words},
     system::{AsBufferArg, Tiling},
 };
@@ -1380,7 +1381,7 @@ mod tests {
         use crate::domain::{FirmSeed, HouseholdSeed, PerGood, Population, Technique};
         use crate::simulation::{Simulation, economy::accounting::audit::RingValidation};
 
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let mut config = Scenario::baseline(29, 42, Experiment::Transport)?
             .config()
             .clone();
@@ -1456,7 +1457,7 @@ mod tests {
     #[test]
     fn cached_rental_configuration_matches_rebuilt_assignments_on_gpu() -> Result<()> {
         let scenario = Scenario::industrial(128, 42, Experiment::Baseline)?;
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let mut state = scenario.initial()?;
         let mut cached = Configuration::new(&device, &scenario, &state);
         for change in [

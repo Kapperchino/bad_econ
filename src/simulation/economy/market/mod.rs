@@ -50,7 +50,8 @@ impl MarketStart {
         buffers: crate::simulation::economy::buffers::EconomyBuffers<'_>,
         parameters: &EconomyParameters,
     ) {
-        let crate::simulation::DeviceEconomy { device, config, .. } = buffers.economy;
+        let crate::simulation::economy::buffers::DeviceEconomy { device, config, .. } =
+            buffers.economy;
         let count = match self {
             Self::ResetCandidatesAndOrders | Self::ResetOrders => {
                 Tiling::whole(ITEMS, parameters.count as usize, device.workgroup)

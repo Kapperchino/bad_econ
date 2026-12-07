@@ -3,7 +3,7 @@ use crate::domain::{Experiment, Market, Scenario};
 use crate::simulation::economy::flags;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
-use crate::simulation::{Simulation, encode};
+use crate::simulation::{Simulation, storage::layout::encode};
 use anyhow::Result;
 
 #[derive(CubeType, CubeLaunch)]
@@ -200,7 +200,7 @@ impl Kernel for EmptySellerProbe {
 
 #[test]
 fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let scenario = Scenario::industrial(513, 42, Experiment::Concentrated)?;
     let simulation = Simulation::new(scenario.clone(), device.clone())?;
     for good in [
@@ -318,7 +318,7 @@ struct CompactedBuyerCase {
 fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> Result<()> {
     use crate::simulation::economy::market::{orders, search};
 
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let scenario = Scenario::industrial(97, 42, Experiment::Baseline)?;
     for market in [Market::Household, Market::Consumer(Good::Coal)] {
         let good = match market {

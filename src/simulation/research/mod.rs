@@ -679,7 +679,7 @@ impl ResearchRuntime {
             self.summary_shards.handle.clone(),
             <u64 as cubecl::prelude::Scalar>::elem_type_native(),
         );
-        let totals = super::reduction::sum_ticks(device, &input, 0, control)?;
+        let totals = super::parallel::reduction::sum_ticks(device, &input, 0, control)?;
         let output = cubecl::std::tensor::TensorHandle::new_contiguous(
             [1, SummaryLayout::WORDS / TICK_WORDS],
             self.summary.handle.clone(),
@@ -864,7 +864,7 @@ mod tests {
             }],
             ..ResearchConfig::default()
         };
-        let device = crate::simulation::tests::device(64)?.metered();
+        let device = crate::tests::support::device(64)?.metered();
         let runtime = ResearchRuntime::new(&device, &config, &scenario, &initial)?;
         let expected = runtime.snapshot(&device)?;
         let readback = device.readbacks.bytes();

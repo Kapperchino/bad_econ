@@ -562,7 +562,7 @@ mod tests {
         let scenario = Scenario::industrial(257, 42, Experiment::Transport)?;
         let initial = scenario.initial()?;
         let workgroup = 64;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         let mut previous = initial.actors.clone();
         for generation in 0..4 {
             let mut current = previous.clone();
@@ -637,7 +637,7 @@ mod tests {
         let initial = scenario.initial()?;
         let expected = SpatialIndex::new(&scenario, &initial);
         let workgroup = 64;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         for before in [1, 31, 128, initial.actors.len() - 1] {
             let prior = initial.actors.iter().take(before).collect::<ActorRows>();
             let additions = initial.actors.iter().skip(before).collect::<ActorRows>();

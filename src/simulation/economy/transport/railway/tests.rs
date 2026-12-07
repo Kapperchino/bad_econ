@@ -79,7 +79,7 @@ fn incident_routes_preserve_original_parallel_segment_ties_on_gpu() -> Result<()
         }
         let simulation = Simulation::from_checkpoint(
             Checkpoint::new(&scenario, &initial)?,
-            crate::simulation::tests::device(64)?,
+            crate::tests::support::device(64)?,
         )?;
         simulation.railways(RailStage::Routes);
         let stations = scenario.config().railway.stations();
@@ -106,7 +106,7 @@ fn unchanged_railway_companies_reuse_buffers_and_refresh_remapped_sites_on_gpu()
     let scenario = Scenario::new(serde_json::from_str(include_str!(
         "../../../../../scenarios/railway.json"
     ))?)?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut state = scenario.initial()?;
     let original = Network::new(&device, &scenario, &state);
     let retained = original.updated(&device, &scenario, &state);
@@ -197,7 +197,7 @@ fn route_cache_states(simulation: &Simulation) -> Result<Vec<u32>> {
 #[test]
 fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -> Result<()> {
     use crate::domain::Checkpoint;
-    use crate::simulation::encode;
+    use crate::simulation::storage::layout::encode;
 
     let scenario = Scenario::new(serde_json::from_str(include_str!(
         "../../../../../scenarios/railway.json"
@@ -210,7 +210,7 @@ fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -
     }
     let simulation = Simulation::from_checkpoint(
         Checkpoint::new(&scenario, &state)?,
-        crate::simulation::tests::device(64)?,
+        crate::tests::support::device(64)?,
     )?;
     let unknown = u32::from(RouteCacheState::Unknown);
     let dirty = u32::from(RouteCacheState::Dirty);
@@ -292,7 +292,7 @@ fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -
 fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on_gpu() -> Result<()>
 {
     use crate::domain::{Checkpoint, railway::RailSharing};
-    use crate::simulation::encode;
+    use crate::simulation::storage::layout::encode;
 
     let mut config: crate::domain::ScenarioConfig =
         serde_json::from_str(include_str!("../../../../../scenarios/railway.json"))?;
@@ -303,7 +303,7 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
     let mut state = scenario.initial()?;
     let mut simulation = Simulation::from_checkpoint(
         Checkpoint::new(&scenario, &state)?,
-        crate::simulation::tests::device(64)?,
+        crate::tests::support::device(64)?,
     )?;
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
@@ -406,7 +406,7 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
         Checkpoint,
         railway::{RailAgreement, RailSharing},
     };
-    use crate::simulation::encode;
+    use crate::simulation::storage::layout::encode;
 
     #[derive(Clone, Copy, Debug)]
     enum Access {
@@ -452,7 +452,7 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
             }
             let simulation = Simulation::from_checkpoint(
                 Checkpoint::new(&scenario, &state)?,
-                crate::simulation::tests::device(workgroup)?,
+                crate::tests::support::device(workgroup)?,
             )?;
             for stage in [RailStage::Routes, RailStage::Quotes] {
                 simulation.railways(stage);
@@ -632,7 +632,7 @@ fn cached_quotes_match_exhaustive_carriers_on_gpu() -> Result<()> {
         Scenario::industrial(17, 42, Experiment::Transport)?,
     ];
     for scenario in scenarios {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
         for _ in 0..2 {
             for stage in [
@@ -664,7 +664,10 @@ fn cached_quotes_match_exhaustive_carriers_on_gpu() -> Result<()> {
 #[test]
 fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_gpu() -> Result<()>
 {
-    use crate::simulation::{Market, encode, storage::flags::FAULT_WORD};
+    use crate::{
+        domain::Market,
+        simulation::storage::{flags::FAULT_WORD, layout::encode},
+    };
 
     #[derive(Clone, Copy, Debug)]
     enum ResetCase {
@@ -674,7 +677,7 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
     }
 
     let workgroup = 64;
-    let device = crate::simulation::tests::device(workgroup)?;
+    let device = crate::tests::support::device(workgroup)?;
     for case in [ResetCase::Suppliers, ResetCase::Empty, ResetCase::Fault] {
         let scenario = Scenario::industrial(67, 42, Experiment::Transport)?;
         let mut initial = scenario.initial()?;
@@ -754,7 +757,7 @@ fn indexed_routes_match_dense_routes_quotes_and_destination_access_on_gpu() -> R
         state.set(Field::RailBuilt, firm, built);
         state.set(Field::RailOperating, firm, built);
     }
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let simulation = Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
     let stations = network.stations();
     let tables = |storage| {

@@ -1,7 +1,10 @@
 use super::*;
 use crate::domain::{Experiment, HouseholdLiquidity, Scenario};
 use crate::simulation::registry::request::{HouseholdSplit, RequestKind, RequestWord};
-use crate::simulation::{Device, Simulation, decode, encode};
+use crate::simulation::{
+    Device, Simulation,
+    storage::layout::{decode, encode},
+};
 
 #[derive(Clone, Copy, Debug)]
 enum EntryInputs {
@@ -66,7 +69,7 @@ fn cached_migration_needs_select_reachable_destinations_on_gpu() -> anyhow::Resu
         MissingHeat,
     }
 
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let scenario = migration_scenario()?;
     for day in [1, 20, 30, 120] {
         for supplies in [
@@ -198,7 +201,7 @@ fn migrants_pass_over_unaffordable_top_wages_for_affordable_work_on_gpu() -> any
         Unaffordable,
     }
 
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let scenario = migration_scenario()?;
     let households = scenario.config().households as usize;
     let landlord = households - 1;
@@ -311,7 +314,7 @@ fn pooled_founding_reviews_scale_with_interested_adults_on_gpu() -> anyhow::Resu
         Absent,
     }
 
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     for interest in [Interest::Universal, Interest::Absent] {
         let mut config = Scenario::for_people(
             3000,
@@ -418,7 +421,7 @@ fn producer_entry_budgets_construction_at_the_cheapest_operating_builder_or_open
         Refused,
     }
 
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let scenario = entry_scenario()?;
     for (builders, entry) in [
         (Builders::Cheap, Entry::Admitted),
@@ -487,7 +490,7 @@ fn producer_entry_budgets_construction_at_the_cheapest_operating_builder_or_open
 #[test]
 fn cached_entry_quotes_admit_producers_only_for_stocked_inputs_and_unserved_demand_on_gpu()
 -> anyhow::Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let scenario = entry_scenario()?;
     for (day, inputs, demand) in [1, 20, 30, 120].into_iter().flat_map(|day| {
         [EntryInputs::Stocked, EntryInputs::Missing]

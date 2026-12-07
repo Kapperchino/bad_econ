@@ -8,6 +8,7 @@ use crate::simulation::{
     },
     storage::{flags::FaultFlags, layout::*},
 };
+use crate::simulation::{gpu::tensor, runtime::checkpoint::CopyDirection};
 pub(super) use crate::tests::support::device;
 use crate::{domain::*, ledger::Decision};
 use anyhow::{Context, Result};

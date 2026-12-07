@@ -5,7 +5,10 @@ use super::{
     request::{Request, RequestWord},
 };
 use crate::domain::{ActorRows, BASE_FIELDS, Scenario, State, enterprise::Ownership};
-use crate::simulation::{Device, encode, enterprise, storage::layout::NO_ACTOR};
+use crate::simulation::{
+    Device, enterprise,
+    storage::layout::{NO_ACTOR, encode},
+};
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use std::collections::{BTreeMap, BTreeSet};
@@ -230,7 +233,7 @@ impl SettlementBatch {
 
     pub fn apply(
         &self,
-        gpu: crate::simulation::DeviceEconomy<'_>,
+        gpu: crate::simulation::economy::buffers::DeviceEconomy<'_>,
         requests: &CubeTensor,
         control: &CubeTensor,
         day: u32,

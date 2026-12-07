@@ -1,7 +1,7 @@
 use super::{ITEM, RECORD_WORD, firm_reserve, word_count};
 use crate::domain::{Field, State, enterprise::EstateStatus};
 use crate::ledger::TickLayout;
-use crate::simulation::DeviceEconomy;
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::configuration::{EconomyConfig, EconomySettings};
 use crate::simulation::economy::policy::POLICY_SCALE;
 use crate::simulation::{

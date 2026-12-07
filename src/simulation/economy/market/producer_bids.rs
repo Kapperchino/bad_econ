@@ -13,7 +13,7 @@ use crate::simulation::parallel::{
 };
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
-use crate::simulation::{Device, DeviceEconomy};
+use crate::simulation::{Device, economy::buffers::DeviceEconomy};
 use burn_wgpu::CubeTensor;
 
 pub(in crate::simulation) const MAILBOX_START: usize =
@@ -1578,7 +1578,7 @@ mod tests {
         config.commercial_networks = CommercialNetworks::Enabled;
         config.map_size = 1024;
         config.search_radius = 100;
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let simulation = Simulation::new(Scenario::new(config)?, device.clone())?;
         let mut orders = vec![
             (7u32, 100u32, 30u32, 1u32),
@@ -1624,7 +1624,7 @@ mod tests {
             .config()
             .clone();
         config.commercial_networks = CommercialNetworks::Enabled;
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         config.firms = device.workgroup + 1;
         let site = Position { x: 500, y: 500 };
         let technique = Technique::new(60, 1, 10)?;

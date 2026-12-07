@@ -1,5 +1,5 @@
 use super::*;
-use crate::simulation::DeviceEconomy;
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::parameters::{MarketClock, MarketClockLayout, clock_word};
 use crate::simulation::system::{Kernel, Partitioning};
 

@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn kernel_requests_encode_the_host_request_words_on_gpu() -> anyhow::Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let rows = [0u32, 1, 63, 0x00ff_fffe];
         let input = device.tensor(&rows);
         let output = device.empty(rows.len() * 8);

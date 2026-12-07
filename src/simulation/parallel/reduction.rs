@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn float_reductions_match_reference_across_layouts_and_tails_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let cases = [
             FloatReductionCase {
                 outputs: 1,
@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn strided_all_reductions_observe_tail_flags_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         for length in [17, 129, 4097] {
             let mut values = vec![1u32; length * 2];
             values[(length - 1) * 2] = 0;
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn reductions_preserve_empty_identities_and_zero_output_shapes_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let input =
             TensorHandle::new_contiguous([0, 3], device.client.empty(4), f32::elem_type_native());
         for operation in [
@@ -632,7 +632,7 @@ mod tests {
     fn summary_reductions_preserve_wide_totals_extrema_and_overflow_on_gpu() -> Result<()> {
         use crate::simulation::economy::layout::SummaryLayout as S;
         use crate::simulation::gpu::control::ControlBuffer;
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let groups = 257;
         let values = (0..groups * S::METRICS)
             .map(|index| (1u64 << 40) + index as u64)

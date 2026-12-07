@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn kernel_layout_formulas_match_their_host_twins_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let cases = [
             [1, 1, 0, 0, 0, 0],
             [1, 4096, 4095, 17, 1, 1],

@@ -1,7 +1,9 @@
 use crate::domain::{Actor, ColumnIndex, Field, enterprise::EnterpriseState};
 use crate::simulation::{
-    Simulation, decode, enterprise::acquisitions::CompanyFounders, gpu::device::WordRange,
-    storage::layout::TICK_WORDS,
+    Simulation,
+    enterprise::acquisitions::CompanyFounders,
+    gpu::device::WordRange,
+    storage::layout::{TICK_WORDS, decode},
 };
 use anyhow::Result;
 use std::ops::Range;
