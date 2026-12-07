@@ -306,23 +306,25 @@ impl Simulation {
                         Phase::Opening => finance::FinanceStage::Opening,
                         _ => finance::FinanceStage::Lending,
                     };
-                    finance.phase(
+                    evidence.events += finance.phase(
                         &self.device,
                         &self.economy.state,
                         self.clock.day as u32,
                         stage,
                     )?;
-                    evidence.events += finance.last_event_count();
                     if let Trace::Record = trace {
                         let decisions = finance.decisions(&self.device)?;
                         evidence.decisions.extend(decisions);
                     }
                 }
                 Phase::ProvisionPurchase => {
-                    finance.support(&self.device, &self.economy.state)?;
-                    evidence.events += finance.last_event_count();
+                    let grants = finance.support(&self.device, &self.economy.state)?;
+                    evidence.events += grants;
                     if let Trace::Record = trace {
-                        evidence.decisions.extend(finance.support_decisions());
+                        evidence.decisions.extend(std::iter::repeat_n(
+                            crate::ledger::Decision::Accepted,
+                            grants,
+                        ));
                     }
                 }
                 _ => (),

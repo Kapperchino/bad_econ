@@ -281,6 +281,38 @@ pub fn fraction_index(numerator: Ticks, denominator: Ticks) -> u32 {
     }
     select(equal(bounded, denominator), PRICE_INDEX_LIMIT, result)
 }
+#[cube]
+pub fn bounded_product_ratio(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
+    let mut quotient = zero();
+    let mut remainder = zero();
+    for index in 0..TICK_BITS {
+        let bit = TICK_BITS - 1 - index;
+        let digit = (select(bit >= WORD_BITS, b.extract(HIGH_WORD), b.extract(LOW_WORD))
+            >> (bit & WORD_TOP_BIT))
+            & 1;
+        let carry = remainder.extract(HIGH_WORD) >> WORD_TOP_BIT;
+        remainder = ticks(
+            remainder.extract(LOW_WORD) << 1,
+            (remainder.extract(HIGH_WORD) << 1) | (remainder.extract(LOW_WORD) >> WORD_TOP_BIT),
+        );
+        let reduce = carry != 0 || !lt(remainder, denominator);
+        remainder = select(reduce, minus(remainder, denominator), remainder);
+        let added = plus(remainder, select(digit == 1, a, zero()));
+        let reduce_again = added.faults.bits() != 0 || !lt(added.value, denominator);
+        remainder = select(reduce_again, minus(added.value, denominator), added.value);
+        quotient = ticks(
+            quotient.extract(LOW_WORD) << 1,
+            (quotient.extract(HIGH_WORD) << 1) | (quotient.extract(LOW_WORD) >> WORD_TOP_BIT),
+        );
+        quotient = plus(
+            quotient,
+            ticks(u32::cast_from(reduce) + u32::cast_from(reduce_again), 0),
+        )
+        .value;
+    }
+    quotient
+}
+
 #[allow(
     clippy::manual_is_multiple_of,
     reason = "CubeCL supports integer remainder"
