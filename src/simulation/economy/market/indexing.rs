@@ -4,33 +4,11 @@ use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct IndexInput {
-    pub config: EconomySettings,
-    pub spatial: Box<[u32]>,
-    pub scratch: Box<[u32]>,
-    pub control: Box<[u32]>,
-    pub parameters: EconomyParameters,
-}
-
-#[derive(CubeType)]
-pub(in crate::simulation) struct IndexTiles {
     pub config: EconomyConfig,
     pub spatial: Words,
     pub scratch: Words,
     pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
-}
-
-#[cube]
-impl IndexTiles {
-    pub(in crate::simulation) fn of(input: IndexInput) -> IndexTiles {
-        IndexTiles {
-            config: EconomyConfig::of(input.config),
-            spatial: Words::buffer(&input.spatial),
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            parameters: input.parameters,
-        }
-    }
 }
 
 pub(in crate::simulation) struct MarketIndex;
@@ -45,8 +23,7 @@ impl Kernel for MarketIndex {
 }
 
 #[cube]
-fn store_offsets(input: IndexInput, space: &Partitioning) -> IndexTiles {
-    let mut input = IndexTiles::of(input);
+fn store_offsets(mut input: IndexInput, space: &Partitioning) -> IndexInput {
     input.parameters.refresh(&mut input.config);
     for group in space {
         for unit in &group {
@@ -67,7 +44,7 @@ fn store_offsets(input: IndexInput, space: &Partitioning) -> IndexTiles {
 }
 
 #[cube]
-fn store_members(mut input: IndexTiles, space: &Partitioning) {
+fn store_members(mut input: IndexInput, space: &Partitioning) {
     for group in space {
         for unit in &group {
             let members = Members::of(space, &unit);

@@ -10,19 +10,6 @@ enum EmptyPreparation {
 
 #[derive(CubeType, CubeLaunch)]
 struct EmptyPreparationInput {
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    spatial: Box<[u32]>,
-    scratch: Box<[u32]>,
-    searches: Box<[u32]>,
-    #[cube(comptime)]
-    preparation: EmptyPreparation,
-    #[cube(comptime)]
-    mode: ScanMode,
-}
-
-#[derive(CubeType)]
-struct EmptyPreparationTiles {
     actors: ActorTable,
     config: EconomyConfig,
     spatial: Words,
@@ -34,29 +21,13 @@ struct EmptyPreparationTiles {
     mode: ScanMode,
 }
 
-#[cube]
-impl EmptyPreparationTiles {
-    fn of(input: EmptyPreparationInput) -> EmptyPreparationTiles {
-        EmptyPreparationTiles {
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            spatial: Words::buffer(&input.spatial),
-            scratch: Words::buffer(&input.scratch),
-            searches: Words::buffer(&input.searches),
-            preparation: comptime!(input.preparation),
-            mode: comptime!(input.mode),
-        }
-    }
-}
-
 struct EmptyPreparationCheck;
 
 #[cube]
 impl Kernel for EmptyPreparationCheck {
     type Input = EmptyPreparationInput;
 
-    fn execute(input: EmptyPreparationInput, space: &Partitioning) {
-        let mut input = EmptyPreparationTiles::of(input);
+    fn execute(mut input: EmptyPreparationInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

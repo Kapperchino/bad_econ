@@ -67,32 +67,11 @@ pub(in crate::simulation) fn allocate_grouped(
 
 #[derive(CubeType, CubeLaunch)]
 struct PrepareDiscoveryInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    dispatches: Box<[u32]>,
-    #[cube(comptime)]
-    buyers: SearchBuyers,
-}
-
-#[derive(CubeType)]
-struct PrepareDiscoveryTiles {
     config: EconomyConfig,
     tables: MarketTables,
     dispatches: Words,
     #[cube(comptime)]
     buyers: SearchBuyers,
-}
-
-#[cube]
-impl PrepareDiscoveryTiles {
-    fn of(input: PrepareDiscoveryInput) -> PrepareDiscoveryTiles {
-        PrepareDiscoveryTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            dispatches: Words::buffer(&input.dispatches),
-            buyers: comptime!(input.buyers),
-        }
-    }
 }
 
 struct PrepareDiscovery;
@@ -101,8 +80,7 @@ struct PrepareDiscovery;
 impl Kernel for PrepareDiscovery {
     type Input = PrepareDiscoveryInput;
 
-    fn execute(input: PrepareDiscoveryInput, space: &Partitioning) {
-        let mut input = PrepareDiscoveryTiles::of(input);
+    fn execute(mut input: PrepareDiscoveryInput, space: &Partitioning) {
         let tables = &input.tables;
         for group in space {
             for _unit in &group {
@@ -330,16 +308,6 @@ impl BatchVisitor for RequestCounts {
 
 #[derive(CubeType, CubeLaunch)]
 struct CompactRequestsInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    #[cube(comptime)]
-    buyers: SearchBuyers,
-    #[cube(comptime)]
-    scan: parallel::ScanMode,
-}
-
-#[derive(CubeType)]
-struct CompactRequestsTiles {
     config: EconomyConfig,
     tables: MarketTables,
     #[cube(comptime)]
@@ -348,26 +316,13 @@ struct CompactRequestsTiles {
     scan: parallel::ScanMode,
 }
 
-#[cube]
-impl CompactRequestsTiles {
-    fn of(input: CompactRequestsInput) -> CompactRequestsTiles {
-        CompactRequestsTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            buyers: comptime!(input.buyers),
-            scan: comptime!(input.scan),
-        }
-    }
-}
-
 struct CompactRequests;
 
 #[cube]
 impl Kernel for CompactRequests {
     type Input = CompactRequestsInput;
 
-    fn execute(input: CompactRequestsInput, space: &Partitioning) {
-        let mut input = CompactRequestsTiles::of(input);
+    fn execute(mut input: CompactRequestsInput, space: &Partitioning) {
         let config = &input.config;
         let tables = &mut input.tables;
         let table = PriceTable::new(config);
@@ -632,32 +587,11 @@ fn allocate_list(
 
 #[derive(CubeType, CubeLaunch)]
 struct AllocateGroupsInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    buyers: SearchBuyers,
-}
-
-#[derive(CubeType)]
-struct AllocateGroupsTiles {
     config: EconomyConfig,
     tables: MarketTables,
     parameters: EconomyParameters,
     #[cube(comptime)]
     buyers: SearchBuyers,
-}
-
-#[cube]
-impl AllocateGroupsTiles {
-    fn of(input: AllocateGroupsInput) -> AllocateGroupsTiles {
-        AllocateGroupsTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            parameters: input.parameters,
-            buyers: comptime!(input.buyers),
-        }
-    }
 }
 
 struct AllocateGroups;
@@ -666,8 +600,7 @@ struct AllocateGroups;
 impl Kernel for AllocateGroups {
     type Input = AllocateGroupsInput;
 
-    fn execute(input: AllocateGroupsInput, space: &Partitioning) {
-        let mut input = AllocateGroupsTiles::of(input);
+    fn execute(mut input: AllocateGroupsInput, space: &Partitioning) {
         input.parameters.refresh(&mut input.config);
         let config = &input.config;
         let tables = &mut input.tables;

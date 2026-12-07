@@ -329,7 +329,7 @@ impl DirectWinner {
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn request(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     let plane = comptime!(input.program.lanes == BrokerLanes::Plane);
@@ -355,7 +355,7 @@ pub(in crate::simulation::economy::market::search) fn request(
 }
 
 #[cube]
-fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
+fn request_listings(input: &mut SearchInput, actor: u32, members: &Members) {
     let lanes = comptime!(input.program.lanes);
     let plane = comptime!(lanes == BrokerLanes::Plane);
     let config = &input.config;
@@ -471,7 +471,7 @@ fn reliable_quote(
 }
 
 #[cube]
-fn discovery_plan(input: &mut SearchTiles, actor: u32) -> u32 {
+fn discovery_plan(input: &mut SearchInput, actor: u32) -> u32 {
     let config = &input.config;
     let cells = FirmCells::of(config, actor);
     let tables = &mut input.tables;
@@ -518,7 +518,7 @@ fn discovery_plan(input: &mut SearchTiles, actor: u32) -> u32 {
 }
 
 #[cube]
-fn plan_discovery(input: &mut SearchTiles, slot: u32, actor: u32) {
+fn plan_discovery(input: &mut SearchInput, slot: u32, actor: u32) {
     let mut discovered = no_actor();
     if actor >= input.config.first_firm && actor < input.config.actors {
         discovered = discovery_plan(input, actor);
@@ -532,7 +532,7 @@ fn plan_discovery(input: &mut SearchTiles, slot: u32, actor: u32) {
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn enqueue(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     if comptime!(matches!(
@@ -636,7 +636,7 @@ pub(in crate::simulation::economy::market::search) fn discoveries(
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn discover(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     #[comptime] buyers: SearchBuyers,
     members: &Members,
 ) {
@@ -653,7 +653,7 @@ pub(in crate::simulation::economy::market::search) fn discover(
 
 #[cube]
 fn discover_buyer(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     actor: u32,
     #[comptime] buyers: SearchBuyers,
     members: &Members,

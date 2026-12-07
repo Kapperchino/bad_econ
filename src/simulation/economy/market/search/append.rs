@@ -171,7 +171,7 @@ pub(super) fn open_purchases(
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn append_purchase(&mut self, slot: u32, limit: u32, buyer: u32, members: &Members) {
         if comptime!(matches!(
             self.program.options.collection,
@@ -212,7 +212,7 @@ pub(super) fn stage_purchase(
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn append_domain(&self, #[comptime] set: AppendSet) -> u32 {
         match comptime!(set) {
             AppendSet::Prepared | AppendSet::Candidates => self.config.actors,

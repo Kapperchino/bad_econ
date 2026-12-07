@@ -464,22 +464,6 @@ impl BidBlocks {
 
 #[derive(CubeType, CubeLaunch)]
 struct PublishInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    spatial: Box<[u32]>,
-    control: Box<[u32]>,
-    firms: Box<[u32]>,
-    bids: Box<[u32]>,
-    inbox: Box<[u32]>,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    round: BidRound,
-}
-
-#[derive(CubeType)]
-struct PublishTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -494,33 +478,13 @@ struct PublishTiles {
     round: BidRound,
 }
 
-#[cube]
-impl PublishTiles {
-    fn of(input: PublishInput) -> PublishTiles {
-        PublishTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            spatial: Words::buffer(&input.spatial),
-            control: input.control,
-            firms: Words::buffer(&input.firms),
-            bids: Words::buffer(&input.bids),
-            inbox: Words::buffer(&input.inbox),
-            parameters: input.parameters,
-            round: comptime!(input.round),
-        }
-    }
-}
-
 struct PublishBids;
 
 #[cube]
 impl Kernel for PublishBids {
     type Input = PublishInput;
 
-    fn execute(input: PublishInput, space: &Partitioning) {
-        let mut input = PublishTiles::of(input);
+    fn execute(mut input: PublishInput, space: &Partitioning) {
         input.parameters.refresh(&mut input.config);
         for group in space {
             for unit in &group {
@@ -618,32 +582,11 @@ impl Kernel for PublishBids {
 
 #[derive(CubeType, CubeLaunch)]
 struct BidIndexInput {
-    actors: Box<[u32]>,
-    firms: Box<[u32]>,
-    bids: Box<[u32]>,
-    #[cube(comptime)]
-    totals: BidTotals,
-}
-
-#[derive(CubeType)]
-struct BidIndexTiles {
     actors: ActorTable,
     firms: Words,
     bids: Words,
     #[cube(comptime)]
     totals: BidTotals,
-}
-
-#[cube]
-impl BidIndexTiles {
-    fn of(input: BidIndexInput) -> BidIndexTiles {
-        BidIndexTiles {
-            actors: ActorTable::buffer(&input.actors),
-            firms: Words::buffer(&input.firms),
-            bids: Words::buffer(&input.bids),
-            totals: comptime!(input.totals),
-        }
-    }
 }
 
 struct IndexBids;
@@ -652,8 +595,7 @@ struct IndexBids;
 impl Kernel for IndexBids {
     type Input = BidIndexInput;
 
-    fn execute(input: BidIndexInput, space: &Partitioning) {
-        let mut input = BidIndexTiles::of(input);
+    fn execute(mut input: BidIndexInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -1133,22 +1075,6 @@ struct SellerOffer {
 
 #[derive(CubeType, CubeLaunch)]
 struct SurplusInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    firms: u32,
-    first_seller: u32,
-    bids: Box<[u32]>,
-    offers: Box<[u32]>,
-    control: Box<[u32]>,
-    sellers: Box<[u32]>,
-    limit: u32,
-    parameters: EconomyParameters,
-}
-
-#[derive(CubeType)]
-struct SurplusTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -1163,34 +1089,13 @@ struct SurplusTiles {
     parameters: EconomyParameters,
 }
 
-#[cube]
-impl SurplusTiles {
-    fn of(input: SurplusInput) -> SurplusTiles {
-        SurplusTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            firms: input.firms,
-            first_seller: input.first_seller,
-            bids: Words::buffer(&input.bids),
-            offers: Words::buffer(&input.offers),
-            control: input.control,
-            sellers: Words::buffer(&input.sellers),
-            limit: input.limit,
-            parameters: input.parameters,
-        }
-    }
-}
-
 struct SubmitSurplus;
 
 #[cube]
 impl Kernel for SubmitSurplus {
     type Input = SurplusInput;
 
-    fn execute(input: SurplusInput, space: &Partitioning) {
-        let mut input = SurplusTiles::of(input);
+    fn execute(mut input: SurplusInput, space: &Partitioning) {
         input.parameters.refresh(&mut input.config);
         for group in space {
             for unit in &group {
@@ -1278,20 +1183,6 @@ struct SurplusOffer {
 
 #[derive(CubeType, CubeLaunch)]
 struct SellerInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    firms: u32,
-    first_seller: u32,
-    bids: Box<[u32]>,
-    offers: Box<[u32]>,
-    sellers: Box<[u32]>,
-    parameters: EconomyParameters,
-}
-
-#[derive(CubeType)]
-struct SellerTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -1304,32 +1195,13 @@ struct SellerTiles {
     parameters: EconomyParameters,
 }
 
-#[cube]
-impl SellerTiles {
-    fn of(input: SellerInput) -> SellerTiles {
-        SellerTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            firms: input.firms,
-            first_seller: input.first_seller,
-            bids: Words::buffer(&input.bids),
-            offers: Words::buffer(&input.offers),
-            sellers: Words::buffer(&input.sellers),
-            parameters: input.parameters,
-        }
-    }
-}
-
 struct CollectSellers;
 
 #[cube]
 impl Kernel for CollectSellers {
     type Input = SellerInput;
 
-    fn execute(input: SellerInput, space: &Partitioning) {
-        let mut input = SellerTiles::of(input);
+    fn execute(mut input: SellerInput, space: &Partitioning) {
         input.parameters.refresh(&mut input.config);
         for group in space {
             for unit in &group {
@@ -1358,21 +1230,6 @@ impl Kernel for CollectSellers {
 
 #[derive(CubeType, CubeLaunch)]
 struct PlaneInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    firms: u32,
-    first_seller: u32,
-    bids: Box<[u32]>,
-    offers: Box<[u32]>,
-    control: Box<[u32]>,
-    sellers: Box<[u32]>,
-    parameters: EconomyParameters,
-}
-
-#[derive(CubeType)]
-struct PlaneTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -1386,33 +1243,13 @@ struct PlaneTiles {
     parameters: EconomyParameters,
 }
 
-#[cube]
-impl PlaneTiles {
-    fn of(input: PlaneInput) -> PlaneTiles {
-        PlaneTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            firms: input.firms,
-            first_seller: input.first_seller,
-            bids: Words::buffer(&input.bids),
-            offers: Words::buffer(&input.offers),
-            control: input.control,
-            sellers: Words::buffer(&input.sellers),
-            parameters: input.parameters,
-        }
-    }
-}
-
 struct SubmitSurplusPlanes;
 
 #[cube]
 impl Kernel for SubmitSurplusPlanes {
     type Input = PlaneInput;
 
-    fn execute(input: PlaneInput, space: &Partitioning) {
-        let mut input = PlaneTiles::of(input);
+    fn execute(mut input: PlaneInput, space: &Partitioning) {
         input.parameters.refresh(&mut input.config);
         for group in space {
             for unit in &group {
@@ -1490,18 +1327,6 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct DistributorInput {
-        state: Box<[u32]>,
-        actors: Box<[u32]>,
-        config: EconomySettings,
-        tables: MarketTables,
-        bids: Box<[u32]>,
-        firms: u32,
-        stocks: Box<[u32]>,
-        buyers: Box<[u32]>,
-    }
-
-    #[derive(CubeType)]
-    struct DistributorTiles {
         state: Words,
         actors: ActorTable,
         config: EconomyConfig,
@@ -1512,30 +1337,13 @@ mod tests {
         buyers: Words,
     }
 
-    #[cube]
-    impl DistributorTiles {
-        fn of(input: DistributorInput) -> DistributorTiles {
-            DistributorTiles {
-                state: Words::buffer(&input.state),
-                actors: ActorTable::buffer(&input.actors),
-                config: EconomyConfig::of(input.config),
-                tables: input.tables,
-                bids: Words::buffer(&input.bids),
-                firms: input.firms,
-                stocks: Words::buffer(&input.stocks),
-                buyers: Words::buffer(&input.buyers),
-            }
-        }
-    }
-
     struct ChooseDistributor;
 
     #[cube]
     impl Kernel for ChooseDistributor {
         type Input = DistributorInput;
 
-        fn execute(input: DistributorInput, space: &Partitioning) {
-            let mut input = DistributorTiles::of(input);
+        fn execute(mut input: DistributorInput, space: &Partitioning) {
             for group in space {
                 for unit in &group {
                     let members = Members::of(space, &unit);

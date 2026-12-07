@@ -195,33 +195,11 @@ pub(in crate::simulation) fn publish(gpu: DeviceEconomy<'_>) {
 
 #[derive(CubeType, CubeLaunch)]
 struct ResetPricesInput {
-    table: Box<[u32]>,
-    actors: u32,
-    quotes: Box<[u32]>,
-    firms: u32,
-    radius: u32,
-}
-
-#[derive(CubeType)]
-struct ResetPricesTiles {
     table: Words,
     actors: u32,
     quotes: Words,
     firms: u32,
     radius: u32,
-}
-
-#[cube]
-impl ResetPricesTiles {
-    fn of(input: ResetPricesInput) -> ResetPricesTiles {
-        ResetPricesTiles {
-            table: Words::buffer(&input.table),
-            actors: input.actors,
-            quotes: Words::buffer(&input.quotes),
-            firms: input.firms,
-            radius: input.radius,
-        }
-    }
 }
 
 struct ResetPrices;
@@ -230,8 +208,7 @@ struct ResetPrices;
 impl Kernel for ResetPrices {
     type Input = ResetPricesInput;
 
-    fn execute(input: ResetPricesInput, space: &Partitioning) {
-        let mut input = ResetPricesTiles::of(input);
+    fn execute(mut input: ResetPricesInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -271,33 +248,11 @@ impl Kernel for ResetPrices {
 
 #[derive(CubeType, CubeLaunch)]
 struct ListWholesalersInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    table: Box<[u32]>,
-    keys: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct ListWholesalersTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
     table: Words,
     keys: Words,
-}
-
-#[cube]
-impl ListWholesalersTiles {
-    fn of(input: ListWholesalersInput) -> ListWholesalersTiles {
-        ListWholesalersTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            table: Words::buffer(&input.table),
-            keys: Words::buffer(&input.keys),
-        }
-    }
 }
 
 struct ListWholesalers;
@@ -306,8 +261,7 @@ struct ListWholesalers;
 impl Kernel for ListWholesalers {
     type Input = ListWholesalersInput;
 
-    fn execute(input: ListWholesalersInput, space: &Partitioning) {
-        let mut input = ListWholesalersTiles::of(input);
+    fn execute(mut input: ListWholesalersInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -319,7 +273,7 @@ impl Kernel for ListWholesalers {
 }
 
 #[cube]
-fn list_wholesaler(input: &mut ListWholesalersTiles, firm: u32) {
+fn list_wholesaler(input: &mut ListWholesalersInput, firm: u32) {
     let config = &input.config;
     if firm < config.actors {
         let economy = EconomyView::new(&input.state, &input.actors, config);
@@ -475,32 +429,11 @@ impl WarehouseListings {
 
 #[derive(CubeType, CubeLaunch)]
 struct CheapestWarehousesInput {
-    actors: Box<[u32]>,
-    table: Box<[u32]>,
-    config: EconomySettings,
-    #[cube(comptime)]
-    scan: parallel::ScanMode,
-}
-
-#[derive(CubeType)]
-struct CheapestWarehousesTiles {
     actors: ActorTable,
     table: Words,
     config: EconomyConfig,
     #[cube(comptime)]
     scan: parallel::ScanMode,
-}
-
-#[cube]
-impl CheapestWarehousesTiles {
-    fn of(input: CheapestWarehousesInput) -> CheapestWarehousesTiles {
-        CheapestWarehousesTiles {
-            actors: ActorTable::buffer(&input.actors),
-            table: Words::buffer(&input.table),
-            config: EconomyConfig::of(input.config),
-            scan: comptime!(input.scan),
-        }
-    }
 }
 
 struct CheapestWarehouses;
@@ -509,8 +442,7 @@ struct CheapestWarehouses;
 impl Kernel for CheapestWarehouses {
     type Input = CheapestWarehousesInput;
 
-    fn execute(input: CheapestWarehousesInput, space: &Partitioning) {
-        let mut input = CheapestWarehousesTiles::of(input);
+    fn execute(mut input: CheapestWarehousesInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -522,7 +454,7 @@ impl Kernel for CheapestWarehouses {
 }
 
 #[cube]
-fn index_offers(input: &mut CheapestWarehousesTiles, lowest: u32, members: &Members) {
+fn index_offers(input: &mut CheapestWarehousesInput, lowest: u32, members: &Members) {
     let base = start(input.config.actors);
     let good = members.group;
     let offered = u32::cast_from(lowest != u32::MAX);
@@ -570,7 +502,7 @@ fn index_offers(input: &mut CheapestWarehousesTiles, lowest: u32, members: &Memb
 }
 
 #[cube]
-fn cheapest_warehouses(input: &mut CheapestWarehousesTiles, cell: u32) -> u32 {
+fn cheapest_warehouses(input: &mut CheapestWarehousesInput, cell: u32) -> u32 {
     let config = &input.config;
     let table = &mut input.table;
     let mut lowest = max_word();
@@ -686,7 +618,7 @@ impl WarehouseOffers {
 }
 
 #[cube]
-pub(super) fn refresh_offers(input: &mut SearchTiles, members: &Members) {
+pub(super) fn refresh_offers(input: &mut SearchInput, members: &Members) {
     let good = input.parameters.traded_good();
     let base = start(input.config.actors);
     let index = good - 1;
@@ -732,33 +664,11 @@ pub(super) fn refresh_offers(input: &mut SearchTiles, members: &Members) {
 
 #[derive(CubeType, CubeLaunch)]
 struct RankRegionsInput {
-    table: Box<[u32]>,
-    actors: u32,
-    radius: u32,
-    first_firm: u32,
-    prices: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct RankRegionsTiles {
     table: Words,
     actors: u32,
     radius: u32,
     first_firm: u32,
     prices: Words,
-}
-
-#[cube]
-impl RankRegionsTiles {
-    fn of(input: RankRegionsInput) -> RankRegionsTiles {
-        RankRegionsTiles {
-            table: Words::buffer(&input.table),
-            actors: input.actors,
-            radius: input.radius,
-            first_firm: input.first_firm,
-            prices: Words::buffer(&input.prices),
-        }
-    }
 }
 
 struct RankRegions;
@@ -767,8 +677,7 @@ struct RankRegions;
 impl Kernel for RankRegions {
     type Input = RankRegionsInput;
 
-    fn execute(input: RankRegionsInput, space: &Partitioning) {
-        let mut input = RankRegionsTiles::of(input);
+    fn execute(mut input: RankRegionsInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -779,7 +688,7 @@ impl Kernel for RankRegions {
 }
 
 #[cube]
-fn rank_regions(input: &mut RankRegionsTiles, good: u32, members: &Members) {
+fn rank_regions(input: &mut RankRegionsInput, good: u32, members: &Members) {
     let base = start(input.actors);
     let origin_slot = members.group;
     let offers = input

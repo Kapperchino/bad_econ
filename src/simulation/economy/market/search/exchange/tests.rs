@@ -12,24 +12,8 @@ use crate::simulation::system::Partitioning;
 
 #[derive(CubeType, CubeLaunch)]
 struct QuoteQuantitiesInput {
-    inputs: Box<[u32]>,
-    amounts: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct QuoteQuantitiesTiles {
     inputs: Words,
     amounts: Words,
-}
-
-#[cube]
-impl QuoteQuantitiesTiles {
-    fn of(input: QuoteQuantitiesInput) -> QuoteQuantitiesTiles {
-        QuoteQuantitiesTiles {
-            inputs: Words::buffer(&input.inputs),
-            amounts: Words::buffer(&input.amounts),
-        }
-    }
 }
 
 struct QuoteQuantities;
@@ -38,8 +22,7 @@ struct QuoteQuantities;
 impl Kernel for QuoteQuantities {
     type Input = QuoteQuantitiesInput;
 
-    fn execute(input: QuoteQuantitiesInput, space: &Partitioning) {
-        let mut input = QuoteQuantitiesTiles::of(input);
+    fn execute(mut input: QuoteQuantitiesInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -102,30 +85,10 @@ fn broker_funding_preserves_rounded_commissions_and_wide_budgets_on_gpu() -> any
 
 #[derive(CubeType, CubeLaunch)]
 struct SettlePortfolioInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    buyer: u32,
-    trades: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct SettlePortfolioTiles {
     config: EconomyConfig,
     tables: MarketTables,
     buyer: u32,
     trades: Words,
-}
-
-#[cube]
-impl SettlePortfolioTiles {
-    fn of(input: SettlePortfolioInput) -> SettlePortfolioTiles {
-        SettlePortfolioTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            buyer: input.buyer,
-            trades: Words::buffer(&input.trades),
-        }
-    }
 }
 
 struct SettlePortfolio;
@@ -134,8 +97,7 @@ struct SettlePortfolio;
 impl Kernel for SettlePortfolio {
     type Input = SettlePortfolioInput;
 
-    fn execute(input: SettlePortfolioInput, space: &Partitioning) {
-        let mut input = SettlePortfolioTiles::of(input);
+    fn execute(mut input: SettlePortfolioInput, space: &Partitioning) {
         for group in space {
             for _unit in &group {
                 refresh_topology(&input.config, &mut input.tables, input.buyer);
@@ -756,16 +718,6 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
 
 #[derive(CubeType, CubeLaunch)]
 struct SubmitProfiledQuoteInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    parameters: EconomyParameters,
-    control: Box<[u32]>,
-    buyer: u32,
-    broker: u32,
-}
-
-#[derive(CubeType)]
-struct SubmitProfiledQuoteTiles {
     config: EconomyConfig,
     tables: MarketTables,
     parameters: EconomyParameters,
@@ -774,28 +726,13 @@ struct SubmitProfiledQuoteTiles {
     broker: u32,
 }
 
-#[cube]
-impl SubmitProfiledQuoteTiles {
-    fn of(input: SubmitProfiledQuoteInput) -> SubmitProfiledQuoteTiles {
-        SubmitProfiledQuoteTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            parameters: input.parameters,
-            control: input.control,
-            buyer: input.buyer,
-            broker: input.broker,
-        }
-    }
-}
-
 struct SubmitProfiledQuote;
 
 #[cube]
 impl Kernel for SubmitProfiledQuote {
     type Input = SubmitProfiledQuoteInput;
 
-    fn execute(input: SubmitProfiledQuoteInput, space: &Partitioning) {
-        let mut input = SubmitProfiledQuoteTiles::of(input);
+    fn execute(mut input: SubmitProfiledQuoteInput, space: &Partitioning) {
         for group in space {
             for _unit in &group {
                 mark(&input.config, &mut input.tables, input.buyer, input.broker);
@@ -1513,21 +1450,7 @@ fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Re
 
 #[derive(CubeType, CubeLaunch)]
 struct DeskWorkloadsInput {
-    grants: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct DeskWorkloadsTiles {
     grants: Words,
-}
-
-#[cube]
-impl DeskWorkloadsTiles {
-    fn of(input: DeskWorkloadsInput) -> DeskWorkloadsTiles {
-        DeskWorkloadsTiles {
-            grants: Words::buffer(&input.grants),
-        }
-    }
 }
 
 struct DeskWorkloads;
@@ -1536,8 +1459,7 @@ struct DeskWorkloads;
 impl Kernel for DeskWorkloads {
     type Input = DeskWorkloadsInput;
 
-    fn execute(input: DeskWorkloadsInput, space: &Partitioning) {
-        let mut input = DeskWorkloadsTiles::of(input);
+    fn execute(mut input: DeskWorkloadsInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

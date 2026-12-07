@@ -3,24 +3,8 @@ use crate::simulation::system::{Partitioning, Tiling};
 
 #[derive(CubeType, CubeLaunch)]
 struct SelectSupplierStrideInput {
-    lengths: Box<[u32]>,
-    strides: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct SelectSupplierStrideTiles {
     lengths: Words,
     strides: Words,
-}
-
-#[cube]
-impl SelectSupplierStrideTiles {
-    fn of(input: SelectSupplierStrideInput) -> SelectSupplierStrideTiles {
-        SelectSupplierStrideTiles {
-            lengths: Words::buffer(&input.lengths),
-            strides: Words::buffer(&input.strides),
-        }
-    }
 }
 
 struct SelectSupplierStride;
@@ -29,8 +13,7 @@ struct SelectSupplierStride;
 impl Kernel for SelectSupplierStride {
     type Input = SelectSupplierStrideInput;
 
-    fn execute(input: SelectSupplierStrideInput, space: &Partitioning) {
-        let mut input = SelectSupplierStrideTiles::of(input);
+    fn execute(mut input: SelectSupplierStrideInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -526,16 +509,6 @@ fn regional_wholesale_search_finds_unsampled_stock_at_delivered_prices_on_gpu() 
 
 #[derive(CubeType, CubeLaunch)]
 struct WholesaleSourcesInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    quotes: Box<[u32]>,
-    budget: u32,
-}
-
-#[derive(CubeType)]
-struct WholesaleSourcesTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -544,28 +517,13 @@ struct WholesaleSourcesTiles {
     budget: u32,
 }
 
-#[cube]
-impl WholesaleSourcesTiles {
-    fn of(input: WholesaleSourcesInput) -> WholesaleSourcesTiles {
-        WholesaleSourcesTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            quotes: Words::buffer(&input.quotes),
-            budget: input.budget,
-        }
-    }
-}
-
 struct WholesaleSources;
 
 #[cube]
 impl Kernel for WholesaleSources {
     type Input = WholesaleSourcesInput;
 
-    fn execute(input: WholesaleSourcesInput, space: &Partitioning) {
-        let mut input = WholesaleSourcesTiles::of(input);
+    fn execute(mut input: WholesaleSourcesInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

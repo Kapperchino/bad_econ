@@ -9,7 +9,7 @@ enum ScanPopulation {
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn match_fuel(&mut self, members: &Members) {
         let mut economy = EconomyView::new(&self.state, &self.actors, &self.config);
         let suppliers = comptime!(self.program.suppliers);

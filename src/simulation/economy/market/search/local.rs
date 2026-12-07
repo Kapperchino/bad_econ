@@ -22,7 +22,7 @@ pub(super) fn pickup_mask(economy: &EconomyView<'_>, searches: &Words, buyer: u3
 }
 
 #[cube]
-pub(super) fn index_pickups(input: &mut SearchTiles, members: &Members) {
+pub(super) fn index_pickups(input: &mut SearchInput, members: &Members) {
     let config = &input.config;
     let cell = members.item;
     if cell < local_grid(config).cell_count() {
@@ -123,7 +123,7 @@ pub(in crate::simulation::economy) fn staple(
 }
 
 #[cube]
-pub(super) fn index_staple_shops(input: &mut SearchTiles, members: &Members) {
+pub(super) fn index_staple_shops(input: &mut SearchInput, members: &Members) {
     let member = members.item;
     let actors = input.config.actors;
     let sellers = SpatialView::new(&input.spatial, &input.config);
@@ -154,7 +154,7 @@ pub(super) fn index_staple_shops(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     fn household_staple(&mut self, buyer: u32) {
         let config = &self.config;
         let economy = EconomyView::new(&self.state, &self.actors, config);
@@ -235,7 +235,7 @@ impl SearchTiles {
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn collect_local(
         &mut self,
         #[comptime] collection: LocalCollection,

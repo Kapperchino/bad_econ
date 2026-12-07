@@ -259,18 +259,6 @@ enum ProposalStage {
 
 #[derive(CubeType, CubeLaunch)]
 struct ProposalInput {
-    proposals: Box<[u32]>,
-    searches: Box<[u32]>,
-    successes: Box<[u32]>,
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    stage: ProposalStage,
-}
-
-#[derive(CubeType)]
-struct ProposalTiles {
     proposals: Words,
     searches: Words,
     successes: Box<[u32]>,
@@ -281,29 +269,13 @@ struct ProposalTiles {
     stage: ProposalStage,
 }
 
-#[cube]
-impl ProposalTiles {
-    fn of(input: ProposalInput) -> ProposalTiles {
-        ProposalTiles {
-            proposals: Words::buffer(&input.proposals),
-            searches: Words::buffer(&input.searches),
-            successes: input.successes,
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            parameters: input.parameters,
-            stage: comptime!(input.stage),
-        }
-    }
-}
-
 struct ProposalSystem;
 
 #[cube]
 impl Kernel for ProposalSystem {
     type Input = ProposalInput;
 
-    fn execute(input: ProposalInput, space: &Partitioning) {
-        let mut input = ProposalTiles::of(input);
+    fn execute(mut input: ProposalInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

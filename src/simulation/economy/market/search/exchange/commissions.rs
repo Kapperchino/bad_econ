@@ -183,16 +183,6 @@ fn schedule_seller_retries(simulation: &Simulation, count: usize) {
 
 #[derive(CubeType, CubeLaunch)]
 struct PrepareSellerRetriesInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    proposals: Box<[u32]>,
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    retries: u32,
-}
-
-#[derive(CubeType)]
-struct PrepareSellerRetriesTiles {
     config: EconomyConfig,
     tables: MarketTables,
     proposals: Words,
@@ -201,28 +191,13 @@ struct PrepareSellerRetriesTiles {
     retries: u32,
 }
 
-#[cube]
-impl PrepareSellerRetriesTiles {
-    fn of(input: PrepareSellerRetriesInput) -> PrepareSellerRetriesTiles {
-        PrepareSellerRetriesTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            proposals: Words::buffer(&input.proposals),
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            retries: input.retries,
-        }
-    }
-}
-
 struct PrepareSellerRetries;
 
 #[cube]
 impl Kernel for PrepareSellerRetries {
     type Input = PrepareSellerRetriesInput;
 
-    fn execute(input: PrepareSellerRetriesInput, space: &Partitioning) {
-        let mut input = PrepareSellerRetriesTiles::of(input);
+    fn execute(mut input: PrepareSellerRetriesInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -299,22 +274,6 @@ pub(in crate::simulation) fn finish(
 
 #[derive(CubeType, CubeLaunch)]
 struct CompleteOrdersInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    proposals: Box<[u32]>,
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    recovery: SellerRecovery,
-    #[cube(comptime)]
-    lanes: SearchLanes,
-}
-
-#[derive(CubeType)]
-struct CompleteOrdersTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -329,32 +288,13 @@ struct CompleteOrdersTiles {
     lanes: SearchLanes,
 }
 
-#[cube]
-impl CompleteOrdersTiles {
-    fn of(input: CompleteOrdersInput) -> CompleteOrdersTiles {
-        CompleteOrdersTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            proposals: Words::buffer(&input.proposals),
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            parameters: input.parameters,
-            recovery: comptime!(input.recovery),
-            lanes: comptime!(input.lanes),
-        }
-    }
-}
-
 struct CompleteOrders;
 
 #[cube]
 impl Kernel for CompleteOrders {
     type Input = CompleteOrdersInput;
 
-    fn execute(input: CompleteOrdersInput, space: &Partitioning) {
-        let mut input = CompleteOrdersTiles::of(input);
+    fn execute(mut input: CompleteOrdersInput, space: &Partitioning) {
         let tables = &mut input.tables;
         input.parameters.refresh(&mut input.config);
         for group in space {
@@ -504,18 +444,6 @@ const OBSERVE_RUN: u32 = 8;
 
 #[derive(CubeType, CubeLaunch)]
 struct ObserveSellersInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    scratch: Box<[u32]>,
-    proposals: Box<[u32]>,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    recovery: SellerRecovery,
-}
-
-#[derive(CubeType)]
-struct ObserveSellersTiles {
     config: EconomyConfig,
     tables: MarketTables,
     scratch: Words,
@@ -527,22 +455,7 @@ struct ObserveSellersTiles {
 }
 
 #[cube]
-impl ObserveSellersTiles {
-    fn of(input: ObserveSellersInput) -> ObserveSellersTiles {
-        ObserveSellersTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            scratch: Words::buffer(&input.scratch),
-            proposals: Words::buffer(&input.proposals),
-            control: input.control,
-            parameters: input.parameters,
-            recovery: comptime!(input.recovery),
-        }
-    }
-}
-
-#[cube]
-fn seller_retry(input: &ObserveSellersTiles, slot: u32) -> u32 {
+fn seller_retry(input: &ObserveSellersInput, slot: u32) -> u32 {
     let config = &input.config;
     let tables = &input.tables;
     let mut retry = no_actor();
@@ -567,8 +480,7 @@ struct ObserveSellers;
 impl Kernel for ObserveSellers {
     type Input = ObserveSellersInput;
 
-    fn execute(input: ObserveSellersInput, space: &Partitioning) {
-        let mut input = ObserveSellersTiles::of(input);
+    fn execute(mut input: ObserveSellersInput, space: &Partitioning) {
         input.parameters.refresh(&mut input.config);
         let work = comptime!(space.levels()[0].dimensions()[0]);
         let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
@@ -606,7 +518,7 @@ struct OrderFlow {
 }
 
 #[cube]
-fn order_seller(input: &mut ObserveSellersTiles, slot: u32) -> u32 {
+fn order_seller(input: &mut ObserveSellersInput, slot: u32) -> u32 {
     let mut seller = no_actor();
     if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
         let buyer = input
@@ -621,7 +533,7 @@ fn order_seller(input: &mut ObserveSellersTiles, slot: u32) -> u32 {
 }
 
 #[cube]
-fn order_flow(input: &mut ObserveSellersTiles, slot: u32) -> OrderFlow {
+fn order_flow(input: &mut ObserveSellersInput, slot: u32) -> OrderFlow {
     let config = &input.config;
     let tables = &input.tables;
     let mut flow = OrderFlow {
@@ -700,7 +612,7 @@ impl SellerFlow {
         }
     }
 
-    fn post(&self, input: &mut ObserveSellersTiles, seller: u32) {
+    fn post(&self, input: &mut ObserveSellersInput, seller: u32) {
         congestion::observe(
             &input.config,
             &mut input.tables,
@@ -715,7 +627,7 @@ impl SellerFlow {
 }
 
 #[cube]
-fn observe_sellers(input: &mut ObserveSellersTiles, members: &Members) {
+fn observe_sellers(input: &mut ObserveSellersInput, members: &Members) {
     let count = input.control[CONSTRUCTED_EVENTS_WORD];
     let width = members.width;
     let start = members.group * width;
@@ -992,19 +904,6 @@ impl BatchVisitor for SellerRetryBatch {
 
 #[derive(CubeType, CubeLaunch)]
 struct PostCommissionsInput {
-    state: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    control: Box<[u32]>,
-    searches: Box<[u32]>,
-    #[cube(comptime)]
-    recovery: SellerRecovery,
-    #[cube(comptime)]
-    scan: parallel::ScanMode,
-}
-
-#[derive(CubeType)]
-struct PostCommissionsTiles {
     state: Words,
     config: EconomyConfig,
     tables: MarketTables,
@@ -1014,21 +913,6 @@ struct PostCommissionsTiles {
     recovery: SellerRecovery,
     #[cube(comptime)]
     scan: parallel::ScanMode,
-}
-
-#[cube]
-impl PostCommissionsTiles {
-    fn of(input: PostCommissionsInput) -> PostCommissionsTiles {
-        PostCommissionsTiles {
-            state: Words::buffer(&input.state),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            control: input.control,
-            searches: Words::buffer(&input.searches),
-            recovery: comptime!(input.recovery),
-            scan: comptime!(input.scan),
-        }
-    }
 }
 
 #[derive(CubeType)]
@@ -1098,8 +982,7 @@ struct PostCommissions;
 impl Kernel for PostCommissions {
     type Input = PostCommissionsInput;
 
-    fn execute(input: PostCommissionsInput, space: &Partitioning) {
-        let mut input = PostCommissionsTiles::of(input);
+    fn execute(mut input: PostCommissionsInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -1155,7 +1038,7 @@ impl Kernel for PostCommissions {
 }
 
 #[cube]
-fn post_sales(input: &mut PostCommissionsTiles, broker: u32, sales: &BrokerSales) {
+fn post_sales(input: &mut PostCommissionsInput, broker: u32, sales: &BrokerSales) {
     let config = &input.config;
     let tables = &mut input.tables;
     let desk = Broker::of(config, tables, broker);
@@ -1256,27 +1139,9 @@ pub(in crate::simulation) fn begin_day(simulation: &Simulation) {
 
 #[derive(CubeType, CubeLaunch)]
 struct ClearAccountsInput {
-    state: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-}
-
-#[derive(CubeType)]
-struct ClearAccountsTiles {
     state: Words,
     config: EconomyConfig,
     tables: MarketTables,
-}
-
-#[cube]
-impl ClearAccountsTiles {
-    fn of(input: ClearAccountsInput) -> ClearAccountsTiles {
-        ClearAccountsTiles {
-            state: Words::buffer(&input.state),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-        }
-    }
 }
 
 struct ClearAccounts;
@@ -1285,8 +1150,7 @@ struct ClearAccounts;
 impl Kernel for ClearAccounts {
     type Input = ClearAccountsInput;
 
-    fn execute(input: ClearAccountsInput, space: &Partitioning) {
-        let mut input = ClearAccountsTiles::of(input);
+    fn execute(mut input: ClearAccountsInput, space: &Partitioning) {
         let tables = &mut input.tables;
         for group in space {
             for unit in &group {

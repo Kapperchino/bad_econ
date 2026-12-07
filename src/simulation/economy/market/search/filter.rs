@@ -55,7 +55,7 @@ pub(super) fn sample_order(
 }
 
 #[cube]
-pub(super) fn stock_limits(input: &mut SearchTiles, members: &Members) {
+pub(super) fn stock_limits(input: &mut SearchInput, members: &Members) {
     let ledger = Ledger::new(&input.state, &input.config);
     let actors = input.config.actors;
     let member = members.item;
@@ -100,7 +100,7 @@ fn empty_order(
 }
 
 #[cube]
-pub(super) fn buyers(input: &mut SearchTiles, members: &Members) {
+pub(super) fn buyers(input: &mut SearchInput, members: &Members) {
     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
     let position = members.item;
     let count = input.config.actors;
@@ -144,7 +144,7 @@ pub(super) fn buyers(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-pub(super) fn orders(input: &mut SearchTiles, members: &Members) {
+pub(super) fn orders(input: &mut SearchInput, members: &Members) {
     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
     let actors = input.config.actors;
     let count = input.parameters.count;
@@ -184,7 +184,7 @@ pub(super) fn orders(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-pub(super) fn finish(input: &mut SearchTiles, members: &Members) {
+pub(super) fn finish(input: &mut SearchInput, members: &Members) {
     if comptime!(input.parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
         && wide_orders(&input.control) == 0
         && KernelFaults::load(&input.control).is_empty()

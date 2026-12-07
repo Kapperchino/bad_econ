@@ -229,7 +229,7 @@ impl SupplierBlockStats {
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn refresh_supply(
         &mut self,
         sellers: &SpatialView,

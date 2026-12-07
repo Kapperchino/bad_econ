@@ -444,30 +444,10 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct SamplePairsInput {
-        results: Box<[u32]>,
-        seed: u32,
-        good: u32,
-        day: u32,
-    }
-
-    #[derive(CubeType)]
-    struct SamplePairsTiles {
         results: Words,
         seed: u32,
         good: u32,
         day: u32,
-    }
-
-    #[cube]
-    impl SamplePairsTiles {
-        fn of(input: SamplePairsInput) -> SamplePairsTiles {
-            SamplePairsTiles {
-                results: Words::buffer(&input.results),
-                seed: input.seed,
-                good: input.good,
-                day: input.day,
-            }
-        }
     }
 
     struct SamplePairs;
@@ -476,8 +456,7 @@ mod tests {
     impl Kernel for SamplePairs {
         type Input = SamplePairsInput;
 
-        fn execute(input: SamplePairsInput, space: &Partitioning) {
-            let mut input = SamplePairsTiles::of(input);
+        fn execute(mut input: SamplePairsInput, space: &Partitioning) {
             for group in space {
                 for unit in &group {
                     let members = Members::of(space, &unit);

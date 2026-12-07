@@ -49,7 +49,7 @@ impl BatchVisitor for PublishedHoldings {
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn reserve(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     let config = &input.config;
@@ -135,7 +135,7 @@ pub(super) fn held_score(config: &EconomyConfig, tables: &MarketTables, buyer: u
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn queue_shortfalls(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     let config = &input.config;
@@ -344,7 +344,7 @@ fn request_holdings(
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn retry_capacity(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     let config = &input.config;
@@ -403,7 +403,7 @@ pub(in crate::simulation::economy::market::search) fn retry_capacity(
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn publish(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     let slot = members.item;
