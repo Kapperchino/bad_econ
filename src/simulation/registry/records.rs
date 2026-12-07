@@ -198,34 +198,27 @@ struct RecordCompactionInput {
 }
 
 struct RecordCompaction;
-pub(in crate::simulation) struct CountRecords;
 
 #[cube]
-impl GpuPass<ProposedRecord> for CountRecords {
-    type Output = ();
-
-    fn execute(mut input: ProposedRecord, space: &Partitioning) {
-        let count = input.buffers.actors;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let actor = members.item;
-                let mut present = 0u32;
-                if actor < count {
-                    present =
-                        u32::cast_from(input.request > 0 || input.buffers.births.get(actor) > 0);
-                }
-                let prefix =
-                    parallel::scan_prefix(present, comptime!(input.buffers.scan), &members);
-                if actor < count {
-                    input.buffers.scratch.set(actor, prefix.inclusive);
-                }
-                if members.unit == 0 {
-                    input
-                        .buffers
-                        .scratch
-                        .set(count + members.group, prefix.total);
-                }
+pub(in crate::simulation) fn count_records(mut input: ProposedRecord, space: &Partitioning) {
+    let count = input.buffers.actors;
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let actor = members.item;
+            let mut present = 0u32;
+            if actor < count {
+                present = u32::cast_from(input.request > 0 || input.buffers.births.get(actor) > 0);
+            }
+            let prefix = parallel::scan_prefix(present, comptime!(input.buffers.scan), &members);
+            if actor < count {
+                input.buffers.scratch.set(actor, prefix.inclusive);
+            }
+            if members.unit == 0 {
+                input
+                    .buffers
+                    .scratch
+                    .set(count + members.group, prefix.total);
             }
         }
     }
@@ -269,7 +262,6 @@ impl Kernel for RecordCompaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::{Pipeline, gpu_passes};
 
     #[derive(CubeType, CubeLaunch)]
     struct RequestsInput {
@@ -277,26 +269,29 @@ mod tests {
         records: RecordCountBuffers,
     }
 
-    struct LoadRequest;
-
-    type PendingCounting = Pipeline<RequestsInput, gpu_passes![LoadRequest, CountRecords]>;
+    struct PendingCounting;
 
     #[cube]
-    impl GpuPass<RequestsInput> for LoadRequest {
-        type Output = ProposedRecord;
+    impl Kernel for PendingCounting {
+        type Input = RequestsInput;
 
-        fn execute(input: RequestsInput, space: &Partitioning) -> ProposedRecord {
-            let requests = Words::of(&input.requests.tile(space), ITEM);
-            let mut request = 0u32;
-            for group in space {
-                for unit in &group {
-                    request = requests.get(unit.origin(ITEM) as u32);
-                }
+        fn execute(input: RequestsInput, space: &Partitioning) {
+            count_records(load_request(input, space), space);
+        }
+    }
+
+    #[cube]
+    fn load_request(input: RequestsInput, space: &Partitioning) -> ProposedRecord {
+        let requests = Words::of(&input.requests.tile(space), ITEM);
+        let mut request = 0u32;
+        for group in space {
+            for unit in &group {
+                request = requests.get(unit.origin(ITEM) as u32);
             }
-            ProposedRecord {
-                buffers: RecordCountTiles::of(input.records),
-                request,
-            }
+        }
+        ProposedRecord {
+            buffers: RecordCountTiles::of(input.records),
+            request,
         }
     }
 

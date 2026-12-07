@@ -1,5 +1,5 @@
+use crate::simulation::Device;
 use crate::simulation::storage::words::ceildiv;
-use crate::simulation::{Device, pass::GpuPass};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::kind::Boundary;
@@ -7,7 +7,6 @@ use cubecl::tile::launch::Grid;
 use cubecl::tile::launch::{AccumulateArgLaunch, Bound, BoundaryPolicy};
 use cubecl::tile::space::{CubeOrder, PlaneOrder};
 use cubecl::tile::{Dimension, Launcher, Levels, Region, Space, TileTensorLaunch, Walk};
-use std::marker::PhantomData;
 
 pub use cubecl::tile::Partitioning;
 
@@ -16,63 +15,11 @@ pub const LANES: Dimension = Dimension(1);
 const PERSISTENT_GROUPS_PER_CORE: usize = 32;
 pub const WORD: Dimension = Dimension(20);
 
-pub struct PassList<First, Next> {
-    first: PhantomData<First>,
-    next: PhantomData<Next>,
-}
-
-pub struct End;
-
-#[macro_export]
-macro_rules! gpu_passes {
-    () => {
-        $crate::simulation::system::End
-    };
-    ($first:ty $(, $next:ty)* $(,)?) => {
-        $crate::simulation::system::PassList<$first, $crate::gpu_passes![$($next),*]>
-    };
-}
-
-pub use crate::gpu_passes;
-
-#[cube]
-impl<Input: CubeType> GpuPass<Input> for End {
-    type Output = Input;
-
-    fn execute(input: Input, _space: &Partitioning) -> Input {
-        input
-    }
-}
-
-#[cube]
-impl<Input: CubeType, First: GpuPass<Input>, Next: GpuPass<First::Output>> GpuPass<Input>
-    for PassList<First, Next>
-{
-    type Output = Next::Output;
-
-    fn execute(input: Input, space: &Partitioning) -> Self::Output {
-        Next::execute(First::execute(input, space), space)
-    }
-}
-
 #[cube]
 pub trait Kernel: Send + Sync + 'static {
     type Input: LaunchArg;
 
     fn execute(input: Self::Input, space: &Partitioning);
-}
-
-pub struct Pipeline<Input, Passes> {
-    stages: PhantomData<fn() -> (Input, Passes)>,
-}
-
-#[cube]
-impl<Input: LaunchArg, Passes: GpuPass<Input, Output = ()>> Kernel for Pipeline<Input, Passes> {
-    type Input = Input;
-
-    fn execute(input: Input, space: &Partitioning) {
-        Passes::execute(input, space);
-    }
 }
 
 #[derive(CubeType, Clone)]

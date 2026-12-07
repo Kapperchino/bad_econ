@@ -24,7 +24,7 @@ use economy::{market::orders, transport::railway::settlement};
 use enterprise::{management, ownership};
 #[cfg(test)]
 use gpu::tensor;
-pub use gpu::{capabilities, device::Device, memory::MemoryBudget, pass, system};
+pub use gpu::{capabilities, device::Device, memory::MemoryBudget, system};
 use market::{FreightActivity, FreightExecution, MarketReplay, MarketWork, Provisioning};
 use parallel::reduction;
 use reporting::observation::ObservationBuffers;

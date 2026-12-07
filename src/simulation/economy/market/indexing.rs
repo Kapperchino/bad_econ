@@ -1,6 +1,6 @@
 use crate::domain::{RetailAccount, enterprise::EnterpriseState};
 use crate::simulation::economy::*;
-use crate::simulation::system::{Partitioning, Pipeline};
+use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct IndexInput {
@@ -33,56 +33,53 @@ impl IndexTiles {
     }
 }
 
-pub(in crate::simulation) struct StoreOffsets;
-pub(in crate::simulation) struct StoreMembers;
-
-pub(in crate::simulation) type MarketIndex =
-    Pipeline<IndexInput, gpu_passes![StoreOffsets, StoreMembers]>;
+pub(in crate::simulation) struct MarketIndex;
 
 #[cube]
-impl GpuPass<IndexInput> for StoreOffsets {
-    type Output = IndexTiles;
+impl Kernel for MarketIndex {
+    type Input = IndexInput;
 
-    fn execute(input: IndexInput, space: &Partitioning) -> IndexTiles {
-        let mut input = IndexTiles::of(input);
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                if input.control[LATCH_WORD] == 0 {
-                    index_offsets(
-                        &input.config,
-                        &mut input.spatial,
-                        &mut input.scratch,
-                        &input.parameters,
-                        members.item,
-                        &members,
-                    );
-                }
-            }
-        }
-        input
+    fn execute(input: IndexInput, space: &Partitioning) {
+        store_members(store_offsets(input, space), space);
     }
 }
 
 #[cube]
-impl GpuPass<IndexTiles> for StoreMembers {
-    type Output = ();
+fn store_offsets(input: IndexInput, space: &Partitioning) -> IndexTiles {
+    let mut input = IndexTiles::of(input);
+    input.parameters.refresh(&mut input.config);
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if input.control[LATCH_WORD] == 0 {
+                index_offsets(
+                    &input.config,
+                    &mut input.spatial,
+                    &mut input.scratch,
+                    &input.parameters,
+                    members.item,
+                    &members,
+                );
+            }
+        }
+    }
+    input
+}
 
-    fn execute(mut input: IndexTiles, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                if input.control[LATCH_WORD] == 0 {
-                    index_fill(
-                        &input.config,
-                        &mut input.spatial,
-                        &mut input.scratch,
-                        &input.parameters,
-                        members.item,
-                        &members,
-                    );
-                }
+#[cube]
+fn store_members(mut input: IndexTiles, space: &Partitioning) {
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if input.control[LATCH_WORD] == 0 {
+                index_fill(
+                    &input.config,
+                    &mut input.spatial,
+                    &mut input.scratch,
+                    &input.parameters,
+                    members.item,
+                    &members,
+                );
             }
         }
     }

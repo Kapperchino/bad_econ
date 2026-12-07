@@ -14,7 +14,6 @@ mod transitions;
 mod views;
 use super::{
     Device,
-    pass::GpuPass,
     storage::{layout::ActorLayout as A, tiles::Words, words::*},
     system::{System, Tiling},
 };

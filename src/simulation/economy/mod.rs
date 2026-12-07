@@ -28,7 +28,6 @@ use super::{
         self, Reduction,
         workgroup::{self, TickTree, WorkgroupTree},
     },
-    pass::GpuPass,
     storage::{
         codes::{
             Code, KernelActorKind, assigned_row, code_word, field_word, good_word, max_word,
@@ -48,7 +47,7 @@ use super::{
         tiles::{LocalWords, Words},
         words::*,
     },
-    system::{AsBufferArg, ITEMS, LANES, Members, System, Tiling, gpu_passes},
+    system::{AsBufferArg, ITEMS, LANES, Members, System, Tiling},
 };
 use crate::{
     domain::{

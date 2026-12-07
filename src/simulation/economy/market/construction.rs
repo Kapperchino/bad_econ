@@ -1,7 +1,7 @@
 use crate::domain::enterprise::{EnterpriseModel, EnterpriseState};
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::*;
-use crate::simulation::system::{Partitioning, Pipeline};
+use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum QuoteStage {
@@ -45,13 +45,11 @@ impl QuoteTiles {
     }
 }
 
-struct PostQuote;
-
-type ConstructionQuotes = Pipeline<QuoteInput, gpu_passes![PostQuote]>;
+struct ConstructionQuotes;
 
 #[cube]
-impl GpuPass<QuoteInput> for PostQuote {
-    type Output = ();
+impl Kernel for ConstructionQuotes {
+    type Input = QuoteInput;
 
     fn execute(input: QuoteInput, space: &Partitioning) {
         let mut input = QuoteTiles::of(input);
