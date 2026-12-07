@@ -89,11 +89,11 @@ pub(super) enum ConsumerColumn {
     CashLow = 15,
     CashHigh = 16,
     StockedMembers = 17,
+    SavedDirectory = 18,
     CacheOverflow = orders::SEARCH_REQUEST_FIELDS as u32,
 }
 
 impl ConsumerColumn {
-    pub(super) const SAVED_DIRECTORY: Self = Self::CashHigh;
     pub(super) const ROAD_TILES: Self = Self::StockedMembers;
 }
 

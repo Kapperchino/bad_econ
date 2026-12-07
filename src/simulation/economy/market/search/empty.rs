@@ -253,7 +253,7 @@ pub(super) fn sort(
             let mut position = members.unit;
             while position < count {
                 let saved = Columns::<ConsumerColumn>::new(&*searches, config.actors)
-                    .get(ConsumerColumn::SAVED_DIRECTORY, position);
+                    .get(ConsumerColumn::SavedDirectory, position);
                 ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
                     ScratchRegion::SORTED_MEMBERS,
                     position,
@@ -308,7 +308,7 @@ pub(super) fn sort(
                 );
                 if comptime!(directory == ShopDirectory::Save) {
                     ColumnsMut::<ConsumerColumn>::new(searches, config.actors).set(
-                        ConsumerColumn::SAVED_DIRECTORY,
+                        ConsumerColumn::SavedDirectory,
                         position,
                         member,
                     );

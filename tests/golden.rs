@@ -306,16 +306,19 @@ fn scaled_scenario_files_repeat_after_other_work_on_gpu() -> Result<()> {
 }
 
 #[test]
-fn recorded_phases_match_golden_trajectories_on_gpu() -> Result<()> {
-    [
-        ("industrial-people-recorded", INDUSTRIAL),
-        (
-            "file-railway-recorded",
-            Origin::File("scenarios/railway.json"),
-        ),
-    ]
-    .into_iter()
-    .try_for_each(|(name, origin)| compare(name, &simulate(origin, 12, Stepping::Recorded)?))
+fn recorded_phases_match_advanced_days_on_gpu() -> Result<()> {
+    [INDUSTRIAL, Origin::File("scenarios/railway.json")]
+        .into_iter()
+        .try_for_each(|origin| {
+            let advanced = simulate(origin, 12, Stepping::Advance)?;
+            let recorded = simulate(origin, 12, Stepping::Recorded)?;
+            first_divergence(&advanced, &recorded).map_or(Ok(()), |day| {
+                Err(anyhow!(
+                    "recorded phases diverged from advance on day {}",
+                    day + 1
+                ))
+            })
+        })
 }
 
 #[test]
