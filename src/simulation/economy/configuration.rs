@@ -833,6 +833,7 @@ impl Configuration {
         let old_firms = (self.actors - self.first_firm) as usize;
         let config = scenario.config();
         let same_firm_blocks = exchange::padded_firms(firms) == exchange::padded_firms(old_firms);
+        let same_households = self.first_firm as usize == scenario.population_rows();
         let same_prices = self.map_size == config.map_size
             && self.search_radius == config.search_radius
             && self.shipment_speed == config.shipment_speed
@@ -847,7 +848,7 @@ impl Configuration {
                 railway,
                 cartage,
                 market_opening: self.market_opening.clone(),
-                price_table: match same_prices && same_firm_blocks {
+                price_table: match same_prices && same_firm_blocks && same_households {
                     true => self.price_table.clone(),
                     false => Self::price_buffer(device, scenario, firms),
                 },
@@ -1254,6 +1255,33 @@ mod tests {
                     .expect("ring mask")
             )?,
             tracked_mask
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn price_table_is_rebuilt_when_population_rows_change_on_gpu() -> Result<()> {
+        let device = crate::tests::support::device(64)?;
+        let mut config = Scenario::baseline(4, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.commercial_networks = CommercialNetworks::Enabled;
+        let before = Scenario::new(config.clone())?;
+        config.households += 2;
+        let after = Scenario::new(config)?;
+        let state = before.initial()?;
+        let grown = after.initial()?;
+        let firms = grown.actors.len() - after.population_rows();
+        assert_eq!(firms, state.actors.len() - before.population_rows());
+        let cached = Configuration::new(&device, &before, &state);
+        let updated = cached.updated(&device, &after, &state.actors, &grown);
+        assert!(
+            Configuration::price_table_words(&after, firms)
+                > Configuration::price_table_words(&before, firms)
+        );
+        assert_eq!(
+            updated.price_table.meta.num_elements(),
+            Configuration::price_table_words(&after, firms)
         );
         Ok(())
     }

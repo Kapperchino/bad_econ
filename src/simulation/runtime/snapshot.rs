@@ -630,7 +630,7 @@ mod tests {
         let sentinel = 0xdead_beef;
         let target = device.tensor(&vec![sentinel; group_words * 2]);
         let metadata = device.tensor(&[1, sentinel]);
-        let current = device.tensor(&[1]);
+        let current = device.tensor(&[1, 1]);
         SparseSave {
             source: &source,
             target: &target,

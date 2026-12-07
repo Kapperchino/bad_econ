@@ -193,11 +193,11 @@ impl IntervalCellMut {
 
     pub fn store(&mut self, bounds: Bounds) {
         let mut view = self.window.view_mut::<f32, Const<1>>();
-        view.write(
+        view.write_checked(
             coordinates(0u32, 0u32),
             Vector::<f32, Const<1>>::cast_from(bounds.lower),
         );
-        view.write(
+        view.write_checked(
             coordinates(1u32, 0u32),
             Vector::<f32, Const<1>>::cast_from(bounds.upper),
         );
@@ -248,7 +248,7 @@ impl ValueMut {
 
     pub fn set(&mut self, value: f32) {
         let mut view = self.window.view_mut::<f32, Const<1>>();
-        view.write(coordinate(0u32), Vector::<f32, Const<1>>::cast_from(value));
+        view.write_checked(coordinate(0u32), Vector::<f32, Const<1>>::cast_from(value));
     }
 }
 

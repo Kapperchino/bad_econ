@@ -2,10 +2,11 @@ use super::super::owners::{ShareTotal, accrue_demand};
 use super::*;
 use crate::domain::Identity;
 use crate::domain::{HouseholdSeed, Scenario, ScenarioConfig};
-use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::{Partitioning, System};
 use crate::{domain::Market, simulation::Simulation};
 use anyhow::Result;
+
+const PROBE_CONTROL_WORDS: usize = crate::simulation::economy::flags::CLAIM_CAPACITY_HIGH_WORD + 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ClaimRecord {
@@ -449,7 +450,7 @@ impl ClaimSortProbe {
         buffers.claims = device.tensor(&initial);
         Self {
             buffers,
-            control: device.tensor(&[0; CONTROL_WORDS + 7]),
+            control: device.tensor(&[0; PROBE_CONTROL_WORDS]),
             initial,
             count,
         }
@@ -458,7 +459,7 @@ impl ClaimSortProbe {
     fn reset(&self, device: &Device) {
         device.write(&self.buffers.claims, &self.initial);
         device.write(&self.buffers.counters, &[0, 0, self.count as u32, 0, 0]);
-        device.write(&self.control, &[0; CONTROL_WORDS + 7]);
+        device.write(&self.control, &[0; PROBE_CONTROL_WORDS]);
     }
 
     fn sort(&self, device: &Device, execution: Execution) {
@@ -571,7 +572,7 @@ fn block_claim_sort_preserves_disabled_retries_and_prior_gpu_faults() -> Result<
         ] {
             let probe = ClaimSortProbe::new(&device, 5000, 128, SortMethod::Block2048);
             probe.reset(&device);
-            let mut control = vec![0; CONTROL_WORDS + 7];
+            let mut control = vec![0; PROBE_CONTROL_WORDS];
             control[crate::simulation::storage::flags::FAULT_WORD
                 ..crate::simulation::storage::flags::FAULT_WORD
                     + crate::simulation::storage::flags::FAULT_KINDS]
