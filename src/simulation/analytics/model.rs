@@ -224,9 +224,9 @@ impl<T> Diagnostic<T> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Interval {
-    pub lower: u64,
-    pub upper: u64,
+pub struct Estimate {
+    pub low: u64,
+    pub high: u64,
 }
 
 pub(super) struct TickEstimate(pub(super) f32);
@@ -245,7 +245,7 @@ impl TickEstimate {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ApproximateValues {
-    pub values: Vec<Interval>,
+    pub values: Vec<Estimate>,
     pub weighted_error: u64,
     pub iterations: u32,
     pub profile: &'static str,

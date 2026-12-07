@@ -95,7 +95,10 @@ pub fn active_walk(space: &Partitioning, active: u32) -> Walk {
     let walk = space.walk();
     let total = walk.total() as u32;
     let first = walk.region(0usize).origin(work) as u32 / width;
-    let next = walk.region(min(1u32, total - 1) as usize).origin(work) as u32 / width;
+    let next = walk
+        .region(select(total > 1u32, 1u32, 0u32) as usize)
+        .origin(work) as u32
+        / width;
     let stride = max(next - first, 1u32);
     let steps = select(
         active > first,

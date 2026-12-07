@@ -205,7 +205,7 @@ impl Population {
                     _ => (1..=10_000).contains(&actor.capacity),
                 }
                 && (1..=10_000).contains(&actor.wage)
-                && (config.minimum_price..=config.maximum_price).contains(&actor.price)
+                && (config.minimum_price.get()..=config.maximum_price).contains(&actor.price)
                 && actor.technique.labor_minutes <= config.work_cap
                 && actor.technique.for_good(actor.good).is_ok()
                 && input

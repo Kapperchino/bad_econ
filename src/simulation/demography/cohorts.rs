@@ -375,7 +375,7 @@ pub(super) fn totals(
         &input,
         0,
         cubek::reduce::ReduceOperation::Sum,
-        dtype,
+        crate::simulation::parallel::reduction::Reduced::U64,
     )?;
     Ok(CubeTensor::new_contiguous(
         device.client.clone(),

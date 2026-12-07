@@ -1,9 +1,8 @@
 use crate::domain::{
-    DemographicRecords, Good, Scenario, calendar, commerce, enterprise, finance, railway, research,
+    DemographicRecords, Scenario, commerce, enterprise, finance, railway, research,
 };
-use crate::simulation::economy::market::search::{
-    empty::SupplierCacheLayout, exchange::listings, regions,
-};
+use crate::simulation::economy::configuration::Configuration;
+use crate::simulation::economy::market::search::{empty::SupplierCacheLayout, exchange};
 use crate::simulation::economy::transport::railway::{freight, layout::RAIL_ROUTE_WORDS};
 
 const STATE_COPIES: u64 = 2;
@@ -15,7 +14,6 @@ const ACTOR_BLOCK: u64 = 128;
 const COHORT_BYTES: u64 = 16 * 8 + 4;
 const PERSON_BYTES: u64 = 164;
 const CONTROL_BYTES: u64 = 12;
-const BATCH_BYTES: u64 = 16 * 8 * 4 + 16 * 4 * 3 + 28;
 const RUNTIME_RESERVE_BYTES: u64 = 128 * 1024 * 1024;
 
 impl Scenario {
@@ -45,28 +43,35 @@ impl Scenario {
             .research
             .as_ref()
             .map_or(0, research::ResearchConfig::memory_estimate);
-        let calendar = u64::from(calendar::DAYS_PER_YEAR) * WORD_BYTES;
-        let batch = u64::from(config.batch_size).min(actors) * BATCH_BYTES;
         state
             + state_flags
             + actor_buffers
             + demography
             + finance
             + research
-            + calendar
-            + batch
             + self.market_bytes()
             + railway_words(self, actors) * WORD_BYTES
             + CONTROL_BYTES
             + RUNTIME_RESERVE_BYTES
     }
 
+    fn market_words(&self) -> usize {
+        let config = self.config();
+        let firms = self.actors() - self.population_rows();
+        let brokers = match config.commercial_networks {
+            enterprise::CommercialNetworks::Enabled
+            | enterprise::CommercialNetworks::Information => config.distributors.len(),
+            enterprise::CommercialNetworks::Relationships
+            | enterprise::CommercialNetworks::Disabled => 0,
+        };
+        Configuration::market_table_words(self.actors(), firms)
+            + Configuration::price_table_words(self, firms)
+            + exchange::broker_words(firms, brokers)
+    }
+
     fn market_bytes(&self) -> u64 {
         let config = self.config();
         let firms = self.actors() - self.population_rows();
-        let wholesale_words = regions::words(firms)
-            + regions::quote_words(firms)
-            + regions::fare_words(config.search_radius);
         let portfolio_ticks = match config.commercial_networks {
             enterprise::CommercialNetworks::Disabled => 0,
             _ => {
@@ -74,17 +79,9 @@ impl Scenario {
                     + self.population_rows() as u64 * commerce::HOUSEHOLD_FLOW_WORDS as u64
             }
         };
-        let route_words = match config.commercial_networks {
-            enterprise::CommercialNetworks::Enabled
-            | enterprise::CommercialNetworks::Information => {
-                config.distributors.len() * Good::COUNT * listings::CACHE_WORDS
-            }
-            _ => 0,
-        };
         let cache_words = SupplierCacheLayout::new(self.initial_actors()).extra_words as u64
             * self.actors() as u64;
-        (wholesale_words as u64 + route_words as u64 + cache_words) * WORD_BYTES
-            + portfolio_ticks * TICK_BYTES
+        (self.market_words() as u64 + cache_words) * WORD_BYTES + portfolio_ticks * TICK_BYTES
     }
 }
 
@@ -133,5 +130,39 @@ fn railway_words(scenario: &Scenario, actors: u64) -> u64 {
                 + freight::FREIGHT_FUSED_WORDS as u64
                 + freight::FREIGHT_TALLY_WORDS as u64
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::domain::{CohortSizes, Economy, Experiment, Scenario};
+    use crate::simulation::Simulation;
+    use crate::tests::support::device;
+    use anyhow::Result;
+
+    #[test]
+    fn memory_estimate_counts_the_allocated_market_tables_on_gpu() -> Result<()> {
+        let scenario = Scenario::for_people(
+            2_000,
+            CohortSizes::default(),
+            Economy::Industrial,
+            11,
+            Experiment::Baseline,
+        )?;
+        let simulation = Simulation::new(scenario.clone(), device(64)?)?;
+        let config = &simulation.economy.config;
+        assert!(config.broker_directory.len() > 0);
+        assert_eq!(
+            scenario.market_words(),
+            [
+                &config.market_table,
+                &config.price_table,
+                &config.broker_table
+            ]
+            .map(|table| table.meta.num_elements())
+            .into_iter()
+            .sum::<usize>()
+        );
+        Ok(())
     }
 }

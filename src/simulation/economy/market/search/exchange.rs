@@ -69,6 +69,10 @@ pub(crate) fn words(networks: CommercialNetworks, firms: usize, households: usiz
     }
 }
 
+pub(crate) fn broker_words(firms: usize, brokers: usize) -> usize {
+    BrokerTable::sized(firms, brokers).length()
+}
+
 pub(crate) const fn brokered(market: MarketFlag) -> bool {
     matches!(
         market,

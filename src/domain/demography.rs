@@ -357,34 +357,16 @@ impl PopulationObservation {
         }
     }
 
-    pub fn from_state(state: &State, policy: &DemographicPolicy) -> Self {
-        Self::observe(state, policy, |row| {
-            state.actors.at(row).capacity > 1 || state.get(super::Field::EligibleWorkers, row) > 0
-        })
-    }
-
     pub(super) fn for_scenario(state: &State, scenario: &super::Scenario) -> Self {
-        Self::observe(state, &scenario.config().demography, |_| {
-            scenario.config().people.is_some()
-        })
-    }
-
-    fn observe(
-        state: &State,
-        policy: &DemographicPolicy,
-        is_cohort: impl Fn(usize) -> bool,
-    ) -> Self {
-        match state.people.as_slice() {
-            [] => CohortPopulation::observation(state),
-            _ => Self::individual_observation(state, policy, is_cohort),
+        match scenario.demographic_records() {
+            super::DemographicRecords::Cohorts => CohortPopulation::observation(state),
+            super::DemographicRecords::Registry => {
+                Self::individual_observation(state, &scenario.config().demography)
+            }
         }
     }
 
-    fn individual_observation(
-        state: &State,
-        policy: &DemographicPolicy,
-        is_cohort: impl Fn(usize) -> bool,
-    ) -> Self {
+    fn individual_observation(state: &State, policy: &DemographicPolicy) -> Self {
         let households = state
             .actors
             .iter()
@@ -402,7 +384,6 @@ impl PopulationObservation {
                         observation.living += 1;
                         let household = households[&person.household];
                         let selected = state.get(super::Field::Worker, household) == index as u64;
-                        let participant = selected || is_cohort(household);
                         let owner = state
                             .assigned(super::Field::InvestmentFirm, household)
                             .row()
@@ -420,13 +401,11 @@ impl PopulationObservation {
                                 Occupation::Dependent
                             }
                             _ if selected && owner => Occupation::Owner,
-                            _ if participant
-                                && state.get(super::Field::LandPlots, household) > 0 =>
-                            {
+                            _ if selected && state.get(super::Field::LandPlots, household) > 0 => {
                                 Occupation::Farmer
                             }
                             _ if person.employer.is_some() => Occupation::WageWorker,
-                            _ if participant => Occupation::Unemployed,
+                            _ if selected => Occupation::Unemployed,
                             _ => Occupation::OtherAdult,
                         };
                         observation.occupations[category] += 1;
@@ -599,5 +578,28 @@ impl CohortPopulation {
             total.cold_exposure += living * value(CohortColdExposure);
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PopulationObservation;
+    use crate::domain::{Experiment, Scenario};
+    use crate::simulation::Simulation;
+    use anyhow::Result;
+
+    #[test]
+    fn host_population_observation_follows_the_scenario_population_model_on_gpu() -> Result<()> {
+        let scenario = Scenario::baseline(48, 42, Experiment::Baseline)?;
+        let mut simulation = Simulation::new(scenario.clone(), crate::tests::support::device(64)?)?;
+        simulation.advance()?;
+        let mut state = simulation.download()?;
+        state.people.clear();
+        state.initial_population = 0;
+        assert_eq!(
+            PopulationObservation::for_scenario(&state, &scenario),
+            PopulationObservation::default()
+        );
+        Ok(())
     }
 }

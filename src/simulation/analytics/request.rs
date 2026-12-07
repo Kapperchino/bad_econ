@@ -2,7 +2,7 @@ use super::ANALYTICAL_PROFILE;
 use super::accounts::{ComparatorContext, ComparatorReport, DeviceAccounts, comparator};
 use super::device::DeviceVector;
 use super::model::{
-    ApproximateValues, ContextVersion, Contraction, Diagnostic, Interval, Scale, SolveBudget,
+    ApproximateValues, ContextVersion, Contraction, Diagnostic, Estimate, Scale, SolveBudget,
     SparseMatrix,
 };
 use super::valuation::{ValuationRecord, ValuationRequest};
@@ -63,12 +63,12 @@ pub struct AnalysisReport {
     pub scale: u32,
     pub goods_values: Diagnostic<ApproximateValues>,
     pub gross_requirements: Diagnostic<ApproximateValues>,
-    pub occupational_hours: Diagnostic<Vec<Interval>>,
-    pub research_values: Diagnostic<Vec<Interval>>,
-    pub plan_value: Diagnostic<Vec<Interval>>,
+    pub occupational_hours: Diagnostic<Vec<Estimate>>,
+    pub research_values: Diagnostic<Vec<Estimate>>,
+    pub plan_value: Diagnostic<Vec<Estimate>>,
     pub coupled_values: Diagnostic<ApproximateValues>,
-    pub normalized_coupled: Diagnostic<Vec<Interval>>,
-    pub residual_scale: Diagnostic<Vec<Interval>>,
+    pub normalized_coupled: Diagnostic<Vec<Estimate>>,
+    pub residual_scale: Diagnostic<Vec<Estimate>>,
     pub comparator: Diagnostic<ComparatorReport>,
     pub valuations: Diagnostic<Vec<ValuationRecord>>,
 }

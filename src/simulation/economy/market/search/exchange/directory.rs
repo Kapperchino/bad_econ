@@ -132,7 +132,7 @@ impl BrokerDirectory {
         first: usize,
         firms: usize,
     ) -> burn_wgpu::CubeTensor {
-        let buffer = device.empty(BrokerTable::sized(firms, self.len()).length());
+        let buffer = device.empty(broker_words(firms, self.len()));
         device.clear(&buffer);
         self.write_members(device, &buffer, first, firms);
         buffer

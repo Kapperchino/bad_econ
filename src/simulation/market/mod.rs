@@ -372,7 +372,7 @@ impl Simulation {
         round: MatchingRound,
         provisioning: Provisioning,
     ) -> Result<EconomyParameters> {
-        let day = u32::try_from(self.clock.day).context("day identity capacity exhausted")?;
+        let day = self.clock.kernel_day()?;
         match phase {
             Phase::Audit => (),
             _ => {

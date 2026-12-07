@@ -106,10 +106,26 @@ mod tests {
             ("version", json!(9)),
             ("distribution_rate", json!(1001)),
             ("forecast_weight", json!(1001)),
+            ("minimum_price", json!(0)),
         ] {
             let mut invalid = document.clone();
             invalid[field] = value;
             assert!(serde_json::from_value::<ScenarioConfig>(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn scenarios_keep_the_configured_minimum_price() {
+        let config = Scenario::baseline(3, 42, Experiment::Baseline)
+            .unwrap()
+            .config()
+            .clone();
+        let mut document = serde_json::to_value(&config).unwrap();
+        document["minimum_price"] = json!(100);
+        let scenario = Scenario::new(serde_json::from_value(document).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(scenario.config()).unwrap()["minimum_price"],
+            json!(100)
+        );
     }
 }

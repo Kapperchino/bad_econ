@@ -81,7 +81,7 @@ fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json:
             if values
                 .values
                 .iter()
-                .all(|value| close(value.lower as f64) && close(value.upper as f64)) =>
+                .all(|value| close(value.low as f64) && close(value.high as f64)) =>
         {
             Ok(())
         }

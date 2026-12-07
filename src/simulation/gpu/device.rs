@@ -404,7 +404,6 @@ impl Device {
             _ => (1usize << length.ilog2()).min(maximum),
         };
         output.reserve(length);
-        self.readbacks.record(length * BYTES);
         for offset in (0..length).step_by(chunk) {
             let (base, span) = match self.capabilities.backend {
                 Backend::Metal => (offset, chunk.min(length - offset)),
@@ -415,6 +414,7 @@ impl Device {
                 .offset_start(((start + base) * BYTES) as u64)
                 .offset_end(size - ((start + base + span) * BYTES) as u64);
             let bytes = self.client.read_one(handle)?;
+            self.readbacks.record(bytes.len());
             output.extend(
                 bytes
                     .chunks_exact(BYTES)
@@ -493,6 +493,21 @@ mod tests {
         assert!(device.read_range(&buffer, 3, 0)?.is_empty());
         assert!(device.read_range(&buffer, 2, 2).is_err());
         assert!(device.read_range(&buffer, usize::MAX, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn readback_meter_counts_the_overlapping_last_chunk_on_gpu() -> Result<()> {
+        let mut device = crate::tests::support::device(64)?.metered();
+        device.capabilities.backend = Backend::Wgpu;
+        let words =
+            (0..(DIRECT_READBACK_WORDS + DIRECT_READBACK_WORDS / 2) as u32).collect::<Vec<_>>();
+        let buffer = device.tensor(&words);
+        assert_eq!(device.read_range(&buffer, 0, words.len())?, words);
+        assert_eq!(
+            device.readbacks.bytes(),
+            (2 * DIRECT_READBACK_WORDS * WORD_BYTES) as u64
+        );
         Ok(())
     }
 

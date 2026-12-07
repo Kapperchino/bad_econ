@@ -20,9 +20,23 @@ fn grain_training() -> Result<SparseMatrix> {
     dense(1, 1, &[1], &[4])
 }
 
-fn contains(interval: Interval, numerator: u64, denominator: u64) {
-    assert!(u128::from(interval.lower) * u128::from(denominator) <= u128::from(numerator));
-    assert!(u128::from(interval.upper) * u128::from(denominator) >= u128::from(numerator));
+fn contains(estimate: Estimate, numerator: u64, denominator: u64) {
+    assert!(u128::from(estimate.low) * u128::from(denominator) <= u128::from(numerator));
+    assert!(u128::from(estimate.high) * u128::from(denominator) >= u128::from(numerator));
+}
+
+#[test]
+fn estimates_round_ticks_beyond_f32_precision_on_gpu() -> Result<()> {
+    let device = support::device(64)?;
+    let exact = (1u64 << 24) + 1;
+    assert_eq!(
+        DeviceVector::from_ticks(&device, &[exact])?.read(&device)?,
+        [Estimate {
+            low: exact - 1,
+            high: exact - 1
+        }]
+    );
+    Ok(())
 }
 
 #[test]
@@ -71,13 +85,13 @@ fn lean_residual_certificate_is_for_the_actual_operator() -> Result<()> {
     assert_eq!(
         report.values,
         [
-            Interval {
-                lower: 1800,
-                upper: 2000
+            Estimate {
+                low: 1800,
+                high: 2000
             },
-            Interval {
-                lower: 2700,
-                upper: 3100
+            Estimate {
+                low: 2700,
+                high: 3100
             }
         ]
     );
@@ -184,18 +198,18 @@ fn vector_arithmetic_preserves_partial_workgroups_empty_shapes_and_lane_faults()
             let expected = left
                 .iter()
                 .zip(&right)
-                .map(|(a, b)| Interval {
-                    lower: a + b,
-                    upper: a + b,
+                .map(|(a, b)| Estimate {
+                    low: a + b,
+                    high: a + b,
                 })
                 .collect::<Vec<_>>();
             assert_eq!(a.add(&device, &b)?.read(&device)?, expected);
             let dot = left.iter().zip(&right).map(|(a, b)| a * b).sum();
             assert_eq!(
                 a.dot(&device, &b, Scale::try_from(1)?)?.read(&device)?,
-                [Interval {
-                    lower: dot,
-                    upper: dot
+                [Estimate {
+                    low: dot,
+                    high: dot
                 }]
             );
         }
@@ -230,7 +244,7 @@ fn iterative_solver_retains_transient_overflow_and_recovers_on_the_next_solve() 
                 .solve(&device, &zero, &certificate, budget)?
                 .read(&device)?,
         )?;
-        assert_eq!(recovered.values, [Interval { lower: 0, upper: 0 }; 2]);
+        assert_eq!(recovered.values, [Estimate { low: 0, high: 0 }; 2]);
         assert_eq!(recovered.weighted_error, 0);
     }
     Ok(())

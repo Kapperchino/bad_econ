@@ -1,6 +1,6 @@
 use super::households::FatigueConfig;
 use super::market::{
-    producer_bids::ProducerBids,
+    producer_bids::{MAILBOX_START, ProducerBids},
     search::{
         exchange::{self, BrokerDirectory},
         regions,
@@ -706,6 +706,22 @@ impl Configuration {
         }
     }
 
+    pub(crate) fn price_table_words(scenario: &Scenario, firms: usize) -> usize {
+        let config = scenario.config();
+        regions::TRIP_FARES
+            + regions::fare_words(config.search_radius)
+            + regions::quote_words(firms)
+            + exchange::words(
+                config.commercial_networks,
+                firms,
+                scenario.population_rows(),
+            )
+    }
+
+    pub(crate) fn market_table_words(actors: usize, firms: usize) -> usize {
+        MAILBOX_START + 2 * actors + regions::words(firms)
+    }
+
     fn price_buffer(device: &Device, scenario: &Scenario, firms: usize) -> CubeTensor {
         let config = scenario.config();
         let prices = regions::price_table(config);
@@ -715,7 +731,7 @@ impl Configuration {
             scenario.population_rows(),
         );
         let start = prices.len() + regions::quote_words(firms);
-        let table = device.empty(start + exchange);
+        let table = device.empty(Self::price_table_words(scenario, firms));
         device.write(&table, &prices);
         if exchange > 0 {
             device.write(
@@ -1065,7 +1081,7 @@ impl Configuration {
                 prefix.extend(harvest_calendar);
                 let base = prefix.len() + 2 * state.actors.len();
                 let firms = state.actors.len() - scenario.population_rows();
-                let table = device.empty(base + regions::words(firms));
+                let table = device.empty(Self::market_table_words(state.actors.len(), firms));
                 prefix.resize(base + regions::REGIONAL_ASKS, 0);
                 device.write(&table, &prefix);
                 table
@@ -1075,7 +1091,7 @@ impl Configuration {
             forecast_weight: config.forecast_weight.get(),
             coverage: config.coverage,
             distribution_rate: config.distribution_rate.get(),
-            minimum_price: config.minimum_price,
+            minimum_price: config.minimum_price.get(),
             maximum_price: config.maximum_price,
             delivery_penalty: config.delivery_penalty,
             reserve_low: config.reserve as u32,

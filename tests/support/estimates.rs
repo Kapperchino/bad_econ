@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use bad_econ::simulation::analytics::{Diagnostic, Interval};
+use bad_econ::simulation::analytics::{Diagnostic, Estimate};
 
 pub fn available<T>(value: Diagnostic<T>) -> Result<T> {
     match value {
@@ -16,11 +16,11 @@ pub fn assert_close(actual: f64, expected: f64) {
     );
 }
 
-pub fn assert_ticks(actual: &[Interval], expected: &[u64]) {
+pub fn assert_ticks(actual: &[Estimate], expected: &[u64]) {
     assert_eq!(actual.len(), expected.len());
-    for (interval, &ticks) in actual.iter().zip(expected) {
-        assert!(interval.lower <= interval.upper);
-        assert_close(interval.lower as f64, ticks as f64);
-        assert_close(interval.upper as f64, ticks as f64);
+    for (estimate, &ticks) in actual.iter().zip(expected) {
+        assert!(estimate.low <= estimate.high);
+        assert_close(estimate.low as f64, ticks as f64);
+        assert_close(estimate.high as f64, ticks as f64);
     }
 }

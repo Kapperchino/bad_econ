@@ -101,7 +101,7 @@ impl StartingPrices {
         (costs * u64::from(1000 + site.margin_per_mille.get()))
             .div_ceil(units * 1000)
             .clamp(
-                u64::from(config.minimum_price),
+                u64::from(config.minimum_price.get()),
                 u64::from(config.maximum_price),
             ) as u32
     }
@@ -153,5 +153,5 @@ fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 
                 .min(u64::from(config.maximum_price)) as u32
         }
     }
-    .clamp(config.minimum_price, config.maximum_price)
+    .clamp(config.minimum_price.get(), config.maximum_price)
 }

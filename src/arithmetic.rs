@@ -49,6 +49,7 @@ pub fn hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+enumerated! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawPurpose {
     ActorPosition,
@@ -63,16 +64,20 @@ pub enum DrawPurpose {
     SettlementRotation,
     CartageRotation,
 }
+}
 
 impl DrawPurpose {
     pub const fn word(self) -> u32 {
         match self {
             Self::ActorPosition => 0,
-            Self::HouseholdLiquidity | Self::ResourcePatch => 1,
-            Self::ResourceRegion | Self::EntrepreneurialInterest => 2,
-            Self::ResourcePosition | Self::ExpansionDisposition => 3,
+            Self::HouseholdLiquidity => 1,
+            Self::ResourceRegion => 2,
+            Self::ResourcePosition => 3,
             Self::HiringTerm => 4,
             Self::OwnerStubbornness => 5,
+            Self::ResourcePatch => 6,
+            Self::EntrepreneurialInterest => 7,
+            Self::ExpansionDisposition => 8,
             Self::SettlementRotation => 0x5e771e,
             Self::CartageRotation => 0x63617274,
         }
@@ -110,5 +115,20 @@ impl DrawKey {
         hash.update(self.index.to_le_bytes());
         let bytes = hash.finalize();
         u64::from_le_bytes(bytes[..8].try_into().expect("SHA-256 has 32 bytes"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DrawPurpose;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_draw_purpose_has_its_own_stream_word() {
+        let words = DrawPurpose::ALL
+            .into_iter()
+            .map(DrawPurpose::word)
+            .collect::<HashSet<_>>();
+        assert_eq!(words.len(), DrawPurpose::ALL.len());
     }
 }

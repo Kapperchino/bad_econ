@@ -177,7 +177,7 @@ impl EntryPlan {
             && state.get(Field::Cash, owner) >= u64::from(ENTRY_CAPITAL)
             && state.get(Field::RentArrears, owner) == 0
             && self.landowner_site(state, scenario)
-            && (u64::from(config.minimum_price)..=u64::from(config.maximum_price))
+            && (u64::from(config.minimum_price.get())..=u64::from(config.maximum_price))
                 .contains(&self.price)
         {
             true => Ok(self),

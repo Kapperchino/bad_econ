@@ -57,9 +57,9 @@ fn lean_valuation_keeps_context_raw_hours_and_support_together() -> Result<()> {
             Diagnostic::Available(
                 hours
                     .into_iter()
-                    .map(|value| Interval {
-                        lower: value,
-                        upper: value
+                    .map(|value| Estimate {
+                        low: value,
+                        high: value
                     })
                     .collect()
             )

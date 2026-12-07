@@ -9,23 +9,23 @@
       },
       "rate": {
         "Available": {
-          "lower": {
-            "magnitude": 250000,
+          "high": {
+            "magnitude": 250001,
             "sign": "NonNegative"
           },
-          "upper": {
-            "magnitude": 250001,
+          "low": {
+            "magnitude": 250000,
             "sign": "NonNegative"
           }
         }
       },
       "rate_scale": 1000000,
       "surplus": {
-        "lower": {
+        "high": {
           "magnitude": 3000000,
           "sign": "NonNegative"
         },
-        "upper": {
+        "low": {
           "magnitude": 3000000,
           "sign": "NonNegative"
         }
@@ -50,16 +50,16 @@
       "profile": "CubekF32V2",
       "values": [
         {
-          "lower": 7999998,
-          "upper": 7999998
+          "high": 7999998,
+          "low": 7999998
         },
         {
-          "lower": 11999997,
-          "upper": 11999997
+          "high": 11999997,
+          "low": 11999997
         },
         {
-          "lower": 3999999,
-          "upper": 4000000
+          "high": 4000000,
+          "low": 3999999
         }
       ],
       "weighted_error": 0
@@ -71,12 +71,12 @@
       "profile": "CubekF32V2",
       "values": [
         {
-          "lower": 2000000,
-          "upper": 2000000
+          "high": 2000000,
+          "low": 2000000
         },
         {
-          "lower": 3000000,
-          "upper": 3000000
+          "high": 3000000,
+          "low": 3000000
         }
       ],
       "weighted_error": 0
@@ -88,12 +88,12 @@
       "profile": "CubekF32V2",
       "values": [
         {
-          "lower": 7000000,
-          "upper": 7000000
+          "high": 7000000,
+          "low": 7000000
         },
         {
-          "lower": 3000000,
-          "upper": 3000000
+          "high": 3000000,
+          "low": 3000000
         }
       ],
       "weighted_error": 0
@@ -102,32 +102,32 @@
   "normalized_coupled": {
     "Available": [
       {
-        "lower": 2000000,
-        "upper": 2000000
+        "high": 2000000,
+        "low": 2000000
       },
       {
-        "lower": 3000000,
-        "upper": 3000000
+        "high": 3000000,
+        "low": 3000000
       },
       {
-        "lower": 1000000,
-        "upper": 1000000
+        "high": 1000000,
+        "low": 1000000
       }
     ]
   },
   "occupational_hours": {
     "Available": [
       {
-        "lower": 12000000,
-        "upper": 12000000
+        "high": 12000000,
+        "low": 12000000
       }
     ]
   },
   "plan_value": {
     "Available": [
       {
-        "lower": 12000000,
-        "upper": 12000000
+        "high": 12000000,
+        "low": 12000000
       }
     ]
   },
@@ -135,16 +135,16 @@
   "research_values": {
     "Available": [
       {
-        "lower": 6000000,
-        "upper": 6000000
+        "high": 6000000,
+        "low": 6000000
       }
     ]
   },
   "residual_scale": {
     "Available": [
       {
-        "lower": 250000,
-        "upper": 250001
+        "high": 250001,
+        "low": 250000
       }
     ]
   },
@@ -168,8 +168,8 @@
         "occupational_hours": {
           "Available": [
             {
-              "lower": 2000000,
-              "upper": 2000000
+              "high": 2000000,
+              "low": 2000000
             }
           ]
         },
@@ -195,8 +195,8 @@
         "occupational_hours": {
           "Available": [
             {
-              "lower": 3000000,
-              "upper": 3000000
+              "high": 3000000,
+              "low": 3000000
             }
           ]
         },

@@ -223,7 +223,7 @@ impl Simulation {
                 &self.device,
                 &self.economy.state,
                 &self.economy.config,
-                self.clock.day as u32,
+                self.clock.kernel_day()?,
             );
         }
         let mut evidence = PhaseEvidence::default();
@@ -239,7 +239,7 @@ impl Simulation {
                 &self.economy.control,
                 phase,
                 PhaseSlot::Before,
-                self.clock.day,
+                self.clock.kernel_day()?,
             )?;
         }
         self.finance_phase(phase, trace, &mut evidence)?;
@@ -309,7 +309,7 @@ impl Simulation {
                     &self.economy.control,
                     phase,
                     PhaseSlot::After,
-                    self.clock.day,
+                    self.clock.kernel_day()?,
                 )?;
             }
             if checks == PhaseChecks::Immediate {
@@ -335,7 +335,7 @@ impl Simulation {
                     evidence.events += finance.phase(
                         &self.device,
                         &self.economy.state,
-                        self.clock.day as u32,
+                        self.clock.kernel_day()?,
                         stage,
                     )?;
                     if let Trace::Record = trace {
@@ -368,7 +368,7 @@ impl Simulation {
                 &self.economy.control,
                 Phase::Audit,
                 PhaseSlot::After,
-                self.clock.day,
+                self.clock.kernel_day()?,
             )?;
         }
         self.snapshot =

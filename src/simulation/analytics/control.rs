@@ -69,7 +69,7 @@ impl AnalyticControl {
                 &cells,
                 0,
                 ReduceOperation::Max,
-                u32::elem_type_native(),
+                reduction::Reduced::U32,
             )?,
             DType::U32,
         ))

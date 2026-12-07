@@ -2,7 +2,7 @@ use crate::domain::*;
 use crate::runtime::RuntimeState;
 use crate::simulation::{Simulation, Trace};
 use crate::tests::support::device;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 #[test]
 fn property_allocation_fault_restores_the_audited_gpu_state() -> Result<()> {
@@ -32,5 +32,35 @@ fn property_allocation_fault_restores_the_audited_gpu_state() -> Result<()> {
     assert_eq!(simulation.checkpoint()?, checkpoint);
     assert!(matches!(simulation.status, RuntimeState::Fault { .. }));
     assert_eq!(simulation.download()?, before);
+    Ok(())
+}
+
+#[test]
+fn finance_refuses_days_past_the_kernel_day_range_on_gpu() -> Result<()> {
+    let mut config = Scenario::baseline(3, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.finance = Some(finance::FinanceConfig {
+        banks: vec![finance::BankSeed {
+            identity: 10,
+            reserves: 100,
+            minimum_capital: 100,
+            risk_weight: 1000,
+        }],
+        loans: Vec::new(),
+        support: None,
+    });
+    let mut simulation = Simulation::new(Scenario::new(config)?, device(64)?)?;
+    simulation.clock.day = u64::from(u32::MAX) + 1;
+    let error = simulation
+        .observe()
+        .err()
+        .context("finance must not observe a truncated day")?;
+    assert!(
+        error
+            .to_string()
+            .contains("day identity capacity exhausted"),
+        "{error}"
+    );
     Ok(())
 }
