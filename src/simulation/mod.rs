@@ -36,8 +36,6 @@ use parallel::reduction;
 use registry::RegistryAudit;
 #[cfg(test)]
 use registry::RegistryExecution;
-#[cfg(test)]
-use reporting::observation::AuditExecution;
 use reporting::observation::ObservationBuffers;
 use runtime::checkpoint::{CopyDirection, Recovery};
 use runtime::clock::Clock;
@@ -86,8 +84,6 @@ pub(in crate::simulation) struct ExecutionModes {
     pub(in crate::simulation) market_execution: MarketExecution,
     pub(in crate::simulation) provisioning: Provisioning,
     #[cfg(test)]
-    pub(in crate::simulation) audit_execution: AuditExecution,
-    #[cfg(test)]
     pub(in crate::simulation) registry_execution: RegistryExecution,
 }
 
@@ -99,8 +95,6 @@ impl ExecutionModes {
             freight_execution: FreightExecution::Synchronous,
             market_execution: MarketExecution::Grouped,
             provisioning: Provisioning::Standard,
-            #[cfg(test)]
-            audit_execution: AuditExecution::Tiled,
             #[cfg(test)]
             registry_execution: RegistryExecution::Gpu,
         }

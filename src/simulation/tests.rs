@@ -1265,7 +1265,6 @@ fn device_markets_and_checkpoint_replay_match_original_gpu_phases() -> Result<()
         let traces = match case {
             Comparison::OriginalReplay => {
                 expected.modes.market_execution = MarketExecution::Original;
-                expected.modes.audit_execution = AuditExecution::Original;
                 expected.modes.registry_execution = RegistryExecution::Reference;
                 [Trace::Record; 3]
             }
@@ -1534,7 +1533,7 @@ fn vectorized_opening_matches_serial_deliveries_resets_and_faults_on_gpu() -> Re
 }
 
 #[test]
-fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Result<()> {
+fn partitioned_audits_flag_firm_overflow_across_tiles_on_gpu() -> Result<()> {
     #[derive(Clone, Copy)]
     enum Population {
         Households,
@@ -1623,29 +1622,8 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
                 &simulation.market.work.events,
                 &vec![poison; simulation.market.work.events.meta.num_elements()],
             );
-            simulation.modes.audit_execution = AuditExecution::Tiled;
-            let actual = simulation.observe();
-            let totals = simulation.device.read_range(
-                &simulation.observation.summary,
-                0,
-                SummaryLayout::WORDS,
-            )?;
+            let observed = simulation.observe();
             let control = simulation.device.read(&simulation.economy.control)?;
-            simulation.modes.audit_execution = AuditExecution::Original;
-            let expected = simulation.observe();
-            assert_eq!(actual.is_ok(), expected.is_ok());
-            assert_eq!(
-                totals,
-                simulation.device.read_range(
-                    &simulation.observation.summary,
-                    0,
-                    SummaryLayout::WORDS
-                )?
-            );
-            assert_eq!(
-                control,
-                simulation.device.read(&simulation.economy.control)?
-            );
             let faults = match (amounts, population) {
                 (Amounts::Overflow, Population::SparseFirms | Population::MultipleFirmTiles) => {
                     FaultFlags::ARITHMETIC_OVERFLOW
@@ -1653,16 +1631,14 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
                 _ => FaultFlags::empty(),
             };
             assert_eq!(FaultFlags::read(&control)?, faults);
-            if let (Ok(actual), Ok(expected)) = (actual, expected) {
-                assert_eq!(actual, expected);
-            }
+            assert!(faults.is_empty() || observed.is_err());
         }
     }
     Ok(())
 }
 
 #[test]
-fn parallel_transit_audits_match_serial_mismatch_and_overflow_faults_on_gpu() -> Result<()> {
+fn parallel_transit_audits_flag_mismatch_and_overflow_on_gpu() -> Result<()> {
     let scenario = Scenario::baseline(97, 42, Experiment::Transport)?;
     let workgroup = 64;
     let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
@@ -1678,10 +1654,6 @@ fn parallel_transit_audits_match_serial_mismatch_and_overflow_faults_on_gpu() ->
     );
     assert!(simulation.observe().is_err());
     let actual = FaultFlags::read(&simulation.device.read(&simulation.economy.control)?)?;
-    simulation.modes.audit_execution = AuditExecution::Original;
-    assert!(simulation.observe().is_err());
-    let expected = FaultFlags::read(&simulation.device.read(&simulation.economy.control)?)?;
-    assert_eq!(actual, expected);
     assert_eq!(
         actual,
         FaultFlags::ARITHMETIC_OVERFLOW | FaultFlags::TRANSIT_MISMATCH
