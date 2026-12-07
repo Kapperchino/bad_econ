@@ -171,7 +171,6 @@ pub enum Stage {
     Snapshot,
     Initialize,
     Queue,
-    Reset,
     Propose,
     CountClaims,
     AdmitClaims,
@@ -189,7 +188,6 @@ pub enum Stage {
 enum KernelStage {
     Snapshot,
     Initialize,
-    Reset,
     Propose,
     CountClaims,
     ClaimTotal,
@@ -200,9 +198,8 @@ enum KernelStage {
     Commit,
     Release,
     Accounts,
-    Queue(Wave),
+    Queue,
     Fold(SharePhase),
-    FoldQueue,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -226,18 +223,28 @@ enum SharePhase {
     Commit,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum RetryRole {
+    Stage,
+    Scatter,
+    Idle,
+}
+
 impl KernelStage {
-    fn stages_retries(self, execution: Execution) -> bool {
-        self == Self::Commit && execution.wave() == Wave::Initial
+    fn retry_role(self, execution: Execution) -> RetryRole {
+        match (self, execution.wave()) {
+            (Self::Commit, Wave::Initial) => RetryRole::Stage,
+            (Self::Fold(SharePhase::Commit), Wave::Initial) => RetryRole::Scatter,
+            _ => RetryRole::Idle,
+        }
     }
 
-    fn followups(self, wave: Wave) -> &'static [KernelStage] {
-        match (self, wave) {
-            (Self::Initialize, _) => &[Self::Queue(Wave::Initial)],
-            (Self::Propose, _) => &[Self::Fold(SharePhase::Claims)],
-            (Self::Commit, Wave::Initial) => &[Self::FoldQueue],
-            (Self::Commit, Wave::Retry) => &[Self::Fold(SharePhase::Commit)],
-            (Self::CountClaims, _) => &[Self::ClaimTotal],
+    fn followups(self) -> &'static [KernelStage] {
+        match self {
+            Self::Initialize => &[Self::Queue],
+            Self::Propose => &[Self::Fold(SharePhase::Claims)],
+            Self::Commit => &[Self::Fold(SharePhase::Commit)],
+            Self::CountClaims => &[Self::ClaimTotal],
             _ => &[],
         }
     }
@@ -257,7 +264,6 @@ impl From<Stage> for StageRoute {
             Stage::Snapshot => Self::Kernel(KernelStage::Snapshot),
             Stage::Initialize => Self::Kernel(KernelStage::Initialize),
             Stage::Queue => Self::Queue,
-            Stage::Reset => Self::Kernel(KernelStage::Reset),
             Stage::Propose => Self::Kernel(KernelStage::Propose),
             Stage::CountClaims => Self::Kernel(KernelStage::CountClaims),
             Stage::AdmitClaims => Self::AdmitClaims,
@@ -511,8 +517,8 @@ impl FreightSettlementTiles {
     }
 
     fn settle_fused(&mut self, members: &Members) {
-        match comptime!((self.stage, self.fusion)) {
-            (KernelStage::ClaimTotal, DispatchFusion::Fused) => {
+        match comptime!((self.stage, self.fusion, self.execution.wave())) {
+            (KernelStage::ClaimTotal, DispatchFusion::Fused, _) => {
                 if members.item == 0 {
                     admit_bookings(
                         &self.progress,
@@ -522,8 +528,8 @@ impl FreightSettlementTiles {
                     );
                 }
             }
-            (KernelStage::Queue(Wave::Initial), DispatchFusion::Fused) => {
-                if self.queue_writer(comptime!(Wave::Initial), members) {
+            (KernelStage::Queue, DispatchFusion::Fused, _) => {
+                if self.queue_writer(members) {
                     queue_bookings(
                         &self.progress,
                         &self.control,
@@ -533,8 +539,8 @@ impl FreightSettlementTiles {
                     );
                 }
             }
-            (KernelStage::FoldQueue, DispatchFusion::Fused) => {
-                if self.retry_writer(members) {
+            (KernelStage::Release, DispatchFusion::Fused, Wave::Initial) => {
+                if members.item == 0 {
                     queue_bookings(
                         &self.progress,
                         &self.control,
@@ -586,9 +592,8 @@ impl FreightSettlementTiles {
                     );
                     WordBalance::at(&self.resources, base).store(stock);
                 }
-                self.count_queue(comptime!(Wave::Initial), invocation, queued, members);
+                self.count_queue(invocation, queued, members);
             }
-            KernelStage::Reset => self.reset_resource(self.resource(invocation)),
             KernelStage::Propose => self.chunk_bookings(comptime!(SharePhase::Claims), members),
             KernelStage::Commit => self.chunk_bookings(comptime!(SharePhase::Commit), members),
             KernelStage::EmitClaims => self.emit_booking(invocation, members),
@@ -607,9 +612,8 @@ impl FreightSettlementTiles {
                 self.publish_claim_count(count, members);
             }
             KernelStage::ClaimTotal => self.tally_claims(invocation, members),
-            KernelStage::Queue(wave) => self.queue_stage(wave, members),
+            KernelStage::Queue => self.queue_stage(members),
             KernelStage::Fold(phase) => self.fold_chunks(phase, members),
-            KernelStage::FoldQueue => self.fold_chunks(comptime!(SharePhase::Commit), members),
             KernelStage::ClaimOffsets => self.store_claim_offset(invocation),
             KernelStage::Resolve => {
                 let id = self.resource(invocation);

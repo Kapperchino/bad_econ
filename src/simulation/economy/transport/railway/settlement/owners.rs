@@ -339,12 +339,6 @@ impl FreightSettlementTiles {
         self.group_sum(total, members)
     }
 
-    pub(super) fn retry_writer(&self, members: &Members) -> bool {
-        let keys = ceildiv(max(self.share_keys(), 1), members.width);
-        let chunk = max(members.group, keys) - keys;
-        members.unit == 0 && members.group >= keys && chunk + 1 == max(self.used_chunks(), 1)
-    }
-
     pub(super) fn fold_chunks(&mut self, #[comptime] phase: SharePhase, members: &Members) {
         let keys = ceildiv(max(self.share_keys(), 1), members.width);
         let shared = self.shared_bookings(members) > 0;

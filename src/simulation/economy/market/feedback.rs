@@ -4,13 +4,19 @@ use crate::ledger::TickLayout;
 use crate::simulation::economy::{
     market::sorting::sort_pairs, parameters::EmptyOrderMode, search::SearchColumn, *,
 };
+use crate::simulation::parallel::workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree};
 use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::storage::{codes::code_word, rows::Columns, rows::word_layout};
-use crate::simulation::system::{Kernel, Partitioning};
+use crate::simulation::system::{Kernel, Partitioning, active_walk};
 
 const ABSENT_KEY: u32 = u32::MAX;
 const SCATTERED_LANES: u32 = 256;
 const SCATTERED_ITEMS: u32 = 4;
+const RUN_HEAD: u32 = 1;
+const UNFILLED_OVERFLOW: u32 = 2;
+const OBSERVED_OVERFLOW: u32 = 4;
+const STARTS_TILE: u32 = 8;
+const ENDS_TILE: u32 = 16;
 
 word_layout!(
     pub(super) struct FeedbackEntry {
@@ -18,8 +24,7 @@ word_layout!(
         unfilled: TickLayout => UNFILLED,
         observed: TickLayout => OBSERVED,
         observations: u32 => OBSERVATIONS,
-        length: u32 => LENGTH,
-        overflow: u32 => OVERFLOW,
+        edges: u32 => EDGES,
         request: u32 => REQUEST,
         actor: u32 => ACTOR,
         seller: u32 => SELLER,
@@ -89,8 +94,13 @@ impl FeedbackTile {
 
     pub(in crate::simulation) fn words(self, ids: usize) -> usize {
         let tiles = self.tiles(ids);
-        JournalHeader::WORDS + tiles + tiles * self.entries() as usize * FeedbackEntry::WORDS
+        JournalHeader::WORDS + 2 * tiles + tiles * self.entries() as usize * FeedbackEntry::WORDS
     }
+}
+
+pub(in crate::simulation) fn journal_capacity(actors: usize) -> usize {
+    let slots = actors + (SCATTERED_LANES * SCATTERED_ITEMS) as usize;
+    JournalHeader::WORDS + 2 * slots + slots * FeedbackEntry::WORDS
 }
 
 pub(in crate::simulation) fn staple_tracking(
@@ -106,12 +116,6 @@ pub(in crate::simulation) fn staple_tracking(
         ) => Feature::Enabled,
         _ => Feature::Disabled,
     }
-}
-
-pub(in crate::simulation) fn journal_capacity(actors: usize) -> usize {
-    let entries = (SCATTERED_LANES * SCATTERED_ITEMS) as usize;
-    let slots = actors + entries;
-    JournalHeader::WORDS + slots + slots * FeedbackEntry::WORDS
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -157,6 +161,53 @@ impl FirmFeedback {
         self.unfilled.merge(&other.unfilled);
         self.observed.merge(&other.observed);
         self.observations += other.observations;
+    }
+
+    fn enter(&mut self, key: u32, previous: u32, position: u32) {
+        let head = position == 0 || previous != key;
+        self.key = key;
+        self.unfilled.value = select(head, 0u64, self.unfilled.value);
+        self.unfilled.overflow = self.unfilled.overflow && !head;
+        self.observed.value = select(head, 0u64, self.observed.value);
+        self.observed.overflow = self.observed.overflow && !head;
+        self.observations = select(head, 0u32, self.observations);
+        self.owner |= head;
+    }
+
+    fn record(&mut self, amount: u64, observed: u32) {
+        self.unfilled.add(amount);
+        self.observed.add(select(observed != 0, amount, 0u64));
+        self.observations += observed;
+    }
+
+    fn after(&self, carried: &FirmFeedback) -> FirmFeedback {
+        let unfilled = carried.unfilled.joined(&self.unfilled);
+        let observed = carried.observed.joined(&self.observed);
+        FirmFeedback {
+            key: self.key,
+            unfilled: SegmentTotal {
+                value: select(self.owner, self.unfilled.value, unfilled.value),
+                overflow: (self.owner && self.unfilled.overflow)
+                    || (!self.owner && unfilled.overflow),
+            },
+            observed: SegmentTotal {
+                value: select(self.owner, self.observed.value, observed.value),
+                overflow: (self.owner && self.observed.overflow)
+                    || (!self.owner && observed.overflow),
+            },
+            observations: select(
+                self.owner,
+                self.observations,
+                carried.observations + self.observations,
+            ),
+            owner: self.owner,
+        }
+    }
+
+    fn flags(&self) -> u32 {
+        select(self.owner, RUN_HEAD, 0u32)
+            | select(self.unfilled.overflow, UNFILLED_OVERFLOW, 0u32)
+            | select(self.observed.overflow, OBSERVED_OVERFLOW, 0u32)
     }
 
     fn fold(&self, feedback: &[u32], staple: &StapleJournal, #[comptime] stores: Feature) {
@@ -207,6 +258,72 @@ impl TileEntries {
 }
 
 #[derive(CubeType)]
+struct RunTree {
+    unfilled: Shared<[u64]>,
+    observed: Shared<[u64]>,
+    observations: Shared<[u32]>,
+    flags: Shared<[u32]>,
+}
+
+#[cube]
+impl RunTree {
+    fn lanes(run: &FirmFeedback, members: &Members) -> RunTree {
+        RunTree {
+            unfilled: WorkgroupTree::lanes::<u64>(run.unfilled.value, members),
+            observed: WorkgroupTree::lanes::<u64>(run.observed.value, members),
+            observations: WorkgroupTree::lanes::<u32>(run.observations, members),
+            flags: WorkgroupTree::lanes::<u32>(run.flags(), members),
+        }
+    }
+
+    fn carried(&self, members: &Members) -> FirmFeedback {
+        let lane = (max(members.unit, 1) - 1) as usize;
+        let leading = members.unit == 0;
+        let flags = self.flags[lane];
+        FirmFeedback {
+            key: ABSENT_KEY.runtime(),
+            unfilled: SegmentTotal {
+                value: select(leading, 0u64, self.unfilled[lane]),
+                overflow: !leading && (flags & UNFILLED_OVERFLOW) != 0,
+            },
+            observed: SegmentTotal {
+                value: select(leading, 0u64, self.observed[lane]),
+                overflow: !leading && (flags & OBSERVED_OVERFLOW) != 0,
+            },
+            observations: select(leading, 0u32, self.observations[lane]),
+            owner: false.runtime(),
+        }
+    }
+}
+
+#[cube]
+impl TreeStorage for RunTree {
+    fn merge(&mut self, destination: usize, source: usize) {
+        let flags = self.flags[destination];
+        let open = (flags & RUN_HEAD) == 0;
+        let unfilled = self.unfilled[destination] + self.unfilled[source];
+        let observed = self.observed[destination] + self.observed[source];
+        let wraps = select(
+            unfilled < self.unfilled[destination],
+            UNFILLED_OVERFLOW,
+            0u32,
+        ) | select(
+            observed < self.observed[destination],
+            OBSERVED_OVERFLOW,
+            0u32,
+        );
+        self.unfilled[destination] = select(open, unfilled, self.unfilled[destination]);
+        self.observed[destination] = select(open, observed, self.observed[destination]);
+        self.observations[destination] = select(
+            open,
+            self.observations[destination] + self.observations[source],
+            self.observations[destination],
+        );
+        self.flags[destination] = select(open, flags | self.flags[source] | wraps, flags);
+    }
+}
+
+#[derive(CubeType)]
 pub(super) struct FeedbackJournal {
     words: Words,
     tiles: u32,
@@ -241,9 +358,21 @@ impl FeedbackJournal {
             .set(comptime!(JournalHeader::WORDS as u32) + tile, requests);
     }
 
+    fn run_count(&self, tile: u32) -> u32 {
+        self.words
+            .get(comptime!(JournalHeader::WORDS as u32) + self.tiles + tile)
+    }
+
+    fn set_run_count(&mut self, tile: u32, runs: u32) {
+        self.words.set(
+            comptime!(JournalHeader::WORDS as u32) + self.tiles + tile,
+            runs,
+        );
+    }
+
     fn entry(&self, slot: u32, #[comptime] field: usize) -> u32 {
         comptime!(JournalHeader::WORDS as u32)
-            + self.tiles
+            + 2 * self.tiles
             + comptime!(field as u32) * self.slots
             + slot
     }
@@ -283,7 +412,8 @@ impl FeedbackJournal {
         );
     }
 
-    fn store_run(&mut self, slot: u32, run: &FirmFeedback, length: u32) {
+    fn store_run(&mut self, slot: u32, run: &FirmFeedback, edges: u32) {
+        self.store(slot, comptime!(FeedbackEntry::KEY), run.key);
         self.store_wide(
             slot,
             comptime!(FeedbackEntry::UNFILLED_LOW),
@@ -299,25 +429,28 @@ impl FeedbackJournal {
             comptime!(FeedbackEntry::OBSERVATIONS),
             run.observations,
         );
-        self.store(slot, comptime!(FeedbackEntry::LENGTH), length);
         self.store(
             slot,
-            comptime!(FeedbackEntry::OVERFLOW),
-            u32::cast_from(run.unfilled.overflow) | (u32::cast_from(run.observed.overflow) << 1),
+            comptime!(FeedbackEntry::EDGES),
+            (run.flags() & (UNFILLED_OVERFLOW | OBSERVED_OVERFLOW)) | edges,
         );
     }
 
+    fn edges(&self, slot: u32) -> u32 {
+        self.field(slot, comptime!(FeedbackEntry::EDGES))
+    }
+
     fn run(&self, slot: u32) -> FirmFeedback {
-        let overflow = self.field(slot, comptime!(FeedbackEntry::OVERFLOW));
+        let edges = self.edges(slot);
         FirmFeedback {
-            key: ABSENT_KEY.runtime(),
+            key: self.field(slot, comptime!(FeedbackEntry::KEY)),
             unfilled: SegmentTotal {
                 value: self.wide(slot, comptime!(FeedbackEntry::UNFILLED_LOW)),
-                overflow: (overflow & 1) != 0,
+                overflow: (edges & UNFILLED_OVERFLOW) != 0,
             },
             observed: SegmentTotal {
                 value: self.wide(slot, comptime!(FeedbackEntry::OBSERVED_LOW)),
-                overflow: (overflow & 2) != 0,
+                overflow: (edges & OBSERVED_OVERFLOW) != 0,
             },
             observations: self.field(slot, comptime!(FeedbackEntry::OBSERVATIONS)),
             owner: false.runtime(),
@@ -336,57 +469,97 @@ impl FeedbackJournal {
             sort_pairs(&mut entries.keys, span, members);
         }
         sync_cube();
+        let mut runs = HeadRuns::new(comptime!(tile.items));
+        let mut tails = Array::<u32>::new(comptime!(tile.items as usize));
+        let mut run = FirmFeedback::none();
+        let mut emitted = 0u32;
         #[unroll]
         for item in 0..comptime!(tile.items) {
-            let position = item * comptime!(tile.lanes) + members.unit;
+            let position = members.unit * comptime!(tile.items) + item;
             let key = entries.key(position);
-            let slot = members.group * span + position;
-            self.store(slot, comptime!(FeedbackEntry::KEY), key);
-            let previous = entries.key(max(position, 1) - 1);
-            if key != ABSENT_KEY && (position == 0 || previous != key) {
-                let mut run = FirmFeedback::none();
-                let mut cursor = position;
-                while cursor < span && entries.key(cursor) == key {
-                    let local = entries.local(cursor);
-                    let amount = entries.amounts[local as usize];
-                    let flag = entries.flags[local as usize];
-                    run.unfilled.add(amount);
-                    run.observed.add(select(flag != 0, amount, 0u64));
-                    run.observations += flag;
-                    cursor += 1;
-                }
-                self.store_run(slot, &run, cursor - position);
+            let local = entries.local(position);
+            let tail = position + 1 == span || entries.key(min(position + 1, span - 1)) != key;
+            run.enter(key, entries.key(max(position, 1) - 1), position);
+            run.record(
+                entries.amounts[local as usize],
+                entries.flags[local as usize],
+            );
+            runs.set(item, &run);
+            let listed = tail && key != ABSENT_KEY;
+            tails[item as usize] = u32::cast_from(listed);
+            emitted += u32::cast_from(listed);
+        }
+        let mut tree = RunTree::lanes(&run, members);
+        WorkgroupTree::inclusive_scan::<RunTree>(&mut tree, members);
+        let carried = tree.carried(members);
+        let ranks = parallel::prefix_sum::<u32>(emitted, members);
+        let first = entries.key(0);
+        let mut slot = members.group * span + ranks.inclusive - emitted;
+        #[unroll]
+        for item in 0..comptime!(tile.items) {
+            if tails[item as usize] != 0 {
+                let run = runs.get(item).after(&carried);
+                let position = members.unit * comptime!(tile.items) + item;
+                let edges = select(run.key == first, STARTS_TILE, 0u32)
+                    | select(position + 1 == span, ENDS_TILE, 0u32);
+                self.store_run(slot, &run, edges);
+                slot += 1;
             }
+        }
+        if members.unit == 0 {
+            self.set_run_count(members.group, ranks.total);
         }
     }
 
-    fn grouped_run(
+    fn continues(&self, tile: u32, key: u32, #[comptime] shape: FeedbackTile) -> bool {
+        let previous = max(tile, 1) - 1;
+        let count = self.run_count(previous);
+        let slot = previous * comptime!(shape.entries()) + max(count, 1) - 1;
+        tile > 0
+            && count > 0
+            && self.field(slot, comptime!(FeedbackEntry::KEY)) == key
+            && (self.edges(slot) & ENDS_TILE) != 0
+    }
+
+    fn grouped_runs(
         &self,
-        events: u32,
-        #[comptime] tile: FeedbackTile,
+        feedback: &[u32],
+        staple: &StapleJournal,
+        tiles: u32,
+        #[comptime] shape: FeedbackTile,
+        #[comptime] stores: Feature,
         members: &Members,
-    ) -> FirmFeedback {
-        let span = comptime!(tile.entries());
-        let id = members.item;
-        let mut run = FirmFeedback::none();
-        if id < events {
-            let key = self.field(id, comptime!(FeedbackEntry::KEY));
-            let previous = self.field(max(id, 1) - 1, comptime!(FeedbackEntry::KEY));
-            if key != ABSENT_KEY && (id == 0 || previous != key) {
-                run.key = key;
-                run.owner = true;
-                run.merge(&self.run(id));
-                let mut next = id + self.field(id, comptime!(FeedbackEntry::LENGTH));
-                while next < events
-                    && next % span == 0
-                    && self.field(next, comptime!(FeedbackEntry::KEY)) == key
-                {
-                    run.merge(&self.run(next));
-                    next += self.field(next, comptime!(FeedbackEntry::LENGTH));
+    ) {
+        let span = comptime!(shape.entries());
+        let tile = members.group;
+        let count = self.run_count(tile);
+        #[unroll]
+        for item in 0..comptime!(shape.items) {
+            let index = item * comptime!(shape.lanes) + members.unit;
+            if index < count {
+                let slot = tile * span + index;
+                let mut run = self.run(slot);
+                let edges = self.edges(slot);
+                run.owner = !(index == 0
+                    && (edges & STARTS_TILE) != 0
+                    && self.continues(tile, run.key, shape));
+                let mut open = run.owner && index + 1 == count && (edges & ENDS_TILE) != 0;
+                let mut next = tile + 1;
+                while open && next < tiles {
+                    let follower = next * span;
+                    let followers = self.run_count(next);
+                    let joined = followers > 0
+                        && self.field(follower, comptime!(FeedbackEntry::KEY)) == run.key
+                        && (self.edges(follower) & STARTS_TILE) != 0;
+                    if joined {
+                        run.merge(&self.run(follower));
+                    }
+                    open = joined && followers == 1 && (self.edges(follower) & ENDS_TILE) != 0;
+                    next += 1;
                 }
+                run.fold(feedback, staple, stores);
             }
         }
-        run
     }
 
     fn scattered_runs(
@@ -394,40 +567,41 @@ impl FeedbackJournal {
         feedback: &[u32],
         staple: &StapleJournal,
         tiles: u32,
-        #[comptime] tile: FeedbackTile,
+        #[comptime] shape: FeedbackTile,
         #[comptime] stores: Feature,
         members: &Members,
     ) {
-        let span = comptime!(tile.entries());
-        let mut keys = Shared::<[u32]>::new_slice(comptime!(tile.entries() as usize));
-        let mut heads = HeadRuns::new(comptime!(tile.items));
+        let span = comptime!(shape.entries());
+        let tile = members.group;
+        let count = self.run_count(tile);
+        let mut keys = Shared::<[u32]>::new_slice(comptime!(shape.entries() as usize));
+        let mut heads = HeadRuns::new(comptime!(shape.items));
         #[unroll]
-        for item in 0..comptime!(tile.items) {
-            let slot = members.group * span + item * comptime!(tile.lanes) + members.unit;
-            let key = self.field(slot, comptime!(FeedbackEntry::KEY));
-            let previous = self.field(max(slot, 1) - 1, comptime!(FeedbackEntry::KEY));
-            let mut run = FirmFeedback::none();
-            run.key = key;
-            run.owner = key != ABSENT_KEY && (slot % span == 0 || previous != key);
-            if run.owner {
-                run.merge(&self.run(slot));
-            }
+        for item in 0..comptime!(shape.items) {
+            let index = item * comptime!(shape.lanes) + members.unit;
+            let present = index < count;
+            let mut run = self.run(tile * span + min(index, count));
+            run.key = select(present, run.key, ABSENT_KEY);
+            run.owner = present;
             heads.set(item, &run);
         }
         for other in 0..tiles {
+            let others = self.run_count(other);
             #[unroll]
-            for item in 0..comptime!(tile.items) {
-                let local = item * comptime!(tile.lanes) + members.unit;
-                keys[local as usize] =
-                    self.field(other * span + local, comptime!(FeedbackEntry::KEY));
+            for item in 0..comptime!(shape.items) {
+                let index = item * comptime!(shape.lanes) + members.unit;
+                if index < others {
+                    keys[index as usize] =
+                        self.field(other * span + index, comptime!(FeedbackEntry::KEY));
+                }
             }
             sync_cube();
-            if other != members.group {
+            if other != tile {
                 #[unroll]
-                for item in 0..comptime!(tile.items) {
+                for item in 0..comptime!(shape.items) {
                     let mut run = heads.get(item);
                     let mut low = 0u32;
-                    let mut high = span.runtime();
+                    let mut high = others;
                     while low < high {
                         let middle = low + (high - low) / 2;
                         let before = keys[middle as usize] < run.key;
@@ -435,11 +609,11 @@ impl FeedbackJournal {
                         high = select(before, high, middle);
                     }
                     let found =
-                        run.owner && low < span && keys[min(low, span - 1) as usize] == run.key;
-                    if found && other < members.group {
+                        run.owner && low < others && keys[min(low, span - 1) as usize] == run.key;
+                    if found && other < tile {
                         run.owner = false;
                     }
-                    if found && other > members.group {
+                    if found && other > tile {
                         run.merge(&self.run(other * span + low));
                     }
                     heads.set(item, &run);
@@ -448,7 +622,7 @@ impl FeedbackJournal {
             sync_cube();
         }
         #[unroll]
-        for item in 0..comptime!(tile.items) {
+        for item in 0..comptime!(shape.items) {
             heads.get(item).fold(feedback, staple, stores);
         }
     }
@@ -517,9 +691,7 @@ impl HeadRuns {
         self.unfilled[at] = run.unfilled.value;
         self.observed[at] = run.observed.value;
         self.observations[at] = run.observations;
-        self.states[at] = u32::cast_from(run.owner)
-            | (u32::cast_from(run.unfilled.overflow) << 1)
-            | (u32::cast_from(run.observed.overflow) << 2);
+        self.states[at] = run.flags();
     }
 
     fn get(&self, item: u32) -> FirmFeedback {
@@ -529,16 +701,21 @@ impl HeadRuns {
             key: self.firms[at],
             unfilled: SegmentTotal {
                 value: self.unfilled[at],
-                overflow: (state & 2) != 0,
+                overflow: (state & UNFILLED_OVERFLOW) != 0,
             },
             observed: SegmentTotal {
                 value: self.observed[at],
-                overflow: (state & 4) != 0,
+                overflow: (state & OBSERVED_OVERFLOW) != 0,
             },
             observations: self.observations[at],
-            owner: (state & 1) != 0,
+            owner: (state & RUN_HEAD) != 0,
         }
     }
+}
+
+#[cube]
+fn keyed_source(source: u32) -> bool {
+    source != code_word::<orders::FeedbackSource>(orders::FeedbackSource::ObserveStaples)
 }
 
 #[cube]
@@ -743,6 +920,15 @@ impl SegmentTotal {
         self.add(other.value);
         self.overflow |= other.overflow;
     }
+
+    fn joined(&self, other: &SegmentTotal) -> SegmentTotal {
+        let mut total = SegmentTotal {
+            value: self.value,
+            overflow: self.overflow,
+        };
+        total.merge(other);
+        total
+    }
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -792,12 +978,13 @@ impl Kernel for RecordFeedback {
             config.separate_stores,
             parameters.market,
         ));
-        for group in space {
+        let context =
+            orders::FeedbackContext::of(&input.feedback, &control, comptime!(input.origin));
+        let events = min(feedback_events(&context, &parameters), input.ids);
+        let keyed = keyed_source(context.source);
+        for group in active_walk(space, max(ceildiv(events, span), 1)) {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let context =
-                    orders::FeedbackContext::of(&input.feedback, &control, comptime!(input.origin));
-                let events = min(feedback_events(&context, &parameters), input.ids);
                 if members.item == 0 {
                     journal.set_header(comptime!(JournalHeader::EVENTS), events);
                     journal.set_header(comptime!(JournalHeader::SOURCE), context.source);
@@ -833,7 +1020,9 @@ impl Kernel for RecordFeedback {
                         entries.stash(local, &outcome);
                         requested += journal.field(id, comptime!(FeedbackEntry::REQUEST));
                     }
-                    journal.collect(&mut entries, comptime!(input.order), tile, &members);
+                    if keyed {
+                        journal.collect(&mut entries, comptime!(input.order), tile, &members);
+                    }
                     if comptime!(tracking == Feature::Enabled) {
                         let total =
                             parallel::reduce::<u32>(requested, comptime!(Reduction::Sum), &members);
@@ -875,11 +1064,12 @@ impl Kernel for FoldFeedback {
         let tile = comptime!(input.tile);
         let journal = FeedbackJournal::new(Words::buffer(&input.journal), input.tiles, tile);
         let staple = StapleJournal::new(input.actors);
-        for group in space {
+        let events = journal.header(comptime!(JournalHeader::EVENTS));
+        let tiles = ceildiv(events, comptime!(tile.entries()));
+        let keyed = keyed_source(journal.header(comptime!(JournalHeader::SOURCE)));
+        for group in active_walk(space, max(tiles, 1)) {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let events = journal.header(comptime!(JournalHeader::EVENTS));
-                let tiles = ceildiv(events, comptime!(tile.entries()));
                 if comptime!(input.origin != orders::FeedbackOrigin::Header) && members.item == 0 {
                     orders::FeedbackContext {
                         source: journal.header(comptime!(JournalHeader::SOURCE)),
@@ -888,12 +1078,15 @@ impl Kernel for FoldFeedback {
                     }
                     .store(&input.feedback);
                 }
-                if members.group < tiles {
+                if keyed && members.group < tiles {
                     match comptime!(input.order) {
-                        FeedbackOrder::Grouped => journal.grouped_run(events, tile, &members).fold(
+                        FeedbackOrder::Grouped => journal.grouped_runs(
                             &input.feedback,
                             &staple,
+                            tiles,
+                            tile,
                             comptime!(input.stores),
+                            &members,
                         ),
                         FeedbackOrder::Scattered => journal.scattered_runs(
                             &input.feedback,
@@ -904,9 +1097,9 @@ impl Kernel for FoldFeedback {
                             &members,
                         ),
                     }
-                    if comptime!(input.tracking == Feature::Enabled) {
-                        journal.allocate_requests(&input.feedback, &staple, tiles, tile, &members);
-                    }
+                }
+                if comptime!(input.tracking == Feature::Enabled) && members.group < tiles {
+                    journal.allocate_requests(&input.feedback, &staple, tiles, tile, &members);
                 }
             }
         }

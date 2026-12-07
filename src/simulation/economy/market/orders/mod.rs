@@ -1,6 +1,7 @@
 use super::sorting::preceding;
 use crate::domain::codes::word_codes;
 use crate::simulation::capabilities::Backend;
+use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::scatter::{ScatterGroups, scatter_words};
 use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::{
@@ -401,7 +402,7 @@ pub(in crate::simulation) fn prepare_folded_dispatch(
 ) {
     FoldedDispatch::launch_tiled(
         device,
-        Tiling::whole(ITEMS, device.workgroup as usize, device.workgroup),
+        Tiling::whole(ITEMS, MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
         |_| FoldedDispatchInputLaunch {
             control: control.buffer_arg(),
             dispatches: dispatches.buffer_arg(),
@@ -1243,45 +1244,6 @@ fn radix_histogram_offset(
             }
             offset
         }
-    }
-}
-
-#[cfg(test)]
-pub(in crate::simulation) fn feedback_boundary(
-    device: &Device,
-    control: &CubeTensor,
-    feedback: &CubeTensor,
-    source: FeedbackSource,
-) {
-    FeedbackBoundary::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-        FeedbackInputLaunch {
-            control: control.buffer_arg(),
-            feedback: feedback.buffer_arg(),
-            source,
-        }
-    });
-}
-
-#[cfg(test)]
-#[derive(CubeType, CubeLaunch)]
-struct FeedbackInput {
-    control: Box<[u32]>,
-    feedback: Box<[u32]>,
-    #[cube(comptime)]
-    source: FeedbackSource,
-}
-
-#[cfg(test)]
-struct FeedbackBoundary;
-
-#[cfg(test)]
-#[cube]
-impl Kernel for FeedbackBoundary {
-    type Input = FeedbackInput;
-
-    fn execute(input: FeedbackInput, _space: &Partitioning) {
-        FeedbackContext::boundary(&Words::buffer(&input.control), comptime!(input.source))
-            .store(&input.feedback);
     }
 }
 

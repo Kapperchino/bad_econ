@@ -220,19 +220,13 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
             simulation
                 .device
                 .write(&simulation.market.work.scratch, outcomes);
-            feedback_boundary(
-                &simulation.device,
-                &simulation.economy.control,
-                &simulation.market.work.feedback,
-                FeedbackSource::Constructed,
-            );
-            simulation.feedback_operation(
-                EconomyStage::RecordFeedback,
+            simulation.record_feedback(
                 count,
                 &EconomyParameters {
                     discovery,
                     ..parameters
                 },
+                FeedbackOrigin::Boundary(FeedbackSource::Constructed),
             );
             Ok(FeedbackSnapshot {
                 feedback: simulation.device.read(&simulation.market.work.feedback)?,

@@ -439,5 +439,6 @@ impl FreightSettlementTiles {
                 maximum(previous, wanted),
             );
         }
+        self.reset_resource(id);
     }
 }

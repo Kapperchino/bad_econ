@@ -369,9 +369,10 @@ pub(super) fn reset(input: &mut SearchTiles, members: &Members) {
                 .price_table
                 .store_word(PriceTable::new(config).base() + field, 0);
         }
-        clear_list(config, comptime!(BrokerList::Requests));
+        config
+            .price_table
+            .store_word(PriceTable::new(config).requests(), 0u32);
         clear_list(config, comptime!(BrokerList::Published));
-        clear_list(config, comptime!(BrokerList::Discoveries));
         clear_list(config, comptime!(BrokerList::SellerRetries));
         config.price_table.store_word(
             counter(config, comptime!(Counter::MarketGood)),
@@ -2678,8 +2679,7 @@ fn plan_discovery(input: &SearchTiles, slot: u32, actor: u32) {
             || input.program.commercial_metrics == configuration::Feature::Enabled
     ) {
         config.price_table.store_word(
-            PriceTable::new(config).list_entries(comptime!(BrokerList::Discoveries))
-                + slot as usize,
+            PriceTable::new(config).discoveries() + slot as usize,
             discovered,
         );
     }
@@ -2699,7 +2699,7 @@ pub(super) fn enqueue(input: &mut SearchTiles, members: &Members) {
             || input.program.commercial_metrics == configuration::Feature::Enabled
     ) {
         let count = input.control[SEARCHES_WORD];
-        let entries = PriceTable::new(config).list_entries(comptime!(BrokerList::Discoveries));
+        let entries = PriceTable::new(config).discoveries();
         let span = members.width * comptime!(QUEUE_RUN);
         let chunk = max(members.group, 1) - 1;
         let start = chunk * span;
@@ -3302,7 +3302,6 @@ pub(in crate::simulation::economy) fn seller_decision(
 struct PublishedHoldings {
     brokers: Shared<[u32]>,
     units: Shared<[u32]>,
-    retained: Shared<[u32]>,
     broker: u32,
     held: Reservations,
 }
@@ -3313,7 +3312,6 @@ impl PublishedHoldings {
         PublishedHoldings {
             brokers: Shared::<[u32]>::new_slice(comptime!(LIST_BATCH as usize)),
             units: Shared::<[u32]>::new_slice(comptime!(LIST_BATCH as usize)),
-            retained: Shared::<[u32]>::new_slice(comptime!(LIST_BATCH as usize)),
             broker,
             held: Reservations::none(),
         }
@@ -3325,23 +3323,14 @@ impl BatchVisitor for PublishedHoldings {
     fn load(&mut self, config: &EconomyConfig, slot: u32, entry: u32) {
         self.brokers[slot as usize] = read(config, entry, comptime!(Column::Matched));
         self.units[slot as usize] = read(config, entry, comptime!(Column::QuantityLow));
-        self.retained[slot as usize] = read(config, entry, comptime!(Column::RetainedHeld));
     }
 
     fn consume(&mut self, _config: &EconomyConfig, count: u32, _members: &Members) {
         for index in 0..count {
-            let broker = self.brokers[index as usize];
             self.held.add(
                 &Holding {
-                    broker,
+                    broker: self.brokers[index as usize],
                     units: self.units[index as usize],
-                },
-                self.broker,
-            );
-            self.held.add(
-                &Holding {
-                    broker,
-                    units: self.retained[index as usize],
                 },
                 self.broker,
             );
@@ -3652,28 +3641,20 @@ fn lane_broker(config: &EconomyConfig, slot: u32) -> u32 {
 }
 
 #[derive(CubeType)]
-struct RetryHoldings {
+struct RetryQueue {
     buyers: Shared<[u32]>,
-    brokers: Shared<[u32]>,
-    units: Shared<[u32]>,
     retried: Shared<[u32]>,
-    broker: u32,
-    held: Reservations,
     queued: u32,
     #[cube(comptime)]
     scan: parallel::ScanMode,
 }
 
 #[cube]
-impl RetryHoldings {
-    fn new(broker: u32, #[comptime] scan: parallel::ScanMode) -> Self {
-        RetryHoldings {
+impl RetryQueue {
+    fn new(#[comptime] scan: parallel::ScanMode) -> Self {
+        RetryQueue {
             buyers: Shared::<[u32]>::new_slice(comptime!(LIST_BATCH as usize)),
-            brokers: Shared::<[u32]>::new_slice(comptime!(LIST_BATCH as usize)),
-            units: Shared::<[u32]>::new_slice(comptime!(LIST_BATCH as usize)),
             retried: Shared::<[u32]>::new_slice(comptime!(LIST_BATCH as usize)),
-            broker,
-            held: Reservations::none(),
             queued: 0,
             scan,
         }
@@ -3681,25 +3662,13 @@ impl RetryHoldings {
 }
 
 #[cube]
-impl BatchVisitor for RetryHoldings {
+impl BatchVisitor for RetryQueue {
     fn load(&mut self, config: &EconomyConfig, slot: u32, entry: u32) {
-        let holding = Holding::kept(config, entry);
         self.buyers[slot as usize] = entry;
-        self.brokers[slot as usize] = holding.broker;
-        self.units[slot as usize] = holding.units;
         self.retried[slot as usize] = u32::cast_from(retried(config, entry));
     }
 
     fn consume(&mut self, config: &EconomyConfig, count: u32, members: &Members) {
-        for index in 0..count {
-            self.held.add(
-                &Holding {
-                    broker: self.brokers[index as usize],
-                    units: self.units[index as usize],
-                },
-                self.broker,
-            );
-        }
         let prefix = batch_prefix(
             &self.retried,
             count,
@@ -3727,37 +3696,46 @@ impl BatchVisitor for RetryHoldings {
 }
 
 #[cube]
+fn request_holdings(config: &EconomyConfig, slot: u32, broker: u32) -> Reservations {
+    let requests = PriceTable::new(config).request_groups();
+    let segment = requests.segment(config, slot);
+    let mut held = Reservations::none();
+    for index in segment.start..segment.end {
+        held.add(&Holding::kept(config, requests.item(config, index)), broker);
+    }
+    held
+}
+
+#[cube]
 pub(super) fn retry_capacity(input: &SearchTiles, members: &Members) {
     let config = &input.config;
     let broker = lane_broker(config, members.item);
     let table = PriceTable::new(config);
-    let requests = BlockList::open(config, comptime!(BrokerList::Requests));
-    let mut holdings = RetryHoldings::new(broker, comptime!(input.parameters.scan));
-    visit_queue::<RetryHoldings>(
+    let mut retries = RetryQueue::new(comptime!(input.parameters.scan));
+    visit_queue::<RetryQueue>(
         config,
-        table.list_entries(comptime!(BrokerList::Requests)),
-        requests.count(config, 0),
-        &mut holdings,
+        table.request_entries(),
+        config.price_table[table.requests()],
+        &mut retries,
         comptime!(LIST_BATCH),
         members,
     );
     if members.item == 0 {
-        config.price_table.store_word(
-            counter(config, comptime!(Counter::Retries)),
-            holdings.queued,
-        );
+        config
+            .price_table
+            .store_word(counter(config, comptime!(Counter::Retries)), retries.queued);
     }
     if input.parameters.matching_round == 0 && broker < config.actors {
         fold_requests(config, &input.control, broker);
     }
-    if holdings.queued > 0 && broker < config.actors {
+    if retries.queued > 0 && broker < config.actors {
+        let held = request_holdings(config, members.item, broker);
         let row = broker_row(config, broker);
         let labor = BrokerLabor::load(config, broker);
-        let used = holdings.held.units
-            + labor.administration(labor.prior_orders, holdings.held.orders) as u32;
+        let used = held.units + labor.administration(labor.prior_orders, held.orders) as u32;
         config.commercial().brokers.store_word(
             row + comptime!(BrokerField::PriorOrders as usize),
-            labor.prior_orders + holdings.held.orders,
+            labor.prior_orders + held.orders,
         );
         config.commercial().brokers.store_word(
             row + comptime!(BrokerField::Capacity as usize),
@@ -3800,16 +3778,11 @@ pub(super) fn publish(input: &mut SearchTiles, members: &Members) {
             let fallback = fallback_score(config, buyer);
             let incumbent = held_score(config, buyer);
             let mut chosen = no_actor();
-            let mut retained = 0u32;
+            let mut restored = false;
             if fresh < config.actors
                 && lt(quoted_score(config, buyer), minimum(fallback, incumbent))
             {
                 chosen = fresh;
-                retained = select(
-                    held == fresh,
-                    held_value(config, buyer, comptime!(Column::QuantityLow)),
-                    0,
-                );
             } else {
                 let amount =
                     read_wide(config, buyer, comptime!(WideColumn::Quantity)).extract(LOW_WORD);
@@ -3820,11 +3793,12 @@ pub(super) fn publish(input: &mut SearchTiles, members: &Members) {
                 }
                 if held < config.actors && lt(incumbent, fallback) {
                     chosen = held;
+                    restored = true;
                     transfer_offer(config, buyer, comptime!(HeldOffer::Restore));
                 }
             }
             if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled)
-                && chosen != held
+                && !restored
                 && held < config.actors
             {
                 write(
@@ -3835,7 +3809,6 @@ pub(super) fn publish(input: &mut SearchTiles, members: &Members) {
                 );
             }
             write(config, buyer, chosen, comptime!(Column::Matched));
-            write(config, buyer, retained, comptime!(Column::RetainedHeld));
             published = select(chosen < config.actors, buyer, NO_ACTOR);
             if chosen < config.actors {
                 let seller = read(config, buyer, comptime!(Column::Seller));

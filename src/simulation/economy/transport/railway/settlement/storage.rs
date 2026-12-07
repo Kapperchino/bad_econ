@@ -57,13 +57,8 @@ impl ClaimStorage {
 
     pub fn retry_stages(fusion: DispatchFusion) -> &'static [Stage] {
         match fusion {
-            DispatchFusion::Deferred => &[
-                Stage::Queue,
-                Stage::Reset,
-                Stage::Propose,
-                Stage::CountClaims,
-            ],
-            DispatchFusion::Fused => &[Stage::Reset, Stage::Propose, Stage::CountClaims],
+            DispatchFusion::Deferred => &[Stage::Queue, Stage::Propose, Stage::CountClaims],
+            DispatchFusion::Fused => &[Stage::Propose, Stage::CountClaims],
         }
     }
 }

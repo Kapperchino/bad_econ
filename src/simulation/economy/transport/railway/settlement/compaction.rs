@@ -23,25 +23,16 @@ impl FreightSettlementTiles {
         value
     }
 
-    fn queue_domain(&self, #[comptime] wave: Wave) -> u32 {
-        match comptime!(wave) {
-            Wave::Initial => self.parameters.active(&self.control),
-            Wave::Retry => self.progress[comptime!(Wave::Initial.progress())],
-        }
+    fn queue_domain(&self) -> u32 {
+        self.parameters.active(&self.control)
     }
 
-    pub(super) fn count_queue(
-        &mut self,
-        #[comptime] wave: Wave,
-        item: u32,
-        value: u32,
-        members: &Members,
-    ) {
-        let limit = self.queue_domain(wave);
+    pub(super) fn count_queue(&mut self, item: u32, value: u32, members: &Members) {
+        let limit = self.queue_domain();
         if members.item == 0 {
             self.scratch.set(
-                tail_slot(self.config.actors, comptime!(wave.origin())),
-                self.progress[comptime!(wave.progress())],
+                tail_slot(self.config.actors, comptime!(Wave::Initial.origin())),
+                self.progress[comptime!(Wave::Initial.progress())],
             );
         }
         if item < limit {
@@ -58,9 +49,9 @@ impl FreightSettlementTiles {
         }
     }
 
-    pub(super) fn queue_stage(&mut self, #[comptime] wave: Wave, members: &Members) {
+    pub(super) fn queue_stage(&mut self, members: &Members) {
         if members.group < self.initialized_groups() {
-            self.queue_scatter(wave, members.group, members);
+            self.queue_scatter(members.group, members);
         }
     }
 
@@ -75,30 +66,23 @@ impl FreightSettlementTiles {
         }
     }
 
-    pub(super) fn queue_writer(&self, #[comptime] wave: Wave, members: &Members) -> bool {
+    pub(super) fn queue_writer(&self, members: &Members) -> bool {
         let span = members.width * QUEUE_RUN;
-        let last = max(ceildiv(self.queue_domain(wave), span), 1) - 1;
+        let last = max(ceildiv(self.queue_domain(), span), 1) - 1;
         members.unit == 0 && members.group == select(self.initialized_groups() > 0, last, 0u32)
     }
 
-    pub(super) fn queue_scatter(&mut self, #[comptime] wave: Wave, chunk: u32, members: &Members) {
-        let domain = self.queue_domain(wave);
+    pub(super) fn queue_scatter(&mut self, chunk: u32, members: &Members) {
+        let domain = self.queue_domain();
         let span = members.width * QUEUE_RUN;
         let start = min(chunk * span, domain);
         let end = min(start + span, domain);
         if start < end {
-            self.scatter_queue(wave, start, end, domain, members);
+            self.scatter_queue(start, end, domain, members);
         }
     }
 
-    fn scatter_queue(
-        &mut self,
-        #[comptime] wave: Wave,
-        start: u32,
-        end: u32,
-        domain: u32,
-        members: &Members,
-    ) {
+    fn scatter_queue(&mut self, start: u32, end: u32, domain: u32, members: &Members) {
         let count = self.parameters.count;
         let blocks = start / members.width;
         let mut before = 0u32;
@@ -107,9 +91,10 @@ impl FreightSettlementTiles {
             before += self.scratch.get(block_slot(0u32, count, block));
             block += members.width;
         }
-        let origin = self
-            .scratch
-            .get(tail_slot(self.config.actors, comptime!(wave.origin())));
+        let origin = self.scratch.get(tail_slot(
+            self.config.actors,
+            comptime!(Wave::Initial.origin()),
+        ));
         let base = origin + self.group_sum(before, members);
         let first = start + members.unit * QUEUE_RUN;
         let mut present = 0u32;
@@ -123,19 +108,19 @@ impl FreightSettlementTiles {
         for offset in 0..QUEUE_RUN {
             let value = self.staged_queue(first + offset, end);
             if value != u32::MAX {
-                let word = self.queue_word(wave, slot);
+                let word = self.queue_word(comptime!(Wave::Initial), slot);
                 self.queue.set(word, value);
                 slot += 1;
             }
         }
         let writer = members.unit == 0 && end == domain;
         if writer {
-            self.progress[comptime!(wave.progress())] = base + prefix.total;
+            self.progress[comptime!(Wave::Initial.progress())] = base + prefix.total;
         }
     }
 
     pub(super) fn open_retries(&mut self) {
-        if comptime!(self.stage.stages_retries(self.execution)) {
+        if comptime!(self.stage.retry_role(self.execution) == RetryRole::Stage) {
             self.scratch.set(
                 tail_slot(self.config.actors, comptime!(Wave::Retry.origin())),
                 self.progress[comptime!(Wave::Retry.progress())],
@@ -145,7 +130,7 @@ impl FreightSettlementTiles {
 
     pub(super) fn stage_retry(&mut self, slot: u32, queued: u32) -> u32 {
         let mut staged = 0u32;
-        if comptime!(self.stage.stages_retries(self.execution)) {
+        if comptime!(self.stage.retry_role(self.execution) == RetryRole::Stage) {
             let at = self.staging_slot(slot);
             self.scratch.set(at, queued);
             staged = u32::cast_from(queued != u32::MAX);
@@ -154,7 +139,7 @@ impl FreightSettlementTiles {
     }
 
     pub(super) fn count_retries(&mut self, retries: u32, members: &Members) {
-        if comptime!(self.stage.stages_retries(self.execution)) {
+        if comptime!(self.stage.retry_role(self.execution) == RetryRole::Stage) {
             let total = self.group_sum(retries, members);
             if members.unit == 0 {
                 self.scratch.set(
@@ -166,7 +151,7 @@ impl FreightSettlementTiles {
     }
 
     pub(super) fn scatter_retries(&mut self, chunk: u32, members: &Members) {
-        if comptime!(self.stage == KernelStage::FoldQueue) {
+        if comptime!(self.stage.retry_role(self.execution) == RetryRole::Scatter) {
             let count = self.parameters.count;
             let active = self.active_bookings();
             let span = self.share_span();

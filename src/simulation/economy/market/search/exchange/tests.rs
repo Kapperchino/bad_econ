@@ -879,48 +879,12 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         }
         let flow = row(seller) + SUPPLIER_FLOW + (good as usize - 1) * FLOW_WORDS;
         state.commercial_history[flow..flow + FLOW_WORDS].copy_from_slice(&[0, 200, 0, 100, 0]);
-        let sim = Simulation::from_state(scenario.clone(), state, device.clone())?;
-        device.write(&sim.market.searches.requests, &[buyer as u32]);
-        let requests = &sim.market.searches.requests;
-        let put = |col, value| {
-            device.write(
-                &crate::simulation::gpu::tensor::word_slice(
-                    requests,
-                    col * sim.economy.config.actors as usize + buyer,
-                    1,
-                ),
-                &[value],
-            )
-        };
-        put(1, 20);
-        put(2, 0);
-        put(3, 10000);
-        put(4, 0);
-        device.write(
-            &crate::simulation::gpu::tensor::word_slice(&sim.economy.control, SEARCHES_WORD, 1),
-            &[1],
-        );
-        for stage in [
-            SearchStage::ResetExchangeQuotes,
-            SearchStage::BuildExchangeQuotes,
-            SearchStage::ShareExchangeListings,
-            SearchStage::ForwardExchangeListings,
-            SearchStage::ExtendExchangeListings,
-            SearchStage::RequestBroker,
-            SearchStage::QueueBrokerDiscovery,
-        ] {
-            profile_stage(&sim, stage)?;
-        }
-        let offer = |column| {
-            device.read_range(
-                &sim.economy.config.price_table,
-                exchange_field(&sim.economy.config, buyer, column),
-                1,
-            )
-        };
-        assert_eq!(offer(Column::QuantityLow)?, [20]);
-        assert_eq!(offer(Column::Risk)?, [500]);
-        assert_eq!(offer(Column::DiscoveryPlan)?, [DiscoveryPlan::Fill as u32]);
+        let sim = quote_broker(&scenario, state.clone(), &device, buyer)?;
+        profile_stage(&sim, SearchStage::QueueBrokerDiscovery)?;
+        let offer = |column| quoted(&sim, buyer, column);
+        assert_eq!(offer(Column::QuantityLow)?, 20);
+        assert_eq!(offer(Column::Risk)?, 500);
+        assert_eq!(offer(Column::DiscoveryPlan)?, DiscoveryPlan::Fill as u32);
         let params = sim.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Tools),
@@ -943,18 +907,30 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         )?;
         assert_eq!(forecast[0], 20);
         assert_eq!(forecast[EXPECTED_FEES - REQUESTED_UNITS], 40);
-        for (column, value) in [(Column::Risk, 0), (Column::Proven, 1)] {
-            device.write(
-                &crate::simulation::gpu::tensor::word_slice(
-                    &sim.economy.config.price_table,
-                    exchange_field(&sim.economy.config, buyer, column),
-                    1,
-                ),
-                &[value],
+        for (volume, proven, plan) in [
+            (1, 1, DiscoveryPlan::Fill),
+            (100, 100, DiscoveryPlan::Compare),
+        ] {
+            let mut calm = state.clone();
+            calm.commercial_history[flow..flow + FLOW_WORDS].fill(0);
+            let route = row(broker) + PORTFOLIO_HEADER;
+            calm.commercial_history[route + 3] = volume;
+            calm.commercial_history[route + 5] = 100 * volume;
+            let calm = quote_broker(&scenario, calm, &device, buyer)?;
+            assert_eq!(
+                [
+                    Column::Venue,
+                    Column::Risk,
+                    Column::Proven,
+                    Column::DiscoveryPlan
+                ]
+                .map(|column| quoted(&calm, buyer, column))
+                .into_iter()
+                .collect::<anyhow::Result<Vec<_>>>()?,
+                [broker as u32, 0, proven, plan as u32],
+                "spare {spare}, broker route volume {volume}"
             );
         }
-        profile_stage(&sim, SearchStage::QueueBrokerDiscovery)?;
-        assert_eq!(offer(Column::DiscoveryPlan)?, [DiscoveryPlan::Fill as u32]);
         let mut sim = sim;
         sim.device_market(
             Market::Input(Good::Tools),
@@ -1156,6 +1132,47 @@ fn idle_broker_closes_the_desk_and_tests_a_lower_rate_each_week_on_gpu() -> anyh
     begin_day(&simulation);
     assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [0]);
     Ok(())
+}
+
+fn quote_broker(
+    scenario: &Scenario,
+    state: crate::domain::State,
+    device: &crate::simulation::Device,
+    buyer: usize,
+) -> anyhow::Result<Simulation> {
+    let sim = Simulation::from_state(scenario.clone(), state, device.clone())?;
+    let actors = sim.economy.config.actors as usize;
+    let requests = &sim.market.searches.requests;
+    device.write(requests, &[buyer as u32]);
+    for (column, value) in [(1, 20), (2, 0), (3, 10000), (4, 0)] {
+        device.write(
+            &crate::simulation::gpu::tensor::word_slice(requests, column * actors + buyer, 1),
+            &[value],
+        );
+    }
+    device.write(
+        &crate::simulation::gpu::tensor::word_slice(&sim.economy.control, SEARCHES_WORD, 1),
+        &[1],
+    );
+    for stage in [
+        SearchStage::ResetExchangeQuotes,
+        SearchStage::BuildExchangeQuotes,
+        SearchStage::ShareExchangeListings,
+        SearchStage::ForwardExchangeListings,
+        SearchStage::ExtendExchangeListings,
+        SearchStage::RequestBroker,
+    ] {
+        profile_stage(&sim, stage)?;
+    }
+    Ok(sim)
+}
+
+fn quoted(simulation: &Simulation, buyer: usize, column: Column) -> anyhow::Result<u32> {
+    Ok(simulation.device.read_range(
+        &simulation.economy.config.price_table,
+        exchange_field(&simulation.economy.config, buyer, column),
+        1,
+    )?[0])
 }
 
 fn profile_stage(simulation: &Simulation, stage: SearchStage) -> anyhow::Result<()> {
@@ -1435,6 +1452,86 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     for broker in brokers {
         assert_eq!(refunded.get(Field::RetailOpen, broker as usize), 50);
     }
+    Ok(())
+}
+
+#[test]
+fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Result<()> {
+    use crate::simulation::gpu::tensor::word_slice;
+    let scenario = tools_market()?;
+    let broker = scenario.index_of(8).unwrap() as u32;
+    let buyer = scenario.index_of(11).unwrap() as u32;
+    let seller = scenario.index_of(3).unwrap() as u32;
+    let mut initial = scenario.initial()?;
+    initial.set(Field::RetailOpen, broker as usize, 50);
+    let device = crate::simulation::tests::device(64)?;
+    let simulation = Simulation::from_state(scenario, initial, device.clone())?;
+    let config = &simulation.economy.config;
+    profile_stage(&simulation, SearchStage::ResetExchangeQuotes)?;
+    profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
+    let put = |column: Column, value| {
+        device.write(
+            &word_slice(
+                &config.price_table,
+                exchange_field(config, buyer as usize, column),
+                1,
+            ),
+            &[value],
+        )
+    };
+    device.write(&simulation.market.searches.requests, &[buyer]);
+    device.write(
+        &word_slice(&simulation.economy.control, SEARCHES_WORD, 1),
+        &[1],
+    );
+    device.write(
+        &simulation.market.work.proposals,
+        &vec![NO_ACTOR; config.actors as usize * ProposalLayout::WORDS],
+    );
+    for (column, value) in [
+        (Column::Matched, broker),
+        (Column::Venue, broker),
+        (Column::Seller, seller),
+        (Column::QuantityLow, 6),
+        (Column::RequestQuantity, 10),
+        (Column::PriceTarget, 10),
+        (Column::FallbackHigh, u32::MAX),
+        (Column::UnitScore, 1),
+        (Column::Risk, 0),
+        (Column::PriceTargetHigh, 0),
+    ] {
+        put(column, value);
+    }
+    profile_stage(&simulation, SearchStage::QueueBrokerShortfalls)?;
+    for (column, value) in [
+        (Column::Matched, broker),
+        (Column::Venue, broker),
+        (Column::QuantityLow, 9),
+    ] {
+        put(column, value);
+    }
+    profile_stage(&simulation, SearchStage::PublishBrokerOrders)?;
+    profile_stage(&simulation, SearchStage::ReserveBrokerCapacity)?;
+    let row = broker_offset(config, broker);
+    let fields = device.read_range(&config.broker_table, row, BrokerField::COUNT)?;
+    assert_eq!(
+        [BrokerField::Reserved, BrokerField::ReservedOrders].map(|field| fields[field as usize]),
+        [9, 1]
+    );
+    assert_eq!(
+        [Column::Matched, Column::FreshRelease, Column::HeldRelease]
+            .map(|column| {
+                device.read_range(
+                    &config.price_table,
+                    exchange_field(config, buyer as usize, column),
+                    1,
+                )
+            })
+            .into_iter()
+            .collect::<anyhow::Result<Vec<_>>>()?
+            .concat(),
+        [broker, 0, 6]
+    );
     Ok(())
 }
 

@@ -162,7 +162,7 @@ impl MarketProfile {
                 let mut profile = profile.borrow_mut();
                 if matches!(
                     (wave, stage),
-                    (Wave::Initial, Stage::Initialize) | (Wave::Retry, Stage::Queue)
+                    (Wave::Initial, Stage::Initialize) | (Wave::Retry, Stage::Propose)
                 ) {
                     profile.window =
                         DeviceTimer::device(device).expect("freight wave profiling start");

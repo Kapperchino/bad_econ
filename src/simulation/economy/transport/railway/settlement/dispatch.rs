@@ -93,6 +93,7 @@ impl Kernel for FreightDispatch {
                     0,
                 );
                 orders::store_dispatch(&mut input.dispatches, INITIALIZE_DISPATCH, initialized);
+                orders::store_dispatch(&mut input.dispatches, RETRY_RESOURCE_DISPATCH, 0);
                 ledger_dispatch(&input.progress, QUEUE_SCATTER_DISPATCH, max(initialized, 1));
             }
         }
@@ -344,7 +345,7 @@ pub fn launch_buffered(
         StageRoute::Kernel(stage) => {
             let fusion = DispatchFusion::of(execution, ClaimStorage::new(config));
             let launches = std::iter::once(&stage)
-                .chain(stage.followups(execution.wave()))
+                .chain(stage.followups())
                 .map(|&kernel| {
                     SettleFreight::launch_tiled(
                         device,
@@ -439,12 +440,12 @@ fn settlement_dispatch(
             buffers.share_chunks * device.workgroup as usize,
             device.workgroup,
         ),
-        (_, KernelStage::Fold(_) | KernelStage::FoldQueue, _) => Tiling::whole(
+        (_, KernelStage::Fold(_), _) => Tiling::whole(
             ITEMS,
             (key_groups + buffers.share_chunks) * device.workgroup as usize,
             device.workgroup,
         ),
-        (_, KernelStage::Queue(_), DispatchFusion::Fused) => orders::dispatch(
+        (_, KernelStage::Queue, DispatchFusion::Fused) => orders::dispatch(
             &buffers.ledger,
             LEDGER_DISPATCH + QUEUE_SCATTER_DISPATCH,
             Tiling::whole(
@@ -453,7 +454,7 @@ fn settlement_dispatch(
                 device.workgroup,
             ),
         ),
-        (_, KernelStage::Queue(_), DispatchFusion::Deferred) => orders::dispatch(
+        (_, KernelStage::Queue, DispatchFusion::Deferred) => orders::dispatch(
             &buffers.dispatches,
             INITIALIZE_DISPATCH,
             Tiling::whole(
@@ -489,19 +490,17 @@ fn settlement_dispatch(
                 device.workgroup,
             ),
         ),
-        (
-            Execution::Buffered(Wave::Retry),
-            KernelStage::Reset | KernelStage::CountClaims | KernelStage::Release,
-            _,
-        ) => orders::dispatch(
-            &buffers.dispatches,
-            RETRY_RESOURCE_DISPATCH,
-            Tiling::whole(
-                ITEMS,
-                resource_groups * device.workgroup as usize,
-                device.workgroup,
-            ),
-        ),
+        (Execution::Buffered(Wave::Retry), KernelStage::CountClaims | KernelStage::Release, _) => {
+            orders::dispatch(
+                &buffers.dispatches,
+                RETRY_RESOURCE_DISPATCH,
+                Tiling::whole(
+                    ITEMS,
+                    resource_groups * device.workgroup as usize,
+                    device.workgroup,
+                ),
+            )
+        }
         (_, KernelStage::Initialize, _) => orders::dispatch(
             &buffers.dispatches,
             INITIALIZE_DISPATCH,
