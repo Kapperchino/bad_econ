@@ -21,6 +21,10 @@ enum Origin {
         experiment: Experiment,
     },
     File(&'static str),
+    Scaled {
+        path: &'static str,
+        people: u32,
+    },
 }
 
 impl Origin {
@@ -38,6 +42,10 @@ impl Origin {
                 experiment,
             } => Scenario::industrial(households, seed, experiment),
             Origin::File(path) => Scenario::new(config(path)?),
+            Origin::Scaled { path, people } => Scenario::new(ScenarioConfig {
+                people: Some(people),
+                ..config(path)?
+            }),
         }
     }
 }
@@ -256,6 +264,45 @@ fn scenario_files_match_golden_trajectories_on_gpu() -> Result<()> {
     ]
     .into_iter()
     .try_for_each(|(name, path)| check(name, Origin::File(path), 40))
+}
+
+const SCALED: [(&str, Origin); 2] = [
+    (
+        "file-baseline-20k-people",
+        Origin::Scaled {
+            path: "scenarios/baseline.json",
+            people: 20_000,
+        },
+    ),
+    (
+        "file-shortage-20k-people",
+        Origin::Scaled {
+            path: "scenarios/shortage.json",
+            people: 20_000,
+        },
+    ),
+];
+
+#[test]
+fn scaled_scenario_files_match_golden_trajectories_on_gpu() -> Result<()> {
+    SCALED
+        .into_iter()
+        .try_for_each(|(name, origin)| check(name, origin, 12))
+}
+
+#[test]
+fn scaled_scenario_files_repeat_after_other_work_on_gpu() -> Result<()> {
+    SCALED.into_iter().try_for_each(|(name, origin)| {
+        let first = simulate(origin, 4, Stepping::Advance)?;
+        simulate(INDUSTRIAL, 4, Stepping::Advance)?;
+        let second = simulate(origin, 4, Stepping::Advance)?;
+        first_divergence(&first, &second).map_or(Ok(()), |day| {
+            Err(anyhow!(
+                "{name} diverged from its first run on day {}",
+                day + 1
+            ))
+        })
+    })
 }
 
 #[test]

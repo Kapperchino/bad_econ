@@ -175,6 +175,29 @@ fn indexed_settlement_preserves_eviction_ties_and_dirty_portfolio_updates_on_gpu
     Ok(())
 }
 
+#[test]
+fn topology_invalidation_stays_inside_a_price_table_without_exchange_rows_on_gpu()
+-> anyhow::Result<()> {
+    let mut settings = Scenario::industrial(64, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    settings.commercial_networks = CommercialNetworks::Disabled;
+    let scenario = Scenario::new(settings)?;
+    let households = scenario.population_rows();
+    let firms = scenario.actors() - households;
+    let mut simulation = Simulation::new(scenario, crate::tests::support::device(64)?)?;
+    let device = simulation.device.clone();
+    let table = device.read(&simulation.economy.config.price_table)?;
+    let guard = vec![0xA5A5_A5A5u32; super::words(CommercialNetworks::Enabled, firms, households)];
+    let padded = device.tensor(&[table.as_slice(), guard.as_slice()].concat());
+    simulation.economy.config.price_table =
+        crate::simulation::gpu::tensor::word_slice(&padded, 0, table.len());
+    invalidate_topology_everywhere(&simulation);
+    assert!(firms > 0);
+    assert_eq!(device.read(&padded)?[table.len()..], guard);
+    Ok(())
+}
+
 fn tools_market() -> anyhow::Result<Scenario> {
     let mut settings = Scenario::baseline(1, 42, Experiment::Baseline)?
         .config()
