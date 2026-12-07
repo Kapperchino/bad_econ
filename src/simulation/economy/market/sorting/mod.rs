@@ -430,7 +430,7 @@ pub(crate) fn sort_keys(
             layout.bins as usize * capacity.div_ceil(layout.source_workgroup as usize);
         let histogram_items = parallel::ActiveScanTile::new(device, histogram_count).items();
         let histogram_span = device.workgroup() * histogram_items;
-        if radix != Radix::Nibble && (shift == 0 || bins != (1u32 << radix.bits())) {
+        if shift == 0 || bins != (1u32 << radix.bits()) {
             prepare_sort_dispatch(device, control, dispatches, layout, histogram_span);
         }
         parameters.sort_width = shift;

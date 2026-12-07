@@ -209,6 +209,39 @@ fn actor_and_firm_sorts_alternate_keyspaces_on_gpu() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn bounded_sorts_prepare_dispatches_for_their_own_histogram_span_on_gpu() -> Result<()> {
+    let device = crate::tests::support::device(64)?;
+    let case = SortCase {
+        capacity: 21_046,
+        active: 3_333,
+        scan: parallel::ScanMode::new(&device),
+        fault: Fault::Clear,
+    };
+    let keys = SortKeys::Firms { households: 11_046 };
+    let buffers = SortBuffers::new(&device, case.capacity);
+    let input = buffers.reset_keys(&device, &case, keys);
+    let source = sort_keys(
+        &device,
+        &buffers.scratch,
+        &buffers.control,
+        &buffers.dispatches,
+        &EconomyParameters {
+            sort_count: 4_096,
+            ..case.parameters()
+        },
+        keys,
+    ) as usize;
+    let words = device.read(&buffers.scratch)?;
+    let expected = StableOrder::new(&input, case.active);
+    assert_eq!(words[source..source + case.active], expected.keys);
+    assert_eq!(
+        words[source + case.capacity..source + case.capacity + case.active],
+        expected.items
+    );
+    Ok(())
+}
+
 impl SortCase {
     fn parameters(&self) -> EconomyParameters {
         EconomyParameters {
