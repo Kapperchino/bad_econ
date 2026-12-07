@@ -83,7 +83,7 @@ word_layout!(struct CustomerTally {
     log: u32 => LOG,
 });
 
-fn tally_words(keys: usize, groups: usize) -> usize {
+pub(super) fn tally_words(keys: usize, groups: usize) -> usize {
     groups.max(1) * keys.max(1) * CustomerTally::WORDS
 }
 
@@ -402,18 +402,18 @@ impl Kernel for FoldCustomers {
     }
 }
 
-pub(crate) fn locate_customers(simulation: &Simulation, parameters: &EconomyParameters) {
+pub(crate) fn locate_customers(
+    simulation: &mut Simulation,
+    parameters: &EconomyParameters,
+) -> anyhow::Result<()> {
     use crate::simulation::gpu::tensor::word_slice;
+    let keys = simulation.economy.config.broker_directory.len() * CUSTOMER_ZONES;
+    simulation.reserve_journal(tally_words(keys, 1))?;
     let device = &simulation.device;
     let config = &simulation.economy.config;
-    let keys = config.broker_directory.len() * CUSTOMER_ZONES;
     let journal = &simulation.market.work.journal;
     let groups = tally_groups(journal.meta.num_elements(), keys);
-    let words = tally_words(keys, groups);
-    let tallies = match journal.meta.num_elements() >= words {
-        true => word_slice(journal, 0, words),
-        false => device.empty(words),
-    };
+    let tallies = word_slice(journal, 0, tally_words(keys, groups));
     let input = || LocateInputLaunch {
         actors: simulation.economy.actors.buffer_arg(),
         config: config.launch(),
@@ -435,6 +435,7 @@ pub(crate) fn locate_customers(simulation: &Simulation, parameters: &EconomyPara
         Tiling::whole(ITEMS, keys, device.workgroup()),
         |_| input(),
     );
+    Ok(())
 }
 
 #[cfg(test)]

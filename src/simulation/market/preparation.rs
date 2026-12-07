@@ -527,8 +527,7 @@ impl OrderSearch {
             (brokers, self.round.round.index())
         {
             simulation.each_lane(|simulation| {
-                search::exchange::locate_customers(simulation, &self.round.parameters);
-                Ok(())
+                search::exchange::locate_customers(simulation, &self.round.parameters)
             })?;
         }
         brokers
