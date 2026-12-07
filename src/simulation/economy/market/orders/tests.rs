@@ -517,3 +517,65 @@ fn proposal_compaction_preserves_rotated_order_and_sparse_partial_blocks_on_gpu(
     }
     Ok(())
 }
+
+#[derive(CubeType, CubeLaunch)]
+struct SuccessOffsetsInput {
+    actors: Box<[u32]>,
+    offsets: Box<[u32]>,
+}
+
+struct SuccessOffsets;
+
+#[cube]
+impl Kernel for SuccessOffsets {
+    type Input = SuccessOffsetsInput;
+
+    fn execute(input: SuccessOffsetsInput, space: &Partitioning) {
+        let counts = Words::buffer(&input.actors);
+        let mut offsets = Words::buffer(&input.offsets);
+        for group in space {
+            for unit in &group {
+                let item = Members::of(space, &unit).item;
+                if item < counts.len() as u32 {
+                    let actors = counts.get(item);
+                    let at = item * 4;
+                    offsets.set(at, success_flag(actors, 0));
+                    offsets.set(at + 1, success_samples(actors));
+                    offsets.set(at + 2, success_filters(actors));
+                    offsets.set(at + 3, filtered_count(actors, 0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn success_offsets_match_the_host_layout_on_gpu() -> Result<()> {
+    let device = crate::simulation::tests::device(64)?;
+    let actors = [1u32, 31, 32, 255, 256, 257, 8191, 8192, 8193, 100_000];
+    let counts = device.tensor(&actors);
+    let offsets = device.empty(4 * actors.len());
+    SuccessOffsets::launch_tiled(
+        &device,
+        Tiling::whole(ITEMS, actors.len(), device.workgroup),
+        |_| SuccessOffsetsInputLaunch {
+            actors: counts.buffer_arg(),
+            offsets: offsets.buffer_arg(),
+        },
+    );
+    let expected = actors
+        .iter()
+        .flat_map(|&count| {
+            let count = count as usize;
+            [
+                success_regions_offset(count),
+                success_samples_offset(count),
+                success_filters_offset(count),
+                filtered_counts_offset(count),
+            ]
+            .map(|offset| offset as u32)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(device.read(&offsets)?, expected);
+    Ok(())
+}

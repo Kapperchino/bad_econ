@@ -77,17 +77,9 @@ impl MarketProposal {
     }
 
     pub fn store(&self, proposals: &mut Words, actor: u32) {
-        let base = actor as usize * ProposalLayout::WORDS;
-        proposals.set((base + ProposalLayout::ACTOR) as u32, self.peer);
-        proposals.set(
-            (base + ProposalLayout::QUANTITY_LOW) as u32,
-            self.quantity.extract(LOW_WORD),
-        );
-        proposals.set(
-            (base + ProposalLayout::QUANTITY_HIGH) as u32,
-            self.quantity.extract(HIGH_WORD),
-        );
-        proposals.set((base + ProposalLayout::DISTANCE) as u32, self.trip);
+        proposals.set(proposal_word(actor, ProposalLayout::ACTOR), self.peer);
+        set_proposal_quantity(proposals, actor, self.quantity);
+        proposals.set(proposal_word(actor, ProposalLayout::DISTANCE), self.trip);
     }
 }
 

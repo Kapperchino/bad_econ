@@ -725,6 +725,7 @@ fn record_feedback(
     context: &orders::FeedbackContext,
     id: u32,
     #[comptime] order: FeedbackOrder,
+    #[comptime] tracking: Feature,
 ) -> FeedbackOutcome {
     let mut outcome = FeedbackOutcome::absent();
     if id < context.events && context.latched == 0 {
@@ -737,11 +738,7 @@ fn record_feedback(
             };
         let firm = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
         let status = KernelEventStatus::load(outcomes, parameters.status_start + actor);
-        let tracked = comptime!(
-            staple_tracking(economy.ledger.config.separate_stores, parameters.market)
-                == Feature::Enabled
-        );
-        let observed = tracked
+        let observed = comptime!(tracking == Feature::Enabled)
             && firm != NO_ACTOR
             && economy.actors.kind(actor).is_household()
             && pricing::merchant(&economy.ledger, firm);
@@ -773,11 +770,7 @@ fn record_feedback(
             unfilled = market::search::exchange::unfilled_units(ledger.config, tables, actor, firm);
         }
         if terminal && firm != NO_ACTOR && status.contains(comptime!(EventStatus::Rejected)) {
-            let at = actor as usize * ProposalLayout::WORDS;
-            unfilled = ticks(
-                proposals.get((at + ProposalLayout::QUANTITY_LOW) as u32),
-                proposals.get((at + ProposalLayout::QUANTITY_HIGH) as u32),
-            );
+            unfilled = proposal_quantity(&*proposals, actor);
 
             if comptime!(parameters.market == MarketFlag::Household)
                 && ledger.code::<FoodAccess>(actor).is(FoodAccess::Satisfied)
@@ -831,13 +824,9 @@ fn observe_staple(
             demand.get(SearchColumn::PowerLow, actor),
             demand.get(SearchColumn::PowerHigh, actor),
         );
-        let at = actor as usize * ProposalLayout::WORDS;
         let filled = select(
             status.contains(comptime!(EventStatus::Accepted)),
-            ticks(
-                proposals.get((at + ProposalLayout::QUANTITY_LOW) as u32),
-                proposals.get((at + ProposalLayout::QUANTITY_HIGH) as u32),
-            ),
+            proposal_quantity(proposals, actor),
             zero(),
         );
         let cash = economy.ledger.value(Field::Cash, actor);
@@ -928,6 +917,8 @@ pub(in crate::simulation) struct RecordFeedbackInput {
     pub order: FeedbackOrder,
     #[cube(comptime)]
     pub tile: FeedbackTile,
+    #[cube(comptime)]
+    pub tracking: Feature,
 }
 
 pub(in crate::simulation) struct RecordFeedback;
@@ -950,7 +941,7 @@ impl Kernel for RecordFeedback {
         let tile = comptime!(input.tile);
         let mut journal = FeedbackJournal::new(Words::buffer(&input.journal), input.tiles, tile);
         let span = comptime!(tile.entries());
-        let tracking = comptime!(staple_tracking(config.separate_stores, parameters.market));
+        let tracking = comptime!(input.tracking);
         let context =
             orders::FeedbackContext::of(&input.feedback, &control, comptime!(input.origin));
         let events = min(context.events, input.ids);
@@ -990,6 +981,7 @@ impl Kernel for RecordFeedback {
                             &context,
                             id,
                             comptime!(input.order),
+                            tracking,
                         );
                         entries.stash(local, &outcome);
                         requested += journal.field(id, comptime!(FeedbackEntry::REQUEST));

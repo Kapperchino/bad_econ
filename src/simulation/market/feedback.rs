@@ -68,6 +68,7 @@ impl Simulation {
             true => self.market.work.journal.clone(),
             false => device.empty(words),
         };
+        let tracking = staple_tracking(config.separate_stores, parameters.market);
         let tiling = || Tiling::whole(ITEMS, tiles * tile.lanes as usize, tile.lanes);
         RecordFeedback::launch_tiled(device, tiling(), |_| RecordFeedbackInputLaunch {
             state: self.economy.state.buffer_arg(),
@@ -86,6 +87,7 @@ impl Simulation {
             origin,
             order,
             tile,
+            tracking,
         });
         FoldFeedback::launch_tiled(device, tiling(), |_| FoldFeedbackInputLaunch {
             feedback: self.market.work.feedback.buffer_arg(),
@@ -96,7 +98,7 @@ impl Simulation {
             order,
             tile,
             stores: config.separate_stores,
-            tracking: staple_tracking(config.separate_stores, parameters.market),
+            tracking,
         });
     }
 
