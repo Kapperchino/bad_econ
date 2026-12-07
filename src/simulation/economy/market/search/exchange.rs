@@ -24,7 +24,7 @@ mod layout;
 mod lists;
 #[cfg(test)]
 mod tests;
-pub(in crate::simulation) use allocation::BrokerOrders;
+pub(in crate::simulation) use allocation::{allocate_grouped, discovery_dispatch};
 pub(in crate::simulation) use directory::{BrokerDirectory, broker_map_words};
 pub(super) use layout::PriceTable;
 use layout::*;
@@ -63,11 +63,6 @@ fn firm_field(config: &EconomyConfig, firm: u32, field: usize) -> usize {
 #[cube]
 fn queue(config: &EconomyConfig) -> usize {
     PriceTable::new(config).queue()
-}
-
-#[cube]
-fn request_mask(config: &EconomyConfig) -> usize {
-    PriceTable::new(config).request_mask()
 }
 
 #[cube]
@@ -2535,7 +2530,6 @@ fn request_slots(
         );
     }
     match comptime!(stage) {
-        SearchStage::ScanBrokerRelationships => max_word(),
         SearchStage::RequestBrokerPlane => {
             plane_broadcast(suppliers | brokers, 0u32) & (1u32 << members.unit)
         }
@@ -2988,56 +2982,34 @@ fn discover_buyer(input: &mut SearchTiles, actor: u32, members: &Members) {
             }
         }
     }
-    if comptime!(input.program.stage == SearchStage::ScanRegionalBrokers) {
-        let mut index = members.unit;
-        while index < config.brokers {
-            let broker = broker_at(config, tables, index);
-            let cell = observation::histogram_region(&economy.actors, config, broker);
-            let bx = cell % side;
-            let by = cell / side;
-            if broker != known && max(x, bx) - min(x, bx) <= 1 && max(y, by) - min(y, by) <= 1 {
-                best.visit(
+    let class = listing_class(&economy, &input.parameters, actor);
+    for row_y in max(y, 1) - 1..min(y + 2, side) {
+        let first = (row_y * side + max(x, 1) - 1) as usize;
+        let past = (row_y * side + min(x + 2, side)) as usize;
+        let offsets = BrokerTable::new(config).region_offsets();
+        let start = tables.commercial().brokers[offsets + first];
+        let end = tables.commercial().brokers[offsets + past];
+        let mut entry = start + members.unit;
+        while entry < end {
+            let broker =
+                tables.commercial().brokers[BrokerTable::new(config).members() + entry as usize];
+            let available = !retry
+                || broker_value(config, tables, broker, comptime!(BrokerField::QuotedUnits)) > 0;
+            let eligible =
+                tables.commercial().brokers[BrokerTable::new(config).masks() + entry as usize];
+            let mask = class_listings(eligible, class);
+            if available && broker != actor && broker != known && (!retry || broker != held) {
+                best.visit_listings(
                     tables,
                     &economy,
                     &mut input.control,
                     &input.parameters,
                     &buyer,
                     broker,
+                    mask,
                 );
             }
-            index += members.width;
-        }
-    } else {
-        let class = listing_class(&economy, &input.parameters, actor);
-        for row_y in max(y, 1) - 1..min(y + 2, side) {
-            let first = (row_y * side + max(x, 1) - 1) as usize;
-            let past = (row_y * side + min(x + 2, side)) as usize;
-            let offsets = BrokerTable::new(config).region_offsets();
-            let start = tables.commercial().brokers[offsets + first];
-            let end = tables.commercial().brokers[offsets + past];
-            let mut entry = start + members.unit;
-            while entry < end {
-                let broker = tables.commercial().brokers
-                    [BrokerTable::new(config).members() + entry as usize];
-                let available = !retry
-                    || broker_value(config, tables, broker, comptime!(BrokerField::QuotedUnits))
-                        > 0;
-                let eligible =
-                    tables.commercial().brokers[BrokerTable::new(config).masks() + entry as usize];
-                let mask = class_listings(eligible, class);
-                if available && broker != actor && broker != known && (!retry || broker != held) {
-                    best.visit_listings(
-                        tables,
-                        &economy,
-                        &mut input.control,
-                        &input.parameters,
-                        &buyer,
-                        broker,
-                        mask,
-                    );
-                }
-                entry += members.width;
-            }
+            entry += members.width;
         }
     }
     let score = native(best.score);
@@ -5359,42 +5331,4 @@ impl Kernel for ClearAccounts {
             }
         }
     }
-}
-
-fn broker_rows(simulation: &Simulation) -> anyhow::Result<Vec<u32>> {
-    let config = &simulation.economy.config;
-    let rows = BrokerTable::of(config).rows();
-    match rows.len() {
-        0 => Ok(Vec::new()),
-        len => simulation
-            .device
-            .read_range(&config.broker_table, rows.start, len),
-    }
-}
-
-pub(in crate::simulation) fn allocation_results(
-    simulation: &Simulation,
-) -> anyhow::Result<Vec<u32>> {
-    let config = &simulation.economy.config;
-    let firms = (config.actors - config.first_firm) as usize;
-    let encoded = simulation.device.read_range(
-        &config.price_table,
-        PriceTable::of(config).first_row(),
-        firms.next_multiple_of(FIRM_LANES) * FirmRow::WORDS,
-    )?;
-    let brokers = broker_rows(simulation)?;
-    Ok((0..firms)
-        .flat_map(|slot| (0..FirmRow::WORDS).map(move |field| firm_word(slot, field)))
-        .map(|index| encoded[index])
-        .chain(
-            bytemuck::cast_slice::<u32, BrokerRow>(&brokers)
-                .iter()
-                .flat_map(|row| {
-                    [
-                        row.field(BrokerField::Reserved),
-                        row.field(BrokerField::ReservedOrders),
-                    ]
-                }),
-        )
-        .collect())
 }

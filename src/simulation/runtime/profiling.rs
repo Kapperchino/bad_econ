@@ -71,7 +71,6 @@ fn milliseconds(elapsed: Duration) -> f64 {
 
 pub(in crate::simulation) enum MarketProfile {
     Disabled,
-    Frozen,
     Enabled(RefCell<Vec<Measurement>>),
     Freight(RefCell<FreightProfile>),
 }
@@ -140,7 +139,6 @@ impl MarketProfile {
                     completed: Vec::new(),
                 }))
             }
-            Market::Input(_) if ProfileChannel::Frozen.on_day(day) => Self::Frozen,
             _ if ProfileChannel::Device.on_day(day) => Self::Enabled(RefCell::default()),
             _ => Self::Disabled,
         }
@@ -188,7 +186,7 @@ impl MarketProfile {
 
     pub(in crate::simulation) fn start(&self, device: &Device) -> DeviceTimer {
         match self {
-            Self::Disabled | Self::Frozen | Self::Freight(_) => Timer::Silent,
+            Self::Disabled | Self::Freight(_) => Timer::Silent,
             Self::Enabled(_) => DeviceTimer::device(device).expect("device stage profiling start"),
         }
     }
@@ -226,7 +224,7 @@ impl MarketProfile {
                 profile.report(market, round, bookings);
                 Ok(())
             }
-            Self::Disabled | Self::Frozen | Self::Freight(_) => Ok(()),
+            Self::Disabled | Self::Freight(_) => Ok(()),
             Self::Enabled(measurements) => {
                 for measurement in measurements.into_inner() {
                     let method = measurement.span.method();

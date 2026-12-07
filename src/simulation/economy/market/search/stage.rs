@@ -91,8 +91,6 @@ pub(in crate::simulation) enum SearchStage {
     RoadCandidates,
     FinishFiltered,
     Compact,
-    ScanBrokerRelationships,
-    ScanRegionalBrokers,
     FoldQuotes,
     FoldFiltered,
     Append(AppendSet),
@@ -435,15 +433,11 @@ impl SearchProgram {
             ShareExchangeListingsPlane => share_plane(exchange::Propagation::First),
             ForwardExchangeListingsPlane => share_plane(exchange::Propagation::Second),
             ExtendExchangeListingsPlane => share_plane(exchange::Propagation::Third),
-            RequestBroker | RequestBrokerPlane | ScanBrokerRelationships => {
-                SearchStep::Exchange(ExchangeStep::Request)
-            }
+            RequestBroker | RequestBrokerPlane => SearchStep::Exchange(ExchangeStep::Request),
             QueueBrokerDiscovery => SearchStep::Exchange(ExchangeStep::Enqueue),
             QueueBrokerShortfalls => SearchStep::Exchange(ExchangeStep::QueueShortfalls),
             RetryBrokerCapacity => SearchStep::Exchange(ExchangeStep::RetryCapacity),
-            DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers => {
-                SearchStep::Exchange(ExchangeStep::Discover)
-            }
+            DiscoverBrokers | DiscoverRetryBrokers => SearchStep::Exchange(ExchangeStep::Discover),
             PublishBrokerOrders => SearchStep::Exchange(ExchangeStep::Publish),
             ReserveBrokerCapacity => SearchStep::Exchange(ExchangeStep::Reserve),
             StockLimits => SearchStep::Filter(FilterStep::StockLimits),
@@ -595,17 +589,12 @@ impl SearchStage {
     }
 
     pub(in crate::simulation) fn launch(self, context: LaunchContext) -> StageLaunch {
-        let stage = match self {
-            Self::ScanBrokerRelationships => Self::RequestBroker,
-            Self::ScanRegionalBrokers => Self::DiscoverBrokers,
-            _ => self,
-        };
         StageLaunch {
-            workgroup: stage.workgroup(context.backend),
+            workgroup: self.workgroup(context.backend),
             grid: match (context.buyers, context.backend) {
                 (SearchBuyers::BrokerRetries, Backend::Metal) => Grid::Jobs,
                 (SearchBuyers::BrokerRetries, _) => Grid::Discovery(Self::DiscoverRetryBrokers),
-                (SearchBuyers::Prepared, _) => stage.grid(context),
+                (SearchBuyers::Prepared, _) => self.grid(context),
             },
         }
     }
@@ -619,8 +608,7 @@ impl SearchStage {
             ) => Workgroup::Fixed(256),
             (
                 Search | SearchInputOffers | SearchUnmatched | SearchStapleFirms | SearchGrain
-                | FillBreadOrders | RequestBrokerPlane | DiscoverBrokers | DiscoverRetryBrokers
-                | ScanRegionalBrokers,
+                | FillBreadOrders | RequestBrokerPlane | DiscoverBrokers | DiscoverRetryBrokers,
                 _,
             ) => Workgroup::Fixed(32),
             (
@@ -683,28 +671,18 @@ impl SearchStage {
                 _,
             ) => Grid::Elements(Population::Brokers),
             (QueueBrokerDiscovery, _) => Grid::Units(Population::DiscoveryRuns),
-            (
-                RequestBroker
-                | ScanBrokerRelationships
-                | QueueBrokerShortfalls
-                | PublishBrokerOrders,
-                Backend::Metal,
-            ) => Grid::PersistentUnits(Population::Buyers),
-            (
-                RequestBroker
-                | ScanBrokerRelationships
-                | QueueBrokerShortfalls
-                | PublishBrokerOrders,
-                _,
-            ) => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
+            (RequestBroker | QueueBrokerShortfalls | PublishBrokerOrders, Backend::Metal) => {
+                Grid::PersistentUnits(Population::Buyers)
+            }
+            (RequestBroker | QueueBrokerShortfalls | PublishBrokerOrders, _) => {
+                Grid::Queued(orders::SEARCH_COMPACT_DISPATCH)
+            }
             (RequestBrokerPlane, Backend::Metal) => Grid::PersistentGroups(Population::Buyers),
             (RequestBrokerPlane, _) => Grid::Groups(Population::Buyers),
-            (DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers, Backend::Metal) => {
+            (DiscoverBrokers | DiscoverRetryBrokers, Backend::Metal) => {
                 Grid::PersistentGroups(Population::Firms)
             }
-            (DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers, _) => {
-                Grid::Discovery(self)
-            }
+            (DiscoverBrokers | DiscoverRetryBrokers, _) => Grid::Discovery(self),
             (IndexLocalShops, _) => Grid::Elements(Population::LocalTiles),
             (ListInputOffers | IndexStapleShops, _) => Grid::Elements(Population::Members),
             (CollectStaple | CollectLocal, Backend::Metal) => {

@@ -46,7 +46,6 @@ enumerated! {
     pub enum ProfileChannel {
         Stages,
         Freight,
-        Frozen,
         Device,
         Submission,
         Supply,
@@ -66,7 +65,6 @@ impl ProfileChannel {
         match self {
             Self::Stages => "BAD_ECON_PROFILE_STAGES",
             Self::Freight => "BAD_ECON_PROFILE_FREIGHT",
-            Self::Frozen => "BAD_ECON_PROFILE_FROZEN",
             Self::Device => "BAD_ECON_PROFILE_DEVICE",
             Self::Submission => "BAD_ECON_PROFILE_SUBMISSION",
             Self::Supply => "BAD_ECON_PROFILE_SUPPLY",

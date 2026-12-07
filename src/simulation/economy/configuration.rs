@@ -675,7 +675,6 @@ pub struct Configuration {
     pub portfolios: burn_wgpu::CubeTensor,
     pub broker_table: burn_wgpu::CubeTensor,
     pub(in crate::simulation) broker_directory: BrokerDirectory,
-    pub commercial_orders: super::market::search::exchange::BrokerOrders,
     pub home_mode: Feature,
     pub tax_brackets: Vec<TaxBracket>,
     pub property_mode: Feature,
@@ -1190,11 +1189,6 @@ impl Configuration {
             market_opening,
             commercial_networks: config.commercial_networks,
             broker_directory,
-            commercial_orders: super::market::search::exchange::BrokerOrders::new(
-                device,
-                config.commercial_networks,
-                state.actors.len() - scenario.population_rows(),
-            ),
             market_table: {
                 let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
                 prefix.resize(HARVEST_CALENDAR_START, 0);

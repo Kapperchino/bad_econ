@@ -23,7 +23,6 @@ use crate::{
             policy::RETAINED_LABOR_ROUND,
         },
         parallel::{self, ScanMode},
-        runtime::profiling::MarketProfile,
         storage::{
             flags,
             layout::{DISCOVERY_BLOCK, QUERY_GRID, SpatialGrid},
@@ -33,8 +32,6 @@ use crate::{
 };
 use anyhow::Result;
 use std::time::Instant;
-
-mod frozen;
 
 struct OrderSearch<'a> {
     round: MarketRound<'a>,
@@ -543,11 +540,11 @@ impl<'a> OrderSearch<'a> {
             self.launch(simulation, ExtendExchangeListings);
         }
         if brokers.requests() {
-            self.search_brokers(simulation, RequestBroker)?;
+            self.launch(simulation, RequestBroker);
             self.launch(simulation, QueueBrokerDiscovery);
         }
         if brokers.listings() {
-            self.search_brokers(simulation, DiscoverBrokers)?;
+            self.launch(simulation, DiscoverBrokers);
         }
         self.report_input_quotes(simulation)?;
         if let (OrderCollection::ConsumerMask, 262_144.., 1) = (
@@ -666,25 +663,20 @@ impl<'a> OrderSearch<'a> {
     }
 
     fn allocate_broker_requests(&self, simulation: &Simulation) -> Result<()> {
-        match (self.round.profile, self.buyers) {
-            (MarketProfile::Frozen, SearchBuyers::Prepared) => self.compare_allocators(simulation),
-            (_, buyers) => {
-                let stage = match buyers {
-                    SearchBuyers::Prepared => "AllocateSelected",
-                    SearchBuyers::BrokerRetries => "AllocateRetries",
-                };
-                self.round
-                    .profile
-                    .measure(&simulation.device, "BROKER", stage, || {
-                        simulation
-                            .economy
-                            .config
-                            .commercial_orders
-                            .allocate_grouped(simulation.gpu(), &self.round.parameters, self.buyers)
-                    });
-                Ok(())
-            }
-        }
+        let stage = match self.buyers {
+            SearchBuyers::Prepared => "AllocateSelected",
+            SearchBuyers::BrokerRetries => "AllocateRetries",
+        };
+        self.round
+            .profile
+            .measure(&simulation.device, "BROKER", stage, || {
+                search::exchange::allocate_grouped(
+                    simulation.gpu(),
+                    &self.round.parameters,
+                    self.buyers,
+                )
+            });
+        Ok(())
     }
 
     fn filter_orders(&self, simulation: &mut Simulation) -> Result<()> {
@@ -963,11 +955,13 @@ impl<'a> OrderSearch<'a> {
                     workgroup,
                 ),
             ),
-            Grid::Discovery(stage) => simulation
-                .economy
-                .config
-                .commercial_orders
-                .discovery_dispatch(device, &simulation.economy.config, stage, workgroup),
+            Grid::Discovery(stage) => search::exchange::discovery_dispatch(
+                device,
+                &simulation.economy.config,
+                dispatches,
+                stage,
+                workgroup,
+            ),
         }
     }
 

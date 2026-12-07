@@ -590,31 +590,20 @@ impl Simulation {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Contents {
-    Fresh,
-    Kept,
-}
-
 struct LaneBacking {
     stride: usize,
     backing: CubeTensor,
-    contents: Contents,
 }
 
 impl LaneBacking {
     fn fitted(kept: Option<Self>, device: &Device, lanes: usize, words: usize) -> Self {
         match kept {
-            Some(slot) if words <= slot.stride => Self {
-                contents: Contents::Kept,
-                ..slot
-            },
+            Some(slot) if words <= slot.stride => slot,
             _ => {
                 let stride = (words + words / 4).next_multiple_of(LANE_ALIGNMENT);
                 Self {
                     stride,
                     backing: device.empty(stride * lanes),
-                    contents: Contents::Fresh,
                 }
             }
         }
@@ -668,44 +657,25 @@ impl LaneTables {
         let device = &simulation.device;
         let sources = sources(simulation);
         let prefix = exchange::route_books(&simulation.economy.config, Good::Grain).start;
-        let copied = [
+        [
             LaneSlot::Control,
             LaneSlot::Dispatches,
             LaneSlot::Spatial,
             LaneSlot::Prices,
             LaneSlot::Markets,
-            LaneSlot::CommercialScratch,
-            LaneSlot::CommercialPrefixes,
-            LaneSlot::CommercialControl,
-            LaneSlot::CommercialDispatches,
-            LaneSlot::CommercialAmounts,
             LaneSlot::ProducerFirms,
             LaneSlot::ProducerBids,
             LaneSlot::ProducerSellers,
-        ];
-        copied
-            .into_iter()
-            .filter(|&slot| {
-                !matches!(
-                    (slot, self.slots[slot as usize].contents),
-                    (
-                        LaneSlot::CommercialScratch
-                            | LaneSlot::CommercialPrefixes
-                            | LaneSlot::CommercialControl
-                            | LaneSlot::CommercialDispatches
-                            | LaneSlot::CommercialAmounts,
-                        Contents::Kept,
-                    )
-                )
-            })
-            .for_each(|slot| {
-                broadcast(
-                    device,
-                    sources[slot as usize],
-                    &self.slots[slot as usize],
-                    self.lanes,
-                )
-            });
+        ]
+        .into_iter()
+        .for_each(|slot| {
+            broadcast(
+                device,
+                sources[slot as usize],
+                &self.slots[slot as usize],
+                self.lanes,
+            )
+        });
         broadcast(
             device,
             &tensor::word_slice(sources[LaneSlot::Brokers as usize], 0, prefix),
@@ -795,7 +765,6 @@ fn sources(simulation: &Simulation) -> Vec<&CubeTensor> {
         &simulation.economy.config.market_table,
         &simulation.economy.config.broker_table,
     ];
-    tensors.extend(simulation.economy.config.commercial_orders.tensors());
     tensors.extend(simulation.economy.config.producer_orders.tensors());
     tensors
 }
@@ -809,7 +778,6 @@ struct LaneBuffers {
     price_table: CubeTensor,
     market_table: CubeTensor,
     broker_table: CubeTensor,
-    commercial_orders: exchange::BrokerOrders,
     producer_orders: CommercialOrders,
 }
 
@@ -833,11 +801,6 @@ impl LaneBuffers {
             price_table,
             market_table,
             broker_table,
-            commercial_scratch,
-            commercial_prefixes,
-            commercial_control,
-            commercial_dispatches,
-            commercial_amounts,
             producer_firms,
             producer_bids,
             producer_sellers,
@@ -855,13 +818,6 @@ impl LaneBuffers {
             price_table,
             market_table,
             broker_table,
-            commercial_orders: exchange::BrokerOrders::from_tensors([
-                commercial_scratch,
-                commercial_prefixes,
-                commercial_control,
-                commercial_dispatches,
-                commercial_amounts,
-            ]),
             producer_orders: simulation.economy.config.producer_orders.with_tensors([
                 producer_firms,
                 producer_bids,
@@ -896,10 +852,6 @@ impl LaneBuffers {
         std::mem::swap(
             &mut self.broker_table,
             &mut simulation.economy.config.broker_table,
-        );
-        std::mem::swap(
-            &mut self.commercial_orders,
-            &mut simulation.economy.config.commercial_orders,
         );
         std::mem::swap(
             &mut self.producer_orders,

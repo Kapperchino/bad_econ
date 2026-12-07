@@ -210,12 +210,6 @@ word_layout!(pub(super) struct BrokerRow {
     quotes: [ListingQuote; LISTINGS] => QUOTES,
 });
 
-impl BrokerRow {
-    pub(super) fn field(&self, field: BrokerField) -> u32 {
-        self.fields[field as usize]
-    }
-}
-
 word_layout!(pub(super) struct Route {
     seller: u32 => SELLER,
     referral: [u32; 3] => REFERRAL,
@@ -370,12 +364,8 @@ impl PriceTable {
         self.households as usize + (self.blocks * FIRM_BLOCK) as usize
     }
 
-    pub fn request_mask(&self) -> usize {
-        self.queue() + self.rows()
-    }
-
     pub fn household_risk(&self, seller: u32) -> usize {
-        self.request_mask() + (self.blocks * comptime!(FIRM_BLOCK / u32::BITS) + seller) as usize
+        self.queue() + self.rows() + seller as usize
     }
 
     pub fn list_span(&self) -> usize {
@@ -453,7 +443,8 @@ impl PriceTable {
         table.end() - table.base()
     }
 
-    pub(in crate::simulation) fn first_row(self) -> usize {
+    #[cfg(test)]
+    pub(super) fn first_row(self) -> usize {
         self.firm_field(0, 0)
     }
 
@@ -539,10 +530,6 @@ impl BrokerTable {
 
     pub(in crate::simulation) fn length(self) -> usize {
         self.row(0) + self.brokers as usize * Self::BROKER_WORDS
-    }
-
-    pub(in crate::simulation) fn rows(self) -> std::ops::Range<usize> {
-        self.row(0)..self.row(self.brokers)
     }
 
     pub(in crate::simulation) fn route_books(self, good: Good) -> std::ops::Range<usize> {

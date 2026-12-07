@@ -63,6 +63,7 @@ word_layout!(
         queue: DispatchGroups => QUEUE,
         search_compact: DispatchGroups => SEARCH_COMPACT,
         preparation: DispatchGroups => PREPARATION,
+        discovery: DispatchGroups => DISCOVERY,
     }
 );
 pub(in crate::simulation) const SEARCH_DISPATCH: usize = DispatchLayout::SEARCH;
@@ -72,6 +73,7 @@ pub(in crate::simulation) const HISTOGRAM_DISPATCH: usize = DispatchLayout::HIST
 pub(in crate::simulation) const QUEUE_DISPATCH: usize = DispatchLayout::QUEUE;
 pub(in crate::simulation) const SEARCH_COMPACT_DISPATCH: usize = DispatchLayout::SEARCH_COMPACT;
 pub(in crate::simulation) const PREPARATION_DISPATCH: usize = DispatchLayout::PREPARATION;
+pub(in crate::simulation) const DISCOVERY_DISPATCH: usize = DispatchLayout::DISCOVERY;
 pub(in crate::simulation) const COMPACTION_BLOCK: u32 = 256;
 
 pub(in crate::simulation) const SEARCH_REQUEST_FIELDS: usize = 18;
