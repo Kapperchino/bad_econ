@@ -5,7 +5,7 @@ use crate::simulation::economy::market::search::quotes::{SEARCH_PLANE, SearchLan
 const PRESSURE_SCALE: u32 = 1000;
 
 #[cube]
-pub(in crate::simulation::economy) fn charge(
+pub(crate) fn charge(
     config: &EconomyConfig,
     tables: &MarketTables,
     buyer: u32,
@@ -28,7 +28,7 @@ pub(in crate::simulation::economy) fn charge(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn commercial_input(
+pub(crate) fn commercial_input(
     config: &EconomyConfig,
     tables: &MarketTables,
     parameters: &EconomyParameters,
@@ -44,7 +44,7 @@ pub(in crate::simulation::economy) fn commercial_input(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn exhausted(
+pub(crate) fn exhausted(
     config: &EconomyConfig,
     tables: &MarketTables,
     parameters: &EconomyParameters,
@@ -60,7 +60,7 @@ pub(in crate::simulation::economy) fn exhausted(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn seller_shortfall(
+pub(crate) fn seller_shortfall(
     config: &EconomyConfig,
     tables: &mut MarketTables,
     buyer: u32,
@@ -74,7 +74,7 @@ pub(in crate::simulation::economy) fn seller_shortfall(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn filled_quantity(
+pub(crate) fn filled_quantity(
     config: &EconomyConfig,
     tables: &mut MarketTables,
     buyer: u32,
@@ -100,7 +100,7 @@ pub(in crate::simulation::economy) fn filled_quantity(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn unfilled_units(
+pub(crate) fn unfilled_units(
     config: &EconomyConfig,
     tables: &MarketTables,
     buyer: u32,
@@ -117,13 +117,13 @@ pub(in crate::simulation::economy) fn unfilled_units(
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum SellerRecovery {
+pub(crate) enum SellerRecovery {
     Scheduled,
     Collect,
 }
 
 impl SellerRecovery {
-    pub(in crate::simulation) fn for_market(
+    pub(crate) fn for_market(
         networks: CommercialNetworks,
         market: crate::domain::Market,
         rounds: usize,
@@ -134,10 +134,7 @@ impl SellerRecovery {
         }
     }
 
-    pub(in crate::simulation) fn prepare(
-        self,
-        simulation: &mut Simulation,
-    ) -> anyhow::Result<usize> {
+    pub(crate) fn prepare(self, simulation: &mut Simulation) -> anyhow::Result<usize> {
         let count = match self {
             Self::Collect => pending_seller_retries(simulation)?,
             Self::Scheduled => 0,
@@ -223,7 +220,7 @@ impl Kernel for PrepareSellerRetries {
     }
 }
 
-pub(in crate::simulation) fn finish(
+pub(crate) fn finish(
     simulation: &Simulation,
     parameters: &EconomyParameters,
     recovery: SellerRecovery,
@@ -1115,7 +1112,7 @@ pub(super) fn post_commissions(
     }
 }
 
-pub(in crate::simulation) fn begin_day(simulation: &Simulation) {
+pub(crate) fn begin_day(simulation: &Simulation) {
     if matches!(
         simulation.economy.config.commercial_networks,
         CommercialNetworks::Enabled

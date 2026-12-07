@@ -402,10 +402,7 @@ impl Kernel for FoldCustomers {
     }
 }
 
-pub(in crate::simulation) fn locate_customers(
-    simulation: &Simulation,
-    parameters: &EconomyParameters,
-) {
+pub(crate) fn locate_customers(simulation: &Simulation, parameters: &EconomyParameters) {
     use crate::simulation::gpu::tensor::word_slice;
     let device = &simulation.device;
     let config = &simulation.economy.config;

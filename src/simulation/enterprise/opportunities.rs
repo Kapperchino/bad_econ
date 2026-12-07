@@ -19,7 +19,7 @@ use cubecl::prelude::*;
 
 const NO_QUOTE: u32 = u32::MAX;
 
-pub(in crate::simulation) struct EntryPlan {
+pub(crate) struct EntryPlan {
     pub owner: usize,
     pub good: Good,
     pub position: crate::domain::Position,
@@ -313,7 +313,7 @@ pub(super) fn prepare_quotes(
 }
 
 #[cube]
-pub(in crate::simulation) fn discover(
+pub(crate) fn discover(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,

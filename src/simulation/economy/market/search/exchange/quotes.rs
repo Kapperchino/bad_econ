@@ -11,10 +11,7 @@ fn record_listings(tables: &mut MarketTables, broker: &Broker, local_dirty: u32,
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn reset(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn reset(input: &mut SearchInput, members: &Members) {
     let slot = members.item;
     let config = &input.config;
     let tables = &mut input.tables;
@@ -130,7 +127,7 @@ impl ListingClasses {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum Propagation {
+pub(crate) enum Propagation {
     First,
     Second,
     Third,
@@ -601,10 +598,7 @@ impl Partners {
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn list(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn list(input: &mut SearchInput, members: &Members) {
     let config = &input.config;
     let tables = &mut input.tables;
     let slot = members.item;
@@ -688,10 +682,7 @@ pub(in crate::simulation::economy::market::search) fn list(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn list_plane(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn list_plane(input: &mut SearchInput, members: &Members) {
     let config = &input.config;
     let tables = &mut input.tables;
     let slot = members.item / comptime!(PORTFOLIO_SLOTS as u32);
@@ -851,11 +842,7 @@ impl ShareDesk {
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn share(
-    input: &mut SearchInput,
-    #[comptime] pass: Propagation,
-    members: &Members,
-) {
+pub(crate) fn share(input: &mut SearchInput, #[comptime] pass: Propagation, members: &Members) {
     let config = &input.config;
     let tables = &mut input.tables;
     if members.item < config.brokers {
@@ -932,7 +919,7 @@ pub(in crate::simulation::economy::market::search) fn share(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn share_plane(
+pub(crate) fn share_plane(
     input: &mut SearchInput,
     #[comptime] pass: Propagation,
     members: &Members,

@@ -54,13 +54,13 @@ word_layout!(
 );
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum FeedbackOrder {
+pub(crate) enum FeedbackOrder {
     Grouped,
     Scattered,
 }
 
 impl FeedbackOrder {
-    pub(in crate::simulation) fn of(parameters: &EconomyParameters) -> Self {
+    pub(crate) fn of(parameters: &EconomyParameters) -> Self {
         match parameters.empty_orders {
             EmptyOrderMode::Settle => Self::Grouped,
             EmptyOrderMode::FeedbackOnly => Self::Scattered,
@@ -69,13 +69,13 @@ impl FeedbackOrder {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) struct FeedbackTile {
+pub(crate) struct FeedbackTile {
     pub lanes: u32,
     pub items: u32,
 }
 
 impl FeedbackTile {
-    pub(in crate::simulation) fn of(order: FeedbackOrder, workgroup: u32) -> Self {
+    pub(crate) fn of(order: FeedbackOrder, workgroup: u32) -> Self {
         match order {
             FeedbackOrder::Grouped => Self {
                 lanes: workgroup,
@@ -88,26 +88,26 @@ impl FeedbackTile {
         }
     }
 
-    pub(in crate::simulation) fn entries(self) -> u32 {
+    pub(crate) fn entries(self) -> u32 {
         self.lanes * self.items
     }
 
-    pub(in crate::simulation) fn tiles(self, ids: usize) -> usize {
+    pub(crate) fn tiles(self, ids: usize) -> usize {
         ids.div_ceil(self.entries() as usize).max(1)
     }
 
-    pub(in crate::simulation) fn words(self, ids: usize) -> usize {
+    pub(crate) fn words(self, ids: usize) -> usize {
         let tiles = self.tiles(ids);
         JournalHeader::WORDS + 2 * tiles + tiles * self.entries() as usize * FeedbackEntry::WORDS
     }
 }
 
-pub(in crate::simulation) fn journal_capacity(actors: usize) -> usize {
+pub(crate) fn journal_capacity(actors: usize) -> usize {
     let slots = actors + (SCATTERED_LANES * SCATTERED_ITEMS) as usize;
     JournalHeader::WORDS + 2 * slots + slots * FeedbackEntry::WORDS
 }
 
-pub(in crate::simulation) fn staple_tracking(stores: Feature, market: MarketFlag) -> Feature {
+pub(crate) fn staple_tracking(stores: Feature, market: MarketFlag) -> Feature {
     match (stores, market) {
         (Feature::Enabled, MarketFlag::Household | MarketFlag::Input(InputMarket::Flour)) => {
             Feature::Enabled
@@ -901,7 +901,7 @@ impl SegmentTotal {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct RecordFeedbackInput {
+pub(crate) struct RecordFeedbackInput {
     pub state: Words,
     pub actors: ActorTable,
     pub config: EconomyConfig,
@@ -925,7 +925,7 @@ pub(in crate::simulation) struct RecordFeedbackInput {
     pub tracking: Feature,
 }
 
-pub(in crate::simulation) struct RecordFeedback;
+pub(crate) struct RecordFeedback;
 
 #[cube]
 impl Kernel for RecordFeedback {
@@ -1007,7 +1007,7 @@ impl Kernel for RecordFeedback {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct FoldFeedbackInput {
+pub(crate) struct FoldFeedbackInput {
     pub feedback: Box<[u32]>,
     pub journal: Words,
     pub tiles: u32,
@@ -1024,7 +1024,7 @@ pub(in crate::simulation) struct FoldFeedbackInput {
     pub tracking: Feature,
 }
 
-pub(in crate::simulation) struct FoldFeedback;
+pub(crate) struct FoldFeedback;
 
 #[cube]
 impl Kernel for FoldFeedback {
@@ -1077,11 +1077,7 @@ impl Kernel for FoldFeedback {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn apply_feedback(
-    ledger: &mut Ledger<'_>,
-    feedback: &[u32],
-    id: u32,
-) {
+pub(crate) fn apply_feedback(ledger: &mut Ledger<'_>, feedback: &[u32], id: u32) {
     let config = ledger.config;
     if id < config.actors {
         let unfilled = FeedbackRecord::at(unfilled_offset(id)).count(feedback);
@@ -1102,22 +1098,22 @@ impl StapleRecord {
     const UNMET_HIGH: usize = Self::UNMET + TickLayout::HIGH;
 }
 
-pub(in crate::simulation) const RECORD_WORDS: usize = StapleRecord::WORDS;
+pub(crate) const RECORD_WORDS: usize = StapleRecord::WORDS;
 
-pub(in crate::simulation) fn fixed_words(actors: usize) -> usize {
+pub(crate) fn fixed_words(actors: usize) -> usize {
     FeedbackHeader::WORDS + 6 * actors
 }
 
 #[cube]
-pub(in crate::simulation) fn unfilled_offset(firm: u32) -> u32 {
+pub(crate) fn unfilled_offset(firm: u32) -> u32 {
     comptime!(FeedbackHeader::WORDS as u32) + firm * comptime!(TICK_WORDS as u32)
 }
 
-pub(in crate::simulation) fn record_capacity(words: usize, actors: usize) -> usize {
+pub(crate) fn record_capacity(words: usize, actors: usize) -> usize {
     words.saturating_sub(fixed_words(actors) + actors + 1) / RECORD_WORDS
 }
 
-pub(in crate::simulation) fn initial_words(actors: usize) -> usize {
+pub(crate) fn initial_words(actors: usize) -> usize {
     fixed_words(actors) + actors + 1 + 2 * actors * RECORD_WORDS
 }
 
@@ -1266,13 +1262,13 @@ impl StapleJournal {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct ObservationInput {
+pub(crate) struct ObservationInput {
     pub feedback: Box<[u32]>,
     pub keys: Words,
     pub actors: u32,
 }
 
-pub(in crate::simulation) struct PublishStapleObservations;
+pub(crate) struct PublishStapleObservations;
 
 #[cube]
 impl Kernel for PublishStapleObservations {
@@ -1304,7 +1300,7 @@ impl Kernel for PublishStapleObservations {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct FoldObservationsInput {
+pub(crate) struct FoldObservationsInput {
     pub feedback: Box<[u32]>,
     pub groups: Words,
     pub items: u32,
@@ -1315,7 +1311,7 @@ pub(in crate::simulation) struct FoldObservationsInput {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum ObservationPass {
+pub(crate) enum ObservationPass {
     Partials,
     Totals,
 }
@@ -1408,7 +1404,7 @@ fn load_partial(groups: &Words, grouped: &Grouped, group: u32) -> SegmentTotal {
     }
 }
 
-pub(in crate::simulation) struct FoldObservations;
+pub(crate) struct FoldObservations;
 
 #[cube]
 impl Kernel for FoldObservations {

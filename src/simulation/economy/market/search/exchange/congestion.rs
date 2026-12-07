@@ -121,7 +121,7 @@ pub(super) fn refresh_household(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn supply(
+pub(crate) fn supply(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     seller: u32,
@@ -191,12 +191,7 @@ pub(super) fn refresh(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn risk(
-    config: &EconomyConfig,
-    tables: &MarketTables,
-    buyer: u32,
-    seller: u32,
-) -> u32 {
+pub(crate) fn risk(config: &EconomyConfig, tables: &MarketTables, buyer: u32, seller: u32) -> u32 {
     let cells = FirmCells::of(config, buyer);
     let mut loss = 0u32;
     if seller >= config.first_firm && seller < config.actors {
@@ -211,7 +206,7 @@ pub(in crate::simulation::economy) fn risk(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn expected(amount: Ticks, risk: u32) -> Ticks {
+pub(crate) fn expected(amount: Ticks, risk: u32) -> Ticks {
     let retention = RISK_SCALE - min(risk, RISK_SCALE);
     let mut result = amount;
     if risk > 0 {
@@ -229,7 +224,7 @@ pub(in crate::simulation::economy) fn expected(amount: Ticks, risk: u32) -> Tick
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn risk_price(price: Ticks, risk: u32) -> Ticks {
+pub(crate) fn risk_price(price: Ticks, risk: u32) -> Ticks {
     let raw = u64::cast_from(price.extract(LOW_WORD));
     ticks(
         min(

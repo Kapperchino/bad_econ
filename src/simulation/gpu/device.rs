@@ -9,7 +9,7 @@ use burn::tensor::{DType, Shape};
 use burn_wgpu::{CubeTensor, WgpuSetup, wgpu};
 use cubecl::client::Client;
 
-pub(in crate::simulation) const MAX_WORKGROUP_SIZE: u32 = 256;
+pub(crate) const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
 const DEDICATED_BUFFER_BYTES: usize = 1024 * 1024;
 const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
@@ -50,7 +50,7 @@ impl ReadbackMeter {
         self.bytes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(in crate::simulation) fn carry(&self, bytes: u64) {
+    pub(crate) fn carry(&self, bytes: u64) {
         self.bytes
             .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
@@ -67,7 +67,7 @@ pub struct Device {
     pub readbacks: ReadbackMeter,
 }
 #[derive(Clone, Copy)]
-pub(in crate::simulation) struct WordRange<'a> {
+pub(crate) struct WordRange<'a> {
     pub tensor: &'a CubeTensor,
     pub start: usize,
     pub words: usize,
@@ -230,16 +230,13 @@ impl Device {
         };
         self.upload(words, allocation)
     }
-    pub(in crate::simulation) fn record_tensor<T: bytemuck::Pod>(
-        &self,
-        records: &[T],
-    ) -> CubeTensor {
+    pub(crate) fn record_tensor<T: bytemuck::Pod>(&self, records: &[T]) -> CubeTensor {
         match records {
             [] => self.tensor(bytemuck::cast_slice(&[T::zeroed()])),
             records => self.tensor(bytemuck::cast_slice(records)),
         }
     }
-    pub(in crate::simulation) fn dedicated_tensor(&self, words: &[u32]) -> CubeTensor {
+    pub(crate) fn dedicated_tensor(&self, words: &[u32]) -> CubeTensor {
         self.upload(words, TensorAllocation::Dedicated)
     }
     fn upload(&self, words: &[u32], allocation: TensorAllocation) -> CubeTensor {
@@ -273,11 +270,7 @@ impl Device {
             DType::U32,
         )
     }
-    pub(in crate::simulation) fn resize_scratch(
-        &self,
-        previous: &CubeTensor,
-        words: usize,
-    ) -> CubeTensor {
+    pub(crate) fn resize_scratch(&self, previous: &CubeTensor, words: usize) -> CubeTensor {
         let bytes = (words * WORD_BYTES) as u64;
         let mut handle = if previous.handle.size() >= bytes {
             previous.handle.clone()
@@ -294,7 +287,7 @@ impl Device {
             DType::U32,
         )
     }
-    pub(in crate::simulation) fn state_buffer(&self, words: usize) -> CubeTensor {
+    pub(crate) fn state_buffer(&self, words: usize) -> CubeTensor {
         match words * WORD_BYTES {
             bytes if (STATE_BUFFER_BYTES..256 * 1024 * 1024).contains(&bytes) => {
                 let granularity = (bytes / 16).next_power_of_two().max(STATE_BUFFER_BYTES);
@@ -322,7 +315,7 @@ impl Device {
     pub fn read(&self, tensor: &CubeTensor) -> Result<Vec<u32>> {
         self.read_range(tensor, 0, word_count(tensor))
     }
-    pub(in crate::simulation) fn read_ranges<const N: usize>(
+    pub(crate) fn read_ranges<const N: usize>(
         &self,
         ranges: [WordRange<'_>; N],
     ) -> Result<[Vec<u32>; N]> {
@@ -371,11 +364,7 @@ impl Device {
         Ok(words)
     }
 
-    pub(in crate::simulation) fn read_ticks_into(
-        &self,
-        tensor: &CubeTensor,
-        ticks: &mut Vec<u64>,
-    ) -> Result<()> {
+    pub(crate) fn read_ticks_into(&self, tensor: &CubeTensor, ticks: &mut Vec<u64>) -> Result<()> {
         self.read_elements(tensor, 0, word_count(tensor) / 2, ticks, u64::from_le_bytes)
     }
 
@@ -437,16 +426,13 @@ impl Device {
     pub fn sync(&self) -> Result<()> {
         pollster::block_on(self.client.sync()).map_err(Into::into)
     }
-    pub(in crate::simulation) fn memory_usage(&self) -> cubecl::MemoryUsage {
+    pub(crate) fn memory_usage(&self) -> cubecl::MemoryUsage {
         self.client
             .memory_report(cubecl::MemoryScope::Device)
             .usage()
     }
 
-    pub(in crate::simulation) fn reclaim_memory(
-        &self,
-        additional_bytes: u64,
-    ) -> Result<cubecl::MemoryUsage> {
+    pub(crate) fn reclaim_memory(&self, additional_bytes: u64) -> Result<cubecl::MemoryUsage> {
         let usage = self.memory_usage();
         if usage.reserved_bytes.saturating_add(additional_bytes) <= self.memory_budget.bytes() {
             Ok(usage)
@@ -456,7 +442,7 @@ impl Device {
             Ok(self.memory_usage())
         }
     }
-    pub(in crate::simulation) fn admit(
+    pub(crate) fn admit(
         &self,
         purpose: impl std::fmt::Display,
         bytes: u64,
@@ -466,7 +452,7 @@ impl Device {
         Ok(usage)
     }
 
-    pub(in crate::simulation) fn headroom(&self, bytes: u64) -> Result<u64> {
+    pub(crate) fn headroom(&self, bytes: u64) -> Result<u64> {
         let reserved = self.reclaim_memory(bytes)?.reserved_bytes;
         Ok(self
             .memory_budget
@@ -474,7 +460,7 @@ impl Device {
             .saturating_sub(reserved.saturating_add(bytes)))
     }
 
-    pub(in crate::simulation) fn has_room(&self, bytes: u64) -> bool {
+    pub(crate) fn has_room(&self, bytes: u64) -> bool {
         self.memory_usage().reserved_bytes.saturating_add(bytes) <= self.memory_budget.bytes()
     }
 }

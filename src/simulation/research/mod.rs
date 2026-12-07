@@ -199,7 +199,7 @@ impl ResearchSnapshot {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::simulation) enum PhaseSlot {
+pub(crate) enum PhaseSlot {
     Before,
     After,
 }

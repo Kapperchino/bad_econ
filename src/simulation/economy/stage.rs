@@ -1,13 +1,13 @@
 use super::market::orders::RANGE_JOIN_LIMIT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum StageGate {
+pub(crate) enum StageGate {
     Always,
     OpenMarket,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum StageExtent {
+pub(crate) enum StageExtent {
     Invocations,
     Workgroup,
 }
@@ -51,7 +51,7 @@ pub enum EconomyStage {
 }
 
 impl EconomyStage {
-    pub(in crate::simulation) fn followups(self, invocations: usize) -> &'static [EconomyStage] {
+    pub(crate) fn followups(self, invocations: usize) -> &'static [EconomyStage] {
         let joined = invocations <= RANGE_JOIN_LIMIT;
         match (self, joined) {
             (EconomyStage::SupplierRanges, true) => &[EconomyStage::SupplierRangesJoin],
@@ -71,7 +71,7 @@ impl EconomyStage {
         }
     }
 
-    pub(in crate::simulation) fn extent(self) -> StageExtent {
+    pub(crate) fn extent(self) -> StageExtent {
         match self {
             EconomyStage::ScanSupplierRanges
             | EconomyStage::ScanOrderRanges
@@ -80,7 +80,7 @@ impl EconomyStage {
         }
     }
 
-    pub(in crate::simulation) fn gate(self) -> StageGate {
+    pub(crate) fn gate(self) -> StageGate {
         match self {
             EconomyStage::IndexCount
             | EconomyStage::GroupPrepare

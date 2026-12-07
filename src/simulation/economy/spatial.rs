@@ -234,7 +234,7 @@ impl SpatialIndex {
     pub fn new(scenario: &Scenario, state: &State) -> Self {
         Self::from_actors(scenario, &state.actors)
     }
-    pub(in crate::simulation) fn from_actors(scenario: &Scenario, actors: &ActorRows) -> Self {
+    pub(crate) fn from_actors(scenario: &Scenario, actors: &ActorRows) -> Self {
         let layout = SpatialIndexLayout::new(scenario.config(), actors.len());
         let entries = |grid: SpatialGrid, membership: Membership| {
             actors

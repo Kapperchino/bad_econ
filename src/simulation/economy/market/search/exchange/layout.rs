@@ -265,7 +265,7 @@ const _: () = assert!(
 );
 
 #[cube]
-pub(in crate::simulation) fn padded_firms(firms: usize) -> usize {
+pub(crate) fn padded_firms(firms: usize) -> usize {
     (firms + comptime!(FIRM_BLOCK as usize - 1)) / comptime!(FIRM_BLOCK as usize)
         * comptime!(FIRM_BLOCK as usize)
 }

@@ -15,23 +15,23 @@ use crate::simulation::{
 use burn_wgpu::CubeTensor;
 
 #[derive(Clone, Copy)]
-pub(in crate::simulation) struct DeviceEconomy<'a> {
+pub(crate) struct DeviceEconomy<'a> {
     pub device: &'a Device,
     pub state: &'a CubeTensor,
     pub actors: &'a CubeTensor,
     pub config: &'a Configuration,
 }
 
-pub(in crate::simulation) struct EconomyTensors {
-    pub(in crate::simulation) state: CubeTensor,
-    pub(in crate::simulation) actors: CubeTensor,
-    pub(in crate::simulation) config: Configuration,
-    pub(in crate::simulation) spatial: CubeTensor,
-    pub(in crate::simulation) control: CubeTensor,
+pub(crate) struct EconomyTensors {
+    pub(crate) state: CubeTensor,
+    pub(crate) actors: CubeTensor,
+    pub(crate) config: Configuration,
+    pub(crate) spatial: CubeTensor,
+    pub(crate) control: CubeTensor,
 }
 
 impl EconomyTensors {
-    pub(in crate::simulation) fn view<'a>(&'a self, device: &'a Device) -> DeviceEconomy<'a> {
+    pub(crate) fn view<'a>(&'a self, device: &'a Device) -> DeviceEconomy<'a> {
         DeviceEconomy {
             device,
             state: &self.state,
@@ -41,7 +41,7 @@ impl EconomyTensors {
     }
 }
 
-pub(in crate::simulation) struct PhaseBuffers {
+pub(crate) struct PhaseBuffers {
     pub proposals: CubeTensor,
     pub events: CubeTensor,
     pub scratch: CubeTensor,
@@ -75,7 +75,7 @@ impl BufferSizes {
 }
 
 impl PhaseBuffers {
-    pub(in crate::simulation) fn new(device: &Device, actors: usize, stores: Feature) -> Self {
+    pub(crate) fn new(device: &Device, actors: usize, stores: Feature) -> Self {
         let sizes = BufferSizes::for_actors(actors, stores);
         Self {
             events: device.empty(sizes.events),
@@ -86,12 +86,7 @@ impl PhaseBuffers {
         }
     }
 
-    pub(in crate::simulation) fn resized(
-        &self,
-        device: &Device,
-        actors: usize,
-        stores: Feature,
-    ) -> Self {
+    pub(crate) fn resized(&self, device: &Device, actors: usize, stores: Feature) -> Self {
         let sizes = BufferSizes::for_actors(actors, stores);
         Self {
             proposals: device.resize_scratch(&self.proposals, sizes.proposals),
@@ -106,7 +101,7 @@ impl PhaseBuffers {
     }
 }
 
-pub(in crate::simulation) struct EconomyBuffers<'a> {
+pub(crate) struct EconomyBuffers<'a> {
     pub economy: DeviceEconomy<'a>,
     pub spatial: &'a CubeTensor,
     pub proposals: &'a CubeTensor,
@@ -115,7 +110,7 @@ pub(in crate::simulation) struct EconomyBuffers<'a> {
 }
 
 impl EconomyBuffers<'_> {
-    pub(in crate::simulation) fn launch_input(
+    pub(crate) fn launch_input(
         &self,
         stage: EconomyStage,
         parameters: &EconomyParameters,
@@ -145,12 +140,7 @@ impl EconomyBuffers<'_> {
         }
     }
 
-    pub(in crate::simulation) fn run(
-        &self,
-        stage: EconomyStage,
-        count: usize,
-        parameters: &EconomyParameters,
-    ) {
+    pub(crate) fn run(&self, stage: EconomyStage, count: usize, parameters: &EconomyParameters) {
         let config = self.economy.config;
         if matches!(
             (stage, parameters.phase),

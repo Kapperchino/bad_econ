@@ -110,7 +110,7 @@ struct CachedHistory {
 }
 
 #[derive(Default)]
-pub(in crate::viewer) struct GraphCache {
+pub(crate) struct GraphCache {
     generation: Revision,
     histories: HashMap<(Chart, LineRun), CachedHistory>,
 }

@@ -5,13 +5,13 @@ use crate::simulation::economy::market::search::quotes::{
 use crate::simulation::economy::{market::demand::ConsumerReserves, *};
 
 #[cube]
-pub(in crate::simulation::economy) fn scaled_luxury(config: &EconomyConfig, good: u32) -> bool {
+pub(crate) fn scaled_luxury(config: &EconomyConfig, good: u32) -> bool {
     comptime!(config.food.income == FoodIncome::PurchasingPower)
         && (good == good_word(Good::LuxuryClothes) || good == good_word(Good::LuxuryFurniture))
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn consumers(ledger: &Ledger<'_>, actor: u32) -> u32 {
+pub(crate) fn consumers(ledger: &Ledger<'_>, actor: u32) -> u32 {
     let config = ledger.config;
     match comptime!(config.cohorts) {
         Feature::Enabled => ledger.number(Field::LivingMembers, actor),
@@ -20,7 +20,7 @@ pub(in crate::simulation::economy) fn consumers(ledger: &Ledger<'_>, actor: u32)
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn durable_use(
+pub(crate) fn durable_use(
     config: &EconomyConfig,
     members: u32,
     stock: Ticks,
@@ -38,7 +38,7 @@ pub(in crate::simulation::economy) fn durable_use(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn input_coverage(config: &EconomyConfig, output: u32) -> u32 {
+pub(crate) fn input_coverage(config: &EconomyConfig, output: u32) -> u32 {
     select(
         output == good_word(Good::Flour) || output == good_word(Good::Bread),
         config.coverage + config.ring - 1,
@@ -47,7 +47,7 @@ pub(in crate::simulation::economy) fn input_coverage(config: &EconomyConfig, out
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct HouseholdPurchase<'a, 'b> {
+pub(crate) struct HouseholdPurchase<'a, 'b> {
     economy: &'a EconomyView<'b>,
     spatial: &'a Words,
     parameters: &'a EconomyParameters,
@@ -300,7 +300,7 @@ fn living_household(ledger: &Ledger<'_>, actors: &ActorTable, actor: u32) -> boo
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct ConsumerFoodReserve {
+pub(crate) struct ConsumerFoodReserve {
     food_available: bool,
     cash: Ticks,
     required: Ticks,
@@ -342,7 +342,7 @@ impl ConsumerFoodReserve {
         }
     }
 
-    pub(in crate::simulation::economy) fn capture(
+    pub(crate) fn capture(
         ledger: &Ledger<'_>,
         actors: &ActorTable,
         control: &mut [u32],
@@ -357,12 +357,7 @@ impl ConsumerFoodReserve {
         )
     }
 
-    pub(in crate::simulation::economy) fn store(
-        table: &mut Words,
-        actors: u32,
-        actor: u32,
-        reserve: Ticks,
-    ) {
+    pub(crate) fn store(table: &mut Words, actors: u32, actor: u32, reserve: Ticks) {
         let slot = mailbox_slot(actor);
         table.set(slot, reserve.extract(LOW_WORD));
         table.set(slot + actors, reserve.extract(HIGH_WORD));
@@ -383,7 +378,7 @@ fn mailbox_slot(actor: u32) -> u32 {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct HeatingDemand {
+pub(crate) struct HeatingDemand {
     household: u32,
     comfort: u32,
     freezing: u32,
@@ -519,7 +514,7 @@ impl HeatingDemand {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn cap_fuel_order(
+pub(crate) fn cap_fuel_order(
     ledger: &Ledger<'_>,
     proposals: &mut Words,
     control: &mut [u32],

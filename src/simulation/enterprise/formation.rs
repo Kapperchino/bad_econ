@@ -61,7 +61,7 @@ fn append_actors(
     Ok(before..after)
 }
 
-pub(in crate::simulation) fn enter(
+pub(crate) fn enter(
     state: &mut State,
     scenario: &Scenario,
     requests: &[RequestWord],
@@ -166,13 +166,13 @@ fn open_enterprise(
     Ok(())
 }
 
-pub(in crate::simulation) struct HouseholdFormation {
+pub(crate) struct HouseholdFormation {
     pub parent: usize,
     pub household: usize,
     pub person: u64,
 }
 
-pub(in crate::simulation) fn form_households(
+pub(crate) fn form_households(
     state: &mut State,
     scenario: &Scenario,
     requests: &[RequestWord],

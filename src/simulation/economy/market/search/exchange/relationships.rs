@@ -7,10 +7,7 @@ use crate::simulation::economy::market::search::quotes::SearchLanes;
 pub(super) const DESK_MINUTES: u64 = 15;
 
 #[cube]
-pub(in crate::simulation::economy) fn field(
-    config: &EconomyConfig,
-    #[comptime] account: CommercialAccount,
-) -> u32 {
+pub(crate) fn field(config: &EconomyConfig, #[comptime] account: CommercialAccount) -> u32 {
     config.fields - comptime!((RetailAccount::FIELDS + CommercialAccount::FIELDS) as u32)
         + comptime!(account as u32)
 }
@@ -136,7 +133,7 @@ pub(super) fn open_desk(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn staffing(
+pub(crate) fn staffing(
     tables: &mut MarketTables,
     ledger: &Ledger<'_>,
     control: &mut [u32],

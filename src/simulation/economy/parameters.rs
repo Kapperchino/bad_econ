@@ -9,7 +9,7 @@ use crate::simulation::{
 use cubecl::prelude::*;
 
 word_layout!(
-    pub(in crate::simulation) struct MarketClockLayout {
+    pub(crate) struct MarketClockLayout {
         day: u32 => DAY,
         settlement_rotation: u32 => SETTLEMENT_ROTATION,
         good: u32 => GOOD,
@@ -29,7 +29,7 @@ fn clock_index(#[comptime] word: usize) -> u32 {
 }
 
 #[cube]
-pub(in crate::simulation) fn clock_word(
+pub(crate) fn clock_word(
     config: &crate::simulation::economy::configuration::EconomyConfig,
     #[comptime] word: usize,
 ) -> u32 {
@@ -63,7 +63,7 @@ scalar_launch! {
 }
 
 impl EconomyParameters {
-    pub(in crate::simulation) fn new(scan: ScanMode, phase: Phase, market: MarketFlag) -> Self {
+    pub(crate) fn new(scan: ScanMode, phase: Phase, market: MarketFlag) -> Self {
         Self {
             clock: MarketClock::Scalars,
             scan,

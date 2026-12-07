@@ -74,7 +74,7 @@ impl StateStride {
 }
 
 impl Simulation {
-    pub(in crate::simulation) fn commit_entries(
+    pub(crate) fn commit_entries(
         &mut self,
         growth: registry::entries::EntryGrowth,
         births: &[PendingRecord],

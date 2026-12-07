@@ -13,11 +13,7 @@ fn seed_required(control: &mut [u32], work: Ticks, minutes: u32) -> Ticks {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn seed_reserve(
-    ledger: &Ledger<'_>,
-    control: &mut [u32],
-    actor: u32,
-) -> Ticks {
+pub(crate) fn seed_reserve(ledger: &Ledger<'_>, control: &mut [u32], actor: u32) -> Ticks {
     let plots = ledger.number(Field::LandPlots, actor);
     let minutes = ledger.config.home.cultivation_minutes;
     let annual = times32(plots, ledger.config.home.annual_yield_per_plot * minutes);
@@ -28,7 +24,7 @@ pub(in crate::simulation::economy) fn seed_reserve(
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct PaidWork {
+pub(crate) struct PaidWork {
     pub earnings: Ticks,
     pub minutes: u32,
 }
@@ -102,7 +98,7 @@ impl GrainReview {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct HouseholdFarm<'a> {
+pub(crate) struct HouseholdFarm<'a> {
     ledger: Ledger<'a>,
     actor: u32,
     day: u32,
@@ -420,11 +416,7 @@ impl<'a> HouseholdFarm<'a> {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn adjust_bread_quote(
-    ledger: &mut Ledger<'_>,
-    control: &mut [u32],
-    household: u32,
-) {
+pub(crate) fn adjust_bread_quote(ledger: &mut Ledger<'_>, control: &mut [u32], household: u32) {
     let config = ledger.config;
     let reserve = ticks(
         ledger.number(Field::FoodNeed, household)

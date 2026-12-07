@@ -1,3 +1,3 @@
-pub(in crate::simulation) mod enterprises;
-pub(in crate::simulation) mod farming;
-pub(in crate::simulation) mod milling;
+pub(crate) mod enterprises;
+pub(crate) mod farming;
+pub(crate) mod milling;

@@ -105,7 +105,7 @@ pub fn active_walk(space: &Partitioning, active: u32) -> Walk {
     walk.range(0usize, steps as usize)
 }
 
-pub(in crate::simulation) trait AsBufferArg {
+pub(crate) trait AsBufferArg {
     fn buffer_arg(&self) -> BufferArg;
 }
 
@@ -322,7 +322,7 @@ pub struct Binder<'a> {
     launcher: &'a Launcher,
 }
 
-pub(in crate::simulation) fn word_count(tensor: &CubeTensor) -> usize {
+pub(crate) fn word_count(tensor: &CubeTensor) -> usize {
     tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
 }
 

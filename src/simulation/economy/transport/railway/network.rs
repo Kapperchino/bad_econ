@@ -74,7 +74,7 @@ pub struct Network {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum RouteAvailability {
+pub(crate) enum RouteAvailability {
     Available,
     Dormant,
 }
@@ -234,10 +234,7 @@ impl Network {
         device.tensor(&vec![0; 2 * StationAccess::WORDS * capacity])
     }
 
-    pub(in crate::simulation) fn operating_counts(
-        &self,
-        device: &Device,
-    ) -> anyhow::Result<Vec<u32>> {
+    pub(crate) fn operating_counts(&self, device: &Device) -> anyhow::Result<Vec<u32>> {
         let companies = self.topology.company_count as usize;
         device.read_range(
             &self.companies.companies,
@@ -246,11 +243,11 @@ impl Network {
         )
     }
 
-    pub(in crate::simulation) fn route_availability(&self) -> RouteAvailability {
+    pub(crate) fn route_availability(&self) -> RouteAvailability {
         self.availability
     }
 
-    pub(in crate::simulation) fn replace_route_availability(
+    pub(crate) fn replace_route_availability(
         &mut self,
         availability: RouteAvailability,
     ) -> RouteAvailability {

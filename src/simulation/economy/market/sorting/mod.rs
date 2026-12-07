@@ -24,7 +24,7 @@ use cubecl::prelude::*;
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum SortKeys {
+pub(crate) enum SortKeys {
     Actors,
     Firms { households: u32 },
 }
@@ -117,14 +117,14 @@ impl SortPlan {
     }
 }
 
-pub(in crate::simulation) const INPUT_TILE: usize = 2048;
+pub(crate) const INPUT_TILE: usize = 2048;
 
 #[cube]
-pub(in crate::simulation::economy) fn preceding(slot: u32) -> usize {
+pub(crate) fn preceding(slot: u32) -> usize {
     (max(slot, 1) - 1) as usize
 }
 
-pub(in crate::simulation) fn sort_input_tile(
+pub(crate) fn sort_input_tile(
     device: &Device,
     searches: &CubeTensor,
     proposals: &CubeTensor,
@@ -288,9 +288,9 @@ impl Kernel for InputTile {
     }
 }
 
-pub(in crate::simulation) const CHECKOUT_TILE: usize = 4096;
+pub(crate) const CHECKOUT_TILE: usize = 4096;
 
-pub(in crate::simulation) fn sort_checkout(
+pub(crate) fn sort_checkout(
     device: &Device,
     scratch: &CubeTensor,
     control: &CubeTensor,
@@ -378,7 +378,7 @@ impl<'a> SortedProbe for SellerKeys<'a> {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn seller_range_length<'a>(
+pub(crate) fn seller_range_length<'a>(
     keys: &'a Shared<[u64]>,
     start: u32,
     orders: u32,
@@ -388,7 +388,7 @@ pub(in crate::simulation::economy) fn seller_range_length<'a>(
     partition_point::<SellerKeys<'a>>(&probe, start + 1, orders) - start
 }
 
-pub(in crate::simulation) fn sort_keys(
+pub(crate) fn sort_keys(
     device: &Device,
     scratch: &CubeTensor,
     control: &CubeTensor,

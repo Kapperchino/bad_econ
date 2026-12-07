@@ -3,13 +3,13 @@ use crate::simulation::system::Members;
 use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct MergePass {
+pub(crate) struct MergePass {
     pub width: usize,
     pub source: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::simulation) struct MergePasses {
+pub(crate) struct MergePasses {
     width: usize,
     limit: usize,
     source: usize,
@@ -17,12 +17,7 @@ pub(in crate::simulation) struct MergePasses {
 }
 
 impl MergePasses {
-    pub(in crate::simulation) fn new(
-        width: usize,
-        limit: usize,
-        source: usize,
-        span: usize,
-    ) -> Self {
+    pub(crate) fn new(width: usize, limit: usize, source: usize, span: usize) -> Self {
         Self {
             width,
             limit,
@@ -31,7 +26,7 @@ impl MergePasses {
         }
     }
 
-    pub(in crate::simulation) fn output(self) -> usize {
+    pub(crate) fn output(self) -> usize {
         self.fold(self.source, |_, pass| self.span - pass.source)
     }
 }
@@ -53,7 +48,7 @@ impl Iterator for MergePasses {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct MergeRun {
+pub(crate) struct MergeRun {
     pub base: u32,
     pub start: u32,
     pub stop: u32,
@@ -63,7 +58,7 @@ pub(in crate::simulation) struct MergeRun {
 
 #[cube]
 impl MergeRun {
-    pub(in crate::simulation) fn new(id: u32, width: u32, count: u32) -> MergeRun {
+    pub(crate) fn new(id: u32, width: u32, count: u32) -> MergeRun {
         let base = id / (width * 2) * width * 2;
         let middle = min(base + width, count);
         let end = min(base + width * 2, count);
@@ -77,13 +72,13 @@ impl MergeRun {
         }
     }
 
-    pub(in crate::simulation) fn target(&self, low: u32) -> u32 {
+    pub(crate) fn target(&self, low: u32) -> u32 {
         self.base + self.own + low - self.start
     }
 }
 
 #[cube]
-pub(in crate::simulation) fn sort_pairs(keys: &mut Shared<[u64]>, length: u32, members: &Members) {
+pub(crate) fn sort_pairs(keys: &mut Shared<[u64]>, length: u32, members: &Members) {
     let hardware = comptime::hardware_properties().comptime();
     let shuffle = comptime!(
         cfg!(all(target_os = "macos", target_arch = "aarch64"))
@@ -151,16 +146,12 @@ fn merge_lanes(key: u64, lane: u32, width: u32, stride: u32) -> u64 {
 }
 
 #[cube]
-pub(in crate::simulation) trait BitonicStep: CubeType {
+pub(crate) trait BitonicStep: CubeType {
     fn exchange(&mut self, width: u32, stride: u32, members: &Members);
 }
 
 #[cube]
-pub(in crate::simulation) fn bitonic_network<S: BitonicStep>(
-    step: &mut S,
-    extent: u32,
-    members: &Members,
-) {
+pub(crate) fn bitonic_network<S: BitonicStep>(step: &mut S, extent: u32, members: &Members) {
     let mut width = 2u32;
     while width <= extent {
         let mut stride = width / 2;

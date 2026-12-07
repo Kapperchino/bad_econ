@@ -80,7 +80,7 @@ impl LocalStep {
 }
 
 #[derive(Debug)]
-pub(in crate::simulation) struct ClaimCapacityDemand {
+pub(crate) struct ClaimCapacityDemand {
     records: std::num::NonZeroU64,
 }
 
@@ -97,7 +97,7 @@ impl std::fmt::Display for ClaimCapacityDemand {
 impl std::error::Error for ClaimCapacityDemand {}
 
 #[derive(Debug)]
-pub(in crate::simulation) struct StapleCapacityDemand;
+pub(crate) struct StapleCapacityDemand;
 
 impl std::fmt::Display for StapleCapacityDemand {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -127,17 +127,17 @@ impl DayReplay {
 }
 
 impl Simulation {
-    pub(in crate::simulation) fn clear_control(&self) {
+    pub(crate) fn clear_control(&self) {
         self.device.clear(&self.economy.control);
     }
 
-    pub(in crate::simulation) fn fault_check(&mut self) -> Result<()> {
+    pub(crate) fn fault_check(&mut self) -> Result<()> {
         let faults =
             self.device
                 .read_range(&self.economy.control, flags::FAULT_WORD, flags::FAULT_KINDS)?;
         self.fault_result(FaultFlags::gather(&faults)?)
     }
-    pub(in crate::simulation) fn fault_result(&mut self, faults: FaultFlags) -> Result<()> {
+    pub(crate) fn fault_result(&mut self, faults: FaultFlags) -> Result<()> {
         let mut faults = faults;
         let capacity = faults.contains(FaultFlags::CLAIM_CAPACITY);
         faults.remove(FaultFlags::CLAIM_CAPACITY);
@@ -456,14 +456,14 @@ impl Simulation {
         }
         Ok(())
     }
-    pub(in crate::simulation) fn refresh_freight_quotes(&self) {
+    pub(crate) fn refresh_freight_quotes(&self) {
         use economy::transport::railway::RailStage;
         self.railways(RailStage::Access);
         self.railways(RailStage::Routes);
         self.railways(RailStage::Quotes);
     }
 
-    pub(in crate::simulation) fn railways(&self, stage: economy::transport::railway::RailStage) {
+    pub(crate) fn railways(&self, stage: economy::transport::railway::RailStage) {
         economy::transport::railway::launch(self.gpu(), &self.economy.control, stage);
     }
 

@@ -60,11 +60,11 @@ enum RouteCache {
     Reset,
 }
 
-pub(in crate::simulation) fn restore_topology(simulation: &Simulation) {
+pub(crate) fn restore_topology(simulation: &Simulation) {
     invalidate(simulation, RouteCache::Reset);
 }
 
-pub(in crate::simulation) fn invalidate_topology_everywhere(simulation: &Simulation) {
+pub(crate) fn invalidate_topology_everywhere(simulation: &Simulation) {
     invalidate(simulation, RouteCache::Keep);
 }
 

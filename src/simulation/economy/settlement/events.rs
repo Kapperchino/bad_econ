@@ -107,7 +107,7 @@ impl<'a> EventBuilder<'a> {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn construct(
+pub(crate) fn construct(
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
     bundles: &mut LocalWords,
@@ -285,7 +285,7 @@ fn leg_word(slot: u32) -> u32 {
 }
 
 #[cube]
-pub(in crate::simulation) fn apply(
+pub(crate) fn apply(
     balances: &mut Words,
     event: &LocalWords,
     control: &mut [u32],
@@ -294,14 +294,14 @@ pub(in crate::simulation) fn apply(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::simulation) enum Posting {
+pub(crate) enum Posting {
     All,
     CheckActor,
     ApplyActor,
 }
 
 #[cube]
-pub(in crate::simulation) fn settle(
+pub(crate) fn settle(
     balances: &mut Words,
     event: &LocalWords,
     control: &mut [u32],

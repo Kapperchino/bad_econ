@@ -11,7 +11,7 @@ use cubecl::tile::TileTensor;
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
-pub(in crate::simulation) struct BirthCode(u32);
+pub(crate) struct BirthCode(u32);
 
 impl BirthCode {
     #[cfg(test)]
@@ -33,7 +33,7 @@ impl BirthCode {
 
 word_layout!(
     #[derive(Debug, PartialEq, Eq)]
-    pub(in crate::simulation) struct PendingRecord {
+    pub(crate) struct PendingRecord {
         actor: u32 => ACTOR,
         request: RequestWord => REQUEST,
         birth: BirthCode => BIRTH,
@@ -46,17 +46,14 @@ const PREFIX_ACTORS_PER_RECORD: usize = 64;
 const PREFIX_MAX_RECORDS: usize = 16_384;
 
 #[derive(Clone, Copy)]
-pub(in crate::simulation) struct RecordBuffers<'a> {
+pub(crate) struct RecordBuffers<'a> {
     pub requests: &'a CubeTensor,
     pub births: &'a CubeTensor,
     pub scratch: &'a CubeTensor,
 }
 
 #[cfg(test)]
-pub(in crate::simulation) fn from_dense(
-    requests: &[RequestWord],
-    births: &[u32],
-) -> Result<Vec<PendingRecord>> {
+pub(crate) fn from_dense(requests: &[RequestWord], births: &[u32]) -> Result<Vec<PendingRecord>> {
     (requests.len() == births.len())
         .then(|| {
             requests
@@ -124,7 +121,7 @@ impl RecordBuffers<'_> {
     }
 }
 
-pub(in crate::simulation) fn upload_requests(
+pub(crate) fn upload_requests(
     device: &Device,
     records: &[PendingRecord],
     actors: usize,
@@ -179,7 +176,7 @@ impl Kernel for RequestExpansion {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct RecordCountBuffers {
+pub(crate) struct RecordCountBuffers {
     pub births: Words,
     pub scratch: Words,
     pub actors: u32,
@@ -188,7 +185,7 @@ pub(in crate::simulation) struct RecordCountBuffers {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct ProposedRecord {
+pub(crate) struct ProposedRecord {
     pub buffers: RecordCountBuffers,
     pub request: u32,
 }
@@ -205,7 +202,7 @@ struct RecordCompactionInput {
 struct RecordCompaction;
 
 #[cube]
-pub(in crate::simulation) fn count_records(mut input: ProposedRecord, space: &Partitioning) {
+pub(crate) fn count_records(mut input: ProposedRecord, space: &Partitioning) {
     let count = input.buffers.actors;
     for group in space {
         for unit in &group {

@@ -13,7 +13,7 @@ macro_rules! column_index {
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum SearchColumn {
+pub(crate) enum SearchColumn {
     Jobs = 0,
     WantedLow = 1,
     WantedHigh = 2,
@@ -33,7 +33,7 @@ pub(super) enum ShopColumn {
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum BreadColumn {
+pub(crate) enum BreadColumn {
     Priority = 10,
     PriceOrder = 11,
     Stocked = 12,
@@ -75,7 +75,7 @@ pub(super) enum BreadCount {
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum InputColumn {
+pub(crate) enum InputColumn {
     GrainFirms = 6,
     InputBuyers = 12,
     Unmatched = 13,

@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result};
 
 impl Scenario {
-    pub(in crate::domain) fn empty_opening_state(&self, next_identity: u64) -> State {
+    pub(crate) fn empty_opening_state(&self, next_identity: u64) -> State {
         State {
             day: 0,
             next_identity,

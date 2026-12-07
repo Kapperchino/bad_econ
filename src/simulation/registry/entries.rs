@@ -11,12 +11,12 @@ use crate::simulation::{
 use cubecl::tile::TileTensor;
 use std::collections::BTreeSet;
 
-pub(in crate::simulation) fn state_capacity(count: usize) -> usize {
+pub(crate) fn state_capacity(count: usize) -> usize {
     let growth = (count / 64).next_power_of_two().clamp(64, 16_384);
     (count + growth).next_multiple_of(growth)
 }
 
-pub(in crate::simulation) fn registry_stride(
+pub(crate) fn registry_stride(
     scenario: &Scenario,
     actors: &crate::domain::ActorRows,
     spare_bytes: u64,
@@ -40,7 +40,7 @@ pub(in crate::simulation) fn registry_stride(
         .max(count)
 }
 
-pub(in crate::simulation) struct EntryRequests {
+pub(crate) struct EntryRequests {
     pub transitions: Vec<PendingRecord>,
     entries: Vec<PendingRecord>,
 }
@@ -81,7 +81,7 @@ impl EntryRequests {
     }
 }
 
-pub(in crate::simulation) struct EntryGrowth {
+pub(crate) struct EntryGrowth {
     pub requests: EntryRequests,
     pub plan: RegistryPlan,
 }
@@ -109,7 +109,7 @@ impl EntryGrowth {
     }
 }
 
-pub(in crate::simulation) struct EntryBatch {
+pub(crate) struct EntryBatch {
     pub metadata: State,
     pub formations: Vec<enterprise::HouseholdFormation>,
     pub brokers: Vec<u32>,

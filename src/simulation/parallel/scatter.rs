@@ -25,13 +25,13 @@ const CELLS: u32 = STEP_TILES * BUCKET;
 const MIN_SORT: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) struct Folds {
+pub(crate) struct Folds {
     pub first: Reduction,
     pub second: Reduction,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum ScatterSink {
+pub(crate) enum ScatterSink {
     Complement,
     Pair,
     Counts,
@@ -39,7 +39,7 @@ pub(in crate::simulation) enum ScatterSink {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct SinkOffsets {
+pub(crate) struct SinkOffsets {
     pub primary: u32,
     pub secondary: u32,
 }
@@ -54,7 +54,7 @@ fn initial(#[comptime] fold: Reduction) -> u32 {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct ScatterSlots {
+pub(crate) struct ScatterSlots {
     base: u32,
     items: u32,
 }
@@ -125,13 +125,13 @@ impl ScatterLayout {
 }
 
 #[cube]
-pub(in crate::simulation) fn scatter_words(items: u32, keys: u32) -> u32 {
+pub(crate) fn scatter_words(items: u32, keys: u32) -> u32 {
     let tiles = ceildiv(max(items, 1), comptime!(TILE));
     let buckets = ceildiv(max(keys, 1), comptime!(BUCKET));
     3 * max(items, 1) + 3 * tiles * comptime!(TILE) + tiles + (buckets + 1) * tiles
 }
 
-pub(in crate::simulation) struct ScatterGroups {
+pub(crate) struct ScatterGroups {
     pub buffer: CubeTensor,
     items: usize,
     keys: usize,

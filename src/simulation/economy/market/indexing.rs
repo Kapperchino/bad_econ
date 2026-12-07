@@ -3,7 +3,7 @@ use crate::simulation::economy::*;
 use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct IndexInput {
+pub(crate) struct IndexInput {
     pub config: EconomyConfig,
     pub spatial: Words,
     pub scratch: Words,
@@ -11,7 +11,7 @@ pub(in crate::simulation) struct IndexInput {
     pub parameters: EconomyParameters,
 }
 
-pub(in crate::simulation) struct MarketIndex;
+pub(crate) struct MarketIndex;
 
 #[cube]
 impl Kernel for MarketIndex {
@@ -130,7 +130,7 @@ pub(super) fn discoverable(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn market_grid(config: &EconomyConfig) -> SpatialGrid {
+pub(crate) fn market_grid(config: &EconomyConfig) -> SpatialGrid {
     SpatialGrid {
         side: config.spatial_side,
         tile: config.search_radius,
@@ -138,14 +138,14 @@ pub(in crate::simulation::economy) fn market_grid(config: &EconomyConfig) -> Spa
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct SellerSlots {
+pub(crate) struct SellerSlots {
     cells: u32,
     segments: SpatialSegments,
 }
 
 #[cube]
 impl SellerSlots {
-    pub(in crate::simulation::economy) fn new(config: &EconomyConfig) -> SellerSlots {
+    pub(crate) fn new(config: &EconomyConfig) -> SellerSlots {
         let cells = market_grid(config).cell_count();
         SellerSlots {
             cells,
@@ -165,13 +165,13 @@ impl SellerSlots {
         self.segments.total(SpatialSegment::Sellers) + rank
     }
 
-    pub(in crate::simulation::economy) fn discovery_quote(&self, block: u32) -> u32 {
+    pub(crate) fn discovery_quote(&self, block: u32) -> u32 {
         self.segments.discovery() + block
     }
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn index_count(
+pub(crate) fn index_count(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &mut Words,
@@ -243,7 +243,7 @@ fn index_offset(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn index_offsets(
+pub(crate) fn index_offsets(
     config: &EconomyConfig,
     spatial: &mut Words,
     scratch: &mut Words,
@@ -263,7 +263,7 @@ pub(in crate::simulation::economy) fn index_offsets(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn index_fill(
+pub(crate) fn index_fill(
     config: &EconomyConfig,
     spatial: &mut Words,
     scratch: &mut Words,

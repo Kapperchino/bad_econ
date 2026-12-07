@@ -16,13 +16,13 @@ impl Preparation {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum StatusReset {
+pub(crate) enum StatusReset {
     Full,
     Active,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum SearchStage {
+pub(crate) enum SearchStage {
     Supply(SupplyStep),
     Prepare(PreparationRound),
     Match(MatchPlan),
@@ -37,7 +37,7 @@ pub(in crate::simulation) enum SearchStage {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum SupplyStep {
+pub(crate) enum SupplyStep {
     Index,
     QuoteMasks,
     EmptySort,
@@ -52,7 +52,7 @@ pub(in crate::simulation) enum SupplyStep {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum PreparationRound {
+pub(crate) enum PreparationRound {
     First,
     Continue,
     Capture,
@@ -82,7 +82,7 @@ impl PreparationRound {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum JobQueue {
+pub(crate) enum JobQueue {
     Searches,
     Unmatched,
 }
@@ -97,13 +97,13 @@ impl JobQueue {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) struct MatchPlan {
-    pub(in crate::simulation) source: SupplySource,
-    pub(in crate::simulation) queue: JobQueue,
+pub(crate) struct MatchPlan {
+    pub(crate) source: SupplySource,
+    pub(crate) queue: JobQueue,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum LocalCollection {
+pub(crate) enum LocalCollection {
     Staple,
     Local,
 }
@@ -115,7 +115,7 @@ pub(super) enum OfferListing {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum CheckoutStep {
+pub(crate) enum CheckoutStep {
     OrderShops,
     RefreshOffers,
     ListOffers,
@@ -128,7 +128,7 @@ pub(in crate::simulation) enum CheckoutStep {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum ExchangeStep {
+pub(crate) enum ExchangeStep {
     Reset,
     List,
     Share(exchange::Propagation),
@@ -142,7 +142,7 @@ pub(in crate::simulation) enum ExchangeStep {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum FilterStep {
+pub(crate) enum FilterStep {
     StockLimits,
     Buyers,
     Orders,
@@ -151,20 +151,20 @@ pub(in crate::simulation) enum FilterStep {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum BrokerLanes {
+pub(crate) enum BrokerLanes {
     Serial,
     Plane,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation::economy) enum SupplierSearch {
+pub(crate) enum SupplierSearch {
     Inactive,
     SingleCell { shipment_speed: u32 },
     Neighborhood { shipment_speed: u32 },
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum OrderCollection {
+pub(crate) enum OrderCollection {
     Bitmap,
     InputTile,
     InputQueue,
@@ -172,27 +172,27 @@ pub(in crate::simulation) enum OrderCollection {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum ShopDirectory {
+pub(crate) enum ShopDirectory {
     Build,
     Save,
     Reuse,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum SearchBuyers {
+pub(crate) enum SearchBuyers {
     Prepared,
     BrokerRetries,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) struct ProgramOptions {
-    pub(in crate::simulation) collection: OrderCollection,
-    pub(in crate::simulation) buyers: SearchBuyers,
-    pub(in crate::simulation) directory: ShopDirectory,
-    pub(in crate::simulation) local_shops: Feature,
-    pub(in crate::simulation) quote_source: QuoteSource,
-    pub(in crate::simulation) input_offers: SupplySource,
-    pub(in crate::simulation) consumer_reserves: ConsumerReserves,
+pub(crate) struct ProgramOptions {
+    pub(crate) collection: OrderCollection,
+    pub(crate) buyers: SearchBuyers,
+    pub(crate) directory: ShopDirectory,
+    pub(crate) local_shops: Feature,
+    pub(crate) quote_source: QuoteSource,
+    pub(crate) input_offers: SupplySource,
+    pub(crate) consumer_reserves: ConsumerReserves,
 }
 
 impl Default for ProgramOptions {
@@ -237,20 +237,20 @@ impl ProgramOptions {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) struct SearchProgram {
-    pub(in crate::simulation) stage: SearchStage,
-    pub(in crate::simulation) options: ProgramOptions,
+pub(crate) struct SearchProgram {
+    pub(crate) stage: SearchStage,
+    pub(crate) options: ProgramOptions,
     pub(super) lanes: BrokerLanes,
     pub(super) suppliers: SupplierSearch,
 }
 
 impl SearchStage {
     #[cfg(test)]
-    pub(in crate::simulation) fn program(self, config: &Configuration) -> SearchProgram {
+    pub(crate) fn program(self, config: &Configuration) -> SearchProgram {
         self.configured(config, ProgramOptions::default(), BrokerLanes::Serial)
     }
 
-    pub(in crate::simulation) fn configured(
+    pub(crate) fn configured(
         self,
         config: &Configuration,
         options: ProgramOptions,
@@ -277,7 +277,7 @@ impl SearchStage {
         }
     }
 
-    pub(in crate::simulation) fn lanes(self, platform: Platform, scan: ScanMode) -> BrokerLanes {
+    pub(crate) fn lanes(self, platform: Platform, scan: ScanMode) -> BrokerLanes {
         match (platform, self, scan) {
             (Platform::MetalSimdgroups, Self::Exchange(ExchangeStep::Request), ScanMode::Plane)
             | (
@@ -291,19 +291,19 @@ impl SearchStage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum Workgroup {
+pub(crate) enum Workgroup {
     Device,
     Fixed(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum ExchangeSlots {
+pub(crate) enum ExchangeSlots {
     Firms,
     FirmsOrHomes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum Population {
+pub(crate) enum Population {
     Buyers,
     BuyerMasks,
     Members,
@@ -320,7 +320,7 @@ pub(in crate::simulation) enum Population {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum Grid {
+pub(crate) enum Grid {
     Fixed(u32),
     Elements(Population),
     Elementwise,
@@ -335,24 +335,24 @@ pub(in crate::simulation) enum Grid {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct StageLaunch {
-    pub(in crate::simulation) workgroup: Workgroup,
-    pub(in crate::simulation) grid: Grid,
+pub(crate) struct StageLaunch {
+    pub(crate) workgroup: Workgroup,
+    pub(crate) grid: Grid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct LaunchContext {
-    pub(in crate::simulation) backend: Backend,
-    pub(in crate::simulation) buyers: SearchBuyers,
-    pub(in crate::simulation) market: Market,
-    pub(in crate::simulation) lanes: BrokerLanes,
+pub(crate) struct LaunchContext {
+    pub(crate) backend: Backend,
+    pub(crate) buyers: SearchBuyers,
+    pub(crate) market: Market,
+    pub(crate) lanes: BrokerLanes,
 }
 
 const PLANE_WORKGROUP: u32 = 32;
 const WIDE_WORKGROUP: u32 = 256;
 
 impl SearchStage {
-    pub(in crate::simulation) fn appends(
+    pub(crate) fn appends(
         self,
         collection: OrderCollection,
         buyers: SearchBuyers,
@@ -392,7 +392,7 @@ impl SearchStage {
         }
     }
 
-    pub(in crate::simulation) fn followups(
+    pub(crate) fn followups(
         self,
         collection: OrderCollection,
         buyers: SearchBuyers,
@@ -406,7 +406,7 @@ impl SearchStage {
         }
     }
 
-    pub(in crate::simulation) fn launch(self, context: LaunchContext) -> StageLaunch {
+    pub(crate) fn launch(self, context: LaunchContext) -> StageLaunch {
         StageLaunch {
             workgroup: self.workgroup(context),
             grid: match (context.buyers, context.backend) {

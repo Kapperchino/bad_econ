@@ -110,7 +110,7 @@ impl Buffers {
     }
 
     #[cfg(test)]
-    pub(in crate::simulation) fn buffers(&self) -> [&CubeTensor; 7] {
+    pub(crate) fn buffers(&self) -> [&CubeTensor; 7] {
         [
             &self.resources,
             &self.accounts,

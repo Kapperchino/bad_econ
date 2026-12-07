@@ -4,18 +4,18 @@ use crate::simulation::{Device, Simulation, gpu::tensor};
 use anyhow::Result;
 
 #[derive(Clone, Copy)]
-pub(in crate::simulation) enum CopyDirection {
+pub(crate) enum CopyDirection {
     Save,
     Restore,
 }
 
-pub(in crate::simulation) struct Recovery {
-    pub(in crate::simulation) audited: AuditedBuffer,
-    pub(in crate::simulation) snapshot_copy: SnapshotCopy,
+pub(crate) struct Recovery {
+    pub(crate) audited: AuditedBuffer,
+    pub(crate) snapshot_copy: SnapshotCopy,
 }
 
 impl Recovery {
-    pub(in crate::simulation) fn new(device: &Device, words: usize) -> Self {
+    pub(crate) fn new(device: &Device, words: usize) -> Self {
         Self {
             audited: AuditedBuffer::default().extended(device, words),
             snapshot_copy: SnapshotCopy::new(device, words),
@@ -47,10 +47,7 @@ impl Simulation {
         }
         Ok(values)
     }
-    pub(in crate::simulation) fn state_snapshot(
-        &mut self,
-        direction: CopyDirection,
-    ) -> Result<State> {
+    pub(crate) fn state_snapshot(&mut self, direction: CopyDirection) -> Result<State> {
         let values = self.read_state(direction)?;
         let research = self
             .runtimes
@@ -82,7 +79,7 @@ impl Simulation {
     pub fn download(&mut self) -> Result<State> {
         self.state_snapshot(CopyDirection::Save)
     }
-    pub(in crate::simulation) fn copy_audited(&mut self, direction: CopyDirection) -> Result<()> {
+    pub(crate) fn copy_audited(&mut self, direction: CopyDirection) -> Result<()> {
         match direction {
             CopyDirection::Save => self.recovery.snapshot_copy.save_state(
                 &self.device,

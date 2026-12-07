@@ -1,8 +1,8 @@
-pub(in crate::simulation::economy) mod consumption;
-pub(in crate::simulation::economy) mod employment;
-pub(in crate::simulation) mod food;
-pub(in crate::simulation::economy) mod home_production;
-pub(in crate::simulation) mod mobility;
+pub(crate) mod consumption;
+pub(crate) mod employment;
+pub(crate) mod food;
+pub(crate) mod home_production;
+pub(crate) mod mobility;
 
 use crate::domain::ScenarioConfig;
 use crate::simulation::economy::configuration::scalar_launch;
@@ -10,11 +10,11 @@ use crate::simulation::economy::policy::POLICY_SCALE;
 use crate::simulation::storage::words::*;
 use cubecl::prelude::*;
 
-pub(in crate::simulation) const DAY_MINUTES: u32 = 1440;
-pub(in crate::simulation) const NORMAL_WORK_MINUTES: u32 = 480;
+pub(crate) const DAY_MINUTES: u32 = 1440;
+pub(crate) const NORMAL_WORK_MINUTES: u32 = 480;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum FatigueRule {
+pub(crate) enum FatigueRule {
     Daily,
     Exertion,
     Policy,
@@ -33,7 +33,7 @@ scalar_launch! {
 }
 
 impl FatigueConfig {
-    pub(in crate::simulation) fn new(config: &ScenarioConfig) -> Self {
+    pub(crate) fn new(config: &ScenarioConfig) -> Self {
         let daily = Self {
             rule: FatigueRule::Daily,
             work: config.behavior.work_fatigue.get(),
@@ -85,12 +85,7 @@ impl FatigueConfig {
 }
 
 #[cube]
-pub(in crate::simulation) fn blend(
-    previous: Ticks,
-    observed: Ticks,
-    weight: u32,
-    control: &mut [u32],
-) -> Ticks {
+pub(crate) fn blend(previous: Ticks, observed: Ticks, weight: u32, control: &mut [u32]) -> Ticks {
     let baseline = minimum(previous, observed);
     let difference = minus(maximum(previous, observed), baseline);
     let selected_weight = select(lt(observed, previous), POLICY_SCALE - weight, weight);

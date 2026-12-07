@@ -306,7 +306,7 @@ impl Code<EnterpriseState> {
     }
 }
 
-pub(in crate::simulation) struct AuditBuffers {
+pub(crate) struct AuditBuffers {
     metrics: CubeTensor,
     sets: [MetricSet; 2],
     groups: CubeTensor,

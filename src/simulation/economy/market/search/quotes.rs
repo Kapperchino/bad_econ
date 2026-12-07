@@ -2,38 +2,38 @@ use crate::simulation::economy::*;
 use crate::simulation::storage::rows::word_layout;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum SearchLanes {
+pub(crate) enum SearchLanes {
     Single,
     Plane,
 }
 
-pub(in crate::simulation) const SEARCH_PLANE: u32 = 32;
+pub(crate) const SEARCH_PLANE: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum QuoteSource {
+pub(crate) enum QuoteSource {
     FromLedger,
     Indexed,
     Masked,
 }
 
-pub(in crate::simulation) const QUOTE_MASK_WORDS: u32 = HOUSEHOLD_SEARCH_SAMPLES.div_ceil(32);
+pub(crate) const QUOTE_MASK_WORDS: u32 = HOUSEHOLD_SEARCH_SAMPLES.div_ceil(32);
 
 word_layout!(
-    pub(in crate::simulation::economy) struct QuotePair {
+    pub(crate) struct QuotePair {
         primary: u32 => PRIMARY,
         secondary: u32 => SECONDARY,
     }
 );
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FirmQuotes {
+pub(crate) struct FirmQuotes {
     offers: u32,
     masks: u32,
 }
 
 #[cube]
 impl FirmQuotes {
-    pub(in crate::simulation::economy) fn new(cells: u32, firms: u32) -> Self {
+    pub(crate) fn new(cells: u32, firms: u32) -> Self {
         let offers = cells + 1 + firms;
         FirmQuotes {
             offers,
@@ -41,7 +41,7 @@ impl FirmQuotes {
         }
     }
 
-    pub(in crate::simulation::economy) fn offer(&self, member: u32) -> u32 {
+    pub(crate) fn offer(&self, member: u32) -> u32 {
         self.offers + comptime!(QuotePair::WORDS as u32) * member
     }
 
@@ -51,16 +51,13 @@ impl FirmQuotes {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn firm_cells(
-    config: &EconomyConfig,
-    cells: u32,
-) -> SegmentCells {
+pub(crate) fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
     let segments = SpatialSegments::new(cells, config.actors);
     SegmentCells::new(segments.segment(SpatialSegment::Firms), cells)
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn index_offer_prices(
+pub(crate) fn index_offer_prices(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &mut Words,
@@ -97,7 +94,7 @@ pub(in crate::simulation::economy) fn index_offer_prices(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn index_quote_masks(
+pub(crate) fn index_quote_masks(
     spatial: &mut Words,
     firms: u32,
     #[comptime] market: MarketFlag,
@@ -133,7 +130,7 @@ fn quote_sample_offset(length: u32, sample: u32) -> u32 {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct QuoteSamples {
+pub(crate) struct QuoteSamples {
     length: u32,
     origin: u32,
     rotation: u32,

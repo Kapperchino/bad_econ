@@ -3,7 +3,7 @@ use crate::simulation::system::{Kernel, Partitioning};
 use crate::simulation::{Device, economy::configuration::Configuration};
 use burn_wgpu::CubeTensor;
 
-pub(in crate::simulation::economy) const DAILY_RESETS: [Field; 12] = [
+pub(crate) const DAILY_RESETS: [Field; 12] = [
     Field::Employed,
     Field::Employer,
     Field::Sales,
@@ -24,7 +24,7 @@ enum OpeningStage {
     Goods,
 }
 
-pub(in crate::simulation) fn launch(
+pub(crate) fn launch(
     device: &Device,
     state: &CubeTensor,
     config: &Configuration,

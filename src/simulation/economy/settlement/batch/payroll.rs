@@ -1,7 +1,7 @@
 use super::*;
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
 
-pub(in crate::simulation) struct PayrollSettlement;
+pub(crate) struct PayrollSettlement;
 
 #[cube]
 impl Kernel for PayrollSettlement {

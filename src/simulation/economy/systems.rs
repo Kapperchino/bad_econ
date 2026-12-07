@@ -4,7 +4,7 @@ use crate::simulation::economy::market::search::quotes::{SEARCH_PLANE, SearchLan
 use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct EconomyInput {
+pub(crate) struct EconomyInput {
     pub state: Words,
     pub actors: ActorTable,
     pub config: EconomyConfig,
@@ -18,7 +18,7 @@ pub(in crate::simulation) struct EconomyInput {
     pub stage: EconomyStage,
 }
 
-pub(in crate::simulation) struct EconomySystem;
+pub(crate) struct EconomySystem;
 
 #[cube]
 impl Kernel for EconomySystem {

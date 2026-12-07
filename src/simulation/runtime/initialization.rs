@@ -37,7 +37,7 @@ impl Simulation {
         let restored = checkpoint.restore()?;
         Self::from_state(restored.scenario, restored.state, device)
     }
-    pub(in crate::simulation) fn from_state(
+    pub(crate) fn from_state(
         scenario: Scenario,
         mut initial: State,
         device: Device,
@@ -169,11 +169,7 @@ impl Simulation {
         Ok(simulation)
     }
 
-    pub(in crate::simulation) fn replace(
-        &mut self,
-        scenario: Scenario,
-        state: State,
-    ) -> Result<()> {
+    pub(crate) fn replace(&mut self, scenario: Scenario, state: State) -> Result<()> {
         let device = self.device.clone();
         *self = Self::from_state(scenario, state, device)?;
         Ok(())

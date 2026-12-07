@@ -14,13 +14,13 @@ const BAKING_FLOUR_UNITS: u32 = 25;
 const BAKING_BREAD_UNITS: u32 = 64;
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct ConvertedFood {
+pub(crate) struct ConvertedFood {
     pub quantity: Ticks,
     pub remainder: u32,
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct BreadDemand {
+pub(crate) struct BreadDemand {
     pub gross_income: Ticks,
     pub expected_income: Ticks,
     pub daily_savings: Ticks,
@@ -30,7 +30,7 @@ pub(in crate::simulation) struct BreadDemand {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct HouseholdRation {
+pub(crate) struct HouseholdRation {
     desired: u32,
     nutrition: u32,
 }
@@ -74,7 +74,7 @@ impl HouseholdRation {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct HomeKitchen {
+pub(crate) struct HomeKitchen {
     flour_units: u32,
     bread_units: u32,
     remainder: u32,
@@ -138,11 +138,7 @@ impl HomeKitchen {
         divide(self.scaled_bread(flour).value, self.flour_units)
     }
 
-    pub(in crate::simulation::economy) fn bake(
-        &self,
-        control: &mut [u32],
-        flour: Ticks,
-    ) -> ConvertedFood {
+    pub(crate) fn bake(&self, control: &mut [u32], flour: Ticks) -> ConvertedFood {
         let total = self.scaled_bread(flour).record(control);
         let quantity = divide(total, self.flour_units);
         ConvertedFood {

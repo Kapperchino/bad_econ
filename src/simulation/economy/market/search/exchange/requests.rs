@@ -328,10 +328,7 @@ impl DirectWinner {
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn request(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn request(input: &mut SearchInput, members: &Members) {
     let plane = comptime!(input.program.lanes == BrokerLanes::Plane);
     let slot = if plane { members.group } else { members.item };
     let count = input.control[SEARCHES_WORD];
@@ -531,10 +528,7 @@ fn plan_discovery(input: &mut SearchInput, slot: u32, actor: u32) {
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn enqueue(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn enqueue(input: &mut SearchInput, members: &Members) {
     if comptime!(matches!(
         input.config.commercial_networks,
         CommercialNetworks::Enabled | CommercialNetworks::Information
@@ -610,32 +604,22 @@ fn discovered_before(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn queued(
-    config: &EconomyConfig,
-    tables: &MarketTables,
-    slot: u32,
-) -> u32 {
+pub(crate) fn queued(config: &EconomyConfig, tables: &MarketTables, slot: u32) -> u32 {
     tables.price_table[queue(config) + slot as usize]
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn retries(
-    config: &EconomyConfig,
-    tables: &MarketTables,
-) -> u32 {
+pub(crate) fn retries(config: &EconomyConfig, tables: &MarketTables) -> u32 {
     tables.price_table[counter(config, comptime!(Counter::Retries))]
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn discoveries(
-    config: &EconomyConfig,
-    tables: &MarketTables,
-) -> u32 {
+pub(crate) fn discoveries(config: &EconomyConfig, tables: &MarketTables) -> u32 {
     tables.price_table[counter(config, comptime!(Counter::Discoveries))]
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn discover(
+pub(crate) fn discover(
     input: &mut SearchInput,
     #[comptime] buyers: SearchBuyers,
     members: &Members,
@@ -766,11 +750,11 @@ fn discover_buyer(
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy::market::search) struct CommercialMatch {
-    pub(in crate::simulation::economy::market::search) broker: u32,
-    pub(in crate::simulation::economy::market::search) score: Ticks,
-    pub(in crate::simulation::economy::market::search) complete: bool,
-    pub(in crate::simulation::economy::market::search) compare_market: bool,
+pub(crate) struct CommercialMatch {
+    pub(crate) broker: u32,
+    pub(crate) score: Ticks,
+    pub(crate) complete: bool,
+    pub(crate) compare_market: bool,
 }
 
 #[cube]
@@ -807,7 +791,7 @@ fn explore(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn consider(
+pub(crate) fn consider(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     parameters: &EconomyParameters,
@@ -886,7 +870,7 @@ pub(in crate::simulation::economy::market::search) fn consider(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn introduction(
+pub(crate) fn introduction(
     config: &EconomyConfig,
     tables: &mut MarketTables,
     actors: &ActorTable,
@@ -904,17 +888,12 @@ pub(in crate::simulation::economy::market::search) fn introduction(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn mark(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    buyer: u32,
-    broker: u32,
-) {
+pub(crate) fn mark(config: &EconomyConfig, tables: &mut MarketTables, buyer: u32, broker: u32) {
     FirmCells::of(config, buyer).set(tables, comptime!(Column::Matched), broker);
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn list_request(
+pub(crate) fn list_request(
     config: &EconomyConfig,
     tables: &mut MarketTables,
     parameters: &EconomyParameters,

@@ -26,7 +26,7 @@ impl LandTenure {
     }
 }
 
-pub(in crate::simulation) fn transitions(
+pub(crate) fn transitions(
     state: &mut State,
     scenario: &Scenario,
     requests: &[RequestWord],
@@ -117,7 +117,7 @@ fn expand(state: &mut State, actor: usize) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::simulation) fn transitions_in_rows(
+pub(crate) fn transitions_in_rows(
     state: &mut State,
     scenario: &Scenario,
     requests: &[RequestWord],

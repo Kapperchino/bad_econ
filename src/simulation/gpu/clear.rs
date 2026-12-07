@@ -12,11 +12,11 @@ use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
 impl Device {
-    pub(in crate::simulation) fn clear_except_fault(&self, tensor: &CubeTensor) {
+    pub(crate) fn clear_except_fault(&self, tensor: &CubeTensor) {
         self.clear_scope(tensor, ClearScope::ExceptFault);
     }
 
-    pub(in crate::simulation) fn clear(&self, tensor: &CubeTensor) {
+    pub(crate) fn clear(&self, tensor: &CubeTensor) {
         self.clear_scope(tensor, ClearScope::Everything);
     }
 

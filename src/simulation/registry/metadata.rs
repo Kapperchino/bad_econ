@@ -18,7 +18,7 @@ word_layout!(
     }
 );
 
-pub(in crate::simulation) fn patch_actors(
+pub(crate) fn patch_actors(
     device: &Device,
     scenario: &Scenario,
     source: &CubeTensor,

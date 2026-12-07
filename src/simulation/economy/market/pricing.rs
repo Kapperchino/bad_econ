@@ -11,32 +11,32 @@ use crate::simulation::economy::*;
 use crate::simulation::storage::codes::{code_word, field_word};
 
 #[cube]
-pub(in crate::simulation::economy) fn distributor(ledger: &Ledger<'_>, firm: u32) -> bool {
+pub(crate) fn distributor(ledger: &Ledger<'_>, firm: u32) -> bool {
     ledger
         .code::<EnterpriseModel>(firm)
         .is(EnterpriseModel::Distributor)
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn merchant(ledger: &Ledger<'_>, firm: u32) -> bool {
+pub(crate) fn merchant(ledger: &Ledger<'_>, firm: u32) -> bool {
     ledger.code::<EnterpriseModel>(firm).bits()
         != code_word::<EnterpriseModel>(EnterpriseModel::Producer)
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn shop(ledger: &Ledger<'_>, firm: u32) -> bool {
+pub(crate) fn shop(ledger: &Ledger<'_>, firm: u32) -> bool {
     ledger
         .code::<EnterpriseModel>(firm)
         .is(EnterpriseModel::Store)
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn household_seller(ledger: &Ledger<'_>, firm: u32) -> bool {
+pub(crate) fn household_seller(ledger: &Ledger<'_>, firm: u32) -> bool {
     comptime!(ledger.config.separate_stores == Feature::Disabled) || shop(ledger, firm)
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn retail_field(
+pub(crate) fn retail_field(
     config: &EconomyConfig,
     good: u32,
     #[comptime] account: RetailAccount,
@@ -56,11 +56,7 @@ pub(super) fn batch_pay(ledger: &Ledger<'_>, firm: u32) -> Ticks {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn cost_field(
-    config: &EconomyConfig,
-    output: u32,
-    good: u32,
-) -> u32 {
+pub(crate) fn cost_field(config: &EconomyConfig, output: u32, good: u32) -> u32 {
     select(
         output == good,
         field_word(Field::ReplacementCost),
@@ -97,7 +93,7 @@ word_codes! {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct PriceQuote {
+pub(crate) struct PriceQuote {
     actor: u32,
     price: Ticks,
     precise: Ticks,
@@ -105,7 +101,7 @@ pub(in crate::simulation::economy) struct PriceQuote {
 
 #[cube]
 impl PriceQuote {
-    pub(in crate::simulation::economy) fn load(ledger: &Ledger<'_>, actor: u32) -> Self {
+    pub(crate) fn load(ledger: &Ledger<'_>, actor: u32) -> Self {
         PriceQuote {
             actor,
             price: ledger.value(Field::Price, actor),
@@ -113,12 +109,7 @@ impl PriceQuote {
         }
     }
 
-    pub(in crate::simulation::economy) fn adjust(
-        &self,
-        ledger: &mut Ledger<'_>,
-        control: &mut [u32],
-        multiplier: u32,
-    ) {
+    pub(crate) fn adjust(&self, ledger: &mut Ledger<'_>, control: &mut [u32], multiplier: u32) {
         let actor = self.actor;
         let config = ledger.config;
         let price = self.price;
@@ -150,7 +141,7 @@ impl PriceQuote {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct ProductOrders {
+pub(crate) struct ProductOrders {
     pub requested: Ticks,
     pub unfilled: Ticks,
 }
@@ -184,7 +175,7 @@ pub(super) fn secondary_coverage(ledger: &Ledger<'_>, firm: u32) -> u32 {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct MerchantCoverage {
+pub(crate) struct MerchantCoverage {
     primary: u32,
     secondary: u32,
     harvest: u32,
@@ -229,14 +220,14 @@ impl MerchantCoverage {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FirmPricing {
+pub(crate) struct FirmPricing {
     firm: u32,
     good: u32,
 }
 
 #[cube]
 impl FirmPricing {
-    pub(in crate::simulation::economy) fn new(firm: u32, good: u32) -> Self {
+    pub(crate) fn new(firm: u32, good: u32) -> Self {
         FirmPricing { firm, good }
     }
 
@@ -278,7 +269,7 @@ impl FirmPricing {
         cost
     }
 
-    pub(in crate::simulation::economy) fn offers_delivery(
+    pub(crate) fn offers_delivery(
         &self,
         tables: &MarketTables,
         control: &mut [u32],
@@ -299,7 +290,7 @@ impl FirmPricing {
         )
     }
 
-    pub(in crate::simulation::economy) fn offers_at_fare(
+    pub(crate) fn offers_at_fare(
         &self,
         tables: &MarketTables,
         control: &mut [u32],
@@ -354,21 +345,14 @@ impl FirmPricing {
         offered
     }
 
-    pub(in crate::simulation::economy) fn freight_per_unit(
-        ledger: &Ledger<'_>,
-        firm: u32,
-    ) -> Ticks {
+    pub(crate) fn freight_per_unit(ledger: &Ledger<'_>, firm: u32) -> Ticks {
         let cost = native(ledger.value(Field::OutboundFreight, firm));
         let sold = max(native(ledger.value(Field::Sales, firm)), 1);
         let average = cost / sold + u64::cast_from(cost % sold > 0);
         ticks(average as u32, (average >> 32) as u32)
     }
 
-    pub(in crate::simulation::economy) fn covers_batch(
-        &self,
-        control: &mut [u32],
-        ledger: &Ledger<'_>,
-    ) -> bool {
+    pub(crate) fn covers_batch(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
         let firm = self.firm;
         let revenue = times32(
             ledger.number(Field::Price, firm),
@@ -510,7 +494,7 @@ impl FirmPricing {
         Code::<FinishedStockPolicy>::load(policy)
     }
 
-    pub(in crate::simulation::economy) fn reprice(
+    pub(crate) fn reprice(
         &self,
         tables: &MarketTables,
         control: &mut [u32],
@@ -533,7 +517,7 @@ impl FirmPricing {
         quote.adjust(ledger, control, response);
     }
 
-    pub(in crate::simulation::economy) fn distributor_target(
+    pub(crate) fn distributor_target(
         &self,
         control: &mut [u32],
         economy: &EconomyView<'_>,
@@ -561,7 +545,7 @@ impl FirmPricing {
         times(daily, days).record(control)
     }
 
-    pub(in crate::simulation::economy) fn inventory_target(
+    pub(crate) fn inventory_target(
         &self,
         control: &mut [u32],
         economy: &EconomyView<'_>,
@@ -605,18 +589,14 @@ impl FirmPricing {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn stocked<L: ReadLedger>(
-    ledger: &L,
-    actor: u32,
-    good: u32,
-) -> bool {
+pub(crate) fn stocked<L: ReadLedger>(ledger: &L, actor: u32, good: u32) -> bool {
     good == good_word(Good::Housing)
         || good == good_word(Good::Railway)
         || !equal(ledger.value_at(good, actor), zero())
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn offer_price(
+pub(crate) fn offer_price(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     seller: u32,
@@ -640,19 +620,15 @@ pub(in crate::simulation::economy) fn offer_price(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn posted_price(
-    economy: &EconomyView<'_>,
-    seller: u32,
-    good: u32,
-) -> u32 {
+pub(crate) fn posted_price(economy: &EconomyView<'_>, seller: u32, good: u32) -> u32 {
     let terms = eligibility::TradeFields::new(&economy.actors, economy.ledger.config, seller, good);
     economy.ledger.number_at(terms.price, seller)
 }
 
-pub(in crate::simulation) const REPLACEMENT_QUOTES: usize = 3;
+pub(crate) const REPLACEMENT_QUOTES: usize = 3;
 
 #[cube]
-pub(in crate::simulation::economy) fn replacement_field(input: u32) -> u32 {
+pub(crate) fn replacement_field(input: u32) -> u32 {
     match input {
         0 | 1 => field_word(Field::FirstInputCost) + input,
         _ => field_word(Field::ReplacementCost),
@@ -660,18 +636,18 @@ pub(in crate::simulation::economy) fn replacement_field(input: u32) -> u32 {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct ReplacementMarket<'a> {
+pub(crate) struct ReplacementMarket<'a> {
     spatial: &'a Words,
     day: u32,
 }
 
 #[cube]
 impl<'a> ReplacementMarket<'a> {
-    pub(in crate::simulation::economy) fn new(spatial: &'a Words, day: u32) -> Self {
+    pub(crate) fn new(spatial: &'a Words, day: u32) -> Self {
         ReplacementMarket::<'a> { spatial, day }
     }
 
-    pub(in crate::simulation::economy) fn replacement(
+    pub(crate) fn replacement(
         &self,
         tables: &MarketTables,
         control: &mut [u32],
@@ -720,7 +696,7 @@ impl<'a> ReplacementMarket<'a> {
         quote
     }
 
-    pub(in crate::simulation::economy) fn quote(
+    pub(crate) fn quote(
         &self,
         tables: &MarketTables,
         control: &mut [u32],

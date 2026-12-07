@@ -13,7 +13,7 @@ use cubecl::prelude::*;
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub(in crate::simulation) struct EconomyView<'a> {
+pub(crate) struct EconomyView<'a> {
     pub ledger: Ledger<'a>,
     pub actors: ActorTable,
 }
@@ -30,7 +30,7 @@ impl<'a> EconomyView<'a> {
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub(in crate::simulation) struct Ledger<'a> {
+pub(crate) struct Ledger<'a> {
     pub words: Words,
     pub config: &'a EconomyConfig,
 }
@@ -114,7 +114,7 @@ impl<'a> Ledger<'a> {
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub(in crate::simulation) struct LedgerColumn {
+pub(crate) struct LedgerColumn {
     words: Words,
     start: u32,
 }
@@ -134,7 +134,7 @@ impl LedgerColumn {
 }
 
 #[cube]
-pub(in crate::simulation) fn good_column(#[comptime] account: GoodAccount, good: u32) -> u32 {
+pub(crate) fn good_column(#[comptime] account: GoodAccount, good: u32) -> u32 {
     match comptime!(account) {
         GoodAccount::Inventory => good,
         _ => comptime!(account.first_column() as u32) + good - 1,
@@ -142,7 +142,7 @@ pub(in crate::simulation) fn good_column(#[comptime] account: GoodAccount, good:
 }
 
 #[cube]
-pub(in crate::simulation) trait ReadLedger: CubeType {
+pub(crate) trait ReadLedger: CubeType {
     fn value_at(&self, field: u32, actor: u32) -> Ticks;
     fn number_at(&self, field: u32, actor: u32) -> u32;
     fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks;
@@ -179,7 +179,7 @@ macro_rules! read_ledger {
     };
 }
 
-pub(in crate::simulation) use read_ledger;
+pub(crate) use read_ledger;
 
 read_ledger!(
     Ledger<'a>,
@@ -191,7 +191,7 @@ read_ledger!(
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub(in crate::simulation) struct ActorTable {
+pub(crate) struct ActorTable {
     lines: Box<[u32]>,
     actors: u32,
 }

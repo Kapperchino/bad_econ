@@ -2,7 +2,7 @@ use crate::domain::{RetailAccount, enterprise::EnterpriseModel};
 use crate::simulation::economy::*;
 
 #[cube]
-pub(in crate::simulation::economy) fn reserve(
+pub(crate) fn reserve(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     actor: u32,
@@ -30,7 +30,7 @@ pub(in crate::simulation::economy) fn reserve(
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct TradeFields {
+pub(crate) struct TradeFields {
     pub stock: u32,
     pub price: u32,
     pub sales: u32,
@@ -63,7 +63,7 @@ impl TradeFields {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn trade_stock_field(good: u32) -> u32 {
+pub(crate) fn trade_stock_field(good: u32) -> u32 {
     select(
         good == good_word(Good::Construction),
         field_word(Field::Pipeline),
@@ -72,11 +72,7 @@ pub(in crate::simulation::economy) fn trade_stock_field(good: u32) -> u32 {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn supplier(
-    economy: &EconomyView<'_>,
-    actor: u32,
-    good: u32,
-) -> bool {
+pub(crate) fn supplier(economy: &EconomyView<'_>, actor: u32, good: u32) -> bool {
     let config = economy.ledger.config;
     let k = economy.actors.kind(actor);
     let household_good = good == good_word(Good::Bread)
@@ -93,7 +89,7 @@ pub(in crate::simulation::economy) fn supplier(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn offers(
+pub(crate) fn offers(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     actor: u32,
@@ -107,7 +103,7 @@ pub(in crate::simulation::economy) fn offers(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn counterparty(
+pub(crate) fn counterparty(
     economy: &EconomyView<'_>,
     buyer: u32,
     seller: u32,
@@ -154,7 +150,7 @@ pub(in crate::simulation::economy) fn counterparty(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn household_purchase(
+pub(crate) fn household_purchase(
     actors: &ActorTable,
     buyer: u32,
     #[comptime] market: MarketFlag,

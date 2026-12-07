@@ -5,7 +5,7 @@ use cubecl::prelude::*;
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum ScratchRegion {
+pub(crate) enum ScratchRegion {
     Peers = 0,
     Buyers = 1,
     AlternatePeers = 2,
@@ -22,16 +22,16 @@ pub(in crate::simulation) enum ScratchRegion {
 }
 
 impl ScratchRegion {
-    pub(in crate::simulation) const FILL_CURSORS: Self = Self::Totals;
-    pub(in crate::simulation) const SORTED_MEMBERS: Self = Self::Totals;
-    pub(in crate::simulation) const EMPTY_KEYS: Self = Self::RangeStarts;
-    pub(in crate::simulation) const BLOCK_STATS: Self = Self::RangeLengths;
-    pub(in crate::simulation) const INDEX_RANKS: Self = Self::Peers;
-    pub(in crate::simulation) const INDEX_BLOCKS: Self = Self::Buyers;
+    pub(crate) const FILL_CURSORS: Self = Self::Totals;
+    pub(crate) const SORTED_MEMBERS: Self = Self::Totals;
+    pub(crate) const EMPTY_KEYS: Self = Self::RangeStarts;
+    pub(crate) const BLOCK_STATS: Self = Self::RangeLengths;
+    pub(crate) const INDEX_RANKS: Self = Self::Peers;
+    pub(crate) const INDEX_BLOCKS: Self = Self::Buyers;
     const REGIONS: usize = Self::Blocks as usize + 1;
     const TAIL_WORDS: usize = 512;
 
-    pub(in crate::simulation) const fn start(self, count: usize) -> usize {
+    pub(crate) const fn start(self, count: usize) -> usize {
         self as usize * count
     }
 }
@@ -42,21 +42,17 @@ impl ColumnIndex for ScratchRegion {
     }
 }
 
-pub(in crate::simulation) fn scratch_words(actors: usize) -> usize {
+pub(crate) fn scratch_words(actors: usize) -> usize {
     actors * ScratchRegion::REGIONS + ScratchRegion::TAIL_WORDS
 }
 
 #[cube]
-pub(in crate::simulation) fn scratch_slot(
-    #[comptime] region: ScratchRegion,
-    count: u32,
-    row: u32,
-) -> u32 {
+pub(crate) fn scratch_slot(#[comptime] region: ScratchRegion, count: u32, row: u32) -> u32 {
     comptime!(region as u32) * count + row
 }
 
 #[cube]
-pub(in crate::simulation) fn block_slot(#[comptime] list: u32, count: u32, block: u32) -> u32 {
+pub(crate) fn block_slot(#[comptime] list: u32, count: u32, block: u32) -> u32 {
     scratch_slot(
         ScratchRegion::Blocks,
         count,
@@ -65,7 +61,7 @@ pub(in crate::simulation) fn block_slot(#[comptime] list: u32, count: u32, block
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum TailSlot {
+pub(crate) enum TailSlot {
     AppendOrigin(u32),
     AppendWidth(u32),
     InitialQueue,
@@ -75,7 +71,7 @@ pub(in crate::simulation) enum TailSlot {
 }
 
 impl TailSlot {
-    pub(in crate::simulation) const APPEND_LISTS: u32 = 16;
+    pub(crate) const APPEND_LISTS: u32 = 16;
 
     const fn word(self) -> u32 {
         match self {
@@ -90,36 +86,36 @@ impl TailSlot {
 }
 
 #[cube]
-pub(in crate::simulation) fn tail_slot(actors: u32, #[comptime] slot: TailSlot) -> u32 {
+pub(crate) fn tail_slot(actors: u32, #[comptime] slot: TailSlot) -> u32 {
     comptime!(ScratchRegion::REGIONS as u32) * actors + comptime!(slot.word())
 }
 
 #[cube]
-pub(in crate::simulation) fn alternate_source(source: u32, count: u32) -> u32 {
+pub(crate) fn alternate_source(source: u32, count: u32) -> u32 {
     2 * count - source
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct SortedOrders {
+pub(crate) struct SortedOrders {
     source: u32,
     count: u32,
 }
 
 #[cube]
 impl SortedOrders {
-    pub(in crate::simulation) fn new(source: u32, count: u32) -> SortedOrders {
+    pub(crate) fn new(source: u32, count: u32) -> SortedOrders {
         SortedOrders { source, count }
     }
 
-    pub(in crate::simulation) fn of(parameters: &EconomyParameters) -> SortedOrders {
+    pub(crate) fn of(parameters: &EconomyParameters) -> SortedOrders {
         SortedOrders::new(parameters.sort_source, parameters.count)
     }
 
-    pub(in crate::simulation) fn peer(&self, position: u32) -> u32 {
+    pub(crate) fn peer(&self, position: u32) -> u32 {
         self.source + position
     }
 
-    pub(in crate::simulation) fn buyer(&self, position: u32) -> u32 {
+    pub(crate) fn buyer(&self, position: u32) -> u32 {
         self.source + self.count + position
     }
 }

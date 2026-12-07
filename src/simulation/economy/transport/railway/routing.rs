@@ -2,7 +2,7 @@ use super::*;
 use crate::domain::codes::word_codes;
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct FreightRoute {
+pub(crate) struct FreightRoute {
     pub days: u32,
     pub fee: u32,
     pub origin: u32,
@@ -32,7 +32,7 @@ impl FreightRoute {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FreightRequest {
+pub(crate) struct FreightRequest {
     pub(super) animal_days: u32,
     origin: u32,
     destination: u32,
@@ -41,7 +41,7 @@ pub(in crate::simulation::economy) struct FreightRequest {
 
 #[cube]
 impl FreightRequest {
-    pub(in crate::simulation::economy) fn new(
+    pub(crate) fn new(
         actors: &ActorTable,
         config: &EconomyConfig,
         buyer: u32,
@@ -150,7 +150,7 @@ impl FreightRequest {
         company
     }
 
-    pub(in crate::simulation::economy) fn preferred(&self, config: &EconomyConfig) -> FreightRoute {
+    pub(crate) fn preferred(&self, config: &EconomyConfig) -> FreightRoute {
         let mut route = self.animal();
         if config.railway.has_routes() {
             let i = self.quote_index(config);
@@ -174,7 +174,7 @@ impl FreightRequest {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct DeliveryRequest {
+pub(crate) struct DeliveryRequest {
     pub buyer: u32,
     pub seller: u32,
     pub trip: u32,
@@ -383,7 +383,7 @@ impl RouteWalk {
 
 #[cube]
 impl FreightRoute {
-    pub(in crate::simulation::economy) fn by_road(
+    pub(crate) fn by_road(
         actors: &ActorTable,
         config: &EconomyConfig,
         buyer: u32,
@@ -483,7 +483,7 @@ impl DeliveryRequest {
         )
     }
 
-    pub(in crate::simulation::economy) fn may_book(&self, config: &EconomyConfig) -> bool {
+    pub(crate) fn may_book(&self, config: &EconomyConfig) -> bool {
         let days = self.road_days(config);
         let freight = self.freight(config, days);
         days > config.ring
@@ -491,7 +491,7 @@ impl DeliveryRequest {
                 && freight.quoted_carrier(config) < config.railway.company_count)
     }
 
-    pub(in crate::simulation::economy) fn quote(&self, config: &EconomyConfig) -> FreightRoute {
+    pub(crate) fn quote(&self, config: &EconomyConfig) -> FreightRoute {
         let days = self.road_days(config);
         let mut route = FreightRoute::road(days);
         if config.railway.has_routes() {
@@ -503,7 +503,7 @@ impl DeliveryRequest {
 
 #[cube]
 impl RailNetwork {
-    pub(in crate::simulation::economy) fn has_routes(&self) -> bool {
+    pub(crate) fn has_routes(&self) -> bool {
         comptime!(self.enabled == Feature::Enabled) && self.route_nodes > 0
     }
 
@@ -569,7 +569,7 @@ impl RailNetwork {
         }
     }
 
-    pub(in crate::simulation::economy) fn serves_buyer(&self, buyer: u32, ring: u32) -> bool {
+    pub(crate) fn serves_buyer(&self, buyer: u32, ring: u32) -> bool {
         let mut available = false;
         if self.has_routes() {
             available = true;

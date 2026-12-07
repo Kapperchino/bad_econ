@@ -6,10 +6,7 @@ use crate::simulation::{
 use cubecl::prelude::*;
 
 #[cube]
-pub(in crate::simulation) fn indexed_good_column(
-    #[comptime] account: GoodAccount,
-    index: u32,
-) -> u32 {
+pub(crate) fn indexed_good_column(#[comptime] account: GoodAccount, index: u32) -> u32 {
     comptime!(account.first_column() as u32) + index
 }
 

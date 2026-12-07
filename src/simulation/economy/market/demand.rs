@@ -12,7 +12,7 @@ const EXPANSION_WOOD_UNITS: u32 = 5;
 const HOME_FIRM_TOOL_UNITS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum ConsumerReserves {
+pub(crate) enum ConsumerReserves {
     Ledger,
     Capture,
     Cached,
@@ -52,7 +52,7 @@ impl FoodSearchResult {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct PurchaseRequest {
+pub(crate) struct PurchaseRequest {
     pub search: bool,
     pub wanted: Ticks,
     pub purchasing_power: Ticks,
@@ -384,11 +384,7 @@ impl ProducerReplenishment {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn trial_packet(
-    ledger: &Ledger<'_>,
-    firm: u32,
-    good: u32,
-) -> Ticks {
+pub(crate) fn trial_packet(ledger: &Ledger<'_>, firm: u32, good: u32) -> Ticks {
     let config = ledger.config;
     let empty =
         comptime!(config.economy == Economy::Industrial && config.home_mode == Feature::Enabled)

@@ -85,7 +85,7 @@ enum AxisSpan {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy::market) struct SearchAxis {
+pub(crate) struct SearchAxis {
     pub first: u32,
     pub last: u32,
     position: u32,
@@ -96,10 +96,7 @@ pub(in crate::simulation::economy::market) struct SearchAxis {
 
 #[cube]
 impl SearchAxis {
-    pub(in crate::simulation::economy::market) fn around(
-        position: u32,
-        config: &EconomyConfig,
-    ) -> Self {
+    pub(crate) fn around(position: u32, config: &EconomyConfig) -> Self {
         let center = position / config.search_radius;
         SearchAxis {
             first: max(center, 1u32) - 1,
@@ -127,7 +124,7 @@ impl SearchAxis {
         }
     }
 
-    pub(in crate::simulation::economy::market) fn distance_to(&self, cell: u32) -> u32 {
+    pub(crate) fn distance_to(&self, cell: u32) -> u32 {
         match comptime!(self.span) {
             AxisSpan::SingleCell => u32::cast_from(0u32),
             AxisSpan::Neighborhood => nearest(
@@ -140,19 +137,19 @@ impl SearchAxis {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation::economy) enum SkipBound {
+pub(crate) enum SkipBound {
     End,
     Limit,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation::economy) enum CursorWrap {
+pub(crate) enum CursorWrap {
     Modulo,
     UnitStrideSubtract,
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct CellScan {
+pub(crate) struct CellScan {
     pub begin: u32,
     pub end: u32,
     pub limit: u32,
@@ -162,15 +159,15 @@ pub(in crate::simulation::economy) struct CellScan {
 
 #[cube]
 impl CellScan {
-    pub(in crate::simulation::economy) fn rotated(&self, cursor: u32) -> u32 {
+    pub(crate) fn rotated(&self, cursor: u32) -> u32 {
         self.begin + cursor
     }
 
-    pub(in crate::simulation::economy) fn strided(&self, cursor: u32, offset: u32) -> u32 {
+    pub(crate) fn strided(&self, cursor: u32, offset: u32) -> u32 {
         self.begin + (cursor + offset * self.stride) % max(self.length, 1)
     }
 
-    pub(in crate::simulation::economy) fn block_tail(
+    pub(crate) fn block_tail(
         &self,
         rotated: u32,
         block: u32,
@@ -185,12 +182,7 @@ impl CellScan {
         min(min((block + 1) * size, self.end) - rotated, last - position)
     }
 
-    pub(in crate::simulation::economy) fn advance(
-        &self,
-        cursor: &mut u32,
-        moved: u32,
-        #[comptime] wrap: CursorWrap,
-    ) {
+    pub(crate) fn advance(&self, cursor: &mut u32, moved: u32, #[comptime] wrap: CursorWrap) {
         match comptime!(wrap) {
             CursorWrap::Modulo => {
                 *cursor = (*cursor + moved * self.stride) % max(self.length, 1);

@@ -132,7 +132,7 @@ impl QuantityBalances {
     }
 }
 
-pub(in crate::simulation) struct QuantitySettlement;
+pub(crate) struct QuantitySettlement;
 
 #[cube]
 impl Kernel for QuantitySettlement {

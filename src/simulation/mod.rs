@@ -45,21 +45,21 @@ pub struct Simulation {
     runtimes: Runtimes,
 }
 
-pub(in crate::simulation) struct Runtimes {
-    pub(in crate::simulation) demography: demography::DemographyRuntime,
-    pub(in crate::simulation) research: Option<research::ResearchRuntime>,
-    pub(in crate::simulation) finance: Option<finance::FinanceRuntime>,
-    pub(in crate::simulation) ownership: Option<OwnershipRuntime>,
-    pub(in crate::simulation) management: EnterpriseManagement,
-    pub(in crate::simulation) migrations: registry::MigrationRegistry,
-    pub(in crate::simulation) enterprise_requests: CubeTensor,
+pub(crate) struct Runtimes {
+    pub(crate) demography: demography::DemographyRuntime,
+    pub(crate) research: Option<research::ResearchRuntime>,
+    pub(crate) finance: Option<finance::FinanceRuntime>,
+    pub(crate) ownership: Option<OwnershipRuntime>,
+    pub(crate) management: EnterpriseManagement,
+    pub(crate) migrations: registry::MigrationRegistry,
+    pub(crate) enterprise_requests: CubeTensor,
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::simulation) struct ExecutionModes {
-    pub(in crate::simulation) market_replay: MarketReplay,
-    pub(in crate::simulation) freight_activity: FreightActivity,
-    pub(in crate::simulation) freight_execution: FreightExecution,
+pub(crate) struct ExecutionModes {
+    pub(crate) market_replay: MarketReplay,
+    pub(crate) freight_activity: FreightActivity,
+    pub(crate) freight_execution: FreightExecution,
 }
 
 impl ExecutionModes {
@@ -82,7 +82,7 @@ impl ExecutionModes {
     }
 }
 impl Simulation {
-    pub(in crate::simulation) fn gpu(&self) -> DeviceEconomy<'_> {
+    pub(crate) fn gpu(&self) -> DeviceEconomy<'_> {
         self.economy.view(&self.device)
     }
     pub fn actors(&self) -> &ActorRows {

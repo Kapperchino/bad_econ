@@ -6,7 +6,7 @@ use crate::simulation::economy::configuration::Feature;
 use crate::simulation::economy::*;
 
 #[cube]
-pub(in crate::simulation::economy) fn expand(
+pub(crate) fn expand(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     control: &mut [u32],
@@ -69,7 +69,7 @@ pub(in crate::simulation::economy) fn expand(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
+pub(crate) fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
     let config = economy.ledger.config;
     let kind = economy.actors.kind(firm);
     let industrial_goods = comptime!(
@@ -140,7 +140,7 @@ impl ProductionRecipe {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FirmPolicy {
+pub(crate) struct FirmPolicy {
     firm: u32,
 }
 

@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::domain) struct GrainMarkets {
+pub(crate) struct GrainMarkets {
     pub sites: BTreeMap<SourceIndex, SourceIndex>,
     pub villages: Vec<SourceIndex>,
 }
@@ -48,7 +48,7 @@ impl GrainMarkets {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::domain) struct ScenarioBasis {
+pub(crate) struct ScenarioBasis {
     pub config: ScenarioConfig,
     pub resources: resources::ResourceGeography,
     pub production: supply::StartingProduction,

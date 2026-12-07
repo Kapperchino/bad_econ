@@ -8,7 +8,7 @@ use burn_wgpu::CubeTensor;
 use std::ops::RangeInclusive;
 
 #[derive(Clone)]
-pub(in crate::simulation) struct ControlBuffer {
+pub(crate) struct ControlBuffer {
     tensor: CubeTensor,
 }
 
@@ -36,7 +36,7 @@ impl ControlBuffer {
     }
 }
 
-pub(in crate::simulation) struct ControlWords {
+pub(crate) struct ControlWords {
     first: usize,
     words: Vec<u32>,
 }

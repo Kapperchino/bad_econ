@@ -18,7 +18,7 @@ enum OrderSource {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct GroupRegions {
+pub(crate) struct GroupRegions {
     items: u32,
 }
 
@@ -50,7 +50,7 @@ impl GroupRegions {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct Grouped {
+pub(crate) struct Grouped {
     regions: GroupRegions,
     order: u32,
 }
@@ -97,22 +97,22 @@ impl Grouped {
 }
 
 #[cube]
-pub(in crate::simulation) fn store_key(words: &mut Words, item: u32, key: u32) {
+pub(crate) fn store_key(words: &mut Words, item: u32, key: u32) {
     words.set(item, key + 1);
 }
 
 #[cube]
-pub(in crate::simulation) fn clear_key(words: &mut Words, item: u32) {
+pub(crate) fn clear_key(words: &mut Words, item: u32) {
     words.set(item, 0);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct GroupedOrder {
+pub(crate) struct GroupedOrder {
     pub items: u32,
     pub region: u32,
 }
 
-pub(in crate::simulation) struct KeyGroups {
+pub(crate) struct KeyGroups {
     pub keys: CubeTensor,
     pub buffer: CubeTensor,
     items: usize,
@@ -120,7 +120,7 @@ pub(in crate::simulation) struct KeyGroups {
 }
 
 #[cube]
-pub(in crate::simulation) fn key_bits(limit: u32) -> u32 {
+pub(crate) fn key_bits(limit: u32) -> u32 {
     32 - limit.leading_zeros()
 }
 

@@ -6,13 +6,13 @@ use cubecl::{
 };
 use std::{num::NonZeroU64, sync::OnceLock};
 
-pub(in crate::simulation) enum DeviceTimer {
+pub(crate) enum DeviceTimer {
     Running { started: ProfileWindow },
     Silent,
 }
 
 impl DeviceTimer {
-    pub(in crate::simulation) fn device(device: &Device) -> Result<Self> {
+    pub(crate) fn device(device: &Device) -> Result<Self> {
         Ok(Self::Running {
             started: device.client.profile_start()?,
         })
@@ -25,7 +25,7 @@ impl DeviceTimer {
         }
     }
 
-    pub(in crate::simulation) fn stop(self, device: &Device) -> Result<Option<DeviceSpan>> {
+    pub(crate) fn stop(self, device: &Device) -> Result<Option<DeviceSpan>> {
         match self {
             Self::Running { started } => Ok(Some(DeviceSpan {
                 duration: device.client.profile_end(started)?,
@@ -35,16 +35,16 @@ impl DeviceTimer {
     }
 }
 
-pub(in crate::simulation) struct DeviceSpan {
+pub(crate) struct DeviceSpan {
     duration: ProfileDuration,
 }
 
 impl DeviceSpan {
-    pub(in crate::simulation) fn method(&self) -> TimingMethod {
+    pub(crate) fn method(&self) -> TimingMethod {
         self.duration.timing_method()
     }
 
-    pub(in crate::simulation) fn elapsed(self) -> Option<Duration> {
+    pub(crate) fn elapsed(self) -> Option<Duration> {
         pollster::block_on(self.duration.resolve()).map(|ticks| ticks.duration())
     }
 }

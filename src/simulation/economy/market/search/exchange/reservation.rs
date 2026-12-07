@@ -48,10 +48,7 @@ impl BatchVisitor for PublishedHoldings {
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn reserve(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn reserve(input: &mut SearchInput, members: &Members) {
     let config = &input.config;
     let tables = &mut input.tables;
     let broker = Broker::lane(config, tables, members.item);
@@ -93,7 +90,7 @@ pub(in crate::simulation::economy::market::search) fn reserve(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn save_fallback(
+pub(crate) fn save_fallback(
     config: &EconomyConfig,
     tables: &mut MarketTables,
     buyer: u32,
@@ -103,11 +100,7 @@ pub(in crate::simulation::economy::market::search) fn save_fallback(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn fallback_score(
-    config: &EconomyConfig,
-    tables: &MarketTables,
-    buyer: u32,
-) -> Ticks {
+pub(crate) fn fallback_score(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> Ticks {
     FirmCells::of(config, buyer).get_wide(tables, comptime!(WideColumn::Fallback))
 }
 
@@ -134,10 +127,7 @@ pub(super) fn held_score(config: &EconomyConfig, tables: &MarketTables, buyer: u
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn queue_shortfalls(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn queue_shortfalls(input: &mut SearchInput, members: &Members) {
     let config = &input.config;
     let tables = &mut input.tables;
     let slot = members.item;
@@ -343,10 +333,7 @@ fn request_holdings(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn retry_capacity(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn retry_capacity(input: &mut SearchInput, members: &Members) {
     let config = &input.config;
     let tables = &mut input.tables;
     let broker = Broker::lane(config, tables, members.item);
@@ -402,10 +389,7 @@ pub(in crate::simulation::economy::market::search) fn retry_capacity(
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn publish(
-    input: &mut SearchInput,
-    members: &Members,
-) {
+pub(crate) fn publish(input: &mut SearchInput, members: &Members) {
     let slot = members.item;
     let count = input.control[SEARCHES_WORD];
     let mut purchased = max_word();

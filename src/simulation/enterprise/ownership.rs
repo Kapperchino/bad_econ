@@ -92,7 +92,7 @@ word_layout!(
     }
 );
 
-pub(in crate::simulation) struct OwnershipRuntime {
+pub(crate) struct OwnershipRuntime {
     shares: CubeTensor,
     beneficiaries: CubeTensor,
     offsets: CubeTensor,

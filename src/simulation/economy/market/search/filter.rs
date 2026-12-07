@@ -252,7 +252,7 @@ pub(super) fn fold_finished(
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct FilteredBoundaryInput {
+pub(crate) struct FilteredBoundaryInput {
     pub config: EconomyConfig,
     pub spatial: Words,
     pub scratch: Words,
@@ -264,7 +264,7 @@ pub(in crate::simulation) struct FilteredBoundaryInput {
     pub shape: DispatchShape,
 }
 
-pub(in crate::simulation) struct FilteredBoundary;
+pub(crate) struct FilteredBoundary;
 
 #[cube]
 impl Kernel for FilteredBoundary {

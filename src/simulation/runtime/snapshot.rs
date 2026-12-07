@@ -12,21 +12,17 @@ use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 const SNAPSHOT_LANES: u32 = 32;
 const LINE_WORDS: u32 = 4;
-pub(in crate::simulation) const SNAPSHOT_PARTS: usize = 4;
-pub(in crate::simulation) const SNAPSHOT_BLOCK_WORDS: usize =
+pub(crate) const SNAPSHOT_PARTS: usize = 4;
+pub(crate) const SNAPSHOT_BLOCK_WORDS: usize =
     SNAPSHOT_PARTS * SNAPSHOT_LANES as usize * LINE_WORDS as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum RingMaskState {
+pub(crate) enum RingMaskState {
     Empty,
     Unknown,
 }
 
-pub(in crate::simulation) fn reset_ring_mask(
-    device: &Device,
-    mask: &CubeTensor,
-    state: RingMaskState,
-) {
+pub(crate) fn reset_ring_mask(device: &Device, mask: &CubeTensor, state: RingMaskState) {
     let blocks = mask.meta.num_elements();
     RingMaskReset::launch_tiled(
         device,
@@ -69,7 +65,7 @@ impl Kernel for RingMaskReset {
 }
 
 #[derive(Clone, Default)]
-pub(in crate::simulation) struct AuditedBuffer {
+pub(crate) struct AuditedBuffer {
     segments: Vec<CubeTensor>,
     capacity: usize,
 }
@@ -81,13 +77,13 @@ struct SnapshotSegment {
 }
 
 impl AuditedBuffer {
-    pub(in crate::simulation) fn additional_words(&self, words: usize) -> usize {
+    pub(crate) fn additional_words(&self, words: usize) -> usize {
         words
             .saturating_sub(self.capacity)
             .next_multiple_of(SNAPSHOT_BLOCK_WORDS)
     }
 
-    pub(in crate::simulation) fn extended(&self, device: &Device, words: usize) -> Self {
+    pub(crate) fn extended(&self, device: &Device, words: usize) -> Self {
         let mut next = self.clone();
         let additional = self.additional_words(words);
         if additional > 0 {
@@ -113,11 +109,7 @@ impl AuditedBuffer {
         })
     }
 
-    pub(in crate::simulation) fn read_ticks(
-        &self,
-        device: &Device,
-        live: &CubeTensor,
-    ) -> Result<Vec<u64>> {
+    pub(crate) fn read_ticks(&self, device: &Device, live: &CubeTensor) -> Result<Vec<u64>> {
         let mut ticks = Vec::with_capacity(live.meta.num_elements() / 2);
         for part in self.parts(live) {
             device.read_ticks_into(&part.audited, &mut ticks)?;
@@ -125,14 +117,14 @@ impl AuditedBuffer {
         Ok(ticks)
     }
 
-    pub(in crate::simulation) fn restore(&self, device: &Device, live: &CubeTensor) {
+    pub(crate) fn restore(&self, device: &Device, live: &CubeTensor) {
         for part in self.parts(live) {
             copy_contiguous(device, &part.audited, &part.live);
         }
     }
 
     #[cfg(test)]
-    pub(in crate::simulation) fn shares_prefix(&self, previous: &Self) -> bool {
+    pub(crate) fn shares_prefix(&self, previous: &Self) -> bool {
         self.segments.len() >= previous.segments.len()
             && self
                 .segments
@@ -143,19 +135,19 @@ impl AuditedBuffer {
 }
 
 #[derive(Clone)]
-pub(in crate::simulation) struct SparseMasks {
+pub(crate) struct SparseMasks {
     nonzero: CubeTensor,
     current: CubeTensor,
 }
 
 #[derive(Clone)]
-pub(in crate::simulation) enum SnapshotCopy {
+pub(crate) enum SnapshotCopy {
     Full,
     Sparse(Box<SparseMasks>),
 }
 
 impl SnapshotCopy {
-    pub(in crate::simulation) fn new(device: &Device, words: usize) -> Self {
+    pub(crate) fn new(device: &Device, words: usize) -> Self {
         let blocks = words.div_ceil(SNAPSHOT_BLOCK_WORDS);
         match (
             words >= 1024 && words.is_multiple_of(4),
@@ -171,16 +163,11 @@ impl SnapshotCopy {
     }
 
     #[cfg(test)]
-    pub(in crate::simulation) fn save(
-        &self,
-        device: &Device,
-        source: &CubeTensor,
-        target: &CubeTensor,
-    ) {
+    pub(crate) fn save(&self, device: &Device, source: &CubeTensor, target: &CubeTensor) {
         self.save_range(device, source, target, 0, 0, 0);
     }
 
-    pub(in crate::simulation) fn save_state(
+    pub(crate) fn save_state(
         &self,
         device: &Device,
         source: &CubeTensor,
@@ -202,7 +189,7 @@ impl SnapshotCopy {
         }
     }
 
-    pub(in crate::simulation) fn ring_mask(&self) -> Option<&CubeTensor> {
+    pub(crate) fn ring_mask(&self) -> Option<&CubeTensor> {
         match self {
             Self::Full => None,
             Self::Sparse(masks) => Some(&masks.current),

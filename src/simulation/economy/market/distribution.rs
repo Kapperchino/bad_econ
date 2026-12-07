@@ -5,7 +5,7 @@ use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
 
 #[cube]
-pub(in crate::simulation::economy) fn profitable_resale(
+pub(crate) fn profitable_resale(
     economy: &EconomyView<'_>,
     buyer: u32,
     seller: u32,
@@ -28,11 +28,7 @@ pub(in crate::simulation::economy) fn profitable_resale(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn resale_ceiling(
-    economy: &EconomyView<'_>,
-    buyer: u32,
-    good: u32,
-) -> u32 {
+pub(crate) fn resale_ceiling(economy: &EconomyView<'_>, buyer: u32, good: u32) -> u32 {
     let ledger = &economy.ledger;
     let ask = pricing::posted_price(economy, buyer, good);
     let handling = ceildiv(
@@ -114,7 +110,7 @@ impl FlourClearance {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn flour_reserve(
+pub(crate) fn flour_reserve(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     firm: u32,
@@ -300,11 +296,7 @@ impl RetailTerms {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn index_stores(
-    ledger: &Ledger<'_>,
-    stores: &mut Words,
-    block: u32,
-) {
+pub(crate) fn index_stores(ledger: &Ledger<'_>, stores: &mut Words, block: u32) {
     let config = ledger.config;
     let begin = config.first_firm + block * WORD_BITS;
     if block < ceildiv(config.actors - config.first_firm, WORD_BITS) {
@@ -356,7 +348,7 @@ fn delivery_to_store(economy: &EconomyView<'_>, stores: &Words, warehouse: u32) 
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn open(
+pub(crate) fn open(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     stores: &Words,
@@ -436,12 +428,7 @@ pub(in crate::simulation::economy) fn open(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn record(
-    economy: &mut EconomyView<'_>,
-    feedback: &mut [u32],
-    good: u32,
-    firm: u32,
-) {
+pub(crate) fn record(economy: &mut EconomyView<'_>, feedback: &mut [u32], good: u32, firm: u32) {
     let config = economy.ledger.config;
     if firm < config.actors && pricing::merchant(&economy.ledger, firm) {
         let output = economy.actors.kind(firm).bits();
@@ -483,10 +470,7 @@ pub(in crate::simulation::economy) fn record(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn daily_handling_capacity(
-    economy: &EconomyView<'_>,
-    firm: u32,
-) -> Ticks {
+pub(crate) fn daily_handling_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
     let ledger = &economy.ledger;
     let minutes = min(
         ledger.config.work_cap,
@@ -500,7 +484,7 @@ pub(in crate::simulation::economy) fn daily_handling_capacity(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn plan_shifts(
+pub(crate) fn plan_shifts(
     tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     control: &mut [u32],
@@ -548,11 +532,7 @@ pub(in crate::simulation::economy) fn plan_shifts(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn handling_demand(
-    economy: &EconomyView<'_>,
-    control: &mut [u32],
-    firm: u32,
-) -> Ticks {
+pub(crate) fn handling_demand(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Ticks {
     let ledger = &economy.ledger;
     let primary = economy.actors.kind(firm).bits();
     let stock = ledger.value_at(primary, firm);
@@ -583,7 +563,7 @@ pub(in crate::simulation::economy) fn handling_demand(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn close(
+pub(crate) fn close(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     control: &mut [u32],

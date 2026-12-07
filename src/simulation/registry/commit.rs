@@ -142,17 +142,14 @@ impl RegistryPlan {
 }
 
 impl Simulation {
-    pub(in crate::simulation::registry) fn identity_after_births(
-        &self,
-        newborns: usize,
-    ) -> Result<u64> {
+    pub(crate) fn identity_after_births(&self, newborns: usize) -> Result<u64> {
         self.metadata
             .next_identity
             .checked_add(newborns as u64)
             .context("identity capacity exhausted")
     }
 
-    pub(in crate::simulation::registry) fn observe_grown_population(
+    pub(crate) fn observe_grown_population(
         &self,
         grown: &demography::DemographyRuntime,
     ) -> Result<PopulationObservation> {
@@ -165,7 +162,7 @@ impl Simulation {
         grown.observation(&self.device, &self.economy.state, &self.economy.config)
     }
 
-    pub(in crate::simulation::registry) fn grow_births(
+    pub(crate) fn grow_births(
         &self,
         births: &[PendingRecord],
     ) -> Result<demography::DemographyRuntime> {
@@ -176,7 +173,7 @@ impl Simulation {
             &self.market.work.scratch,
         )
     }
-    pub(in crate::simulation) fn commit_enterprises(&mut self) -> Result<()> {
+    pub(crate) fn commit_enterprises(&mut self) -> Result<()> {
         let records = registry::records::RecordBuffers {
             requests: &self.runtimes.enterprise_requests,
             births: self.runtimes.demography.birth_buffer(),

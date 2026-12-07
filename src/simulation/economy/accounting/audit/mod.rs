@@ -6,15 +6,15 @@ use crate::simulation::{Device, economy::buffers::DeviceEconomy};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 mod metrics;
-pub(in crate::simulation) use metrics::AuditBuffers;
+pub(crate) use metrics::AuditBuffers;
 
-pub(in crate::simulation) const TILE_ACTORS: usize = 4096;
+pub(crate) const TILE_ACTORS: usize = 4096;
 
 fn dispatch(width: u32, groups: usize, tasks: usize) -> Tiling {
     Tiling::whole(ITEMS, groups * width as usize, width).lanes(tasks as u32)
 }
 
-pub(in crate::simulation) struct AuditInput<'a> {
+pub(crate) struct AuditInput<'a> {
     pub economy: DeviceEconomy<'a>,
     pub spatial: &'a CubeTensor,
     pub partials: &'a CubeTensor,
@@ -24,7 +24,7 @@ pub(in crate::simulation) struct AuditInput<'a> {
     pub rings: RingValidation<'a>,
 }
 
-pub(in crate::simulation) enum RingValidation<'a> {
+pub(crate) enum RingValidation<'a> {
     All,
     Occupied,
     Unchanged,

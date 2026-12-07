@@ -1,4 +1,4 @@
-pub(in crate::simulation) mod opening;
+pub(crate) mod opening;
 
 use crate::domain::{Economy, codes::word_codes};
 use crate::simulation::economy::*;
@@ -18,7 +18,7 @@ word_codes! {
 
 #[cube]
 impl Code<ActorKind> {
-    pub(in crate::simulation::economy) fn is_trading_firm(&self) -> bool {
+    pub(crate) fn is_trading_firm(&self) -> bool {
         !self.is_household()
             && self.is_not(comptime!(ActorKind::Firm(Good::Housing)))
             && self.is_not(comptime!(ActorKind::Firm(Good::Railway)))

@@ -9,9 +9,9 @@ use crate::{arithmetic::add, domain::*, ledger::TickLayout};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 
-pub(in crate::simulation) struct ObservationBuffers {
-    pub(in crate::simulation) summary: CubeTensor,
-    pub(in crate::simulation) audit: economy::accounting::audit::AuditBuffers,
+pub(crate) struct ObservationBuffers {
+    pub(crate) summary: CubeTensor,
+    pub(crate) audit: economy::accounting::audit::AuditBuffers,
 }
 
 struct QuoteTotals {
@@ -41,7 +41,7 @@ impl Simulation {
     pub fn observe(&mut self) -> Result<ObservationSnapshot> {
         self.observe_rings(economy::accounting::audit::RingValidation::All)
     }
-    pub(in crate::simulation) fn observe_rings(
+    pub(crate) fn observe_rings(
         &mut self,
         rings: economy::accounting::audit::RingValidation<'_>,
     ) -> Result<ObservationSnapshot> {
@@ -49,7 +49,7 @@ impl Simulation {
         self.observe_with_control(rings)
     }
 
-    pub(in crate::simulation) fn observe_with_control(
+    pub(crate) fn observe_with_control(
         &mut self,
         rings: economy::accounting::audit::RingValidation<'_>,
     ) -> Result<ObservationSnapshot> {

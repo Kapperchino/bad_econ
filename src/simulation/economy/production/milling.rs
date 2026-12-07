@@ -2,7 +2,7 @@ use crate::domain::{ProductionMethod, food::FlourMill};
 use crate::simulation::economy::*;
 
 #[cube]
-pub(in crate::simulation::economy) fn historical(economy: &EconomyView<'_>, firm: u32) -> bool {
+pub(crate) fn historical(economy: &EconomyView<'_>, firm: u32) -> bool {
     comptime!(economy.ledger.config.historical_mills == Feature::Enabled)
         && economy.actors.kind(firm).produces(Good::Flour)
         && !pricing::merchant(&economy.ledger, firm)
@@ -32,17 +32,13 @@ fn weekday(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn steam_eligible(economy: &EconomyView<'_>, firm: u32) -> bool {
+pub(crate) fn steam_eligible(economy: &EconomyView<'_>, firm: u32) -> bool {
     economy.actors.capacity(firm) >= comptime!(FlourMill::MEDIUM_CAPACITY)
         && economy.ledger.number(Field::MillSteamAccess, firm) > 0
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn select_method(
-    economy: &mut EconomyView<'_>,
-    firm: u32,
-    day: u32,
-) {
+pub(crate) fn select_method(economy: &mut EconomyView<'_>, firm: u32, day: u32) {
     let mut steam = false;
     if steam_eligible(&*economy, firm) {
         let ledger = &economy.ledger;
@@ -104,11 +100,7 @@ pub(in crate::simulation::economy) fn select_method(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn shift_limit(
-    economy: &EconomyView<'_>,
-    firm: u32,
-    day: u32,
-) -> u32 {
+pub(crate) fn shift_limit(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
     let capacity = economy.actors.geographic_capacity(firm);
     let mut limit = capacity;
     if historical(economy, firm) {
@@ -129,7 +121,7 @@ pub(in crate::simulation::economy) fn shift_limit(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn input_limit(
+pub(crate) fn input_limit(
     economy: &EconomyView<'_>,
     firm: u32,
     good: u32,

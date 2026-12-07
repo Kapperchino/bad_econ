@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct Segment {
+pub(crate) struct Segment {
     pub first: u32,
     pub count: u32,
 }
@@ -27,12 +27,12 @@ impl Segment {
     }
 }
 
-pub(in crate::simulation) struct Member<E> {
+pub(crate) struct Member<E> {
     pub group: usize,
     pub entry: E,
 }
 
-pub(in crate::simulation) struct Segmented<E> {
+pub(crate) struct Segmented<E> {
     pub segments: Vec<Segment>,
     pub entries: Vec<E>,
 }

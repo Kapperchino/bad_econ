@@ -78,13 +78,13 @@ impl OwnerTable {
     }
 }
 
-pub(in crate::simulation) struct EnterpriseManagement {
+pub(crate) struct EnterpriseManagement {
     groups: u32,
     firms: CubeTensor,
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct AssignmentInput {
+pub(crate) struct AssignmentInput {
     state: Words,
     config: EconomyConfig,
     firms: Words,

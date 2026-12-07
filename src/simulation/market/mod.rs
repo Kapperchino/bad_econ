@@ -1,6 +1,6 @@
 use crate::simulation::economy::scratch;
 mod batch;
-pub(in crate::simulation) use batch::LaneStore;
+pub(crate) use batch::LaneStore;
 mod feedback;
 mod freight;
 mod preparation;
@@ -39,14 +39,14 @@ use feedback::FeedbackTiming;
 
 pub(super) use freight::{FreightActivity, FreightExecution};
 
-pub(in crate::simulation) struct MarketWork {
-    pub(in crate::simulation) work: PhaseBuffers,
-    pub(in crate::simulation) searches: orders::SearchBuffers,
-    pub(in crate::simulation) lanes: LaneStore,
+pub(crate) struct MarketWork {
+    pub(crate) work: PhaseBuffers,
+    pub(crate) searches: orders::SearchBuffers,
+    pub(crate) lanes: LaneStore,
 }
 
 impl MarketWork {
-    pub(in crate::simulation) fn new(work: PhaseBuffers, searches: orders::SearchBuffers) -> Self {
+    pub(crate) fn new(work: PhaseBuffers, searches: orders::SearchBuffers) -> Self {
         Self {
             work,
             searches,
@@ -54,7 +54,7 @@ impl MarketWork {
         }
     }
 
-    pub(in crate::simulation) fn resized(
+    pub(crate) fn resized(
         &mut self,
         device: &Device,
         rows: &ActorRows,
@@ -71,7 +71,7 @@ impl MarketWork {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MarketReplay {
+pub(crate) enum MarketReplay {
     Reusable,
     RegistryGrowth,
 }
@@ -116,7 +116,7 @@ pub(super) enum CheckoutQueue {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::simulation) enum Provisioning {
+pub(crate) enum Provisioning {
     Standard,
     Minimum,
     Choice,
@@ -213,13 +213,13 @@ impl MarketScale {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct MatchingRound(usize);
+pub(crate) struct MatchingRound(usize);
 
 impl MatchingRound {
-    pub(in crate::simulation) const FIRST: Self = Self(0);
-    pub(in crate::simulation) const LAST: Self = Self(MATCHING_ROUNDS - 1);
+    pub(crate) const FIRST: Self = Self(0);
+    pub(crate) const LAST: Self = Self(MATCHING_ROUNDS - 1);
 
-    pub(in crate::simulation) const fn new(index: usize) -> Self {
+    pub(crate) const fn new(index: usize) -> Self {
         Self(index)
     }
 
@@ -245,16 +245,16 @@ impl MatchingRound {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::simulation) struct MarketTurn {
-    pub(in crate::simulation) market: Market,
-    pub(in crate::simulation) phase: Phase,
-    pub(in crate::simulation) trace: Trace,
-    pub(in crate::simulation) round: MatchingRound,
-    pub(in crate::simulation) provisioning: Provisioning,
+pub(crate) struct MarketTurn {
+    pub(crate) market: Market,
+    pub(crate) phase: Phase,
+    pub(crate) trace: Trace,
+    pub(crate) round: MatchingRound,
+    pub(crate) provisioning: Provisioning,
 }
 
 impl MarketTurn {
-    pub(in crate::simulation) fn standard(
+    pub(crate) fn standard(
         market: Market,
         phase: Phase,
         trace: Trace,
@@ -363,7 +363,7 @@ impl BidRequest {
 }
 
 impl Simulation {
-    pub(in crate::simulation) fn parameters(
+    pub(crate) fn parameters(
         &self,
         phase: Phase,
         market: Market,
@@ -408,7 +408,7 @@ impl Simulation {
         })
     }
 
-    pub(in crate::simulation) fn phase_parameters(
+    pub(crate) fn phase_parameters(
         &self,
         phase: Phase,
         market: Market,
@@ -424,7 +424,7 @@ impl Simulation {
     }
 
     #[cfg(test)]
-    pub(in crate::simulation) fn first_round_parameters(
+    pub(crate) fn first_round_parameters(
         &self,
         phase: Phase,
         market: Market,
@@ -449,7 +449,7 @@ impl Simulation {
         )
     }
 
-    pub(in crate::simulation) fn market_buffers(&self) -> EconomyBuffers<'_> {
+    pub(crate) fn market_buffers(&self) -> EconomyBuffers<'_> {
         EconomyBuffers {
             economy: self.gpu(),
             spatial: &self.economy.spatial,
@@ -459,7 +459,7 @@ impl Simulation {
         }
     }
 
-    pub(in crate::simulation) fn run_stage(
+    pub(crate) fn run_stage(
         &self,
         entry: EconomyStage,
         count: usize,

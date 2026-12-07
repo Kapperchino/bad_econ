@@ -1,16 +1,12 @@
 use cubecl::prelude::*;
 
 #[cube]
-pub(in crate::simulation) trait SortedProbe: CubeType {
+pub(crate) trait SortedProbe: CubeType {
     fn precedes(&self, index: u32) -> bool;
 }
 
 #[cube]
-pub(in crate::simulation) fn partition_point<P: SortedProbe>(
-    probe: &P,
-    start: u32,
-    end: u32,
-) -> u32 {
+pub(crate) fn partition_point<P: SortedProbe>(probe: &P, start: u32, end: u32) -> u32 {
     let mut low = start;
     let mut high = end;
     while low < high {

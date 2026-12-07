@@ -52,7 +52,7 @@ fn reserve_floor(kind: ActorKind, reserve: u64) -> u64 {
 }
 
 #[cube]
-pub(in crate::simulation) fn firm_reserve(
+pub(crate) fn firm_reserve(
     config: &EconomyConfig,
     kind: KernelActorKind,
     operating: Ticks,
@@ -113,7 +113,7 @@ impl FoundingInterest {
 }
 
 #[cube]
-pub(in crate::simulation) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
+pub(crate) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
     let config = economy.ledger.config;
     let pooled =
         comptime!(config.cohorts == Feature::Enabled) && economy.actors.capacity(household) > 1;

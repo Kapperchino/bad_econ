@@ -1,27 +1,27 @@
 use cubecl::prelude::*;
 
 #[cube]
-pub(in crate::simulation) fn next_power_of_two(count: u32) -> u32 {
+pub(crate) fn next_power_of_two(count: u32) -> u32 {
     1u32 << (32 - (max(count, 1) - 1).leading_zeros())
 }
 
 #[cube]
-pub(in crate::simulation) fn pack_pair(high: u32, low: u32) -> u64 {
+pub(crate) fn pack_pair(high: u32, low: u32) -> u64 {
     (u64::cast_from(high) << 32) | u64::cast_from(low)
 }
 
 #[cube]
-pub(in crate::simulation) fn pair_high(key: u64) -> u32 {
+pub(crate) fn pair_high(key: u64) -> u32 {
     u32::cast_from(key >> 32)
 }
 
 #[cube]
-pub(in crate::simulation) fn pair_low(key: u64) -> u32 {
+pub(crate) fn pair_low(key: u64) -> u32 {
     u32::cast_from(key)
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct SetBits {
+pub(crate) struct SetBits {
     mask: u32,
 }
 

@@ -40,7 +40,7 @@ impl MemoryBudget {
         })
     }
 
-    pub(in crate::simulation) fn admit_usage(
+    pub(crate) fn admit_usage(
         self,
         purpose: impl Display,
         usage: &cubecl::MemoryUsage,

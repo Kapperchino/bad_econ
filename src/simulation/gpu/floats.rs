@@ -8,11 +8,7 @@ use cubek::{
     std::InputBinding,
 };
 
-pub(in crate::simulation) fn upload(
-    device: &Device,
-    shape: impl Into<Shape>,
-    values: &[f32],
-) -> CubeTensor {
+pub(crate) fn upload(device: &Device, shape: impl Into<Shape>, values: &[f32]) -> CubeTensor {
     let shape = shape.into();
     assert_eq!(
         shape.num_elements(),
@@ -34,7 +30,7 @@ pub(in crate::simulation) fn upload(
     )
 }
 
-pub(in crate::simulation) fn empty(device: &Device, shape: impl Into<Shape>) -> CubeTensor {
+pub(crate) fn empty(device: &Device, shape: impl Into<Shape>) -> CubeTensor {
     let shape = shape.into();
     let handle = device
         .client
@@ -48,7 +44,7 @@ pub(in crate::simulation) fn empty(device: &Device, shape: impl Into<Shape>) -> 
     )
 }
 
-pub(in crate::simulation) fn reshape(tensor: &CubeTensor, shape: impl Into<Shape>) -> CubeTensor {
+pub(crate) fn reshape(tensor: &CubeTensor, shape: impl Into<Shape>) -> CubeTensor {
     let shape = shape.into();
     assert_eq!(
         shape.num_elements(),
@@ -68,7 +64,7 @@ pub(in crate::simulation) fn reshape(tensor: &CubeTensor, shape: impl Into<Shape
     )
 }
 
-pub(in crate::simulation) fn matmul(
+pub(crate) fn matmul(
     device: &Device,
     left: &CubeTensor,
     right: &CubeTensor,
@@ -96,11 +92,7 @@ pub(in crate::simulation) fn matmul(
     }
 }
 
-pub(in crate::simulation) fn uniform(
-    device: &Device,
-    shape: impl Into<Shape>,
-    seed: u64,
-) -> Result<CubeTensor> {
+pub(crate) fn uniform(device: &Device, shape: impl Into<Shape>, seed: u64) -> Result<CubeTensor> {
     let output = empty(device, shape);
     if output.meta.num_elements() > 0 {
         cubek::random::random_uniform(

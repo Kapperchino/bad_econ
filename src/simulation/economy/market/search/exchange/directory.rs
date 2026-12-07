@@ -58,21 +58,17 @@ pub(super) fn index(input: &mut SearchInput, members: &Members) {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(in crate::simulation) struct BrokerDirectory {
+pub(crate) struct BrokerDirectory {
     pub actors: Arc<[u32]>,
     starts: Arc<[u32]>,
 }
 
 impl BrokerDirectory {
-    pub(in crate::simulation) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.actors.len()
     }
 
-    pub(in crate::simulation) fn new(
-        state: &State,
-        map: u32,
-        networks: CommercialNetworks,
-    ) -> Self {
+    pub(crate) fn new(state: &State, map: u32, networks: CommercialNetworks) -> Self {
         let members = match networks {
             CommercialNetworks::Relationships | CommercialNetworks::Disabled => Vec::new(),
             CommercialNetworks::Information | CommercialNetworks::Enabled => state
@@ -87,12 +83,7 @@ impl BrokerDirectory {
         Self::from_members(&state.actors, map, members)
     }
 
-    pub(in crate::simulation) fn updated(
-        &self,
-        rows: &ActorRows,
-        map: u32,
-        additions: &[u32],
-    ) -> Self {
+    pub(crate) fn updated(&self, rows: &ActorRows, map: u32, additions: &[u32]) -> Self {
         let occupied_regions_match = || {
             self.starts.windows(2).enumerate().all(|(region, bounds)| {
                 self.actors[bounds[0] as usize..bounds[1] as usize]
@@ -135,7 +126,7 @@ impl BrokerDirectory {
         }
     }
 
-    pub(in crate::simulation) fn buffer(
+    pub(crate) fn buffer(
         &self,
         device: &crate::simulation::Device,
         first: usize,
@@ -147,7 +138,7 @@ impl BrokerDirectory {
         buffer
     }
 
-    pub(in crate::simulation) fn write_members(
+    pub(crate) fn write_members(
         &self,
         device: &crate::simulation::Device,
         buffer: &burn_wgpu::CubeTensor,

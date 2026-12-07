@@ -25,7 +25,7 @@ enum CellKind {
     Query,
 }
 
-pub(in crate::simulation) fn extend(
+pub(crate) fn extend(
     device: &Device,
     scenario: &Scenario,
     prior: &CubeTensor,
@@ -184,7 +184,7 @@ fn merge(
     }
 }
 
-pub(in crate::simulation) struct SpatialMigration<'a> {
+pub(crate) struct SpatialMigration<'a> {
     pub spatial: &'a CubeTensor,
     pub actors: &'a CubeTensor,
     pub previous: &'a ActorRows,
@@ -252,7 +252,7 @@ struct SpatialMigrationParameters {
     inserted_count: u32,
 }
 
-pub(in crate::simulation) fn migrate(
+pub(crate) fn migrate(
     device: &Device,
     scenario: &Scenario,
     migration: SpatialMigration<'_>,

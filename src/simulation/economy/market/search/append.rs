@@ -5,10 +5,10 @@ use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::ScanMode;
 use crate::simulation::system::{Kernel, Partitioning};
 
-pub(in crate::simulation) const APPEND_RUN: u32 = 16;
+pub(crate) const APPEND_RUN: u32 = 16;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum AppendSet {
+pub(crate) enum AppendSet {
     Prepared,
     Candidates,
     Selected,
@@ -720,14 +720,14 @@ fn store_entry(
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum BoundarySet {
+pub(crate) enum BoundarySet {
     Prepared,
     Candidates,
     Selected,
 }
 
 impl BoundarySet {
-    pub(in crate::simulation) fn of(stage: SearchStage) -> Option<Self> {
+    pub(crate) fn of(stage: SearchStage) -> Option<Self> {
         match stage {
             SearchStage::Prepare(PreparationRound::First | PreparationRound::Continue) => {
                 Some(Self::Prepared)
@@ -738,7 +738,7 @@ impl BoundarySet {
         }
     }
 
-    pub(in crate::simulation) const fn set(self) -> AppendSet {
+    pub(crate) const fn set(self) -> AppendSet {
         match self {
             Self::Prepared => AppendSet::Prepared,
             Self::Candidates => AppendSet::Candidates,
@@ -756,7 +756,7 @@ fn boundary_domain(control: &[u32], actors: u32, #[comptime] set: BoundarySet) -
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct BoundaryInput {
+pub(crate) struct BoundaryInput {
     pub scratch: Words,
     pub searches: Words,
     pub control: Box<[u32]>,
@@ -773,7 +773,7 @@ pub(in crate::simulation) struct BoundaryInput {
     pub shape: orders::DispatchShape,
 }
 
-pub(in crate::simulation) struct AppendBoundary;
+pub(crate) struct AppendBoundary;
 
 #[cube]
 impl Kernel for AppendBoundary {

@@ -252,11 +252,11 @@ impl Scenario {
     }
 }
 
-pub(in crate::domain) fn generated_firm_identity(config: &ScenarioConfig, firm: usize) -> u64 {
+pub(crate) fn generated_firm_identity(config: &ScenarioConfig, firm: usize) -> u64 {
     u64::from(config.population_size()) + firm as u64 + 1
 }
 
-pub(in crate::domain) fn generated_good(config: &ScenarioConfig, firm: usize) -> Good {
+pub(crate) fn generated_good(config: &ScenarioConfig, firm: usize) -> Good {
     match config.economy {
         Economy::Agrarian => Good::ALL[firm % 3],
         Economy::Industrial => match firm {

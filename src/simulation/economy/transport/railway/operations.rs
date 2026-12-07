@@ -104,11 +104,7 @@ fn consume(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn offer_crew_jobs(
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
-    firm: u32,
-) {
+pub(crate) fn offer_crew_jobs(economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
     let config = economy.ledger.config;
     let built = economy.ledger.number(Field::RailBuilt, firm);
     let mut segments = 0;
@@ -314,11 +310,7 @@ pub(super) fn infrastructure(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn demand(
-    economy: &mut EconomyView<'_>,
-    firm: u32,
-    good: u32,
-) -> Ticks {
+pub(crate) fn demand(economy: &mut EconomyView<'_>, firm: u32, good: u32) -> Ticks {
     let config = economy.ledger.config;
     let mut wanted = zero();
     let requested_material = good == good_word(Good::Coal)

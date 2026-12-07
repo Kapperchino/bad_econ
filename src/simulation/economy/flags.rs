@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow};
 use cubecl::prelude::*;
 
 word_layout!(
-    pub(in crate::simulation) struct MarketControlLayout {
+    pub(crate) struct MarketControlLayout {
         counters: ControlLayout => COUNTERS,
         latch: u32 => LATCH,
         range_slots: u32 => RANGE_SLOTS,
@@ -27,23 +27,22 @@ word_layout!(
         bread_filled: u32 => BREAD_FILLED,
     }
 );
-pub(in crate::simulation) const LATCH_WORD: usize = MarketControlLayout::LATCH;
-pub(in crate::simulation) const RANGE_SLOTS_WORD: usize = MarketControlLayout::RANGE_SLOTS;
-pub(in crate::simulation) const SEARCHES_WORD: usize = MarketControlLayout::SEARCHES;
-pub(in crate::simulation) const PREPARATION_ACTORS_WORD: usize =
-    MarketControlLayout::PREPARATION_ACTORS;
-pub(in crate::simulation) const WIDE_ORDERS_WORD: usize = MarketControlLayout::WIDE_ORDERS;
-pub(in crate::simulation) const INPUT_RAIL_WORD: usize = WIDE_ORDERS_WORD;
-pub(in crate::simulation) const EMPTY_ORDERS_WORD: usize = MarketControlLayout::EMPTY_ORDERS;
-pub(in crate::simulation) const CLAIM_CAPACITY_LOW_WORD: usize =
+pub(crate) const LATCH_WORD: usize = MarketControlLayout::LATCH;
+pub(crate) const RANGE_SLOTS_WORD: usize = MarketControlLayout::RANGE_SLOTS;
+pub(crate) const SEARCHES_WORD: usize = MarketControlLayout::SEARCHES;
+pub(crate) const PREPARATION_ACTORS_WORD: usize = MarketControlLayout::PREPARATION_ACTORS;
+pub(crate) const WIDE_ORDERS_WORD: usize = MarketControlLayout::WIDE_ORDERS;
+pub(crate) const INPUT_RAIL_WORD: usize = WIDE_ORDERS_WORD;
+pub(crate) const EMPTY_ORDERS_WORD: usize = MarketControlLayout::EMPTY_ORDERS;
+pub(crate) const CLAIM_CAPACITY_LOW_WORD: usize =
     MarketControlLayout::CLAIM_CAPACITY + TickLayout::LOW;
-pub(in crate::simulation) const CLAIM_CAPACITY_HIGH_WORD: usize =
+pub(crate) const CLAIM_CAPACITY_HIGH_WORD: usize =
     MarketControlLayout::CLAIM_CAPACITY + TickLayout::HIGH;
-pub(in crate::simulation) const MINIMUM_QUOTE_WORD: usize = MarketControlLayout::MINIMUM_QUOTE;
-pub(in crate::simulation) const GRAIN_FIRMS_WORD: usize = MarketControlLayout::GRAIN_FIRMS;
-pub(in crate::simulation) const UNMATCHED_WORD: usize = MarketControlLayout::UNMATCHED;
-pub(in crate::simulation) const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
-pub(in crate::simulation) const BREAD_FILLED_WORD: usize = MarketControlLayout::BREAD_FILLED;
+pub(crate) const MINIMUM_QUOTE_WORD: usize = MarketControlLayout::MINIMUM_QUOTE;
+pub(crate) const GRAIN_FIRMS_WORD: usize = MarketControlLayout::GRAIN_FIRMS;
+pub(crate) const UNMATCHED_WORD: usize = MarketControlLayout::UNMATCHED;
+pub(crate) const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
+pub(crate) const BREAD_FILLED_WORD: usize = MarketControlLayout::BREAD_FILLED;
 const _: () = assert!(
     MarketControlLayout::COUNTERS == 0
         && LATCH_WORD == CONTROL_WORDS
@@ -51,17 +50,16 @@ const _: () = assert!(
 );
 
 word_layout!(
-    pub(in crate::simulation) struct FeedbackHeader {
+    pub(crate) struct FeedbackHeader {
         events: u32 => EVENTS,
         faults: FaultWords => FAULTS,
         source: u32 => SOURCE,
         latched_faults: u32 => LATCHED_FAULTS,
     }
 );
-pub(in crate::simulation) const FEEDBACK_EVENTS_WORD: usize = FeedbackHeader::EVENTS;
-pub(in crate::simulation) const FEEDBACK_SOURCE_WORD: usize = FeedbackHeader::SOURCE;
-pub(in crate::simulation) const FEEDBACK_LATCHED_FAULTS_WORD: usize =
-    FeedbackHeader::LATCHED_FAULTS;
+pub(crate) const FEEDBACK_EVENTS_WORD: usize = FeedbackHeader::EVENTS;
+pub(crate) const FEEDBACK_SOURCE_WORD: usize = FeedbackHeader::SOURCE;
+pub(crate) const FEEDBACK_LATCHED_FAULTS_WORD: usize = FeedbackHeader::LATCHED_FAULTS;
 const _: () =
     assert!(FeedbackHeader::FAULTS == FAULT_WORD && FeedbackHeader::WORDS == CONTROL_WORDS);
 

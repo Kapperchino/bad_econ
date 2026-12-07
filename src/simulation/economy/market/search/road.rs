@@ -1,8 +1,8 @@
 use super::*;
 use crate::simulation::parallel::bits::pack_pair;
 
-pub(in crate::simulation) const SIDE: u32 = 32;
-pub(in crate::simulation) const CANDIDATE_BUYERS: usize = 262_144;
+pub(crate) const SIDE: u32 = 32;
+pub(crate) const CANDIDATE_BUYERS: usize = 262_144;
 const CAPACITY: u32 = 128;
 const RECORD: u32 = CAPACITY + 1;
 pub(super) const STOCKED_LIMIT: u32 = 8;

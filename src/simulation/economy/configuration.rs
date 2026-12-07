@@ -36,8 +36,8 @@ use cubecl::prelude::*;
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const CONSTRUCTION_QUOTE_WORD: usize = Good::COUNT;
 const OPENING_PRICE_WORDS: usize = (CONSTRUCTION_QUOTE_WORD + 1).next_multiple_of(4);
-pub(in crate::simulation) const CHECKOUT_BATCH_ROUNDS: usize = 8;
-pub(in crate::simulation) const CHECKOUT_CLOCK_START: usize = MarketClockLayout::END;
+pub(crate) const CHECKOUT_BATCH_ROUNDS: usize = 8;
+pub(crate) const CHECKOUT_CLOCK_START: usize = MarketClockLayout::END;
 pub(super) const HARVEST_CALENDAR_START: usize = CHECKOUT_CLOCK_START + 1 + CHECKOUT_BATCH_ROUNDS;
 
 macro_rules! scalar_launch {
@@ -58,7 +58,7 @@ macro_rules! scalar_launch {
         }
     };
 }
-pub(in crate::simulation) use scalar_launch;
+pub(crate) use scalar_launch;
 
 macro_rules! launch_copy {
     ($source:expr => $launch:ident { $($field:ident),* $(,)? }; $($custom:ident: $value:expr),* $(,)?) => {
@@ -238,14 +238,14 @@ impl FoodConfig {
 }
 
 #[derive(Clone)]
-pub(in crate::simulation) struct LaneTable {
-    pub(in crate::simulation) mode: LaneMode,
-    pub(in crate::simulation) table: CubeTensor,
-    pub(in crate::simulation) count: u32,
+pub(crate) struct LaneTable {
+    pub(crate) mode: LaneMode,
+    pub(crate) table: CubeTensor,
+    pub(crate) count: u32,
 }
 
 impl LaneTable {
-    pub(in crate::simulation) fn single(device: &Device) -> Self {
+    pub(crate) fn single(device: &Device) -> Self {
         Self {
             mode: LaneMode::Single,
             table: device.tensor(&[0; 2 * LaneSlot::COUNT + 1]),
@@ -253,7 +253,7 @@ impl LaneTable {
         }
     }
 
-    pub(in crate::simulation) fn batched(table: CubeTensor, count: u32) -> Self {
+    pub(crate) fn batched(table: CubeTensor, count: u32) -> Self {
         Self {
             mode: LaneMode::Batched,
             table,
@@ -261,7 +261,7 @@ impl LaneTable {
         }
     }
 
-    pub(in crate::simulation) fn spread(&self, tiling: Tiling) -> Tiling {
+    pub(crate) fn spread(&self, tiling: Tiling) -> Tiling {
         match self.mode {
             LaneMode::Batched => tiling.spread(self.count),
             LaneMode::Single => tiling,
@@ -280,7 +280,7 @@ pub struct MarketTables {
     pub price_table: Box<[u32]>,
     opening: Box<[u32]>,
     #[cube(comptime)]
-    pub(in crate::simulation) ring_occupancy_mode: Feature,
+    pub(crate) ring_occupancy_mode: Feature,
     commercial: ComptimeOption<CommercialTables>,
 }
 
@@ -432,34 +432,34 @@ impl MarketTables {
         );
     }
 
-    pub(in crate::simulation::economy) fn opening_price(&self, good: u32) -> u32 {
+    pub(crate) fn opening_price(&self, good: u32) -> u32 {
         self.opening[good as usize]
     }
 
-    pub(in crate::simulation::economy) fn construction_quote(&self) -> u32 {
+    pub(crate) fn construction_quote(&self) -> u32 {
         self.opening[comptime!(CONSTRUCTION_QUOTE_WORD)]
     }
 
-    pub(in crate::simulation::economy) fn set_construction_quote(&mut self, price: u32) {
+    pub(crate) fn set_construction_quote(&mut self, price: u32) {
         self.opening[comptime!(CONSTRUCTION_QUOTE_WORD)] = price;
     }
 
-    pub(in crate::simulation::economy) fn ring_occupied(&self, actor: u32, good: u32) -> bool {
+    pub(crate) fn ring_occupied(&self, actor: u32, good: u32) -> bool {
         self.ring_goods(actor) & (1u32 << good) != 0
     }
 
-    pub(in crate::simulation::economy) fn ring_goods(&self, actor: u32) -> u32 {
+    pub(crate) fn ring_goods(&self, actor: u32) -> u32 {
         match comptime!(self.ring_occupancy_mode) {
             Feature::Enabled => self.opening[comptime!(OPENING_PRICE_WORDS) + actor as usize],
             Feature::Disabled => u32::new(comptime!((1i64 << Good::COUNT) - 1)),
         }
     }
 
-    pub(in crate::simulation::economy) fn mark_ring_occupancy(&mut self, actor: u32, good: u32) {
+    pub(crate) fn mark_ring_occupancy(&mut self, actor: u32, good: u32) {
         self.mark_ring_goods(actor, 1u32 << good);
     }
 
-    pub(in crate::simulation::economy) fn mark_ring_goods(&mut self, actor: u32, goods: u32) {
+    pub(crate) fn mark_ring_goods(&mut self, actor: u32, goods: u32) {
         if comptime!(self.ring_occupancy_mode == Feature::Enabled) {
             let at = comptime!(OPENING_PRICE_WORDS) + actor as usize;
             let held = self.opening[at];
@@ -538,7 +538,7 @@ impl MarketOpening {
 }
 
 pub struct Configuration {
-    pub(in crate::simulation) lanes: LaneTable,
+    pub(crate) lanes: LaneTable,
     pub heating_per_person: u32,
     rentals: RentalRegistry,
     pub actors: u32,
@@ -590,7 +590,7 @@ pub struct Configuration {
     pub price_table: CubeTensor,
     pub portfolios: CubeTensor,
     pub broker_table: CubeTensor,
-    pub(in crate::simulation) broker_directory: BrokerDirectory,
+    pub(crate) broker_directory: BrokerDirectory,
     pub home_mode: Feature,
     pub tax_brackets: Vec<TaxBracket>,
     pub property_mode: Feature,
@@ -615,10 +615,7 @@ impl Configuration {
     }
 
     #[cfg(test)]
-    pub(in crate::simulation) fn portfolio_buffer(
-        &self,
-        direction: CopyDirection,
-    ) -> Option<CubeTensor> {
+    pub(crate) fn portfolio_buffer(&self, direction: CopyDirection) -> Option<CubeTensor> {
         let layout = PortfolioLayout {
             firms: (self.actors - self.first_firm) as usize,
         };
@@ -626,10 +623,7 @@ impl Configuration {
             .map(|buffer| tensor::word_slice(&buffer, 0, layout.firm_words()))
     }
 
-    pub(in crate::simulation) fn commercial_buffer(
-        &self,
-        direction: CopyDirection,
-    ) -> Option<CubeTensor> {
+    pub(crate) fn commercial_buffer(&self, direction: CopyDirection) -> Option<CubeTensor> {
         let size = self.portfolios.meta.num_elements() / 2;
         (size > 0).then(|| {
             tensor::word_slice(
@@ -643,7 +637,7 @@ impl Configuration {
         })
     }
 
-    pub(in crate::simulation) fn commercial_history(
+    pub(crate) fn commercial_history(
         &self,
         device: &Device,
         direction: CopyDirection,
@@ -779,7 +773,7 @@ impl Configuration {
         )
     }
 
-    pub(in crate::simulation) fn initialize_ring_occupancy(&mut self, device: &Device) {
+    pub(crate) fn initialize_ring_occupancy(&mut self, device: &Device) {
         if let (true, Backend::Metal, RING_OCCUPANCY_MIN_ACTORS.., PlaneProfile::Wide, 1..=32) = (
             cfg!(all(target_os = "macos", target_arch = "aarch64")),
             device.capabilities.backend,
@@ -795,11 +789,11 @@ impl Configuration {
         self.market_opening.track_rings(device, self.state_stride);
     }
 
-    pub(in crate::simulation) fn ring_occupancy_mode(&self) -> Feature {
+    pub(crate) fn ring_occupancy_mode(&self) -> Feature {
         self.market_opening.mode()
     }
 
-    pub(in crate::simulation) fn set_state_stride(&mut self, device: &Device, stride: u32) {
+    pub(crate) fn set_state_stride(&mut self, device: &Device, stride: u32) {
         self.market_opening.grow(device, stride);
         self.state_stride = stride;
     }
@@ -909,12 +903,7 @@ impl Configuration {
         )
     }
 
-    pub(in crate::simulation) fn relocate_brokers(
-        &mut self,
-        device: &Device,
-        scenario: &Scenario,
-        state: &State,
-    ) {
+    pub(crate) fn relocate_brokers(&mut self, device: &Device, scenario: &Scenario, state: &State) {
         let directory = self
             .broker_directory
             .updated(&state.actors, self.map_size, &[]);

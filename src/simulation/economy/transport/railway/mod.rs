@@ -15,12 +15,12 @@ fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
     (tensor.meta.num_elements() >= words).then(|| tensor.clone())
 }
 
-pub(in crate::simulation) mod freight;
+pub(crate) mod freight;
 
 const UNREACHABLE: u32 = u32::MAX / 4;
 const ROUTE_PLANE: u32 = SIMDGROUP_WIDTH;
 
-pub(in crate::simulation) mod layout;
+pub(crate) mod layout;
 mod network;
 mod operations;
 mod regional;
@@ -32,10 +32,10 @@ use network::RailNetworkExpand;
 use operations::{close, dormant_demand, infrastructure, record_use};
 use regional::RegionalCapacity;
 
-pub(in crate::simulation) use network::RouteAvailability;
+pub(crate) use network::RouteAvailability;
 pub use network::{Network, RailNetwork};
-pub(in crate::simulation::economy) use operations::{demand, offer_crew_jobs};
-pub(in crate::simulation::economy) use routing::{DeliveryRequest, FreightRequest, FreightRoute};
+pub(crate) use operations::{demand, offer_crew_jobs};
+pub(crate) use routing::{DeliveryRequest, FreightRequest, FreightRoute};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum RailStage {

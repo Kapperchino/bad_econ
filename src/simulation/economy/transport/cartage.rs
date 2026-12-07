@@ -8,17 +8,17 @@ use burn_wgpu::CubeTensor;
 use crate::domain::railway::{CART_BILLABLE_MINUTES_PER_UNIT_DAY, CART_MINUTES_PER_UNIT_DAY};
 
 #[cube]
-pub(in crate::simulation::economy) fn rate(config: &EconomyConfig, days: u32) -> u32 {
+pub(crate) fn rate(config: &EconomyConfig, days: u32) -> u32 {
     days * comptime!(CART_BILLABLE_MINUTES_PER_UNIT_DAY) * config.starting_wage
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn trip_rate(config: &EconomyConfig, distance: u32) -> u32 {
+pub(crate) fn trip_rate(config: &EconomyConfig, distance: u32) -> u32 {
     rate(config, ceildiv(distance, config.shipment_speed))
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FreightPayment {
+pub(crate) struct FreightPayment {
     pub account: u32,
     pub seller_rate: u32,
     pub buyer_rate: u32,
@@ -81,13 +81,13 @@ impl FreightPayment {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FreightAllocation {
+pub(crate) struct FreightAllocation {
     pub buyer_rate: u32,
     pub seller_rate: u32,
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct TransportQuote {
+pub(crate) struct TransportQuote {
     pub route: railway::FreightRoute,
     pub payment: FreightAllocation,
     pub road_deposit: u32,
@@ -117,7 +117,7 @@ impl TransportQuote {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn road_price(
+pub(crate) fn road_price(
     config: &EconomyConfig,
     control: &mut [u32],
     quote: Ticks,
@@ -128,16 +128,12 @@ pub(in crate::simulation::economy) fn road_price(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn waiting_field(
-    config: &EconomyConfig,
-    good: u32,
-    days: u32,
-) -> u32 {
+pub(crate) fn waiting_field(config: &EconomyConfig, good: u32, days: u32) -> u32 {
     BASE_FIELDS as u32 + (Good::COUNT as u32 + good - 1) * config.ring + days
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn booking_field(
+pub(crate) fn booking_field(
     config: &EconomyConfig,
     good: u32,
     day: u32,
@@ -597,7 +593,7 @@ struct CartagePass {
     count: u32,
 }
 
-pub(in crate::simulation) fn dispatch(
+pub(crate) fn dispatch(
     DeviceEconomy {
         device,
         state,

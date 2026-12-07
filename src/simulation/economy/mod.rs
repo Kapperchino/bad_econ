@@ -20,10 +20,10 @@ mod stage;
 pub(super) mod state;
 mod systems;
 pub(super) mod transport {
-    pub(in crate::simulation) mod cartage;
-    pub(in crate::simulation) mod railway;
+    pub(crate) mod cartage;
+    pub(crate) mod railway;
 }
 
 use prelude::*;
-pub(in crate::simulation) use stage::{EconomyStage, StageExtent};
+pub(crate) use stage::{EconomyStage, StageExtent};
 pub(super) use systems::{EconomyInputLaunch, EconomySystem};

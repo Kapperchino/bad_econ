@@ -1,18 +1,18 @@
 use crate::simulation::economy::flags;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
-pub(in crate::simulation) mod construction;
-pub(in crate::simulation) mod demand;
-pub(in crate::simulation::economy) mod distribution;
-pub(in crate::simulation::economy) mod eligibility;
-pub(in crate::simulation) mod feedback;
-pub(in crate::simulation) mod indexing;
-pub(in crate::simulation) mod lanes;
-pub(in crate::simulation) mod orders;
-pub(in crate::simulation) mod pricing;
-pub(in crate::simulation) mod producer_bids;
-pub(in crate::simulation::economy) mod proposals;
-pub(in crate::simulation) mod search;
-pub(in crate::simulation) mod sorting;
+pub(crate) mod construction;
+pub(crate) mod demand;
+pub(crate) mod distribution;
+pub(crate) mod eligibility;
+pub(crate) mod feedback;
+pub(crate) mod indexing;
+pub(crate) mod lanes;
+pub(crate) mod orders;
+pub(crate) mod pricing;
+pub(crate) mod producer_bids;
+pub(crate) mod proposals;
+pub(crate) mod search;
+pub(crate) mod sorting;
 
 use super::parameters::{EmptyOrderMode, MarketClockLayout};
 use crate::simulation::economy::{
@@ -21,11 +21,11 @@ use crate::simulation::economy::{
 };
 use crate::simulation::storage::rows::word_layout;
 
-pub(in crate::simulation) const ROTATION_CLOCK_WORD: usize =
+pub(crate) const ROTATION_CLOCK_WORD: usize =
     MarketClockLayout::START + MarketClockLayout::SETTLEMENT_ROTATION;
 
 word_layout!(
-    pub(in crate::simulation) struct CheckoutClock {
+    pub(crate) struct CheckoutClock {
         cursor: u32 => CURSOR,
         rotations: [u32; CHECKOUT_BATCH_ROUNDS] => ROTATIONS,
     }
@@ -36,7 +36,7 @@ const CHECKOUT_CURSOR_WORD: usize = CHECKOUT_CLOCK_START + CheckoutClock::CURSOR
 const CHECKOUT_ROTATIONS_WORD: usize = CHECKOUT_CLOCK_START + CheckoutClock::ROTATIONS;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum MarketStart {
+pub(crate) enum MarketStart {
     Standard,
     PrepareCandidates,
     ContinueInput,
@@ -46,7 +46,7 @@ pub(in crate::simulation) enum MarketStart {
 }
 
 impl MarketStart {
-    pub(in crate::simulation) fn launch(
+    pub(crate) fn launch(
         self,
         buffers: crate::simulation::economy::buffers::EconomyBuffers<'_>,
         parameters: &EconomyParameters,

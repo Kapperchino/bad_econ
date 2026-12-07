@@ -55,7 +55,7 @@ impl Claims {
     }
 }
 
-pub(in crate::simulation) fn nearest_living_household(
+pub(crate) fn nearest_living_household(
     actors: &ActorRows,
     property: Option<&PropertyConfig>,
     estate: usize,

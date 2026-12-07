@@ -12,7 +12,7 @@ use crate::simulation::{
 use anyhow::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum FreightActivity {
+pub(crate) enum FreightActivity {
     Active,
     Dormant,
 }
@@ -27,7 +27,7 @@ impl FreightActivity {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::simulation) enum FreightExecution {
+pub(crate) enum FreightExecution {
     Synchronous,
     Buffered,
 }

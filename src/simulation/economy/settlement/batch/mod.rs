@@ -1,12 +1,12 @@
 use super::InputGoods;
 use crate::simulation::economy::*;
 
-pub(in crate::simulation) mod labor;
-pub(in crate::simulation) mod payroll;
-pub(in crate::simulation) mod quantity;
+pub(crate) mod labor;
+pub(crate) mod payroll;
+pub(crate) mod quantity;
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct JobRange {
+pub(crate) struct JobRange {
     pub start: u32,
     pub length: u32,
     pub peer: u32,
@@ -14,12 +14,7 @@ pub(in crate::simulation::economy) struct JobRange {
 
 #[cube]
 impl JobRange {
-    pub(in crate::simulation::economy) fn load(
-        scratch: &Words,
-        count: u32,
-        source: u32,
-        job: u32,
-    ) -> JobRange {
+    pub(crate) fn load(scratch: &Words, count: u32, source: u32, job: u32) -> JobRange {
         let start = scratch.get(scratch_slot(ScratchRegion::RangeStarts, count, job));
         let length = scratch.get(scratch_slot(ScratchRegion::RangeLengths, count, job));
         JobRange {
@@ -29,55 +24,41 @@ impl JobRange {
         }
     }
 
-    pub(in crate::simulation::economy) fn end(&self) -> u32 {
+    pub(crate) fn end(&self) -> u32 {
         self.start + self.length
     }
 
-    pub(in crate::simulation::economy) fn complete(
-        &self,
-        scratch: &mut Words,
-        count: u32,
-        job: u32,
-    ) {
+    pub(crate) fn complete(&self, scratch: &mut Words, count: u32, job: u32) {
         record_evidence(scratch, count, job, self.length);
     }
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn record_evidence(
-    scratch: &mut Words,
-    count: u32,
-    job: u32,
-    completed: u32,
-) {
+pub(crate) fn record_evidence(scratch: &mut Words, count: u32, job: u32, completed: u32) {
     scratch.set(scratch_slot(ScratchRegion::Evidence, count, job), completed);
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct Evidence {
+pub(crate) struct Evidence {
     pub completed: u32,
     pub progress: u32,
 }
 
 #[cube]
 impl Evidence {
-    pub(in crate::simulation::economy) fn empty() -> Evidence {
+    pub(crate) fn empty() -> Evidence {
         Evidence {
             completed: 0u32,
             progress: 0u32,
         }
     }
 
-    pub(in crate::simulation::economy) fn add(&mut self, completed: u32) {
+    pub(crate) fn add(&mut self, completed: u32) {
         self.completed += completed;
         self.progress = max(self.progress, completed);
     }
 
-    pub(in crate::simulation::economy) fn commit(
-        &self,
-        control: &mut [u32],
-        members: &crate::simulation::system::Members,
-    ) {
+    pub(crate) fn commit(&self, control: &mut [u32], members: &crate::simulation::system::Members) {
         let completed = parallel::reduce::<u32>(self.completed, comptime!(Reduction::Sum), members);
         let progress =
             parallel::reduce::<u32>(self.progress, comptime!(Reduction::Maximum), members);
@@ -89,7 +70,7 @@ impl Evidence {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn fold_evidence(
+pub(crate) fn fold_evidence(
     scratch: &mut Words,
     control: &mut [u32],
     count: u32,
@@ -108,7 +89,7 @@ pub(in crate::simulation::economy) fn fold_evidence(
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct SettlementInput {
+pub(crate) struct SettlementInput {
     pub state: Words,
     pub actors: ActorTable,
     pub config: EconomyConfig,
@@ -120,7 +101,7 @@ pub(in crate::simulation) struct SettlementInput {
 }
 
 impl SettlementInputLaunch {
-    pub(in crate::simulation) fn for_market(
+    pub(crate) fn for_market(
         simulation: &crate::simulation::Simulation,
         parameters: &EconomyParameters,
     ) -> Self {
@@ -144,11 +125,7 @@ struct UniformCapacity {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn bounded_capacity(
-    balance: Ticks,
-    amount: Ticks,
-    limit: u32,
-) -> u32 {
+pub(crate) fn bounded_capacity(balance: Ticks, amount: Ticks, limit: u32) -> u32 {
     let product = times(amount, limit);
     if !product.faults.is_empty() || lt(balance, product.value) {
         let mut low = 0;

@@ -21,12 +21,12 @@ enum SettlementValues {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::simulation) enum SettlementNeed {
+pub(crate) enum SettlementNeed {
     Required,
     Absent,
 }
 
-pub(in crate::simulation) struct SettlementBatch {
+pub(crate) struct SettlementBatch {
     pub ownership: Option<Vec<Ownership>>,
     pub companies: Option<Vec<crate::domain::company::Company>>,
     pub owners: Vec<OwnerChange>,
@@ -35,7 +35,7 @@ pub(in crate::simulation) struct SettlementBatch {
     moves: moves::IndependentMoves,
 }
 
-pub(in crate::simulation) struct OwnerChange {
+pub(crate) struct OwnerChange {
     pub firm: usize,
     owner: u32,
 }

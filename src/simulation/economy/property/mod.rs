@@ -1,6 +1,6 @@
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
-pub(in crate::simulation) mod landlords;
-pub(in crate::simulation) mod rent;
+pub(crate) mod landlords;
+pub(crate) mod rent;
 
 use crate::domain::{
     Economy,
@@ -36,7 +36,7 @@ word_codes! {
 }
 
 word_layout!(
-    pub(in crate::simulation) struct PropertyRegionRecord {
+    pub(crate) struct PropertyRegionRecord {
         lower_x: u32 => LOWER_X,
         lower_y: u32 => LOWER_Y,
         upper_x: u32 => UPPER_X,
@@ -87,7 +87,7 @@ impl Kernel for PropertySystem {
     }
 }
 
-pub(in crate::simulation) fn launch(
+pub(crate) fn launch(
     DeviceEconomy {
         device,
         state,
@@ -508,7 +508,7 @@ fn allocate(economy: &mut EconomyView<'_>, control: &mut [u32], region: u32) {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct PropertySite {
+pub(crate) struct PropertySite {
     actor: u32,
 }
 
@@ -518,7 +518,7 @@ impl PropertySite {
         PropertySite { actor }
     }
 
-    pub(in crate::simulation::economy) fn consume(
+    pub(crate) fn consume(
         &self,
         ledger: &mut Ledger<'_>,
         control: &mut [u32],
@@ -643,10 +643,7 @@ impl PropertySite {
         status.is(ProjectStatus::Requested) || status.is(ProjectStatus::Building)
     }
 
-    pub(in crate::simulation::economy) fn request_construction(
-        &self,
-        economy: &mut EconomyView<'_>,
-    ) {
+    pub(crate) fn request_construction(&self, economy: &mut EconomyView<'_>) {
         let actor = self.actor;
         let usage = self.usage(&*economy);
         let days = select(
@@ -730,7 +727,7 @@ impl PropertySite {
         minus(free, retained)
     }
 
-    pub(in crate::simulation::economy) fn construction_due(&self, ledger: &Ledger<'_>) -> Ticks {
+    pub(crate) fn construction_due(&self, ledger: &Ledger<'_>) -> Ticks {
         let actor = self.actor;
         select(
             self.building(ledger),

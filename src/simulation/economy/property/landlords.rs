@@ -85,7 +85,7 @@ impl Kernel for RentalBusinesses {
     }
 }
 
-pub(in crate::simulation) fn launch(
+pub(crate) fn launch(
     DeviceEconomy {
         device,
         state,
@@ -150,7 +150,7 @@ fn upkeep_cost(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn maintenance_due(ledger: &Ledger<'_>, firm: u32) -> Ticks {
+pub(crate) fn maintenance_due(ledger: &Ledger<'_>, firm: u32) -> Ticks {
     select(
         maintenance_expired(ledger, firm),
         positive(

@@ -12,7 +12,7 @@ word_codes! {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct CropCalendar {
+pub(crate) struct CropCalendar {
     harvest_start: u32,
     harvest_days: u32,
     growing_days: u32,
@@ -20,7 +20,7 @@ pub(in crate::simulation) struct CropCalendar {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct CropDay {
+pub(crate) struct CropDay {
     harvest_days: u32,
     elapsed: u32,
     stage: Code<CropStage>,
@@ -51,7 +51,7 @@ impl CropCalendar {
         )
     }
 
-    pub(in crate::simulation::economy) fn on(&self, day: u32) -> CropDay {
+    pub(crate) fn on(&self, day: u32) -> CropDay {
         let elapsed = (day % 365 + 365 - self.harvest_start) % 365;
         let selected = Code::<CropStage>::select(
             elapsed >= 365 - self.growing_days,
@@ -143,13 +143,13 @@ impl HarvestYield {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FarmSite {
+pub(crate) struct FarmSite {
     actor: u32,
     good: u32,
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn harvested_crop(good: u32) -> bool {
+pub(crate) fn harvested_crop(good: u32) -> bool {
     ((1u32 << good) & comptime!(Good::CROP_MASK)) != 0
 }
 
@@ -223,13 +223,13 @@ impl FarmSite {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FarmOutput {
+pub(crate) struct FarmOutput {
     pub unscaled: Ticks,
     pub finished: Ticks,
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FarmPlan<'a, 'b> {
+pub(crate) struct FarmPlan<'a, 'b> {
     ledger: &'a Ledger<'b>,
     site: FarmSite,
     day: CropDay,
@@ -336,7 +336,7 @@ impl<'a, 'b> FarmPlan<'a, 'b> {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FarmProduction<'a> {
+pub(crate) struct FarmProduction<'a> {
     ledger: Ledger<'a>,
     site: FarmSite,
     day: CropDay,
@@ -449,10 +449,7 @@ impl<'a> FarmProduction<'a> {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn production_target(
-    control: &mut [u32],
-    demand: Ticks,
-) -> Ticks {
+pub(crate) fn production_target(control: &mut [u32], demand: Ticks) -> Ticks {
     divide(
         plus(times(demand, 5).record(control), ticks(3, 0)).record(control),
         4,

@@ -3,7 +3,7 @@ use crate::simulation::Device;
 use crate::simulation::system::{AsBufferArg, ITEMS, Kernel, Partitioning, System, Tiling};
 use burn_wgpu::CubeTensor;
 
-pub(in crate::simulation) fn assemble_successes(
+pub(crate) fn assemble_successes(
     device: &Device,
     successes: &CubeTensor,
     count: usize,

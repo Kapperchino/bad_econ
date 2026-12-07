@@ -10,11 +10,11 @@ use crate::simulation::{
 use cubecl::prelude::*;
 
 #[cube]
-pub(in crate::simulation) trait TreeStorage: CubeType {
+pub(crate) trait TreeStorage: CubeType {
     fn merge(&mut self, destination: usize, source: usize);
 }
 
-pub(in crate::simulation) struct WorkgroupTree;
+pub(crate) struct WorkgroupTree;
 
 #[cube]
 impl WorkgroupTree {
@@ -71,7 +71,7 @@ impl WorkgroupTree {
 
 word_codes! {
     #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-    pub(in crate::simulation) enum Reduction {
+    pub(crate) enum Reduction {
         Sum = 0,
         Minimum = 1 => MINIMUM_WORD,
         Maximum = 2 => MAXIMUM_WORD,
@@ -79,11 +79,7 @@ word_codes! {
 }
 
 #[cube]
-pub(in crate::simulation) fn combine<T: Numeric>(
-    a: T,
-    b: T,
-    #[comptime] operation: Reduction,
-) -> T {
+pub(crate) fn combine<T: Numeric>(a: T, b: T, #[comptime] operation: Reduction) -> T {
     match operation {
         Reduction::Sum => a + b,
         Reduction::Minimum => min(a, b),
@@ -120,7 +116,7 @@ impl<T: Numeric> TreeStorage for WorkgroupValues<T> {
 }
 
 #[cube]
-pub(in crate::simulation) fn reduce<T: Numeric>(
+pub(crate) fn reduce<T: Numeric>(
     value: T,
     #[comptime] operation: Reduction,
     members: &Members,
@@ -133,13 +129,13 @@ pub(in crate::simulation) fn reduce<T: Numeric>(
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct PrefixSum<T: CubePrimitive = u32> {
+pub(crate) struct PrefixSum<T: CubePrimitive = u32> {
     pub inclusive: T,
     pub total: T,
 }
 
 #[cube]
-pub(in crate::simulation) fn prefix_sum<T: Numeric>(value: T, members: &Members) -> PrefixSum<T> {
+pub(crate) fn prefix_sum<T: Numeric>(value: T, members: &Members) -> PrefixSum<T> {
     let mut values = WorkgroupValues::new(value, comptime!(Reduction::Sum), members);
     WorkgroupTree::inclusive_scan::<WorkgroupValues<T>>(&mut values, members);
     let result = PrefixSum::<T> {
@@ -151,13 +147,13 @@ pub(in crate::simulation) fn prefix_sum<T: Numeric>(value: T, members: &Members)
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct WideSum {
+pub(crate) struct WideSum {
     pub value: u64,
     pub overflow: u32,
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct WideSumTree {
+pub(crate) struct WideSumTree {
     pub values: Shared<[u64]>,
     pub flags: Shared<[u32]>,
 }
@@ -183,7 +179,7 @@ impl TreeStorage for WideSumTree {
 }
 
 #[cube]
-pub(in crate::simulation) fn sum_wide(value: u64, members: &Members) -> WideSum {
+pub(crate) fn sum_wide(value: u64, members: &Members) -> WideSum {
     let mut tree = WideSumTree::new(value, 0, members);
     WorkgroupTree::reduce::<WideSumTree>(&mut tree, members);
     let result = WideSum {
@@ -195,7 +191,7 @@ pub(in crate::simulation) fn sum_wide(value: u64, members: &Members) -> WideSum 
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation) struct TickTree {
+pub(crate) struct TickTree {
     pub values: Shared<[Ticks]>,
     pub faults: KernelFaults,
 }

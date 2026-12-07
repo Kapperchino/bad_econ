@@ -500,7 +500,7 @@ impl SearchProbe {
 }
 
 impl Simulation {
-    pub(in crate::simulation) fn search_followups(
+    pub(crate) fn search_followups(
         &self,
         parameters: EconomyParameters,
         status_reset: StatusReset,
@@ -544,7 +544,7 @@ impl Simulation {
             });
     }
 
-    pub(in crate::simulation) fn search_input(
+    pub(crate) fn search_input(
         &self,
         tables: crate::simulation::economy::configuration::MarketTablesLaunch,
         parameters: EconomyParameters,

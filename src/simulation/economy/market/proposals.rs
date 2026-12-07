@@ -3,7 +3,7 @@ use crate::simulation::economy::*;
 use crate::simulation::storage::codes::code_word;
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct MarketProposal {
+pub(crate) struct MarketProposal {
     pub peer: u32,
     pub quantity: Ticks,
     pub trip: u32,
@@ -104,7 +104,7 @@ impl Candidate {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn propose(
+pub(crate) fn propose(
     tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,

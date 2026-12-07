@@ -1,11 +1,7 @@
 use crate::simulation::economy::{state::LedgerExpand, *};
 
 #[cube]
-pub(in crate::simulation::economy) fn wealth_bin<L: ReadLedger>(
-    ledger: &L,
-    actor: u32,
-    members: u32,
-) -> u32 {
+pub(crate) fn wealth_bin<L: ReadLedger>(ledger: &L, actor: u32, members: u32) -> u32 {
     let cash = divide(ledger.value(Field::Cash, actor), max(members, 1));
     let high = cash.extract(HIGH_WORD);
     let bits = select(
@@ -17,11 +13,7 @@ pub(in crate::simulation::economy) fn wealth_bin<L: ReadLedger>(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn histogram_region(
-    actors: &ActorTable,
-    config: &EconomyConfig,
-    actor: u32,
-) -> u32 {
+pub(crate) fn histogram_region(actors: &ActorTable, config: &EconomyConfig, actor: u32) -> u32 {
     let side = SummaryLayout::REGION_SIDE as u32;
     let x = actors.x(actor) * side / config.map_size;
     let y = actors.y(actor) * side / config.map_size;
@@ -30,12 +22,7 @@ pub(in crate::simulation::economy) fn histogram_region(
 
 #[cube]
 impl<'a> Ledger<'a> {
-    pub(in crate::simulation::economy) fn inspect(
-        &self,
-        proposals: &mut Words,
-        parameters: &EconomyParameters,
-        id: u32,
-    ) {
+    pub(crate) fn inspect(&self, proposals: &mut Words, parameters: &EconomyParameters, id: u32) {
         if id < self.config.fields {
             store(proposals, id, self.value_at(id, parameters.offset));
         }

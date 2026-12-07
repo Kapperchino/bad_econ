@@ -490,7 +490,7 @@ impl LaneSearch {
 }
 
 #[derive(Default)]
-pub(in crate::simulation) struct LaneStore {
+pub(crate) struct LaneStore {
     tables: [Option<LaneTables>; BatchPlan::ALL.len()],
     installed: Option<Vec<LaneBuffers>>,
 }

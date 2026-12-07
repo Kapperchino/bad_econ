@@ -2,7 +2,7 @@ use super::*;
 use crate::simulation::gpu::random::mix;
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct ShopKnowledge {
+pub(crate) struct ShopKnowledge {
     regular: u32,
     salt: u32,
     discovery: u32,
@@ -10,7 +10,7 @@ pub(in crate::simulation::economy) struct ShopKnowledge {
 
 #[cube]
 impl ShopKnowledge {
-    pub(in crate::simulation::economy) fn new(
+    pub(crate) fn new(
         config: &EconomyConfig,
         parameters: &EconomyParameters,
         regular: u32,
@@ -23,7 +23,7 @@ impl ShopKnowledge {
         }
     }
 
-    pub(in crate::simulation::economy) fn in_market(
+    pub(crate) fn in_market(
         ledger: &Ledger<'_>,
         parameters: &EconomyParameters,
         buyer: u32,
@@ -35,7 +35,7 @@ impl ShopKnowledge {
         ShopKnowledge::new(ledger.config, parameters, regular, buyer)
     }
 
-    pub(in crate::simulation::economy) fn knows(&self, seller: u32) -> bool {
+    pub(crate) fn knows(&self, seller: u32) -> bool {
         let draw = (u64::cast_from(mix(seller ^ self.salt)) * 1000u64) >> 32u64;
         seller + 1 == self.regular || draw < u64::cast_from(self.discovery)
     }

@@ -2,13 +2,13 @@ use crate::domain::{FIRM_RENT_GRACE_DAYS, HousingState, food::FoodIncome};
 use crate::simulation::economy::*;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation::economy) enum Tenants {
+pub(crate) enum Tenants {
     Households,
     Firms,
 }
 
 #[cube]
-pub(in crate::simulation) fn household_quote(ledger: &Ledger<'_>, actor: u32) -> u32 {
+pub(crate) fn household_quote(ledger: &Ledger<'_>, actor: u32) -> u32 {
     let mut quote = ledger.config.household_rent;
     let landlord = ledger.number(Field::Landlord, actor);
     if quote > 0 && landlord > 0 {
@@ -18,11 +18,7 @@ pub(in crate::simulation) fn household_quote(ledger: &Ledger<'_>, actor: u32) ->
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn obligation(
-    ledger: &Ledger<'_>,
-    control: &mut [u32],
-    firm: u32,
-) -> Ticks {
+pub(crate) fn obligation(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
     let config = ledger.config;
     plus(
         ledger.value(Field::RentArrears, firm),
@@ -39,7 +35,7 @@ pub(in crate::simulation::economy) fn obligation(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn collect(
+pub(crate) fn collect(
     economy: &mut EconomyView<'_>,
     control: &mut [u32],
     actor: u32,

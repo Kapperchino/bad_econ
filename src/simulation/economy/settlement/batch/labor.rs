@@ -155,13 +155,13 @@ impl LaborBalances {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum LaborExecution {
+pub(crate) enum LaborExecution {
     Complete,
     Deferred,
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct LaborInput {
+pub(crate) struct LaborInput {
     pub state: Words,
     pub config: EconomyConfig,
     pub proposals: Words,
@@ -172,7 +172,7 @@ pub(in crate::simulation) struct LaborInput {
     pub execution: LaborExecution,
 }
 
-pub(in crate::simulation) struct LaborSettlement;
+pub(crate) struct LaborSettlement;
 
 #[cube]
 impl Kernel for LaborSettlement {

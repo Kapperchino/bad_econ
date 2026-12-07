@@ -15,7 +15,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow};
 pub use config::{Experiment, MillModel, ScenarioConfig, StoreNetwork};
 pub(super) use generation::{generated_firm_identity, generated_good};
-pub(in crate::domain) use setup::ScenarioBasis;
+pub(crate) use setup::ScenarioBasis;
 use sha2::{Digest, Sha256};
 pub use version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 

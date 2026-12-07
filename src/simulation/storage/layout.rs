@@ -11,10 +11,10 @@ pub const HIGH_WORD: usize = TickLayout::HIGH;
 pub const MIN_BUFFER_WORDS: usize = 4;
 pub const NO_ACTOR: u32 = u32::MAX;
 
-pub(in crate::simulation) fn encode(values: &[u64]) -> Vec<TickLayout> {
+pub(crate) fn encode(values: &[u64]) -> Vec<TickLayout> {
     values.iter().copied().map(TickLayout::from).collect()
 }
-pub(in crate::simulation) fn decode(words: &[u32]) -> Vec<u64> {
+pub(crate) fn decode(words: &[u32]) -> Vec<u64> {
     bytemuck::cast_slice::<u32, TickLayout>(words)
         .iter()
         .copied()

@@ -122,7 +122,7 @@ impl WholesaleKeys {
     }
 }
 
-pub(in crate::simulation) fn publish(gpu: DeviceEconomy<'_>) {
+pub(crate) fn publish(gpu: DeviceEconomy<'_>) {
     let firms = gpu.config.actors - gpu.config.first_firm;
     if firms > 0 {
         let device = gpu.device;
@@ -1340,9 +1340,6 @@ fn freight_slot(radius: u32, origin: usize, source: usize) -> usize {
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn quote_slot(
-    radius: u32,
-    firm: usize,
-) -> usize {
+pub(crate) fn quote_slot(radius: u32, firm: usize) -> usize {
     comptime!(TRIP_FARES + 1 + REGIONS * REGIONS) + radius as usize + firm * comptime!(QUOTE_WORDS)
 }

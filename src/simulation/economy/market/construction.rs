@@ -77,7 +77,7 @@ impl Kernel for LowestConstructionQuote {
     }
 }
 
-pub(in crate::simulation) fn refresh(
+pub(crate) fn refresh(
     DeviceEconomy {
         device,
         state,
@@ -111,7 +111,7 @@ pub(in crate::simulation) fn refresh(
 }
 
 #[cube]
-pub(in crate::simulation) fn cost(tables: &MarketTables, units: u32) -> Ticks {
+pub(crate) fn cost(tables: &MarketTables, units: u32) -> Ticks {
     let quote = tables.construction_quote();
     times32(
         units,

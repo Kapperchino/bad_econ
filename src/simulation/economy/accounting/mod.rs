@@ -1,2 +1,2 @@
-pub(in crate::simulation) mod audit;
-pub(in crate::simulation) mod observation;
+pub(crate) mod audit;
+pub(crate) mod observation;

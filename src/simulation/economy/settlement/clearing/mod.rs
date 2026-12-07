@@ -8,7 +8,7 @@ mod tests;
 const CHECKOUT_STOCK_LIMIT: u32 = u32::MAX / 32;
 
 #[cube]
-pub(in crate::simulation::economy) fn actor_settlement(
+pub(crate) fn actor_settlement(
     tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
@@ -61,7 +61,7 @@ pub(in crate::simulation::economy) fn actor_settlement(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn buyer_settlement(
+pub(crate) fn buyer_settlement(
     tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
@@ -233,7 +233,7 @@ fn empty_seller_quantity(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn empty_seller_safe(
+pub(crate) fn empty_seller_safe(
     economy: &EconomyView<'_>,
     parameters: &EconomyParameters,
     peer: u32,
@@ -262,7 +262,7 @@ pub(in crate::simulation::economy) fn empty_seller_safe(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn empty_seller_settlement(
+pub(crate) fn empty_seller_settlement(
     economy: &mut EconomyView<'_>,
     proposals: &Words,
     control: &mut [u32],
@@ -295,14 +295,14 @@ pub(in crate::simulation::economy) fn empty_seller_settlement(
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct PeerOffer {
+pub(crate) struct PeerOffer {
     pub actor: u32,
     pub peer: u32,
     pub status: KernelEventStatus,
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct PeerBalances {
+pub(crate) struct PeerBalances {
     cash: Ticks,
     escrow: Ticks,
     slots: Ticks,

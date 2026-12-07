@@ -75,7 +75,7 @@ impl ReductionShape {
     }
 }
 
-pub(in crate::simulation) fn reduce(
+pub(crate) fn reduce(
     device: &Device,
     input: &TensorHandle,
     axis: usize,
@@ -130,7 +130,7 @@ pub(in crate::simulation) fn reduce(
     Ok(output)
 }
 
-pub(in crate::simulation) fn sum_ticks(
+pub(crate) fn sum_ticks(
     device: &Device,
     input: &TensorHandle,
     axis: usize,
@@ -182,7 +182,7 @@ pub(in crate::simulation) fn sum_ticks(
     Ok(output)
 }
 
-pub(in crate::simulation) fn summary(
+pub(crate) fn summary(
     device: &Device,
     input: &CubeTensor,
     output: &CubeTensor,
@@ -364,7 +364,7 @@ fn combine_metric(a: u64, b: u64, operation: Code<Reduction>, faults: &mut Kerne
 }
 
 #[cube]
-pub(in crate::simulation) fn checked_sum(a: u64, b: u64, control: &mut [u32]) -> u64 {
+pub(crate) fn checked_sum(a: u64, b: u64, control: &mut [u32]) -> u64 {
     let sum = a + b;
     if sum < a {
         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
@@ -373,7 +373,7 @@ pub(in crate::simulation) fn checked_sum(a: u64, b: u64, control: &mut [u32]) ->
 }
 
 #[cube]
-pub(in crate::simulation) fn combine_metrics(
+pub(crate) fn combine_metrics(
     a: u64,
     b: u64,
     operation: Code<Reduction>,
@@ -386,7 +386,7 @@ pub(in crate::simulation) fn combine_metrics(
 }
 
 #[cube]
-pub(in crate::simulation) fn reduce_metric(
+pub(crate) fn reduce_metric(
     total: u64,
     operation: Code<Reduction>,
     control: &mut [u32],

@@ -199,11 +199,7 @@ impl Simulation {
         )
     }
 
-    pub(in crate::simulation) fn provision(
-        &mut self,
-        trace: Trace,
-        evidence: &mut PhaseEvidence,
-    ) -> Result<()> {
+    pub(crate) fn provision(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
         exchange::begin_day(self);
         self.refresh_freight_quotes();
         economy::market::search::wholesale::publish(self.gpu());

@@ -10,7 +10,7 @@ pub enum LaneMode {
 enumerated! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     #[repr(u32)]
-    pub(in crate::simulation) enum LaneSlot {
+    pub(crate) enum LaneSlot {
         Control,
         Proposals,
         Scratch,
@@ -28,7 +28,7 @@ enumerated! {
 }
 
 impl LaneSlot {
-    pub(in crate::simulation) const COUNT: usize = Self::ALL.len();
+    pub(crate) const COUNT: usize = Self::ALL.len();
 }
 
 #[cube]
@@ -38,7 +38,7 @@ fn lane_start(lanes: &Words, lane: u32, #[comptime] slot: LaneSlot) -> u32 {
 }
 
 #[cube]
-pub(in crate::simulation) fn rebase_lane_buffer<E: CubePrimitive>(
+pub(crate) fn rebase_lane_buffer<E: CubePrimitive>(
     buffer: &mut Box<[E]>,
     lanes: &Words,
     lane: u32,
@@ -51,7 +51,7 @@ pub(in crate::simulation) fn rebase_lane_buffer<E: CubePrimitive>(
 }
 
 #[cube]
-pub(in crate::simulation) fn rebase_lane_words(
+pub(crate) fn rebase_lane_words(
     words: &mut Words,
     lanes: &Words,
     lane: u32,

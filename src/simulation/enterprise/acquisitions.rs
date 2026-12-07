@@ -11,7 +11,7 @@ use crate::{
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(in crate::simulation) struct CompanyFounders(BTreeMap<u64, u64>);
+pub(crate) struct CompanyFounders(BTreeMap<u64, u64>);
 
 impl CompanyFounders {
     pub fn company(&self, site: u64) -> u64 {

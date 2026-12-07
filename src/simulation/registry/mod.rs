@@ -32,7 +32,7 @@ use systems::*;
 use views::{ActorColumns, StateWords};
 
 #[derive(Clone, Default)]
-pub(super) struct MigrationRegistry {
+pub(crate) struct MigrationRegistry {
     destinations: BTreeMap<usize, Position>,
     children: BTreeMap<u64, Vec<usize>>,
 }
@@ -82,13 +82,13 @@ impl MigrationRegistry {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CapacityUpdate {
+pub(crate) enum CapacityUpdate {
     Patch,
     Rebuild,
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum RegistryTransition {
+pub(crate) enum RegistryTransition {
     Unchanged,
     Capacity(CapacityUpdate),
     Migration,
@@ -99,7 +99,7 @@ pub(super) struct RegistryBuffers {
     pub spatial: CubeTensor,
 }
 
-pub(super) struct RegistryPlan {
+pub(crate) struct RegistryPlan {
     pub transition: RegistryTransition,
     pub actors: Option<ActorRows>,
     pub changes: Vec<PendingRecord>,

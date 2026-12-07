@@ -4,7 +4,7 @@ use crate::simulation::economy::proposals::MarketProposalExpand;
 const SAMPLED_MARKET_ACTORS: u32 = 4096;
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct Candidate {
+pub(crate) struct Candidate {
     pub eligible: bool,
     pub seen_supply: bool,
     pub empty: bool,
@@ -211,7 +211,7 @@ pub(super) fn partial_input_price_floor(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn supplier_stride(
+pub(crate) fn supplier_stride(
     actors: &ActorTable,
     parameters: &EconomyParameters,
     buyer: u32,
@@ -232,7 +232,7 @@ pub(in crate::simulation::economy) fn supplier_stride(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn coprime_stride(length: u32, offset: u32) -> u32 {
+pub(crate) fn coprime_stride(length: u32, offset: u32) -> u32 {
     let even_length = u32::cast_from(length & 1 == 0);
     let step = 1 + even_length;
     let mut stride = max(length / 2 + offset, 1) | even_length;
@@ -253,7 +253,7 @@ pub(in crate::simulation::economy) fn coprime_stride(length: u32, offset: u32) -
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn supplier_start(
+pub(crate) fn supplier_start(
     economy: &EconomyView<'_>,
     spatial: &Words,
     parameters: &EconomyParameters,
@@ -283,7 +283,7 @@ pub(in crate::simulation::economy) fn supplier_start(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn supplier_samples(
+pub(crate) fn supplier_samples(
     config: &EconomyConfig,
     parameters: &EconomyParameters,
     length: u32,
@@ -329,7 +329,7 @@ pub(super) fn input_target(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn input_counterparty(
+pub(crate) fn input_counterparty(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     parameters: &EconomyParameters,
@@ -356,7 +356,7 @@ pub(in crate::simulation::economy) fn input_counterparty(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn accepts_input_quote(
+pub(crate) fn accepts_input_quote(
     economy: &EconomyView<'_>,
     control: &mut [u32],
     parameters: &EconomyParameters,
@@ -396,7 +396,7 @@ pub(in crate::simulation::economy) fn accepts_input_quote(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn supply_score(
+pub(crate) fn supply_score(
     economy: &EconomyView<'_>,
     parameters: &EconomyParameters,
     buyer: u32,
@@ -478,7 +478,7 @@ impl OfferPrice {
 
 #[cube]
 impl MarketProposal {
-    pub(in crate::simulation::economy) fn none() -> MarketProposal {
+    pub(crate) fn none() -> MarketProposal {
         MarketProposal {
             peer: NO_ACTOR,
             quantity: zero(),
@@ -494,7 +494,7 @@ impl MarketProposal {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct OfferRequest {
+pub(crate) struct OfferRequest {
     pub(super) buyer: u32,
     pub(super) seller: u32,
     pub(super) trip: u32,
@@ -504,11 +504,7 @@ pub(in crate::simulation::economy) struct OfferRequest {
 
 #[cube]
 impl OfferRequest {
-    pub(in crate::simulation::economy) fn labor(
-        economy: &EconomyView<'_>,
-        buyer: u32,
-        seller: u32,
-    ) -> Self {
+    pub(crate) fn labor(economy: &EconomyView<'_>, buyer: u32, seller: u32) -> Self {
         let config = economy.ledger.config;
         let trip = economy.actors.distance(buyer, seller);
         let mut buyer_access = 0u32;
@@ -540,7 +536,7 @@ impl OfferRequest {
         }
     }
 
-    pub(in crate::simulation::economy) fn evaluate(
+    pub(crate) fn evaluate(
         &self,
         tables: &MarketTables,
         economy: &EconomyView<'_>,

@@ -10,13 +10,13 @@ use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct RecordTiles {
+pub(crate) struct RecordTiles {
     pub records: TileTensor<'static>,
     pub output: TileTensor<'static>,
     pub count: u32,
 }
 
-pub(in crate::simulation) fn records<K: Kernel<Input = RecordTiles>, R: Pod, I: Pod>(
+pub(crate) fn records<K: Kernel<Input = RecordTiles>, R: Pod, I: Pod>(
     device: &Device,
     records: &[I],
 ) -> Result<Vec<R>> {

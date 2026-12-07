@@ -1,4 +1,4 @@
-pub(in crate::simulation) use super::demand::ConsumerReserves;
+pub(crate) use super::demand::ConsumerReserves;
 use super::demand::FoodSearchResult;
 use crate::domain::{
     Economy,
@@ -23,60 +23,55 @@ mod geometry;
 mod prepare;
 mod queue;
 mod ranking;
-pub(in crate::simulation) mod wholesale;
-pub(in crate::simulation) use append::{
-    APPEND_RUN, AppendBoundary, AppendSet, BoundaryInputLaunch, BoundarySet,
-};
+pub(crate) mod wholesale;
+pub(crate) use append::{APPEND_RUN, AppendBoundary, AppendSet, BoundaryInputLaunch, BoundarySet};
 use append::{AppendBlock, AppendList, open_purchases, stage_purchase};
 use candidates::*;
-pub(in crate::simulation::economy) use candidates::{
+pub(crate) use candidates::{
     OfferRequest, supplier_samples, supplier_start, supplier_stride, supply_score,
 };
 pub(super) use geometry::SearchAxis;
 use geometry::{Bounds, BuyerLocation};
-pub(in crate::simulation) mod empty;
-pub(in crate::simulation) mod exchange;
+pub(crate) mod empty;
+pub(crate) mod exchange;
 mod layout;
 mod success;
-pub(in crate::simulation) use filter::{FilteredBoundary, FilteredBoundaryInputLaunch};
-pub(in crate::simulation::economy) use geometry::{CellScan, CursorWrap, SkipBound};
-pub(in crate::simulation) use success::assemble_successes;
+pub(crate) use filter::{FilteredBoundary, FilteredBoundaryInputLaunch};
+pub(crate) use geometry::{CellScan, CursorWrap, SkipBound};
+pub(crate) use success::assemble_successes;
 use success::{SettlementRotation, SuccessBitmap, keep_success};
 mod stage;
 use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
 use layout::*;
-pub(in crate::simulation) use layout::{BreadColumn, InputColumn, SearchColumn};
+pub(crate) use layout::{BreadColumn, InputColumn, SearchColumn};
 use stage::*;
-pub(in crate::simulation) use stage::{
+pub(crate) use stage::{
     BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid, JobQueue,
     LaunchContext, LocalCollection, MatchPlan, OrderCollection, Population, PreparationRound,
     ProgramOptions, SearchBuyers, SearchStage, ShopDirectory, StatusReset, SupplyStep, Workgroup,
 };
 mod filter;
 mod fuel;
-pub(in crate::simulation) mod grain;
+pub(crate) mod grain;
 mod index;
 mod knowledge;
-pub(in crate::simulation::economy) use knowledge::ShopKnowledge;
+pub(crate) use knowledge::ShopKnowledge;
 pub(super) mod local;
-pub(in crate::simulation) use index::SupplySource;
-pub(in crate::simulation) mod quotes;
-pub(in crate::simulation) mod regions;
-pub(in crate::simulation) mod road;
+pub(crate) use index::SupplySource;
+pub(crate) mod quotes;
+pub(crate) mod regions;
+pub(crate) mod road;
 use quotes::QuoteSource;
 
 use crate::simulation::economy::flags::{
     BREAD_INDEX_WORD, GRAIN_FIRMS_WORD, INPUT_RAIL_WORD, MINIMUM_QUOTE_WORD, UNMATCHED_WORD,
 };
-pub(in crate::simulation) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
+pub(crate) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
 
 #[cfg(test)]
 mod tests;
 
-pub(in crate::simulation) fn empty_bounds_invocations(
-    members: usize,
-    mode: parallel::ScanMode,
-) -> usize {
+pub(crate) fn empty_bounds_invocations(members: usize, mode: parallel::ScanMode) -> usize {
     let lanes = match mode {
         parallel::ScanMode::Plane => 32,
         parallel::ScanMode::Shared => 1,
@@ -88,7 +83,7 @@ pub(in crate::simulation) fn empty_bounds_invocations(
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct SearchInput {
+pub(crate) struct SearchInput {
     pub state: Words,
     pub actors: ActorTable,
     pub config: EconomyConfig,
@@ -106,7 +101,7 @@ pub(in crate::simulation) struct SearchInput {
     pub program: SearchProgram,
 }
 
-pub(in crate::simulation) struct MarketSearch;
+pub(crate) struct MarketSearch;
 
 #[cube]
 impl SearchInput {
@@ -490,7 +485,7 @@ fn order_position(requests: &Words, parameters: &EconomyParameters, actor: u32) 
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn record_success(
+pub(crate) fn record_success(
     actors: u32,
     requests: &Words,
     successes: &mut [u32],
@@ -502,7 +497,7 @@ pub(in crate::simulation::economy) fn record_success(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn record_wide_order(
+pub(crate) fn record_wide_order(
     control: &mut [u32],
     parameters: &EconomyParameters,
     quantity: Ticks,
@@ -518,7 +513,7 @@ pub(in crate::simulation::economy) fn record_wide_order(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn compact(
+pub(crate) fn compact(
     proposals: &Words,
     searches: &Words,
     successes: &[u32],

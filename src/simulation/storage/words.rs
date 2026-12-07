@@ -179,7 +179,7 @@ enum DivisionMethod {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum Rounding {
+pub(crate) enum Rounding {
     Floor,
     Ceiling,
 }

@@ -139,7 +139,7 @@ impl SettlementRuntimes {
 }
 
 impl Simulation {
-    pub(in crate::simulation) fn commit_registry(
+    pub(crate) fn commit_registry(
         &mut self,
         mut plan: registry::RegistryPlan,
         births: &[PendingRecord],

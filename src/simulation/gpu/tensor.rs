@@ -9,7 +9,7 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
-pub(in crate::simulation) fn state_values(
+pub(crate) fn state_values(
     values: &[u64],
     actors: usize,
     stride: usize,
@@ -31,7 +31,7 @@ pub(in crate::simulation) fn state_values(
     }
 }
 
-pub(in crate::simulation) fn same_buffer(recorded: &CubeTensor, current: &CubeTensor) -> bool {
+pub(crate) fn same_buffer(recorded: &CubeTensor, current: &CubeTensor) -> bool {
     (
         recorded.handle.memory.descriptor(),
         recorded.handle.service,
@@ -51,7 +51,7 @@ pub(in crate::simulation) fn same_buffer(recorded: &CubeTensor, current: &CubeTe
     )
 }
 
-pub(in crate::simulation) fn copy(device: &Device, source: &CubeTensor, target: &CubeTensor) {
+pub(crate) fn copy(device: &Device, source: &CubeTensor, target: &CubeTensor) {
     cubecl::std::tensor::copy_into(
         &device.client,
         source.clone().binding(),
@@ -60,11 +60,7 @@ pub(in crate::simulation) fn copy(device: &Device, source: &CubeTensor, target: 
     );
 }
 
-pub(in crate::simulation) fn copy_contiguous(
-    device: &Device,
-    source: &CubeTensor,
-    target: &CubeTensor,
-) {
+pub(crate) fn copy_contiguous(device: &Device, source: &CubeTensor, target: &CubeTensor) {
     let words = source.meta.num_elements();
     ContiguousCopy::launch_tiled(
         device,
@@ -77,11 +73,7 @@ pub(in crate::simulation) fn copy_contiguous(
     );
 }
 
-pub(in crate::simulation) fn word_slice(
-    tensor: &CubeTensor,
-    offset: usize,
-    words: usize,
-) -> CubeTensor {
+pub(crate) fn word_slice(tensor: &CubeTensor, offset: usize, words: usize) -> CubeTensor {
     let length = tensor.meta.num_elements();
     let handle = tensor
         .handle

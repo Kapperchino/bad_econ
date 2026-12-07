@@ -63,7 +63,7 @@ impl Simulation {
         Ok(())
     }
 
-    pub(in crate::simulation) fn feedback_operation(
+    pub(crate) fn feedback_operation(
         &self,
         stage: EconomyStage,
         count: usize,
@@ -76,7 +76,7 @@ impl Simulation {
         .run(stage, count, parameters)
     }
 
-    pub(in crate::simulation) fn record_feedback(
+    pub(crate) fn record_feedback(
         &self,
         count: usize,
         parameters: &EconomyParameters,

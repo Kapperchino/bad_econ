@@ -25,7 +25,7 @@ impl From<&HouseholdFormation> for FormationRecord {
 }
 
 impl DemographyRuntime {
-    pub(in crate::simulation) fn form_households(
+    pub(crate) fn form_households(
         &self,
         device: &Device,
         formations: &[HouseholdFormation],

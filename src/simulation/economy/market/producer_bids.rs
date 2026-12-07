@@ -16,7 +16,7 @@ use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Device, economy::buffers::DeviceEconomy};
 use burn_wgpu::CubeTensor;
 
-pub(in crate::simulation) const MAILBOX_START: usize =
+pub(crate) const MAILBOX_START: usize =
     configuration::HARVEST_CALENDAR_START + crate::domain::calendar::DAYS_PER_YEAR as usize;
 
 const BID_ROWS: u32 = 32;
@@ -84,13 +84,13 @@ impl Bid {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum BidRound {
+pub(crate) enum BidRound {
     Open,
     Continue,
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::simulation) enum SellerDirectory {
+pub(crate) enum SellerDirectory {
     FarmsAndFirms,
     Firms,
 }
@@ -110,7 +110,7 @@ impl SellerDirectory {
     }
 }
 
-pub(in crate::simulation) struct ProducerBids {
+pub(crate) struct ProducerBids {
     firms: CubeTensor,
     bids: CubeTensor,
     sellers: CubeTensor,
@@ -119,14 +119,11 @@ pub(in crate::simulation) struct ProducerBids {
 }
 
 impl ProducerBids {
-    pub(in crate::simulation) fn tensors(&self) -> [&CubeTensor; 3] {
+    pub(crate) fn tensors(&self) -> [&CubeTensor; 3] {
         [&self.firms, &self.bids, &self.sellers]
     }
 
-    pub(in crate::simulation) fn with_tensors(
-        &self,
-        [firms, bids, sellers]: [CubeTensor; 3],
-    ) -> Self {
+    pub(crate) fn with_tensors(&self, [firms, bids, sellers]: [CubeTensor; 3]) -> Self {
         Self {
             firms,
             bids,
@@ -1304,11 +1301,7 @@ fn reserve(device: &Device, tensor: &CubeTensor, words: usize) -> CubeTensor {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn sender(
-    config: &EconomyConfig,
-    buyer: u32,
-    rotation: u32,
-) -> u32 {
+pub(crate) fn sender(config: &EconomyConfig, buyer: u32, rotation: u32) -> u32 {
     let mailbox = comptime!(MAILBOX_START as u32) + buyer;
     let urgent = config.market_table.get(mailbox + config.actors);
     let offer = select(urgent > 0, urgent, config.market_table.get(mailbox));

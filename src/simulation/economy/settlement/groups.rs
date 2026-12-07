@@ -3,7 +3,7 @@ use super::batch::{Evidence, record_evidence};
 use crate::simulation::economy::flags;
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct GroupedOrders<'a> {
+pub(crate) struct GroupedOrders<'a> {
     proposals: &'a mut Words,
     scratch: &'a mut Words,
     parameters: &'a EconomyParameters,
@@ -11,7 +11,7 @@ pub(in crate::simulation::economy) struct GroupedOrders<'a> {
 
 #[cube]
 impl<'a> GroupedOrders<'a> {
-    pub(in crate::simulation::economy) fn new(
+    pub(crate) fn new(
         proposals: &'a mut Words,
         scratch: &'a mut Words,
         parameters: &'a EconomyParameters,
@@ -23,7 +23,7 @@ impl<'a> GroupedOrders<'a> {
         }
     }
 
-    pub(in crate::simulation::economy) fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         control: &mut [u32],
         tables: &mut MarketTables,
@@ -47,7 +47,7 @@ impl<'a> GroupedOrders<'a> {
         }
     }
 
-    pub(in crate::simulation::economy) fn execute_job(
+    pub(crate) fn execute_job(
         &mut self,
         tables: &mut MarketTables,
         control: &mut [u32],

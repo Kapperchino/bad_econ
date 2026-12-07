@@ -2,7 +2,7 @@ use crate::domain::{Economy, HiringTerm, codes::word_codes, enterprise::Enterpri
 use crate::simulation::economy::*;
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct ShiftBudget {
+pub(crate) struct ShiftBudget {
     pub cash: Ticks,
     pub pay: u32,
 }
@@ -76,7 +76,7 @@ impl StandingJob {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct LaborSearch {
+pub(crate) struct LaborSearch {
     pub peer: u32,
     pub quantity: Ticks,
     pub trip: u32,
@@ -84,7 +84,7 @@ pub(in crate::simulation::economy) struct LaborSearch {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::simulation::economy) enum LaborRound {
+pub(crate) enum LaborRound {
     Retained,
     Vacancies,
 }
@@ -138,11 +138,7 @@ impl LaborSearch {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn finish_day(
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
-    actor: u32,
-) {
+pub(crate) fn finish_day(economy: &mut EconomyView<'_>, control: &mut [u32], actor: u32) {
     let employer = economy.ledger.number(Field::Employer, actor);
     let job = StandingJob::load(&economy.ledger, actor);
     let living = economy.ledger.number(Field::LivingMembers, actor) > 0;
@@ -190,7 +186,7 @@ pub(in crate::simulation::economy) fn finish_day(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn team(ledger: &Ledger<'_>, actor: u32) -> u32 {
+pub(crate) fn team(ledger: &Ledger<'_>, actor: u32) -> u32 {
     let config = ledger.config;
     match comptime!(config.cohorts) {
         Feature::Enabled => max(ledger.number(Field::EligibleWorkers, actor), 1),
@@ -199,7 +195,7 @@ pub(in crate::simulation::economy) fn team(ledger: &Ledger<'_>, actor: u32) -> u
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn shifts(config: &EconomyConfig, quantity: Ticks) -> u32 {
+pub(crate) fn shifts(config: &EconomyConfig, quantity: Ticks) -> u32 {
     match comptime!(config.cohorts) {
         Feature::Enabled => max(quantity.extract(HIGH_WORD), 1),
         Feature::Disabled => u32::new(1),
@@ -207,11 +203,7 @@ pub(in crate::simulation::economy) fn shifts(config: &EconomyConfig, quantity: T
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn payroll_members(
-    actors: &ActorTable,
-    config: &EconomyConfig,
-    actor: u32,
-) -> u32 {
+pub(crate) fn payroll_members(actors: &ActorTable, config: &EconomyConfig, actor: u32) -> u32 {
     match comptime!(config.cohorts) {
         Feature::Enabled => max(actors.capacity(actor), 1),
         Feature::Disabled => u32::new(1),
@@ -258,11 +250,7 @@ fn offer_wage(ledger: &mut Ledger<'_>, firm: u32, rate: u32, cap: Ticks) {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn post_wage(
-    ledger: &mut Ledger<'_>,
-    control: &mut [u32],
-    firm: u32,
-) {
+pub(crate) fn post_wage(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32) {
     let config = ledger.config;
     let minutes = ledger.number(Field::LaborMinutes, firm);
     if comptime!(config.economy == Economy::Industrial) && config.wage_increment > 0 && minutes > 0
@@ -274,7 +262,7 @@ pub(in crate::simulation::economy) fn post_wage(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn bid_for_vacancies(
+pub(crate) fn bid_for_vacancies(
     ledger: &mut Ledger<'_>,
     control: &mut [u32],
     firm: u32,
@@ -316,7 +304,7 @@ pub(in crate::simulation::economy) fn bid_for_vacancies(
     reason = "CubeCL lowers explicit integer remainder"
 )]
 #[cube]
-pub(in crate::simulation::economy) fn adjust_wage(
+pub(crate) fn adjust_wage(
     ledger: &mut Ledger<'_>,
     control: &mut [u32],
     firm: u32,

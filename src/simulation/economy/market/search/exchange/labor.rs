@@ -1,7 +1,7 @@
 use super::*;
 
 #[cube]
-pub(in crate::simulation::economy) fn capacity(ledger: &Ledger<'_>, firm: u32) -> Ticks {
+pub(crate) fn capacity(ledger: &Ledger<'_>, firm: u32) -> Ticks {
     let mut available = positive(
         ledger.value(Field::RetailOpen, firm),
         ledger.value(Field::Sales, firm),

@@ -5,7 +5,7 @@ use cubecl::prelude::*;
 enumerated! {
     #[repr(u32)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub(in crate::simulation) enum RequestKind {
+    pub(crate) enum RequestKind {
         Produce = 0,
         Household = 1,
         Move = 2,
@@ -45,13 +45,13 @@ impl RequestKind {
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum HouseholdSplit {
+pub(crate) enum HouseholdSplit {
     Form = 1,
     SeparateOwner = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum Request {
+pub(crate) enum Request {
     None,
     Produce(Good),
     Household,
@@ -69,7 +69,7 @@ pub(in crate::simulation) enum Request {
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Pod, Zeroable)]
-pub(in crate::simulation) struct RequestWord(u32);
+pub(crate) struct RequestWord(u32);
 
 impl RequestWord {
     pub const NONE: Self = Self(0);
@@ -192,7 +192,7 @@ impl RequestWord {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct KernelRequest {
+pub(crate) struct KernelRequest {
     bits: u32,
 }
 

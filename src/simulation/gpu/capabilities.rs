@@ -53,7 +53,7 @@ pub enum PlaneOps {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum PlaneProfile {
+pub(crate) enum PlaneProfile {
     Wide,
     Unsuited,
 }
@@ -92,7 +92,7 @@ impl Capabilities {
         self.planes.width()
     }
 
-    pub(in crate::simulation) fn plane_profile(self, alignment: u32) -> PlaneProfile {
+    pub(crate) fn plane_profile(self, alignment: u32) -> PlaneProfile {
         match (
             self.plane_ops,
             self.plane_width(),

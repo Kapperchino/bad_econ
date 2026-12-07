@@ -10,7 +10,7 @@ use burn_wgpu::CubeTensor;
 
 const SMALL_BATCH: u32 = 32;
 
-pub(in crate::simulation) fn discovery_dispatch(
+pub(crate) fn discovery_dispatch(
     device: &Device,
     config: &Configuration,
     dispatches: &CubeTensor,
@@ -33,7 +33,7 @@ pub(in crate::simulation) fn discovery_dispatch(
     .indirect(dispatches, orders::DISCOVERY_DISPATCH)
 }
 
-pub(in crate::simulation) fn allocate_grouped(
+pub(crate) fn allocate_grouped(
     gpu: DeviceEconomy<'_>,
     parameters: &EconomyParameters,
     buyers: SearchBuyers,

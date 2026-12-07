@@ -44,7 +44,7 @@ pub(super) fn index_pickups(input: &mut SearchInput, members: &Members) {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn staple(
+pub(crate) fn staple(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &Words,

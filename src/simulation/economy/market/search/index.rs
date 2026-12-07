@@ -4,7 +4,7 @@ use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 pub(super) const BLOCK: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum SupplySource {
+pub(crate) enum SupplySource {
     State,
     Listed,
     Exchange,
@@ -42,7 +42,7 @@ word_layout!(struct BlockRecord {
     maximum_quote: u32 => MAXIMUM_QUOTE,
 });
 
-word_layout!(#[derive(Debug)] pub(in crate::simulation) struct SupplyRecord {
+word_layout!(#[derive(Debug)] pub(crate) struct SupplyRecord {
     quote: u32 => QUOTE,
     available: crate::ledger::TickLayout => AVAILABLE,
     flags: u32 => FLAGS,
@@ -55,7 +55,7 @@ impl SupplyRecord {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(super) struct Supply {
+pub(crate) struct Supply {
     pub quote: u32,
     pub available: Ticks,
     pub offered: bool,

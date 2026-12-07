@@ -112,7 +112,7 @@ impl LocalNeeds {
 }
 
 #[cube]
-pub(in crate::simulation) fn prepare_quotes(
+pub(crate) fn prepare_quotes(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
@@ -330,7 +330,7 @@ fn work_target(
 }
 
 #[cube]
-pub(in crate::simulation) fn plan_move(
+pub(crate) fn plan_move(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
