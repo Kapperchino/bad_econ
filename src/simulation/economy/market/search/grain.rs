@@ -61,6 +61,42 @@ fn inverse_stride(length: u32, stride: u32) -> u32 {
 }
 
 #[derive(CubeType)]
+struct RankedOffer {
+    score: u64,
+    rank: u32,
+}
+
+#[cube]
+impl RankedOffer {
+    fn none() -> Self {
+        RankedOffer {
+            score: u64::MAX,
+            rank: u32::MAX,
+        }
+    }
+
+    fn consider(&mut self, score: u64, rank: u32) {
+        let better = score < self.score || (score == self.score && rank < self.rank);
+        self.score = select(better, score, self.score);
+        self.rank = select(better, rank, self.rank);
+    }
+
+    fn plane_best(&self) -> u32 {
+        let missing = plane_min(pair_high(self.score));
+        let price = plane_min(select(
+            pair_high(self.score) == missing,
+            pair_low(self.score),
+            u32::MAX,
+        ));
+        plane_min(select(
+            self.score == pack_pair(missing, price),
+            self.rank,
+            u32::MAX,
+        ))
+    }
+}
+
+#[derive(CubeType)]
 pub(super) struct Trade {
     pub seller: u32,
     pub quantity: Ticks,
@@ -90,9 +126,8 @@ pub(super) fn search(
     for i in 0..GRAIN_MARKET_QUOTES as usize {
         first[i] = u64::MAX;
     }
-    let mut partial = u64::cast_from(-1i64);
-    let mut partial_rank = max_word();
-    let mut empty = u64::cast_from(-1i64);
+    let mut partial = RankedOffer::none();
+    let mut empty = RankedOffer::none();
     let count = control[GRAIN_FIRMS_WORD];
     let mut slot = UNIT_POS_PLANE;
     while slot < count {
@@ -115,7 +150,7 @@ pub(super) fn search(
                 );
                 let score = native(offer.score);
                 if offer.empty {
-                    empty = min(empty, (score << 32) | u64::cast_from(rank));
+                    empty.consider(score, rank);
                 } else if offer.score.extract(HIGH_WORD) == 0 {
                     let mut item = (u64::cast_from(rank) << 32) | score;
                     if item < first[comptime!(GRAIN_MARKET_QUOTES as usize - 1)] {
@@ -126,9 +161,8 @@ pub(super) fn search(
                             item = max(item, prior);
                         }
                     }
-                } else if score < partial || (score == partial && rank < partial_rank) {
-                    partial = score;
-                    partial_rank = rank;
+                } else {
+                    partial.consider(score, rank);
                 }
             }
         }
@@ -151,23 +185,8 @@ pub(super) fn search(
         u32::cast_from(full),
         u32::MAX,
     ));
-    let missing = plane_min(pair_high(partial));
-    let price = plane_min(select(
-        pair_high(partial) == missing,
-        pair_low(partial),
-        u32::MAX,
-    ));
-    let partial_best = plane_min(select(
-        partial == pack_pair(missing, price),
-        partial_rank,
-        u32::MAX,
-    ));
-    let empty_price = plane_min(pair_high(empty));
-    let empty_rank = plane_min(select(
-        pair_high(empty) == empty_price,
-        u32::cast_from(empty),
-        u32::MAX,
-    ));
+    let partial_best = partial.plane_best();
+    let empty_rank = empty.plane_best();
     let rank = select(
         full_rank != u32::MAX,
         full_rank,

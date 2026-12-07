@@ -116,14 +116,8 @@ impl RouteBook {
     ) -> bool {
         let member = tables.commercial().brokers[self
             .at(comptime!(RouteFields::PARTNERS) + comptime!(PartnerDependency::WORDS) * partner)];
-        let mut dirty = false;
-        if member > config.first_firm
-            && member <= config.actors
-            && Broker::of(config, tables, member - 1).slot < config.brokers
-        {
-            dirty = Broker::of(config, tables, member - 1).get(tables, field) != 0;
-        }
-        dirty
+        let upstream = Broker::lookup(config, tables, member - 1);
+        upstream.listed && upstream.broker.get(tables, field) != 0
     }
 
     pub(super) fn sellers(&self, tables: &MarketTables) -> Array<u32> {

@@ -1050,7 +1050,13 @@ fn post_sales(input: &mut PostCommissionsInput, broker: u32, sales: &BrokerSales
     tables.commercial_mut().brokers[row + comptime!(BrokerField::SettledUnits as usize)] =
         sales.units;
     let history = CommissionHistory::of(config, tables, broker, sales);
-    history.faults(sales).record(&mut input.control);
+    let reserved_units = desk.get(tables, comptime!(BrokerField::Reserved));
+    let mut faults = history.faults(sales);
+    faults.insert(KernelFaults::when(
+        sales.units > reserved_units,
+        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+    ));
+    faults.record(&mut input.control);
     if KernelFaults::load(&input.control).is_empty() {
         history.store(config, tables, broker, sales);
         let fee = sales.credit.ticks();
@@ -1069,7 +1075,7 @@ fn post_sales(input: &mut PostCommissionsInput, broker: u32, sales: &BrokerSales
             );
         }
         relationships::count_customers(config, tables, broker, settled);
-        let released = desk.get(tables, comptime!(BrokerField::Reserved)) - sales.units;
+        let released = reserved_units - min(reserved_units, sales.units);
         if released > 0 {
             let field = relationships::field(config, comptime!(CommercialAccount::BrokerageUnits));
             let reserved = ledger.value_at(field, broker);

@@ -301,3 +301,16 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn regional_market_paths_start_exactly_where_lane_batching_stops() {
+    use super::{LargeTier, MarketScale};
+    assert!(matches!(
+        MarketScale::of(MarketScale::REGIONAL - 1),
+        MarketScale::Large(LargeTier::Batchable)
+    ));
+    assert!(matches!(
+        MarketScale::of(MarketScale::REGIONAL),
+        MarketScale::Large(LargeTier::Regional)
+    ));
+}

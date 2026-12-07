@@ -384,10 +384,7 @@ fn forwarding_partner(
     relation: &Relationship,
     code: u32,
 ) -> bool {
-    relation.code == code
-        && relation.peer >= config.first_firm
-        && relation.peer < config.actors
-        && Broker::of(config, tables, relation.peer).slot < config.brokers
+    relation.code == code && Broker::lookup(config, tables, relation.peer).listed
 }
 
 #[derive(CubeType)]

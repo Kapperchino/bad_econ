@@ -103,6 +103,12 @@ pub(super) struct Broker {
     pub(super) row: usize,
 }
 
+#[derive(CubeType, Clone, Copy)]
+pub(super) struct BrokerLookup {
+    pub(super) listed: bool,
+    pub(super) broker: Broker,
+}
+
 #[cube]
 impl Broker {
     pub(super) fn at(config: &EconomyConfig, tables: &MarketTables, slot: u32) -> Broker {
@@ -133,6 +139,26 @@ impl Broker {
             actor,
             slot,
             row: BrokerTable::new(config).row(slot),
+        }
+    }
+
+    pub(super) fn lookup(
+        config: &EconomyConfig,
+        tables: &MarketTables,
+        actor: u32,
+    ) -> BrokerLookup {
+        let firm = actor >= config.first_firm && actor < config.actors;
+        let index = select(firm, actor, config.first_firm) - config.first_firm;
+        let slot = tables.commercial().brokers[index as usize];
+        let listed = firm && slot < config.brokers;
+        let safe = select(listed, slot, 0u32);
+        BrokerLookup {
+            listed,
+            broker: Broker {
+                actor,
+                slot: safe,
+                row: BrokerTable::new(config).row(safe),
+            },
         }
     }
 

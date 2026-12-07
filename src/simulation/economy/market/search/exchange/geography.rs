@@ -201,13 +201,13 @@ impl Customer {
                     mask &= mask - 1;
                     let member =
                         Relationship::at(config, tables, actor, parameters.day, index, good);
+                    let peer = Broker::lookup(config, tables, member.peer);
+                    let cells =
+                        FirmCells::of(config, select(peer.listed, member.peer, config.first_firm));
                     if member.code == code
-                        && member.peer >= config.first_firm
-                        && Broker::of(config, tables, member.peer).slot < config.brokers
-                        && FirmCells::of(config, member.peer).topology(tables, code) != 0
-                        && Broker::of(config, tables, member.peer)
-                            .get(tables, comptime!(BrokerField::QuotedUnits))
-                            > 0
+                        && peer.listed
+                        && cells.topology(tables, code) != 0
+                        && peer.broker.get(tables, comptime!(BrokerField::QuotedUnits)) > 0
                     {
                         customer.brokers |= 1u32 << index;
                     }

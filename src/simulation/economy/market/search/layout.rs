@@ -25,7 +25,6 @@ pub(crate) enum SearchColumn {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ShopColumn {
-    Stride = 6,
     Masks = 7,
     X = 8,
     Y = 9,

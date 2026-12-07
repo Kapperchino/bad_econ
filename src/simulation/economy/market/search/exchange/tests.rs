@@ -1448,6 +1448,73 @@ fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Re
     Ok(())
 }
 
+#[test]
+fn settling_more_units_than_the_desk_reserved_faults_instead_of_wrapping_on_gpu()
+-> anyhow::Result<()> {
+    use crate::simulation::gpu::tensor::word_slice;
+    use crate::simulation::storage::flags::FaultFlags;
+    let scenario = tools_market()?;
+    let broker = scenario.index_of(8).unwrap() as u32;
+    let buyer = scenario.index_of(11).unwrap() as u32;
+    let seller = scenario.index_of(3).unwrap() as u32;
+    let mut initial = scenario.initial()?;
+    initial.set(Field::RetailOpen, broker as usize, 50);
+    let device = crate::tests::support::device(64)?;
+    let simulation = Simulation::from_state(scenario, initial, device.clone())?;
+    let config = &simulation.economy.config;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Reset))?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::List))?;
+    let put = |column: Column, value| {
+        device.write(
+            &word_slice(
+                &config.price_table,
+                exchange_field(config, buyer as usize, column),
+                1,
+            ),
+            &[value],
+        )
+    };
+    device.write(&simulation.market.searches.requests, &[buyer]);
+    device.write(
+        &word_slice(&simulation.economy.control, SEARCHES_WORD, 1),
+        &[1],
+    );
+    device.write(
+        &simulation.market.work.proposals,
+        &vec![NO_ACTOR; config.actors as usize * ProposalLayout::WORDS],
+    );
+    for (column, value) in [
+        (Column::Matched, broker),
+        (Column::Venue, broker),
+        (Column::Seller, seller),
+        (Column::QuantityLow, 9),
+        (Column::RequestQuantity, 9),
+        (Column::PriceTarget, 10),
+        (Column::FallbackHigh, u32::MAX),
+        (Column::UnitScore, 1),
+        (Column::Risk, 0),
+        (Column::PriceTargetHigh, 0),
+    ] {
+        put(column, value);
+    }
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Publish))?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Reserve))?;
+    let reserved = broker_offset(config, broker) + BrokerField::Reserved as usize;
+    assert_eq!(device.read_range(&config.broker_table, reserved, 1)?, [9]);
+    device.write(&word_slice(&config.broker_table, reserved, 1), &[2]);
+    put(Column::Settlement, BrokerSettlement::New as u32);
+    post_commissions(
+        &simulation,
+        crate::simulation::parallel::ScanMode::new(&device),
+        SellerRecovery::Scheduled,
+    );
+    assert_eq!(
+        FaultFlags::read(&device.read(&simulation.economy.control)?)?,
+        FaultFlags::ARITHMETIC_OVERFLOW
+    );
+    Ok(())
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct DeskWorkloadsInput {
     grants: Words,

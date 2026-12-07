@@ -178,6 +178,7 @@ impl MatchSelection {
         candidates: &CandidateTile,
         offer: &Candidate,
         parameters: &EconomyParameters,
+        control: &mut [u32],
         window: &CandidateWindow,
         members: &Members,
     ) {
@@ -196,6 +197,9 @@ impl MatchSelection {
         let remaining = self.limit - self.considered;
         let included =
             u32::cast_from(window.includes_lane(members) && inclusive.low() - counted < remaining);
+        if included == 1 {
+            candidates.record_faults(members.unit as usize, control);
+        }
         if total.high() > 0 {
             let winner = group_winner(
                 CandidateRank {
@@ -232,8 +236,10 @@ impl MatchSelection {
 
     pub(super) fn rank_plane(
         &mut self,
+        candidates: &CandidateTile,
         offer: &Candidate,
         firm: u32,
+        control: &mut [u32],
         window: &CandidateWindow,
         members: &Members,
     ) {
@@ -241,6 +247,9 @@ impl MatchSelection {
         let counted = eligible * u32::cast_from(offer.score.extract(HIGH_WORD) == 0);
         let preceding = plane_exclusive_sum(counted);
         let visited = window.includes_lane(members) && preceding < self.limit - self.considered;
+        if visited {
+            candidates.record_faults(members.unit as usize, control);
+        }
         let included = u32::cast_from(visited);
         let total = plane_sum(counted * included);
         let score = offer.score;
@@ -279,12 +288,14 @@ impl MatchSelection {
     pub(super) fn rank_serial(
         &mut self,
         candidates: &mut CandidateTile,
+        control: &mut [u32],
         window: &CandidateWindow,
         members: &Members,
     ) {
         if members.unit == 0 {
             let mut slot = 0usize;
             while slot < window.slots() && self.considered < self.limit {
+                candidates.record_faults(slot, control);
                 let score = candidates.score[slot];
                 if candidates.empty[slot] != 0 && lt(score, self.fallback_score) {
                     self.remember_empty(&*candidates, slot);

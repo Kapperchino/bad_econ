@@ -656,3 +656,34 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
     }
     Ok(())
 }
+
+#[test]
+fn every_preparation_round_keeps_the_staple_and_reserve_options_it_reads_on_gpu() -> Result<()> {
+    let probe = SearchProbe::new(SupplyCase::Capped, 0, Market::Input(Good::Flour))?;
+    let options = ProgramOptions {
+        local_shops: StapleShops::Indexed,
+        consumer_reserves: ConsumerReserves::Capture,
+        ..ProgramOptions::default()
+    };
+    for round in [
+        PreparationRound::First,
+        PreparationRound::Continue,
+        PreparationRound::Capture,
+        PreparationRound::Selected,
+    ] {
+        let program = SearchStage::Prepare(round).configured(
+            &probe.simulation.economy.config,
+            options,
+            BrokerLanes::Serial,
+        );
+        assert_eq!(
+            (
+                program.options.local_shops,
+                program.options.consumer_reserves
+            ),
+            (StapleShops::Indexed, ConsumerReserves::Capture),
+            "{round:?}"
+        );
+    }
+    Ok(())
+}

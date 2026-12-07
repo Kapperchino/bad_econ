@@ -145,7 +145,7 @@ impl MarketRound {
             SubmissionScope::SingleInput => {
                 let round = self.routed();
                 match round.scale {
-                    MarketScale::Large(LargeTier::Batchable | LargeTier::Crossover) => {
+                    MarketScale::Large(LargeTier::Batchable) => {
                         round.prepare_orders(simulation, OrderCollection::InputQueue)?;
                         round.settle_orders(
                             simulation,
@@ -196,7 +196,7 @@ impl MarketRound {
                 (MarketFeedback::Skipped, StapleRequests::Unobserved) => None,
             };
             if let Some(source) = source {
-                round.record_feedback_from(simulation, source);
+                round.record_feedback_from(simulation, source)?;
             }
         }
         Ok(())
