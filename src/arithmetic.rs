@@ -85,7 +85,7 @@ pub struct DrawKey {
     pub day: u64,
     pub phase: u32,
     pub actor: u64,
-    pub purpose: u32,
+    pub purpose: DrawPurpose,
     pub index: u64,
 }
 impl DrawKey {
@@ -95,7 +95,7 @@ impl DrawKey {
             day: 0,
             phase: 0,
             actor,
-            purpose: purpose.word(),
+            purpose,
             index: 0,
         }
     }
@@ -106,7 +106,7 @@ impl DrawKey {
         hash.update(self.day.to_le_bytes());
         hash.update(self.phase.to_le_bytes());
         hash.update(self.actor.to_le_bytes());
-        hash.update(self.purpose.to_le_bytes());
+        hash.update(self.purpose.word().to_le_bytes());
         hash.update(self.index.to_le_bytes());
         let bytes = hash.finalize();
         u64::from_le_bytes(bytes[..8].try_into().expect("SHA-256 has 32 bytes"))

@@ -13,7 +13,7 @@ pub use valuation::*;
 
 use super::{
     Device,
-    gpu::tensor,
+    gpu::{floats, tensor},
     reduction,
     storage::layout::MIN_BUFFER_WORDS,
     system::{System, Tiling},
@@ -396,7 +396,7 @@ impl DeviceVector {
             .collect::<Result<Vec<_>>>()?;
         let bounds = [estimates.as_slice(), estimates.as_slice()].concat();
         Ok(Self {
-            data: tensor::floats(device, [2, values.len()], &bounds),
+            data: floats::upload(device, [2, values.len()], &bounds),
             length: values.len(),
         })
     }
@@ -410,14 +410,14 @@ impl DeviceVector {
 
     fn zeros(device: &Device, length: usize) -> Self {
         Self {
-            data: tensor::floats(device, [2, length], &vec![0.0; length * 2]),
+            data: floats::upload(device, [2, length], &vec![0.0; length * 2]),
             length,
         }
     }
 
     fn empty(device: &Device, length: usize) -> Self {
         Self {
-            data: tensor::empty(device, [2, length]),
+            data: floats::empty(device, [2, length]),
             length,
         }
     }
@@ -474,10 +474,10 @@ impl DeviceVector {
             .context("dot product requires equal dimensions")?;
         let output = Self::empty(device, 1);
         let control = AnalyticControl::new(device, 1);
-        let left = tensor::reshape(&self.data, [2, 1, self.length]);
-        let right = tensor::reshape(&other.data, [2, self.length, 1]);
-        let product = tensor::reshape(&output.data, [2, 1, 1]);
-        tensor::matmul(device, &left, &right, &product)?;
+        let left = floats::reshape(&self.data, [2, 1, self.length]);
+        let right = floats::reshape(&other.data, [2, self.length, 1]);
+        let product = floats::reshape(&output.data, [2, 1, 1]);
+        floats::matmul(device, &left, &right, &product)?;
         VectorRescaling::rescale(device, &output.data, &control, scale.units());
         control.check(device)?;
         Ok(output)
@@ -546,11 +546,11 @@ impl DeviceOperator {
                 .collect::<Vec<_>>(),
         )?;
         let product = DeviceVector::empty(device, self.rows);
-        tensor::matmul(
+        floats::matmul(
             device,
             &self.matrix.data,
-            &tensor::reshape(&weights.data, [2, self.columns, 1]),
-            &tensor::reshape(&product.data, [2, self.rows, 1]),
+            &floats::reshape(&weights.data, [2, self.columns, 1]),
+            &floats::reshape(&product.data, [2, self.rows, 1]),
         )?;
         VectorRescaling::rescale(device, &product.data, control, self.matrix.scale.units());
         let rows = device.empty((self.rows * CertificateWords::WORDS).max(CertificateWords::WORDS));
@@ -633,7 +633,7 @@ impl DeviceOperator {
             Ok::<_, anyhow::Error>(())
         })?;
         buffers.step(device, self, rhs, &control)?;
-        let residuals = tensor::empty(device, [self.rows]);
+        let residuals = floats::empty(device, [self.rows]);
         SolutionResidual::launch_tiled(
             device,
             items(device, self.rows).axis(WORD, self.rows),
@@ -658,7 +658,7 @@ impl DeviceOperator {
             )?,
             DType::F32,
         );
-        let error = tensor::empty(device, [1]);
+        let error = floats::empty(device, [1]);
         SolutionError::launch_tiled(device, single().axis(WORD, 1), |binder| {
             SolutionErrorTilesLaunch {
                 norm: binder.bind_as::<f32>(&norm, &[WORD], &[1]),

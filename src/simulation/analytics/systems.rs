@@ -468,7 +468,7 @@ impl Kernel for ValueComparison {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::{gpu::tensor, runtime::profiling::DeviceTimer};
+    use crate::simulation::{gpu::floats, runtime::profiling::DeviceTimer};
     use anyhow::Result;
 
     #[test]
@@ -481,9 +481,9 @@ mod tests {
                 let values = (0..length * BOUNDS)
                     .map(|i| (i % 251) as f32)
                     .collect::<Vec<_>>();
-                let left = tensor::floats(&device, [BOUNDS, length], &values);
-                let right = tensor::floats(&device, [BOUNDS, length], &vec![1.0; length * BOUNDS]);
-                let output = tensor::empty(&device, [BOUNDS, length]);
+                let left = floats::upload(&device, [BOUNDS, length], &values);
+                let right = floats::upload(&device, [BOUNDS, length], &vec![1.0; length * BOUNDS]);
+                let output = floats::empty(&device, [BOUNDS, length]);
                 let control = AnalyticControl::new(&device, length);
                 let addition = Addition {
                     left: &left,

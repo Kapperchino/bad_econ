@@ -600,7 +600,7 @@ impl DemographyRuntime {
                 super::gpu::random::Stream::Demography,
                 model.mortality_draws(self.count, count),
             )?,
-            _ => super::gpu::tensor::empty(device, [0]),
+            _ => super::gpu::floats::empty(device, [0]),
         };
         *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
         let day = u32::try_from(day)?;

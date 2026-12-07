@@ -1,10 +1,7 @@
 use super::control::{AnalyticControl, intervals, items};
 use super::kernels::{BOUNDS, Bounds, ITEM, IntervalCell, IntervalCellMut, RangeCheck, sum};
 use super::*;
-use crate::simulation::{
-    pass::GpuPass,
-    system::{Partitioning, Pipeline, gpu_passes},
-};
+use crate::simulation::system::{Kernel, Partitioning};
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
@@ -15,17 +12,17 @@ pub(super) struct IterationBuffers {
 
 impl IterationBuffers {
     pub fn new(device: &Device, initial: &DeviceVector) -> Self {
-        let current = tensor::empty(device, [2, initial.length, 1]);
+        let current = floats::empty(device, [2, initial.length, 1]);
         if initial.length > 0 {
             tensor::copy(
                 device,
-                &tensor::reshape(&initial.data, [2, initial.length, 1]),
+                &floats::reshape(&initial.data, [2, initial.length, 1]),
                 &current,
             );
         }
         Self {
             current,
-            next: tensor::empty(device, [2, initial.length, 1]),
+            next: floats::empty(device, [2, initial.length, 1]),
         }
     }
 
@@ -36,7 +33,7 @@ impl IterationBuffers {
         rhs: &DeviceVector,
         control: &AnalyticControl,
     ) -> Result<()> {
-        tensor::matmul(device, &operator.matrix.data, &self.current, &self.next)?;
+        floats::matmul(device, &operator.matrix.data, &self.current, &self.next)?;
         let count = self.next.meta.num_elements() / BOUNDS;
         if count > 0 {
             IterationUpdate::launch_tiled(device, items(device, count), |binder| {
@@ -66,52 +63,51 @@ struct IterationTiles {
     count: u32,
 }
 
-type IterationUpdate = Pipeline<IterationTiles, gpu_passes![RescaleIterate, AddForcing]>;
-struct RescaleIterate;
-struct AddForcing;
+struct IterationUpdate;
 
 #[cube]
-impl GpuPass<IterationTiles> for RescaleIterate {
-    type Output = IterationTiles;
+impl Kernel for IterationUpdate {
+    type Input = IterationTiles;
 
-    fn execute(mut input: IterationTiles, space: &Partitioning) -> IterationTiles {
-        let values = input.values.tile_mut(space);
-        let overflow = input.overflow.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(ITEM) as u32) < input.count {
-                    let range = RangeCheck::of(overflow.at(&unit));
-                    let value = IntervalCell::of(&values.at(&unit)).read();
-                    IntervalCellMut::of(values.at(&unit)).store(Bounds {
-                        lower: range.checked(value.lower / input.scale),
-                        upper: range.checked(value.upper / input.scale),
-                    });
-                }
-            }
-        }
-        input
+    fn execute(input: IterationTiles, space: &Partitioning) {
+        add_forcing(rescale_iterate(input, space), space);
     }
 }
 
 #[cube]
-impl GpuPass<IterationTiles> for AddForcing {
-    type Output = ();
+fn rescale_iterate(mut input: IterationTiles, space: &Partitioning) -> IterationTiles {
+    let values = input.values.tile_mut(space);
+    let overflow = input.overflow.tile_mut(space);
+    for group in space {
+        for unit in &group {
+            if (unit.origin(ITEM) as u32) < input.count {
+                let range = RangeCheck::of(overflow.at(&unit));
+                let value = IntervalCell::of(&values.at(&unit)).read();
+                IntervalCellMut::of(values.at(&unit)).store(Bounds {
+                    lower: range.checked(value.lower / input.scale),
+                    upper: range.checked(value.upper / input.scale),
+                });
+            }
+        }
+    }
+    input
+}
 
-    fn execute(mut input: IterationTiles, space: &Partitioning) {
-        let values = input.values.tile_mut(space);
-        let rhs = input.rhs.tile(space);
-        let overflow = input.overflow.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(ITEM) as u32) < input.count {
-                    let range = RangeCheck::of(overflow.at(&unit));
-                    let value = IntervalCell::of(&values.at(&unit)).read();
-                    let forcing = IntervalCell::of(&rhs.at(&unit)).read();
-                    IntervalCellMut::of(values.at(&unit)).store(Bounds {
-                        lower: sum(value.lower, forcing.lower, &range),
-                        upper: sum(value.upper, forcing.upper, &range),
-                    });
-                }
+#[cube]
+fn add_forcing(mut input: IterationTiles, space: &Partitioning) {
+    let values = input.values.tile_mut(space);
+    let rhs = input.rhs.tile(space);
+    let overflow = input.overflow.tile_mut(space);
+    for group in space {
+        for unit in &group {
+            if (unit.origin(ITEM) as u32) < input.count {
+                let range = RangeCheck::of(overflow.at(&unit));
+                let value = IntervalCell::of(&values.at(&unit)).read();
+                let forcing = IntervalCell::of(&rhs.at(&unit)).read();
+                IntervalCellMut::of(values.at(&unit)).store(Bounds {
+                    lower: sum(value.lower, forcing.lower, &range),
+                    upper: sum(value.upper, forcing.upper, &range),
+                });
             }
         }
     }

@@ -19,10 +19,10 @@ impl DeviceTimer {
     }
 
     fn day_span(device: &Device, day: u64) -> Result<Self> {
-        span_days()
-            .contains(&day)
-            .then(|| Self::device(device))
-            .unwrap_or(Ok(Self::Silent))
+        match span_days().contains(&day) {
+            true => Self::device(device),
+            false => Ok(Self::Silent),
+        }
     }
 
     pub(in crate::simulation) fn stop(self, device: &Device) -> Result<Option<DeviceSpan>> {

@@ -73,11 +73,7 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
         prepare_dispatch(&device, &control, &dispatches, 129);
         DispatchProbe::launch_tiled(
             &device,
-            dispatch(
-                &dispatches,
-                SORT_DISPATCH,
-                Tiling::whole(ITEMS, 129, device.workgroup),
-            ),
+            Tiling::whole(ITEMS, 129, device.workgroup).indirect(&dispatches, SORT_DISPATCH),
             |_| DispatchProbeInputLaunch {
                 executed: executed.buffer_arg(),
             },
@@ -413,33 +409,18 @@ impl ProposalCase {
         let control = device.tensor(&search_control([(SEARCHES_WORD, queue.len() as u32)]));
         let dispatches = SearchBuffers::dispatch_buffer(device);
         let parameters = EconomyParameters {
-            clock: MarketClock::Scalars,
-            scan: self.scan,
-            empty_orders: EmptyOrderMode::Settle,
-            day: 0,
-            matching_round: 0,
             settlement_rotation: self.rotation as u32,
-            phase: Phase::Opening,
-            market: MarketFlag::Labor,
-            good: 0,
-            offset: 0,
             count: count as u32,
-            status_start: 0,
-            sort_source: 0,
-            sort_width: 0,
-            sort_count: 0,
+            ..EconomyParameters::new(self.scan, Phase::Opening, MarketFlag::Labor)
         };
         let launch = |stage| {
             let dispatch = match stage {
-                ProposalStage::RecordSearch | ProposalStage::CompactSearch => dispatch(
-                    &dispatches,
-                    SEARCH_COMPACT_DISPATCH,
-                    Tiling::whole(
-                        ITEMS,
-                        count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
-                        device.workgroup,
-                    ),
-                ),
+                ProposalStage::RecordSearch | ProposalStage::CompactSearch => Tiling::whole(
+                    ITEMS,
+                    count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
+                    device.workgroup,
+                )
+                .indirect(&dispatches, SEARCH_COMPACT_DISPATCH),
                 _ => Tiling::whole(ITEMS, count, device.workgroup),
             };
             ProposalSystem::launch_tiled(device, dispatch, |_| ProposalInputLaunch {

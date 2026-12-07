@@ -12,9 +12,7 @@ use crate::domain::{
 };
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::*;
-use crate::simulation::parallel::search::{
-    Midpoint, SortedProbe, SortedProbeExpand, partition_point,
-};
+use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use burn_wgpu::CubeTensor;
 
@@ -308,12 +306,7 @@ impl LandNeighborhood {
             members: WordWindow::at(spatial, self.members),
             actor,
         };
-        partition_point::<MemberBefore>(
-            &probe,
-            spatial.get(cell),
-            spatial.get(cell + 1),
-            comptime!(Midpoint::Offset),
-        )
+        partition_point::<MemberBefore>(&probe, spatial.get(cell), spatial.get(cell + 1))
     }
 }
 

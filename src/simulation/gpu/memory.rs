@@ -1,6 +1,7 @@
+use anyhow::{Context, Result};
 use burn_wgpu::wgpu;
 use serde::Serialize;
-use std::fmt::{self, Display};
+use std::fmt::Display;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(tag = "source", rename_all = "snake_case")]
@@ -30,14 +31,13 @@ impl MemoryBudget {
         }
     }
 
-    pub fn admit_estimate(self, purpose: impl Display, bytes: u64) -> Result<(), BudgetExceeded> {
-        (bytes <= self.bytes())
-            .then_some(())
-            .ok_or_else(|| BudgetExceeded {
-                purpose: purpose.to_string(),
-                shortfall: Shortfall::Estimate { bytes },
-                budget: self.bytes(),
-            })
+    pub fn admit_estimate(self, purpose: impl Display, bytes: u64) -> Result<()> {
+        let budget = self.bytes();
+        (bytes <= budget).then_some(()).with_context(|| {
+            format!(
+                "{purpose} needs an estimated {bytes} bytes, exceeding the device memory budget of {budget} bytes"
+            )
+        })
     }
 
     pub(in crate::simulation) fn admit_usage(
@@ -45,65 +45,22 @@ impl MemoryBudget {
         purpose: impl Display,
         usage: &cubecl::MemoryUsage,
         requested: u64,
-    ) -> Result<(), BudgetExceeded> {
-        (usage.reserved_bytes.saturating_add(requested) <= self.bytes())
+    ) -> Result<()> {
+        let budget = self.bytes();
+        let cubecl::MemoryUsage {
+            in_use_bytes,
+            reserved_bytes,
+            ..
+        } = *usage;
+        (reserved_bytes.saturating_add(requested) <= budget)
             .then_some(())
-            .ok_or_else(|| BudgetExceeded {
-                purpose: purpose.to_string(),
-                shortfall: Shortfall::Reservation {
-                    in_use: usage.in_use_bytes,
-                    reserved: usage.reserved_bytes,
-                    requested,
-                },
-                budget: self.bytes(),
+            .with_context(|| {
+                format!(
+                    "{purpose}: {requested} more bytes with {reserved_bytes} reserved and {in_use_bytes} active exceed the device memory budget of {budget} bytes"
+                )
             })
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shortfall {
-    Estimate {
-        bytes: u64,
-    },
-    Reservation {
-        in_use: u64,
-        reserved: u64,
-        requested: u64,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BudgetExceeded {
-    pub purpose: String,
-    pub shortfall: Shortfall,
-    pub budget: u64,
-}
-
-impl Display for BudgetExceeded {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            purpose,
-            shortfall,
-            budget,
-        } = self;
-        match shortfall {
-            Shortfall::Estimate { bytes } => write!(
-                formatter,
-                "{purpose} needs an estimated {bytes} bytes, exceeding the device memory budget of {budget} bytes"
-            ),
-            Shortfall::Reservation {
-                in_use,
-                reserved,
-                requested,
-            } => write!(
-                formatter,
-                "{purpose}: {requested} more bytes with {reserved} reserved and {in_use} active exceed the device memory budget of {budget} bytes"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for BudgetExceeded {}
 
 #[cfg(target_vendor = "apple")]
 pub(super) fn metal_available_memory(

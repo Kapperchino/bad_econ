@@ -448,3 +448,82 @@ pub(in crate::simulation) fn decode(words: &[u32]) -> Vec<u64> {
         .map(u64::from)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::gpu::batch::{self, RECORD, RECORD_WORD, RecordTiles};
+    use crate::simulation::parallel::scatter::{ScatterGroups, scatter_words};
+    use crate::simulation::storage::tiles::{Row, RowMut};
+    use crate::simulation::system::{Kernel, Partitioning};
+
+    struct FormulaProbe;
+
+    #[cube]
+    impl Kernel for FormulaProbe {
+        type Input = RecordTiles;
+
+        fn execute(mut probe: RecordTiles, space: &Partitioning) {
+            let records = probe.records.tile(space);
+            let output = probe.output.tile_mut(space);
+            for group in space {
+                for unit in &group {
+                    if (unit.origin(RECORD) as u32) < probe.count {
+                        let case = Row::of(&records.at(&unit), RECORD_WORD);
+                        let grid = SpatialGrid {
+                            side: case.number(0usize),
+                            tile: case.number(1usize),
+                        };
+                        let actors = case.number(4usize);
+                        let segments = SpatialSegments::new(grid.cell_count(), actors);
+                        let mut result = RowMut::of(output.at(&unit));
+                        result.set_number(0usize, grid.cell_count());
+                        result.set_number(
+                            1usize,
+                            grid.cell_at(case.number(2usize), case.number(3usize)),
+                        );
+                        result.set_number(2usize, segments.segment(SpatialSegment::Actors));
+                        result.set_number(3usize, segments.segment(SpatialSegment::Firms));
+                        result.set_number(4usize, segments.discovery());
+                        result.set_number(5usize, segments.query_members());
+                        result.set_number(6usize, segments.query_offsets());
+                        result.set_number(7usize, scatter_words(actors, case.number(5usize)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_layout_formulas_match_their_host_twins_on_gpu() -> Result<()> {
+        let device = crate::simulation::tests::device(64)?;
+        let cases = [
+            [1, 1, 0, 0, 0, 0],
+            [1, 4096, 4095, 17, 1, 1],
+            [8, 125, 999, 1, 4097, 513],
+            [16, 64, 1023, 1023, 70_000, 900],
+            [128, 8, 1023, 512, 1025, 5000],
+        ];
+        let rows = batch::records::<FormulaProbe, [u32; 8], [u32; 6]>(&device, &cases)?;
+        let expected = cases.map(|[side, tile, x, y, actors, keys]| {
+            let grid = SpatialGrid { side, tile };
+            let layout = SpatialIndexLayout {
+                market: grid,
+                query: grid,
+                actors: actors as usize,
+            };
+            [
+                grid.cells(),
+                grid.cell(Position { x, y }),
+                layout.segment(SpatialSegment::Actors) as u32,
+                layout.segment(SpatialSegment::Firms) as u32,
+                layout.discovery() as u32,
+                layout.query_members() as u32,
+                layout.query_offsets() as u32,
+                ScatterGroups::words(actors as usize, keys as usize) as u32,
+            ]
+        });
+        assert_eq!(rows, expected);
+        Ok(())
+    }
+}

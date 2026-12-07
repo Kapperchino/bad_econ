@@ -1,9 +1,7 @@
 use super::request::RequestKind;
 use super::views::{ActorColumns, WordSpan};
 use super::*;
-use crate::simulation::parallel::search::{
-    Midpoint, SortedProbe, SortedProbeExpand, partition_point,
-};
+use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use crate::simulation::storage::{
     layout::{SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments},
     rows::word_layout,
@@ -417,7 +415,7 @@ fn changed_offset(changes: &Tile, start: u32, count: u32, cell: u32, actor: u32)
         cell,
         actor,
     };
-    partition_point::<ChangeOrder>(&order, 0u32, count, comptime!(Midpoint::Sum))
+    partition_point::<ChangeOrder>(&order, 0u32, count)
 }
 
 #[derive(CubeType)]
@@ -456,7 +454,7 @@ fn prior_offset(
         cell,
         actor,
     };
-    partition_point::<PriorOrder>(&order, 0u32, parameters.members, comptime!(Midpoint::Sum))
+    partition_point::<PriorOrder>(&order, 0u32, parameters.members)
 }
 
 #[cube]

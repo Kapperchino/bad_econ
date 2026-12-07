@@ -1,5 +1,6 @@
 use super::super::views::{ITEM, SelectedWords, WORD};
 use super::super::{Device, Ticks, Words, zero};
+use crate::simulation::capabilities::PlaneWidth;
 #[cfg(test)]
 use crate::simulation::decode;
 use crate::simulation::encode;
@@ -23,7 +24,7 @@ impl GatheredTiles {
     pub fn supported(device: &Device, elements: usize) -> bool {
         elements >= 131_072
             && ScanMode::new(device) == ScanMode::Plane
-            && device.capabilities.fixed_planes(WIDTH as u32)
+            && device.capabilities.plane_width() == PlaneWidth::Fixed(WIDTH as u32)
     }
 
     pub fn read(

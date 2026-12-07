@@ -1,5 +1,5 @@
 use super::MarketRound;
-use crate::simulation::capabilities::{Backend, PlaneWidth};
+use crate::simulation::capabilities::{Backend, Platform};
 use crate::simulation::gpu::lanes::LaneMode;
 use crate::simulation::system::ITEMS;
 use crate::{
@@ -116,18 +116,16 @@ impl MarketRound {
         match (
             self.market,
             self.trace,
-            capabilities.backend,
+            capabilities.platform,
             self.parameters.scan,
-            capabilities.plane_width(),
         ) {
             (
                 Market::Consumer(
                     Good::Linen | Good::Cloth | Good::Clothes | Good::Furniture | Good::Glass,
                 ),
                 Trace::Discard,
-                Backend::Metal,
+                Platform::MetalSimdgroups,
                 ScanMode::Plane,
-                PlaneWidth::Fixed(32),
             ) => OrderCollection::ConsumerMask,
             _ => OrderCollection::Bitmap,
         }
@@ -353,7 +351,7 @@ impl OrderSearch {
     fn indexes_bread(&self, simulation: &Simulation) -> bool {
         self.round.pools_checkout(simulation)
             && simulation.economy.config.spatial_side == 1
-            && simulation.device.capabilities.metal()
+            && simulation.device.capabilities.backend == Backend::Metal
     }
 
     fn input_offers(&self, simulation: &Simulation) -> Option<search::SupplySource> {
@@ -377,8 +375,7 @@ impl OrderSearch {
         let capabilities = simulation.device.capabilities;
         match (
             (self.round.market, config.economy),
-            capabilities.backend,
-            capabilities.plane_width(),
+            capabilities.platform,
             (config.home_mode, config.separate_stores),
             self.round.trace,
             self.round.count,
@@ -386,8 +383,7 @@ impl OrderSearch {
         ) {
             (
                 (Market::Input(Good::Flour), _) | (Market::Input(Good::Grain), Economy::Industrial),
-                Backend::Metal,
-                PlaneWidth::Fixed(32),
+                Platform::MetalSimdgroups,
                 (Feature::Enabled, Feature::Enabled),
                 Trace::Discard,
                 4096..,
@@ -546,7 +542,8 @@ impl OrderSearch {
             }
             (Market::Input(Good::Grain), GrainSearch::FirmIndex) => SearchGrain,
             (Market::Input(Good::Flour | Good::Grain), GrainSearch::Standard)
-                if self.round.count >= 262_144 && simulation.device.capabilities.metal() =>
+                if self.round.count >= 262_144
+                    && simulation.device.capabilities.backend == Backend::Metal =>
             {
                 self.launch(simulation, CollectLocal);
                 SearchUnmatched
@@ -865,18 +862,15 @@ impl OrderSearch {
                 let tiling = Tiling::whole(ITEMS, count * workgroup as usize, workgroup);
                 match device.capabilities.backend {
                     Backend::Metal => self.persistent(simulation, tiling),
-                    _ => orders::dispatch(dispatches, orders::SEARCH_DISPATCH, tiling),
+                    _ => tiling.indirect(dispatches, orders::SEARCH_DISPATCH),
                 }
             }
-            Grid::Queued(slot) => orders::dispatch(
-                dispatches,
-                slot,
-                Tiling::whole(
-                    ITEMS,
-                    count.div_ceil(workgroup as usize) * workgroup as usize,
-                    workgroup,
-                ),
-            ),
+            Grid::Queued(slot) => Tiling::whole(
+                ITEMS,
+                count.div_ceil(workgroup as usize) * workgroup as usize,
+                workgroup,
+            )
+            .indirect(dispatches, slot),
             Grid::Discovery(stage) => search::exchange::discovery_dispatch(
                 device,
                 &simulation.economy.config,
@@ -928,8 +922,9 @@ fn sort_success_region(
     collection: OrderCollection,
 ) {
     use crate::simulation::gpu::tensor::word_slice;
-    use crate::simulation::parallel::scatter::{
-        Fold, Folds, ScatterGroups, ScatterSink, SinkOffsets,
+    use crate::simulation::parallel::{
+        Reduction,
+        scatter::{Folds, ScatterGroups, ScatterSink, SinkOffsets},
     };
     let actors = simulation.economy.config.actors as usize;
     let successes = &simulation.market.searches.successes;
@@ -950,8 +945,8 @@ fn sort_success_region(
             .reduce(
                 device,
                 Folds {
-                    first: Fold::Sum,
-                    second: Fold::Maximum,
+                    first: Reduction::Sum,
+                    second: Reduction::Maximum,
                 },
                 ScatterSink::Pair,
                 successes,
@@ -973,8 +968,8 @@ fn sort_success_region(
         .reduce(
             device,
             Folds {
-                first: Fold::Sum,
-                second: Fold::Sum,
+                first: Reduction::Sum,
+                second: Reduction::Sum,
             },
             match collection {
                 OrderCollection::ConsumerMask => ScatterSink::CountsAndKept,

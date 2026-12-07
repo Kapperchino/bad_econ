@@ -64,6 +64,28 @@ scalar_launch! {
     }
 }
 
+impl EconomyParameters {
+    pub(in crate::simulation) fn new(scan: ScanMode, phase: Phase, market: MarketFlag) -> Self {
+        Self {
+            clock: MarketClock::Scalars,
+            scan,
+            empty_orders: EmptyOrderMode::Settle,
+            day: 0,
+            matching_round: 0,
+            settlement_rotation: 0,
+            phase,
+            market,
+            good: 0,
+            offset: 0,
+            count: 0,
+            status_start: 0,
+            sort_source: 0,
+            sort_width: 0,
+            sort_count: 0,
+        }
+    }
+}
+
 #[cube]
 impl EconomyParameters {
     pub fn write_clock(&self, clock: &mut Words, heating: u32) {

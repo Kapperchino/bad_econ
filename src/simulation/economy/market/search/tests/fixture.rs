@@ -442,14 +442,14 @@ impl SearchProbe {
         );
         initialization.launch(simulation.market_buffers(), &self.parameters);
         let dispatch = match stage {
-            SearchStage::PrepareSelected => orders::dispatch(
+            SearchStage::PrepareSelected => Tiling::whole(
+                ITEMS,
+                count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
+                device.workgroup,
+            )
+            .indirect(
                 &simulation.market.searches.dispatches,
                 orders::PREPARATION_DISPATCH,
-                Tiling::whole(
-                    ITEMS,
-                    count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
-                    device.workgroup,
-                ),
             ),
             _ => Tiling::whole(ITEMS, count, device.workgroup),
         };

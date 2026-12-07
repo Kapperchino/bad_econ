@@ -2,11 +2,8 @@ use super::booking::ReadyBooking;
 use super::*;
 use crate::simulation::parallel::{
     bits::pack_pair,
-    search::{SortedProbe, SortedProbeExpand},
-    sort::{
-        BitonicStep, BitonicStepExpand, MergePasses, MergeRun, bitonic_network,
-        branching_partition_point,
-    },
+    search::{SortedProbe, SortedProbeExpand, partition_point},
+    sort::{BitonicStep, BitonicStepExpand, MergePasses, MergeRun, bitonic_network},
 };
 use crate::simulation::storage::rows::{RecordView, RecordViewMut};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
@@ -173,7 +170,7 @@ fn claim_rank<'a>(claims: &'a Words, source: ClaimTable, claim: Claim, run: &Mer
         claim,
         left: run.first,
     };
-    branching_partition_point::<ClaimOrder<'a>>(&order, run.start, run.stop)
+    partition_point::<ClaimOrder<'a>>(&order, run.start, run.stop)
 }
 
 #[derive(CubeType)]
@@ -198,7 +195,7 @@ fn first_claim_at<'a>(claims: &'a Words, source: ClaimTable, resource: u32, coun
         source,
         resource,
     };
-    branching_partition_point::<ClaimsBefore<'a>>(&probe, 0u32, count)
+    partition_point::<ClaimsBefore<'a>>(&probe, 0u32, count)
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -285,11 +282,8 @@ fn sort_blocks(device: &Device, buffers: &Buffers, control: &CubeTensor, executi
         SortMethod::Block2048 => {
             ClaimBlocks::launch_tiled(
                 device,
-                orders::dispatch(
-                    &buffers.dispatches,
-                    BLOCK_SORT_DISPATCH,
-                    Tiling::whole(ITEMS, buffers.claim_capacity.div_ceil(tile) * 256, 256),
-                ),
+                Tiling::whole(ITEMS, buffers.claim_capacity.div_ceil(tile) * 256, 256)
+                    .indirect(&buffers.dispatches, BLOCK_SORT_DISPATCH),
                 |_| BlockInputLaunch {
                     claims: buffers.claims.buffer_arg(),
                     progress: buffers.progress.buffer_arg(),
@@ -308,16 +302,13 @@ fn merge_passes(device: &Device, buffers: &Buffers, control: &CubeTensor, execut
     claim_passes(buffers).for_each(|pass| {
         ClaimSort::launch_tiled(
             device,
-            orders::dispatch(
-                &buffers.dispatches,
-                MERGE_SORT_DISPATCH,
-                Tiling::whole(
-                    ITEMS,
-                    buffers.claim_capacity.div_ceil(device.workgroup as usize)
-                        * device.workgroup as usize,
-                    device.workgroup,
-                ),
-            ),
+            Tiling::whole(
+                ITEMS,
+                buffers.claim_capacity.div_ceil(device.workgroup as usize)
+                    * device.workgroup as usize,
+                device.workgroup,
+            )
+            .indirect(&buffers.dispatches, MERGE_SORT_DISPATCH),
             |_| SortInputLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),

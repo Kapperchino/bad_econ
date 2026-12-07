@@ -1,4 +1,4 @@
-use crate::simulation::capabilities::{Backend, PlaneWidth};
+use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::{
     CopyDirection, Simulation, Trace,
     economy::{
@@ -139,8 +139,8 @@ impl Simulation {
         let capacity = faults.contains(FaultFlags::CLAIM_CAPACITY);
         faults.remove(FaultFlags::CLAIM_CAPACITY);
         faults.into_result()?;
-        capacity
-            .then(|| -> Result<()> {
+        match capacity {
+            true => {
                 let words = self.device.read_range(
                     &self.economy.control,
                     flags::CLAIM_CAPACITY_LOW_WORD,
@@ -150,8 +150,9 @@ impl Simulation {
                     std::num::NonZeroU64::new(u64::from(words[0]) | (u64::from(words[1]) << 32))
                         .context("freight capacity demand is empty")?;
                 Err(ClaimCapacityDemand { records }.into())
-            })
-            .unwrap_or(Ok(()))
+            }
+            false => Ok(()),
+        }
     }
 
     pub fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
@@ -195,8 +196,12 @@ impl Simulation {
                     last_audited_day: self.clock.audited_day,
                     message: error.to_string(),
                 };
-                self.copy_audited(CopyDirection::Restore)?;
-                Err(error)
+                Err(match self.copy_audited(CopyDirection::Restore) {
+                    Ok(()) => error,
+                    Err(restore) => {
+                        error.context(format!("restoring the audited state failed: {restore:#}"))
+                    }
+                })
             }
         }
     }
@@ -402,15 +407,16 @@ impl Simulation {
                 parameters,
                 &self.market.work.proposals,
             ),
-            LocalStep::FirmRent => match self.scenario.config().rent {
-                Some(_) => self.run_stage(
-                    EconomyStage::FirmRent,
-                    self.metadata.actors.len(),
-                    parameters,
-                    &self.market.work.proposals,
-                ),
-                None => (),
-            },
+            LocalStep::FirmRent => {
+                if self.scenario.config().rent.is_some() {
+                    self.run_stage(
+                        EconomyStage::FirmRent,
+                        self.metadata.actors.len(),
+                        parameters,
+                        &self.market.work.proposals,
+                    )
+                }
+            }
             LocalStep::RailInfrastructure => {
                 self.railways(economy::transport::railway::RailStage::Infrastructure)
             }
@@ -446,10 +452,7 @@ impl Simulation {
             )),
         }?;
         let previous_execution = self.modes.freight_execution;
-        self.modes.freight_execution = match self.device.capabilities.backend {
-            Backend::Wgpu | Backend::Metal => FreightExecution::Buffered,
-            Backend::Other => FreightExecution::Synchronous,
-        };
+        self.modes.freight_execution = FreightExecution::Buffered;
         let result = self.advance_with_replay();
         self.modes.freight_execution = previous_execution;
         result

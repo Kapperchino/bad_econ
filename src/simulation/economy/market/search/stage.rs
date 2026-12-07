@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{Good, Market};
-use crate::simulation::capabilities::{Backend, Capabilities, PlaneWidth};
+use crate::simulation::capabilities::{Backend, Capabilities, Platform};
 use crate::simulation::parallel::ScanMode;
 
 word_codes! {
@@ -538,8 +538,8 @@ impl SearchStage {
         scan: ScanMode,
     ) -> Self {
         use SearchStage::*;
-        match (capabilities.backend, capabilities.plane_width()) {
-            (Backend::Metal, PlaneWidth::Fixed(32)) => match (self, scan) {
+        match capabilities.platform {
+            Platform::MetalSimdgroups => match (self, scan) {
                 (RequestBroker, ScanMode::Plane) => RequestBrokerPlane,
                 (BuildExchangeQuotes, _) => BuildExchangeQuotesPlane,
                 (ShareExchangeListings, _) => ShareExchangeListingsPlane,
@@ -547,7 +547,7 @@ impl SearchStage {
                 (ExtendExchangeListings, _) => ExtendExchangeListingsPlane,
                 _ => self,
             },
-            _ => self,
+            Platform::Metal | Platform::Wgpu => self,
         }
     }
 

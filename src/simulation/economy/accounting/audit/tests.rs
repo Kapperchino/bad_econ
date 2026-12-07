@@ -50,10 +50,10 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             (parallel::ScanMode::Plane, PlaneWidth::Fixed(32)) => RingTracking::ObservedPlane,
             _ => RingTracking::Observed,
         };
-        crate::simulation::gpu::tensor::reset_ring_mask(
+        crate::simulation::runtime::snapshot::reset_ring_mask(
             &simulation.device,
             mask,
-            crate::simulation::gpu::tensor::RingMaskState::Empty,
+            crate::simulation::runtime::snapshot::RingMaskState::Empty,
         );
         let histograms = simulation
             .device
@@ -78,10 +78,10 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             },
         );
         let coalesced = simulation.device.read(mask)?;
-        crate::simulation::gpu::tensor::reset_ring_mask(
+        crate::simulation::runtime::snapshot::reset_ring_mask(
             &simulation.device,
             mask,
-            crate::simulation::gpu::tensor::RingMaskState::Empty,
+            crate::simulation::runtime::snapshot::RingMaskState::Empty,
         );
         let indices = simulation
             .device
@@ -106,7 +106,7 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             let word =
                 (field * simulation.economy.config.state_stride as usize + actor) * TICK_WORDS;
             assert_eq!(
-                coalesced[word / crate::simulation::gpu::tensor::SNAPSHOT_BLOCK_WORDS],
+                coalesced[word / crate::simulation::runtime::snapshot::SNAPSHOT_BLOCK_WORDS],
                 1
             );
         }

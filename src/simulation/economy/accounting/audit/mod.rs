@@ -101,10 +101,10 @@ impl AuditInput<'_> {
         if let (RingValidation::All | RingValidation::Occupied, Some(mask)) =
             (&self.rings, self.ring_mask)
         {
-            crate::simulation::gpu::tensor::reset_ring_mask(
+            crate::simulation::runtime::snapshot::reset_ring_mask(
                 device,
                 mask,
-                crate::simulation::gpu::tensor::RingMaskState::Empty,
+                crate::simulation::runtime::snapshot::RingMaskState::Empty,
             );
         }
         let ring_mask = self.ring_mask.unwrap_or(self.control);
@@ -609,7 +609,7 @@ impl<'a> LedgerAudit<'a> {
     ) {
         let config = self.ledger.config;
         let block = (field * config.state_stride + actor) * 2
-            / crate::simulation::gpu::tensor::SNAPSHOT_BLOCK_WORDS as u32;
+            / crate::simulation::runtime::snapshot::SNAPSHOT_BLOCK_WORDS as u32;
         match comptime!(self.tracking) {
             RingTracking::ObservedPlane | RingTracking::ObservedOccupiedPlane => {
                 let present = plane_any(!equal(amount, zero()));

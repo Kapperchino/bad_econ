@@ -23,15 +23,12 @@ pub(in crate::simulation) fn discovery_dispatch(
             stage,
         }
     });
-    orders::dispatch(
-        dispatches,
-        orders::DISCOVERY_DISPATCH,
-        Tiling::whole(
-            ITEMS,
-            ((config.actors - config.first_firm) as usize) * width as usize,
-            width,
-        ),
+    Tiling::whole(
+        ITEMS,
+        ((config.actors - config.first_firm) as usize) * width as usize,
+        width,
     )
+    .indirect(dispatches, orders::DISCOVERY_DISPATCH)
 }
 
 pub(in crate::simulation) fn allocate_grouped(

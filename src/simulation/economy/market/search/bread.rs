@@ -24,7 +24,7 @@ pub(super) fn order_shops(input: &mut SearchTiles, members: &Members) {
             i += members.width;
         }
         sync_cube();
-        sorting::sort_pairs(&mut keys, length, members);
+        crate::simulation::parallel::sort::sort_pairs(&mut keys, length, members);
         let mut i = members.unit;
         while i < count {
             ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(

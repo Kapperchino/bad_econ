@@ -1,4 +1,4 @@
-use super::tensor;
+use super::floats;
 use crate::simulation::Device;
 use anyhow::Result;
 use burn::tensor::Shape;
@@ -35,7 +35,7 @@ pub(in crate::simulation) fn samples(
     hash.update([stream as u8]);
     let digest = hash.finalize();
     let seed = u64::from_le_bytes(digest[..8].try_into()?);
-    tensor::uniform(device, shape, seed)
+    floats::uniform(device, shape, seed)
 }
 
 #[cfg(test)]

@@ -314,7 +314,7 @@ mod tests {
     use crate::simulation::storage::tiles::{Row, RowMut};
     use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
     use crate::{
-        arithmetic::DrawKey,
+        arithmetic::{DrawKey, DrawPurpose},
         ledger::TickLayout,
         simulation::{Device, gpu::device::TEST_WORKGROUP},
     };
@@ -441,7 +441,7 @@ mod tests {
                     day: 0,
                     phase: 0,
                     actor: index,
-                    purpose: 0,
+                    purpose: DrawPurpose::ActorPosition,
                     index: 0,
                 }
                 .draw();
@@ -464,7 +464,7 @@ mod tests {
                     2 => u32::MAX,
                     _ => draw as u32,
                 };
-                let d = fixed_divisor.unwrap_or_else(|| match index % 4 {
+                let d = fixed_divisor.unwrap_or(match index % 4 {
                     0 => 1000,
                     1 => u32::MAX,
                     2 => 1,
@@ -595,7 +595,7 @@ mod tests {
                     day: 0,
                     phase: 0,
                     actor: index,
-                    purpose: 0,
+                    purpose: DrawPurpose::ActorPosition,
                     index: 0,
                 }
                 .draw();

@@ -1,6 +1,6 @@
 use crate::simulation::DeviceEconomy;
 use crate::simulation::storage::{
-    layout::{LOW_WORD, TICK_WORDS, WORD_BYTES},
+    layout::{LOW_WORD, TICK_WORDS},
     state::*,
     tiles::Words,
 };
@@ -22,16 +22,15 @@ pub(super) use settlement::nearest_living_household;
 pub(super) use transitions::{transitions, transitions_in_rows};
 
 use super::{
-    pass::GpuPass,
     registry::{
         records::{
-            CountRecords, ProposedRecord, RecordBuffers, RecordCountBuffers,
-            RecordCountBuffersLaunch, RecordCountTiles,
+            ProposedRecord, RecordBuffers, RecordCountBuffers, RecordCountBuffersLaunch,
+            RecordCountTiles, count_records,
         },
         request::{HouseholdSplit, KernelRequest, RequestKind},
     },
     storage::words::*,
-    system::{AsBufferArg, Binder, ITEMS, Kernel, Members, Pipeline, System, Tiling, gpu_passes},
+    system::{AsBufferArg, Binder, ITEMS, Kernel, Members, System, Tiling, word_count},
 };
 use crate::domain::{
     ActorKind, Field, Good,
@@ -50,10 +49,6 @@ use cubecl::tile::Dimension;
 const ENTRY_CAPITAL: u32 = 10_000;
 const ITEM: Dimension = Dimension(2);
 const RECORD_WORD: Dimension = Dimension(3);
-
-fn word_count(tensor: &CubeTensor) -> usize {
-    tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
-}
 
 #[derive(CubeType)]
 struct StateWords<'a> {
@@ -210,7 +205,7 @@ impl ProposalTiles {
     }
 }
 
-struct ProposeEnterprises;
+struct EnterpriseProposals;
 struct EntryQuotes;
 
 #[cube]
@@ -243,35 +238,38 @@ impl Kernel for EntryQuotes {
     }
 }
 
-type EnterpriseProposals = Pipeline<ProposalInput, gpu_passes![ProposeEnterprises, CountRecords]>;
+#[cube]
+impl Kernel for EnterpriseProposals {
+    type Input = ProposalInput;
+
+    fn execute(input: ProposalInput, space: &Partitioning) {
+        count_records(propose_enterprises(input, space), space);
+    }
+}
 
 #[cube]
-impl GpuPass<ProposalInput> for ProposeEnterprises {
-    type Output = ProposedRecord;
-
-    fn execute(input: ProposalInput, space: &Partitioning) -> ProposedRecord {
-        let mut input = ProposalTiles::of(input);
-        let mut request = 0u32;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                request = requests(
-                    &input.tables,
-                    &mut economy,
-                    &input.spatial,
-                    &input.records.scratch,
-                    &mut input.output,
-                    input.day,
-                    input.entrepreneurship,
-                    &members,
-                );
-            }
+fn propose_enterprises(input: ProposalInput, space: &Partitioning) -> ProposedRecord {
+    let mut input = ProposalTiles::of(input);
+    let mut request = 0u32;
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+            request = requests(
+                &input.tables,
+                &mut economy,
+                &input.spatial,
+                &input.records.scratch,
+                &mut input.output,
+                input.day,
+                input.entrepreneurship,
+                &members,
+            );
         }
-        ProposedRecord {
-            buffers: input.records,
-            request,
-        }
+    }
+    ProposedRecord {
+        buffers: input.records,
+        request,
     }
 }
 
@@ -503,7 +501,7 @@ pub(super) fn propose(
         records: RecordCountBuffersLaunch {
             births: records.births.buffer_arg(),
             scratch: records.scratch.buffer_arg(),
-            actors: crate::simulation::system::word_count(records.births) as u32,
+            actors: word_count(records.births) as u32,
             scan: super::parallel::ScanMode::new(device),
         },
         day,

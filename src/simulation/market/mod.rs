@@ -556,11 +556,10 @@ impl MarketRound {
         };
         let dispatch = match stage {
             GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRemainder
-            | GroupRanges | GroupRangesFill | GroupRangesJoin => orders::dispatch(
-                &simulation.market.searches.dispatches,
-                offset,
-                Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup),
-            ),
+            | GroupRanges | GroupRangesFill | GroupRangesJoin => {
+                Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup)
+                    .indirect(&simulation.market.searches.dispatches, offset)
+            }
             _ => Tiling::whole(ITEMS, invocations, device.workgroup),
         };
         EconomySystem::launch_tiled(device, dispatch, |_| {
