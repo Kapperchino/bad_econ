@@ -232,7 +232,7 @@ impl ProgramOptions {
                 directory: self.directory,
                 ..defaults
             },
-            SearchStage::Prepare(PreparationRound::Capture | PreparationRound::Selected) => Self {
+            SearchStage::Prepare(_) => Self {
                 consumer_reserves: self.consumer_reserves,
                 local_shops: self.local_shops,
                 ..defaults
