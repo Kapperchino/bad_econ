@@ -2,7 +2,10 @@ use super::request::{KernelRequest, RequestKind};
 use super::views::{ActorColumns, StateWords};
 use super::*;
 use crate::domain::MOVING_FARE;
-use crate::simulation::storage::tiles::CellMut;
+use crate::simulation::storage::{
+    flags::{FaultFlags, KernelFaults},
+    tiles::CellMut,
+};
 use crate::simulation::system::{ITEM, Kernel, Partitioning, WORD};
 use cubecl::tile::TileTensor;
 use cubecl::tile::launch::AccumulateArg;
@@ -67,6 +70,7 @@ pub(super) struct TransitionInput {
     pub actors: TileTensor<'static>,
     pub requests: TileTensor<'static>,
     pub incoming: TileTensor<'static>,
+    pub control: Box<[u32]>,
     pub relocation: Relocation,
     pub count: u32,
 }
@@ -88,20 +92,28 @@ impl Kernel for RegistryTransitions {
         );
         let requests = Words::of(&input.requests.tile(space), WORD);
         let incoming = Words::of(&input.incoming.tile(space), WORD);
+        let control: &mut [u32] = &mut input.control;
         for group in space {
             for unit in &group {
                 let actor = unit.origin(ITEM) as u32;
                 if actor < input.count {
                     let request = KernelRequest::load(requests.get(actor));
+                    let mut faults = KernelFaults::none();
                     let received = times32(incoming.get(actor), MOVING_FARE);
-                    let available = plus(state.value(Field::Cash, actor), received).value;
+                    let available =
+                        plus(state.value(Field::Cash, actor), received).accumulate(&mut faults);
                     let moving_cost =
                         select(request.is(RequestKind::Move), ticks(MOVING_FARE, 0), zero());
+                    faults.insert(KernelFaults::when(
+                        lt(available, moving_cost),
+                        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+                    ));
                     state.set(Field::Cash, actor, minus(available, moving_cost));
                     move_actor(&mut state, &actors, &requests, actor, &input.relocation);
                     if request.is(RequestKind::Expand) {
                         state.set(Field::PendingCapacity, actor, zero());
                     }
+                    faults.record(control);
                 }
             }
         }
