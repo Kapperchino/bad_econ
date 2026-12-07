@@ -22,7 +22,7 @@ use crate::arithmetic::hex;
 use crate::domain::{
     Good, MillModel, Phase, ProductionMethod, Scenario, State, codes::WordCode, research::*,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
 use kernels::StrikeScore;
@@ -697,13 +697,17 @@ impl ResearchRuntime {
         actors: &crate::domain::ActorRows,
         state_stride: u32,
     ) -> Result<Self> {
-        let unchanged = self
-            .capacity_limits
+        self.capacity_limits
             .iter()
-            .all(|limit| actors.at(limit.actor).capacity == limit.maximum);
-        unchanged
-            .then_some(())
-            .context("research checkpoint profile, table, configuration or shape mismatch")?;
+            .find(|limit| actors.at(limit.actor).capacity != limit.maximum)
+            .map_or(Ok(()), |limit| {
+                Err(anyhow!(
+                    "research capacity limit of actor row {} is {}, but its capacity changed to {}",
+                    limit.actor,
+                    limit.maximum,
+                    actors.at(limit.actor).capacity
+                ))
+            })?;
         Ok(Self {
             state_stride,
             header: Header {
@@ -874,7 +878,15 @@ mod tests {
             let mut actor = changed.at(firm);
             actor.capacity += 1;
             changed.set(firm, actor);
-            assert!(grown.with_actors(&changed, changed.len() as u32).is_err());
+            let error = grown
+                .with_actors(&changed, changed.len() as u32)
+                .err()
+                .context("a research capacity change is refused")?
+                .to_string();
+            assert!(
+                error.contains("research capacity limit") && !error.contains("checkpoint"),
+                "{error}"
+            );
         }
         Ok(())
     }
