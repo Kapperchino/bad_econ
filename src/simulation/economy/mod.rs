@@ -2,168 +2,18 @@ pub(super) mod accounting;
 pub(super) mod configuration;
 pub(super) mod households;
 pub(super) mod market;
-pub(in crate::simulation) use market::pricing::{REPLACEMENT_QUOTES, SEARCH_PLANE};
 pub(super) mod parameters;
 pub(super) mod phases;
 pub(super) mod policy;
+mod prelude;
 pub(super) mod production;
 pub(super) mod property;
 pub(super) mod settlement;
+mod stage;
 mod systems;
 pub(super) mod transport;
-use accounting::observation;
-use households::{KernelFatigue, blend, consumption, employment, food, home_production};
-use market::{eligibility, feedback, indexing, orders, pricing, proposals, search, sorting};
-use production::{enterprises, farming, milling};
-use property::{landlords, rent};
-use settlement::{batch, clearing, events, groups};
-use transport::{cartage, railway};
 
-use super::gpu::lanes::{LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words};
-use super::{
-    bargaining::{NegotiationRequest, NegotiationStatus, legal_grid_rate, negotiate},
-    parallel::{
-        self, Reduction,
-        workgroup::{self, TickTree, WorkgroupTree},
-    },
-    storage::{
-        codes::{
-            Code, KernelActorKind, assigned_row, code_word, field_word, good_word, max_word,
-            no_actor,
-        },
-        flags::{
-            COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, ConsumerMarket, EventStatus, FaultFlags,
-            InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults, MarketFlag,
-            PROGRESS_WORD,
-        },
-        layout::*,
-        movements::indexed_good_column,
-        rows::{WordWindow, offset_word},
-        scratch::{ScratchRegion, SortedOrders, scratch_slot},
-        spatial::{QueryTiles, SegmentCells, SpatialView},
-        state::*,
-        tiles::{LocalWords, Words},
-        words::*,
-    },
-    system::{AsBufferArg, ITEMS, LANES, Members, System, Tiling},
-};
-use crate::{
-    domain::{
-        ActorKind, BASE_FIELDS, Field, Good, GoodAccount, PRODUCTION_FIELDS, Phase, TRANSIT_FIELDS,
-        enterprise::EnterpriseState,
-    },
-    ledger::{AuthorizationFlags, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS},
-};
-use clearing::{PeerBalances, PeerOffer, actor_settlement};
-use configuration::{EconomyConfig, EconomySettings, Feature, MarketTables};
-use cubecl::prelude::*;
-use events::{Posting, apply, construct, settle};
-use market::demand::{PurchaseRequest, trial_packet};
-use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
-use parameters::EconomyParameters;
-use policy::*;
-use proposals::MarketProposal;
-use settlement::payroll::PayrollAccrual;
+pub(in crate::simulation) use market::pricing::{REPLACEMENT_QUOTES, SEARCH_PLANE};
+use prelude::*;
+pub(in crate::simulation) use stage::{EconomyStage, StageExtent};
 pub(super) use systems::{EconomyInputLaunch, EconomySystem};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum StageExtent {
-    Invocations,
-    Workgroup,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum EconomyStage {
-    ClearFeedback,
-    ApplyFeedback,
-    IndexCount,
-    Local,
-    FirmRent,
-    HouseholdRent,
-    Inspect,
-    GroupExecute,
-    GroupRemainder,
-    GroupPrepare,
-    GroupFinalize,
-    FinalizeFixedWages,
-    SettleInputTile,
-    GroupRanges,
-    SupplierRanges,
-    ProposeCompact,
-    ProposeRetainedCompact,
-    GroupCompactFill,
-    InputQuotes,
-    InputQuotePlanes,
-    ApplyInputQuotes,
-    IndexStores,
-    RetailOrders,
-    CapFuelOrders,
-    ScanSupplierRanges,
-    SupplierRangesFill,
-    ScanOrderRanges,
-    GroupRangesFill,
-    QueueRanges,
-    ScanQueueRanges,
-    QueueRangesFill,
-    SupplierRangesJoin,
-    GroupRangesJoin,
-    QueueRangesJoin,
-}
-
-impl EconomyStage {
-    pub(in crate::simulation) fn followups(self, invocations: usize) -> &'static [EconomyStage] {
-        let joined = invocations <= market::orders::RANGE_JOIN_LIMIT;
-        match (self, joined) {
-            (EconomyStage::SupplierRanges, true) => &[EconomyStage::SupplierRangesJoin],
-            (EconomyStage::SupplierRanges, false) => &[
-                EconomyStage::ScanSupplierRanges,
-                EconomyStage::SupplierRangesFill,
-            ],
-            (EconomyStage::GroupRanges, true) => &[EconomyStage::GroupRangesJoin],
-            (EconomyStage::GroupRanges, false) => {
-                &[EconomyStage::ScanOrderRanges, EconomyStage::GroupRangesFill]
-            }
-            (EconomyStage::QueueRanges, true) => &[EconomyStage::QueueRangesJoin],
-            (EconomyStage::QueueRanges, false) => {
-                &[EconomyStage::ScanQueueRanges, EconomyStage::QueueRangesFill]
-            }
-            _ => &[],
-        }
-    }
-
-    pub(in crate::simulation) fn extent(self) -> StageExtent {
-        match self {
-            EconomyStage::ScanSupplierRanges
-            | EconomyStage::ScanOrderRanges
-            | EconomyStage::ScanQueueRanges => StageExtent::Workgroup,
-            _ => StageExtent::Invocations,
-        }
-    }
-
-    fn requires_open_market(self) -> bool {
-        matches!(
-            self,
-            EconomyStage::IndexCount
-                | EconomyStage::GroupPrepare
-                | EconomyStage::SupplierRanges
-                | EconomyStage::ScanSupplierRanges
-                | EconomyStage::SupplierRangesFill
-                | EconomyStage::GroupRanges
-                | EconomyStage::ScanOrderRanges
-                | EconomyStage::GroupRangesFill
-                | EconomyStage::QueueRanges
-                | EconomyStage::ScanQueueRanges
-                | EconomyStage::QueueRangesFill
-                | EconomyStage::SupplierRangesJoin
-                | EconomyStage::GroupRangesJoin
-                | EconomyStage::QueueRangesJoin
-                | EconomyStage::ProposeCompact
-                | EconomyStage::ProposeRetainedCompact
-                | EconomyStage::GroupCompactFill
-                | EconomyStage::GroupExecute
-                | EconomyStage::GroupRemainder
-                | EconomyStage::GroupFinalize
-                | EconomyStage::FinalizeFixedWages
-        )
-    }
-}
