@@ -1,5 +1,6 @@
 use crate::simulation::economy::parameters::EconomyParameters;
 use crate::simulation::storage::rows::ColumnIndex;
+use crate::simulation::storage::words::ceildiv;
 use cubecl::prelude::*;
 
 #[repr(u32)]
@@ -59,7 +60,7 @@ pub(in crate::simulation) fn block_slot(#[comptime] list: u32, count: u32, block
     scratch_slot(
         ScratchRegion::Blocks,
         count,
-        list * ((count + 1) / 2) + block,
+        list * ceildiv(count, 2) + block,
     )
 }
 
