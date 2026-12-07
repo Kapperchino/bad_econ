@@ -268,7 +268,11 @@ impl RouteWalk {
             length: 0,
             reverse: false,
             entry: 0,
-            stage: code_word::<WalkStep>(WalkStep::Segment),
+            stage: select(
+                path.carrier == ROAD,
+                code_word::<WalkStep>(WalkStep::Closing),
+                code_word::<WalkStep>(WalkStep::Segment),
+            ),
             previous: u32::MAX,
             pending: u32::MAX,
             first: u32::MAX,
