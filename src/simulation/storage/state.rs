@@ -176,6 +176,8 @@ macro_rules! read_ledger {
     };
 }
 
+pub(in crate::simulation) use read_ledger;
+
 read_ledger!(
     Ledger<'a>,
     ['a],

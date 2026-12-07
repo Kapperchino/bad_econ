@@ -16,7 +16,7 @@ use crate::simulation::{
     storage::{
         codes::{assigned_row, code_word},
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
-        state::{ReadLedger, ReadLedgerExpand},
+        state::{ActorTable, ReadLedger, ReadLedgerExpand},
         tiles::{CellMut, Row, RowMut, Words},
         words::*,
     },
@@ -28,8 +28,7 @@ use cubecl::tile::TileTensor;
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct DemographyInput {
     pub state: Box<[u32]>,
-    pub actors: TileTensor<'static>,
-    pub actor_stride: u32,
+    pub actors: Box<[u32]>,
     pub config: EconomySettings,
     pub people: TileTensor<'static>,
     pub ranges: TileTensor<'static>,
@@ -55,7 +54,7 @@ impl Kernel for HouseholdDemography {
         let ranges = input.ranges.tile(space);
         let tiles = HouseholdTiles {
             state: Words::buffer(&input.state),
-            actors: ActorKinds::of(&input.actors.tile(space), input.actor_stride),
+            actors: ActorTable::buffer(&input.actors),
             people: People::of(&input.people.tile_mut(space)),
             policy: PolicyTables::of(&input.policy, space),
             births: Births::of(&input.births.tile_mut(space)),
@@ -65,14 +64,12 @@ impl Kernel for HouseholdDemography {
             for unit in &group {
                 let household = unit.origin(HOUSEHOLD) as u32;
                 if household < actors {
-                    let range = Row::of(&ranges.at(&unit), RANGE_WORD);
                     advance(
                         &config,
                         &tiles,
                         input.day,
                         household,
-                        range.number(HouseholdRange::START),
-                        range.number(HouseholdRange::COUNT),
+                        MemberSpan::of(&Row::of(&ranges.at(&unit), RANGE_WORD)),
                         comptime!(input.stage),
                         comptime!(input.model),
                     );
@@ -277,61 +274,18 @@ pub(super) struct WorkerRemappingInput {
     pub ranges: TileTensor<'static>,
     pub stride: u32,
     pub count: u32,
-    pub minimum_age: u32,
-    pub retirement_age: u32,
+    pub parameters: DemographyParameters,
     #[cube(comptime)]
     pub remapping: WorkerRemapping,
 }
 
 pub(super) struct WorkerRemappingSystem;
 
-#[derive(CubeType, Clone, Copy)]
-struct MemberSpan {
-    start: u32,
-    count: u32,
-}
-
-#[cube]
-impl MemberSpan {
-    fn of(range: &Row) -> MemberSpan {
-        MemberSpan {
-            start: range.number(HouseholdRange::START),
-            count: range.number(HouseholdRange::COUNT),
-        }
-    }
-
-    fn holds(&self, person: u32) -> bool {
-        self.count > 0 && person >= self.start && person - self.start < self.count
-    }
-
-    fn find(&self, people: &People, identity: Ticks) -> u32 {
-        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
-        for offset in 0..self.count {
-            let person = self.start + offset;
-            worker = select(equal(people.identity(person), identity), person, worker);
-        }
-        worker
-    }
-
-    fn first_eligible(&self, people: &People, minimum_age: u32, retirement_age: u32) -> u32 {
-        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
-        for offset in 0..self.count {
-            let person = people.at(self.start + offset);
-            let age = person.number(P::AGE);
-            let eligible =
-                age >= minimum_age && age < retirement_age && person.number(P::CAUSE) == LIVING;
-            worker = select(eligible && worker == NO_WORKER, self.start + offset, worker);
-        }
-        worker
-    }
-}
-
 #[derive(CubeType)]
 struct WorkerPeople {
     current: People,
     previous: People,
-    minimum_age: u32,
-    retirement_age: u32,
+    parameters: DemographyParameters,
 }
 
 #[cube]
@@ -363,7 +317,7 @@ fn remapped_worker(
     let worker = retained_worker(selected, current, previous, people, remapping);
     select(
         worker == NO_WORKER && selected != NO_WORKER,
-        current.first_eligible(&people.current, people.minimum_age, people.retirement_age),
+        current.first_eligible(&people.current, &people.parameters),
         worker,
     )
 }
@@ -378,8 +332,7 @@ impl Kernel for WorkerRemappingSystem {
         let people = WorkerPeople {
             current: People::of(&input.people.tile(space)),
             previous: People::of(&input.previous_people.tile(space)),
-            minimum_age: input.minimum_age,
-            retirement_age: input.retirement_age,
+            parameters: input.parameters,
         };
         let mut state = StateTiles::of(&input.state.tile_mut(space), input.stride);
         for group in space {

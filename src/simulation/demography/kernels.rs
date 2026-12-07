@@ -1,3 +1,4 @@
+use super::cohorts;
 use super::tiles::*;
 use super::{
     DemographyParameters, DemographyParametersExpand, LIVING, NO_WORKER, PersonLayout as P,
@@ -6,9 +7,10 @@ use super::{
 use crate::simulation::economy::{
     configuration::{EconomyConfig, Feature},
     households::{
-        DAY_MINUTES, HOUSEHOLD_SCALE, NORMAL_WORK_MINUTES,
+        DAY_MINUTES, NORMAL_WORK_MINUTES,
         food::{BreadDemand, HomeKitchen},
     },
+    policy::POLICY_SCALE,
     property::rent,
 };
 use crate::simulation::storage::tiles::Words;
@@ -48,6 +50,8 @@ const DEATH_DRAW: usize = 0;
 const BIRTH_DRAW: usize = 2;
 const TWIN_DRAW: usize = 4;
 const WORK_DAY: u64 = NORMAL_WORK_MINUTES as u64;
+const MECHANIZED_RISK: u32 = 1250;
+const WIDE_SCALE: u64 = POLICY_SCALE as u64;
 pub(super) const AGE_BANDS: u32 = AgeBand::ALL.len() as u32;
 
 #[cube]
@@ -82,14 +86,14 @@ impl DemographyParameters {
 #[cube]
 fn daily_capacity(config: &EconomyConfig, fatigue: u32) -> u32 {
     min(
-        config.work_cap * (HOUSEHOLD_SCALE - fatigue) / HOUSEHOLD_SCALE,
+        config.work_cap * (POLICY_SCALE - fatigue) / POLICY_SCALE,
         DAY_MINUTES - config.reserved_minutes,
     )
 }
 
 #[cube]
 pub(super) fn deficit_per_mille(need: u32, received: u32) -> u32 {
-    (need - min(need, received)) * 1000 / max(need, 1)
+    (need - min(need, received)) * POLICY_SCALE / max(need, 1)
 }
 
 #[cube]
@@ -164,7 +168,7 @@ pub(super) fn family_support(
             ),
         )
         .value;
-        let income = divide_fixed(ledger.value(Field::IncomeForecast, household), 1000u32);
+        let income = divide_fixed(ledger.value(Field::IncomeForecast, household), POLICY_SCALE);
         let savings = divide_fixed(ledger.value(Field::Cash, household), 90u32);
         let available = plus(income, savings).value;
         support = select(
@@ -198,7 +202,7 @@ impl OccupationalExposure {
     pub(super) fn unprotected(minutes: u32, fatigue: u32) -> Self {
         OccupationalExposure {
             minutes,
-            condition: 1000,
+            condition: POLICY_SCALE,
             safety: 0,
             fatigue,
             method: 0,
@@ -210,22 +214,27 @@ impl OccupationalExposure {
             times(times32(rate_ppm, 1_000_000), self.minutes).value,
             reference,
         );
-        let equipment = 1000 + (1000 - min(self.condition, 1000)) * 2;
-        let tired = 1000
+        let equipment = POLICY_SCALE + (POLICY_SCALE - min(self.condition, POLICY_SCALE)) * 2;
+        let tired = POLICY_SCALE
             + self.fatigue
-            + (max(self.minutes, NORMAL_WORK_MINUTES) - NORMAL_WORK_MINUTES) * 1000
+            + (max(self.minutes, NORMAL_WORK_MINUTES) - NORMAL_WORK_MINUTES) * POLICY_SCALE
                 / NORMAL_WORK_MINUTES;
-        let mechanized = select(self.method > 0, 1250u32, 1000u32);
-        let maintained = ratio_fixed(base, equipment, 1000u32).value;
-        let exertion = ratio_fixed(maintained, tired, 1000u32).value;
-        let method_risk = ratio_fixed(exertion, mechanized, 1000u32).value;
-        ratio_fixed(method_risk, 1000 - min(self.safety, 900), 1000u32).value
+        let mechanized = select(self.method > 0, MECHANIZED_RISK, POLICY_SCALE);
+        let maintained = ratio_fixed(base, equipment, POLICY_SCALE).value;
+        let exertion = ratio_fixed(maintained, tired, POLICY_SCALE).value;
+        let method_risk = ratio_fixed(exertion, mechanized, POLICY_SCALE).value;
+        ratio_fixed(
+            method_risk,
+            POLICY_SCALE - min(self.safety, 900),
+            POLICY_SCALE,
+        )
+        .value
     }
 }
 
 #[cube]
 pub(super) fn famine_exposure(prior: u32, deficit: u32, recovery: u32) -> u32 {
-    let reduction = recovery * (1000 - deficit) / 1000;
+    let reduction = recovery * (POLICY_SCALE - deficit) / POLICY_SCALE;
     min(max(prior + deficit, reduction) - reduction, 365_000)
 }
 
@@ -234,7 +243,7 @@ pub(super) fn famine_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> 
     let severity = min(exposure, 90_000);
     let base = ratio_fixed(times32(daily_ppm, 1_000_000), severity, 30_000u32).value;
     let duration = ratio_fixed(base, severity, 30_000u32).value;
-    ratio_fixed(duration, vulnerability, 1000u32).value
+    ratio_fixed(duration, vulnerability, POLICY_SCALE).value
 }
 
 #[cube]
@@ -253,7 +262,7 @@ pub(super) fn cold_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> Ti
         let severity = min(exposure, 28_000);
         let base = ratio_fixed(times32(daily_ppm, 1_000_000), severity, 7_000u32).value;
         let duration = ratio_fixed(base, severity, 7_000u32).value;
-        risk = ratio_fixed(duration, vulnerability, 1000u32).value;
+        risk = ratio_fixed(duration, vulnerability, POLICY_SCALE).value;
     }
     risk
 }
@@ -338,7 +347,7 @@ struct HouseholdProfile {
 #[expand(derive(Clone))]
 pub(super) struct HouseholdTiles {
     pub state: Words,
-    pub actors: ActorKinds,
+    pub actors: ActorTable,
     pub people: People,
     pub policy: PolicyTables,
     pub births: Births,
@@ -348,15 +357,14 @@ pub(super) struct HouseholdTiles {
 #[derive(CubeType)]
 struct HouseholdDay<'a> {
     ledger: Ledger<'a>,
-    actors: ActorKinds,
+    actors: ActorTable,
     people: People,
     policy: PolicyTables,
     births: Births,
     samples: Samples,
     day: u32,
     household: u32,
-    first: u32,
-    count: u32,
+    members: MemberSpan,
 }
 
 #[derive(CubeType)]
@@ -372,8 +380,7 @@ impl<'a> HouseholdDay<'a> {
         tiles: &HouseholdTiles,
         day: u32,
         household: u32,
-        first: u32,
-        count: u32,
+        members: MemberSpan,
     ) -> Self {
         HouseholdDay::<'a> {
             ledger: Ledger::new(&tiles.state, config),
@@ -384,8 +391,7 @@ impl<'a> HouseholdDay<'a> {
             samples: tiles.samples.clone(),
             day,
             household,
-            first,
-            count,
+            members,
         }
     }
 
@@ -448,8 +454,9 @@ impl<'a> HouseholdDay<'a> {
             profile.worker = select(profile.workers > 0, self.household, NO_WORKER);
             profile.workers = select(profile.shortest_day > 0, profile.workers, 0);
         }
-        for offset in 0..self.count {
-            let index = self.first + (offset + self.day % max(self.count, 1)) % max(self.count, 1);
+        for offset in 0..self.members.count {
+            let index = self.members.start
+                + (offset + self.day % max(self.members.count, 1)) % max(self.members.count, 1);
             let mut person = self.people.at(index);
             if comptime!(stage == Stage::Observation) {
                 person.set_number(P::EMPLOYER, 0);
@@ -509,14 +516,13 @@ impl<'a> HouseholdDay<'a> {
         self.plan_food(
             income.salary,
             profile.living,
-            ((profile.demand + 999u64) / 1000u64) as u32,
+            ((profile.demand + WIDE_SCALE - 1) / WIDE_SCALE) as u32,
         );
         self.set_number(
             Field::NutritionNeed,
-            select(
-                config.food_medium_salary > 0,
+            config.food.rationed(
                 profile.living * config.household_need,
-                ((profile.demand + 999u64) / 1000u64) as u32,
+                ((profile.demand + WIDE_SCALE - 1) / WIDE_SCALE) as u32,
             ),
         );
     }
@@ -542,16 +548,15 @@ impl<'a> HouseholdDay<'a> {
             / WORK_DAY;
         let total = profile.demand + additional + u64::cast_from(self.number(Field::FoodFraction));
         let income = self.income();
-        self.plan_food(income.salary, profile.living, (total / 1000u64) as u32);
+        self.plan_food(income.salary, profile.living, (total / WIDE_SCALE) as u32);
         self.set_number(
             Field::NutritionNeed,
-            select(
-                config.food_medium_salary > 0,
+            config.food.rationed(
                 profile.living * config.household_need,
-                (total / 1000u64) as u32,
+                (total / WIDE_SCALE) as u32,
             ),
         );
-        self.set_number(Field::FoodFraction, (total % 1000u64) as u32);
+        self.set_number(Field::FoodFraction, (total % WIDE_SCALE) as u32);
     }
 
     fn plan_food(&mut self, salary: Ticks, members: u32, minimum: u32) {
@@ -588,11 +593,12 @@ impl<'a> HouseholdDay<'a> {
         let cold_deficit = deficit_per_mille(freezing_need, served);
         let mut supported_births = zero();
         if self.policy.parameters.births > 0 {
-            let infant_food = select(
-                config.food_medium_salary > 0,
+            let infant_food = config.food.rationed(
                 config.household_need,
-                (self.policy.food(comptime!(AgeBand::Infant as u32)) * config.household_need + 999)
-                    / 1000,
+                (self.policy.food(comptime!(AgeBand::Infant as u32)) * config.household_need
+                    + POLICY_SCALE
+                    - 1)
+                    / POLICY_SCALE,
             );
             let support = family_support(&self.ledger, self.household, need + infant_food);
             let support = Code::select(
@@ -615,9 +621,10 @@ impl<'a> HouseholdDay<'a> {
         let mut paid_workers = self.number(Field::Employed);
         let shift = minutes / max(paid_workers, 1);
         let mut delegate = zero();
-        for offset in 0..self.count {
-            let first = select(selected == NO_WORKER, self.first, selected + 1);
-            let index = self.first + (first - self.first + offset) % max(self.count, 1);
+        for offset in 0..self.members.count {
+            let first = select(selected == NO_WORKER, self.members.start, selected + 1);
+            let index = self.members.start
+                + (first - self.members.start + offset) % max(self.members.count, 1);
             let mut person = self.people.at(index);
             if person.number(P::CAUSE) == LIVING {
                 let age = person.number(P::AGE);
@@ -721,15 +728,10 @@ impl<'a> HouseholdDay<'a> {
                 }
                 person.set_number(P::DEATH_DAY, select(cause > 0, self.day + 1, 0));
                 person.set_number(P::AGE, person.number(P::AGE) + 1);
-                let fatigue = person.number(P::FATIGUE);
-                let exertion = person.number(P::WORK) * config.work_fatigue / NORMAL_WORK_MINUTES;
-                person.set_number(
-                    P::FATIGUE,
-                    min(
-                        max(fatigue + exertion, config.rest_recovery) - config.rest_recovery,
-                        HOUSEHOLD_SCALE,
-                    ),
-                );
+                let fatigue = config
+                    .fatigue
+                    .exerted(person.number(P::FATIGUE), person.number(P::WORK));
+                person.set_number(P::FATIGUE, fatigue);
                 let cooldown = person.number(P::COOLDOWN);
                 person.set_number(P::COOLDOWN, max(cooldown, 1) - 1);
                 let fertile = age >= ADULTHOOD
@@ -760,26 +762,24 @@ impl<'a> HouseholdDay<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cube]
 pub(super) fn advance(
     config: &EconomyConfig,
     tiles: &HouseholdTiles,
     today: u32,
     household: u32,
-    first: u32,
-    count: u32,
+    members: MemberSpan,
     #[comptime] stage: Stage,
     #[comptime] model: PopulationModel,
 ) {
-    let mut day = HouseholdDay::new(config, tiles, today, household, first, count);
+    let mut day = HouseholdDay::new(config, tiles, today, household, members);
     let profile = day.profile(stage, model);
     match stage {
         Stage::Observation => day.observe(&profile),
         Stage::Diet => day.after_labor(&profile),
         Stage::Requirements => day.requirements(&profile),
         Stage::Mortality => match model {
-            PopulationModel::Cohorts => crate::simulation::demography::cohorts::advance(
+            PopulationModel::Cohorts => cohorts::advance(
                 &mut day.ledger,
                 &day.actors,
                 &day.policy,

@@ -99,7 +99,7 @@ pub(in crate::simulation::economy) fn collect(
                 );
                 let uncommitted = positive(cash, ledger.value(Field::CartagePayable, actor));
                 let mut funded = uncommitted;
-                if comptime!(config.food_income == FoodIncome::PurchasingPower)
+                if comptime!(config.food.income == FoodIncome::PurchasingPower)
                     && quote > config.household_rent
                 {
                     let next_order = times(

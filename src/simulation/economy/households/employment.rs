@@ -61,7 +61,7 @@ impl StandingJob {
         let mut work = code_word::<OutsideWork>(OutsideWork::NewContract);
         if self.active && economy.ledger.number(Field::Plan, firm) == 0 {
             let budget = ShiftBudget::new(&economy.ledger, control, firm);
-            let seasonal = config.home.harvest_days < 365
+            let seasonal = config.home.seasonal()
                 && farming::FarmSite::new(firm, economy.actors.kind(firm).bits())
                     .is_farm(&economy.ledger);
             let funded = Code::<OutsideWork>::select(
@@ -311,6 +311,10 @@ pub(in crate::simulation::economy) fn bid_for_vacancies(
     }
 }
 
+#[allow(
+    clippy::manual_is_multiple_of,
+    reason = "CubeCL lowers explicit integer remainder"
+)]
 #[cube]
 pub(in crate::simulation::economy) fn adjust_wage(
     ledger: &mut Ledger<'_>,
@@ -330,11 +334,11 @@ pub(in crate::simulation::economy) fn adjust_wage(
         if comptime!(config.economy == Economy::Industrial) {
             cash = positive(cash, rent::obligation(&*ledger, control, firm));
             let seasonal_idle = plan == 0
-                && config.home.harvest_days < 365
+                && config.home.seasonal()
                 && farming::FarmSite::new(firm, good).is_farm(&*ledger);
             let batch = ledger.value(Field::OutputTicks, firm);
             cut = ledger.number(Field::Slots, firm) == 0
-                && (day + firm) % 30 == 0
+                && (day + firm) % REVIEW_DAYS == 0
                 && !seasonal_idle
                 && !equal(excess, zero())
                 && equal(ledger.value(Field::Unfilled, firm), zero())

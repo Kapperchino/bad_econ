@@ -23,6 +23,10 @@ impl Code<ActorKind> {
             && self.is_not(comptime!(ActorKind::Firm(Good::Housing)))
             && self.is_not(comptime!(ActorKind::Firm(Good::Railway)))
     }
+
+    fn produces_staple(&self) -> bool {
+        self.produces(Good::Grain) || self.produces(Good::Flour) || self.produces(Good::Bread)
+    }
 }
 
 #[derive(CubeType)]
@@ -112,7 +116,7 @@ impl ActorDay {
         let kind = economy.actors.kind(id);
         employment::post_wage(&mut economy.ledger, control, id);
         let mut demand = economy.ledger.value(Field::Demand, id);
-        if kind.bits() <= good_word(Good::Bread) {
+        if kind.produces_staple() {
             demand = farming::production_target(control, demand);
         }
         let mut desired = proposed_starts(
@@ -230,7 +234,7 @@ impl ActorDay {
         {
             enterprises::expand(tables, economy, control, id);
             let has_kitchen = food::HomeKitchen::available(&economy.ledger, id);
-            let mut farm = household_production::HouseholdFarm::new(&mut economy.ledger, id, day);
+            let mut farm = home_production::HouseholdFarm::new(&mut economy.ledger, id, day);
             farm.open_grain_quote();
             if has_kitchen {
                 farm.produce(control);
@@ -252,12 +256,12 @@ impl ActorDay {
         let kind = economy.actors.kind(id);
         match kind.bits() {
             ActorKind::HOUSEHOLD_WORD => {
-                let paid = household_production::PaidWork::load(&economy.ledger, control, id);
+                let paid = home_production::PaidWork::load(&economy.ledger, control, id);
                 let prior_income = economy.ledger.value(Field::IncomeForecast, id);
                 let income = blend(
                     prior_income,
                     times(paid.earnings, POLICY_SCALE).record(control),
-                    POLICY_SCALE / 30,
+                    POLICY_SCALE / REVIEW_DAYS,
                     control,
                 );
                 economy.ledger.set(Field::IncomeForecast, id, income);
@@ -307,11 +311,7 @@ impl ActorDay {
                     economy.ledger.number(Field::FoodNeed, id) - consumed.extract(LOW_WORD);
                 economy.ledger.set_number(Field::Shortage, id, shortage);
                 let previous_fatigue = economy.ledger.number(Field::Fatigue, id);
-                let mut fatigue = min(previous_fatigue + config.work_fatigue, POLICY_SCALE);
                 let work = paid.minutes;
-                if work == 0 {
-                    fatigue = max(previous_fatigue, config.rest_recovery) - config.rest_recovery;
-                }
                 let workers = match comptime!(config.cohorts) {
                     Feature::Enabled => max(economy.ledger.number(Field::EligibleWorkers, id), 1),
                     Feature::Disabled => 1u32,
@@ -322,25 +322,7 @@ impl ActorDay {
                     Feature::Enabled => (work + home + research) / workers,
                     Feature::Disabled => work + research,
                 };
-                match comptime!((config.household_policy, config.cohorts)) {
-                    (Feature::Enabled, _) => {
-                        fatigue = KernelFatigue {
-                            fatigue: previous_fatigue,
-                            response: config.fatigue_response,
-                            exertion_minutes: exertion,
-                            rest_minutes: config.rest_minutes,
-                        }
-                        .next_fatigue();
-                    }
-                    (Feature::Disabled, Feature::Enabled) => {
-                        let tired = previous_fatigue + exertion * config.work_fatigue / 480;
-                        fatigue = min(
-                            max(tired, config.rest_recovery) - config.rest_recovery,
-                            POLICY_SCALE,
-                        );
-                    }
-                    (Feature::Disabled, Feature::Disabled) => {}
-                }
+                let fatigue = config.fatigue.next(previous_fatigue, work, exertion);
                 economy.ledger.set_number(Field::Fatigue, id, fatigue);
             }
             self::CONSTRUCTION_KIND => {
@@ -444,8 +426,8 @@ impl ActorDay {
             );
         }
         if kind.is_household() && comptime!(config.home_mode == Feature::Enabled) {
-            enterprises::household_quote(&mut economy.ledger, control, id);
-            household_production::HouseholdFarm::new(&mut economy.ledger, id, day)
+            home_production::adjust_bread_quote(&mut economy.ledger, control, id);
+            home_production::HouseholdFarm::new(&mut economy.ledger, id, day)
                 .close_grain_sales(control);
         }
         let firm = enterprises::FirmPolicy::new(id);
@@ -487,7 +469,7 @@ impl ActorDay {
             let mut unfilled = orders.unfilled;
             if comptime!(
                 config.economy == Economy::Industrial && config.home_mode == Feature::Enabled
-            ) && config.home.harvest_days < 365
+            ) && config.home.seasonal()
                 && kind.produces(Good::Grain)
                 && farming::FarmSite::new(id, kind.bits()).is_farm(&economy.ledger)
             {

@@ -84,19 +84,21 @@ pub(in crate::simulation) fn nearest_living_household(
 }
 
 fn heirs(state: &State) -> HashMap<u64, usize> {
-    (0..state.actors.len()).fold(HashMap::new(), |mut heirs, actor| {
-        match (
-            state.actors.kind(actor),
-            state.get(Field::ParentHousehold, actor),
-            state.get(Field::LivingMembers, actor),
-        ) {
-            (ActorKind::Household, parent @ 1.., 1..) => {
-                heirs.entry(parent).or_insert(actor);
+    (0..state.actors.len())
+        .filter_map(|actor| {
+            match (
+                state.actors.kind(actor),
+                state.get(Field::ParentHousehold, actor),
+                state.get(Field::LivingMembers, actor),
+            ) {
+                (ActorKind::Household, parent @ 1.., 1..) => Some((parent, actor)),
+                _ => None,
             }
-            _ => (),
-        }
-        heirs
-    })
+        })
+        .fold(HashMap::new(), |mut heirs, (parent, actor)| {
+            heirs.entry(parent).or_insert(actor);
+            heirs
+        })
 }
 
 fn successor(

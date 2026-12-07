@@ -445,7 +445,7 @@ pub(in crate::simulation::economy) fn record(
     let config = economy.ledger.config;
     if firm < config.actors && pricing::merchant(&economy.ledger, firm) {
         let output = economy.actors.kind(firm).bits();
-        let terms = household_production::TradeFields::new(&economy.actors, config, firm, good);
+        let terms = eligibility::TradeFields::new(&economy.actors, config, firm, good);
         let ledger = &mut economy.ledger;
         let sales = ledger.value(Field::Sales, firm);
         let prior_sales = config.fields - comptime!(RetailHistory::PriorSales.offset() as u32);

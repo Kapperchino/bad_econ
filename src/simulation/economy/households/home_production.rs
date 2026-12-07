@@ -1,166 +1,11 @@
-use crate::domain::{Economy, food::FoodIncome};
+use crate::domain::{
+    Economy,
+    enterprise::HouseholdProduction,
+    food::{FoodIncome, WheatHusbandry},
+};
 use crate::simulation::economy::*;
 
-#[cube]
-pub(in crate::simulation::economy) fn reserve(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    actor: u32,
-    good: u32,
-) -> Ticks {
-    let config = economy.ledger.config;
-    let mut held = zero();
-    if economy.actors.kind(actor).is_household() && good == good_word(Good::Bread) {
-        held = ticks(
-            economy.ledger.number(Field::FoodNeed, actor)
-                * (food::HouseholdRation::shopping_days(config) + 1),
-            0,
-        );
-    }
-    if good == good_word(Good::Grain) {
-        held = economy.ledger.value(Field::GrainReserve, actor);
-    }
-    if pricing::merchant(&economy.ledger, actor) {
-        let available = market::search::exchange::capacity(&economy.ledger, actor);
-        let stock = economy.ledger.value_at(good, actor);
-        let protected = market::distribution::flour_reserve(tables, economy, actor, good);
-        held = maximum(positive(stock, available), protected);
-    }
-    held
-}
-
-#[derive(CubeType)]
-pub(in crate::simulation::economy) struct TradeFields {
-    pub stock: u32,
-    pub price: u32,
-    pub sales: u32,
-}
-
-#[cube]
-impl TradeFields {
-    pub fn new(actors: &ActorTable, config: &EconomyConfig, seller: u32, good: u32) -> Self {
-        let grain = good == good_word(Good::Grain) && actors.kind(seller).is_household();
-        TradeFields {
-            stock: trade_stock_field(good),
-            price: select(
-                grain,
-                field_word(Field::GrainQuote),
-                select(
-                    good > 0
-                        && !actors.kind(seller).is_household()
-                        && actors.kind(seller).bits() != good,
-                    pricing::retail_field(
-                        config,
-                        good,
-                        comptime!(crate::domain::RetailAccount::Quote),
-                    ),
-                    field_word(Field::Price),
-                ),
-            ),
-            sales: select(
-                grain,
-                field_word(Field::GrainSales),
-                field_word(Field::Sales),
-            ),
-        }
-    }
-}
-
-#[cube]
-pub(in crate::simulation::economy) fn trade_stock_field(good: u32) -> u32 {
-    select(
-        good == good_word(Good::Construction),
-        field_word(Field::Pipeline),
-        good,
-    )
-}
-
-#[cube]
-pub(in crate::simulation::economy) fn supplier(
-    economy: &EconomyView<'_>,
-    actor: u32,
-    good: u32,
-) -> bool {
-    let config = economy.ledger.config;
-    let k = economy.actors.kind(actor);
-    let household_good = good == good_word(Good::Bread)
-        || (comptime!(config.home_mode == Feature::Enabled)
-            && good == good_word(Good::Grain)
-            && economy.ledger.number(Field::LivingMembers, actor) > 0
-            && economy.ledger.number(Field::GrainQuote, actor) > 0);
-    let dealer = pricing::merchant(&economy.ledger, actor);
-    if good == good_word(Good::Construction) {
-        k.bits() == good && !dealer
-    } else {
-        dealer || k.bits() == good || (k.is_household() && household_good)
-    }
-}
-
-#[cube]
-pub(in crate::simulation::economy) fn offers(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    actor: u32,
-    good: u32,
-) -> bool {
-    supplier(economy, actor, good)
-        && lt(
-            reserve(tables, economy, actor, good),
-            economy.ledger.value_at(trade_stock_field(good), actor),
-        )
-}
-
-#[cube]
-pub(in crate::simulation::economy) fn counterparty(
-    economy: &EconomyView<'_>,
-    buyer: u32,
-    seller: u32,
-    good: u32,
-    quote: u32,
-    trip: u32,
-) -> bool {
-    let buyer_is_dealer = pricing::distributor(&economy.ledger, buyer);
-    let seller_is_dealer = pricing::distributor(&economy.ledger, seller);
-    let output = economy.actors.kind(seller).bits();
-    if good == good_word(Good::Construction) {
-        output == good && !seller_is_dealer
-    } else if buyer_is_dealer && seller_is_dealer {
-        market::distribution::profitable_resale(economy, buyer, seller, good, quote, trip)
-    } else if comptime!(economy.ledger.config.separate_stores == Feature::Enabled) {
-        let buyer_kind = economy.actors.kind(buyer);
-        let store = pricing::shop(&economy.ledger, seller);
-        let factory = output > 0 && !pricing::merchant(&economy.ledger, seller);
-        if buyer_kind.is_household() {
-            store
-        } else if pricing::shop(&economy.ledger, buyer) {
-            seller_is_dealer
-                || (factory
-                    && economy.actors.capacity(buyer)
-                        >= comptime!(
-                            crate::domain::enterprise::EnterpriseModel::FACTORY_PURCHASE_CAPACITY
-                        ))
-        } else if buyer_is_dealer {
-            !pricing::merchant(&economy.ledger, seller)
-        } else if good == good_word(Good::Grain) {
-            seller_is_dealer
-                || (buyer_kind.bits() == good_word(Good::Flour)
-                    && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
-        } else {
-            factory || seller_is_dealer
-        }
-    } else if buyer_is_dealer {
-        !seller_is_dealer
-    } else if good == good_word(Good::Grain) {
-        seller_is_dealer
-            || (economy.actors.kind(buyer).bits() == good_word(Good::Flour)
-                && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
-    } else {
-        output > 0 || comptime!(economy.ledger.config.home_mode == Feature::Disabled)
-    }
-}
-
-const SEED_RETURN: u32 = crate::domain::food::WheatHusbandry::GROSS_PARTS;
-const SALES_WINDOW: u32 = 30;
+const SEED_RETURN: u32 = WheatHusbandry::GROSS_PARTS;
 
 #[cube]
 fn seed_required(control: &mut [u32], work: Ticks, minutes: u32) -> Ticks {
@@ -233,6 +78,10 @@ impl GrainReview {
         }
     }
 
+    #[allow(
+        clippy::manual_is_multiple_of,
+        reason = "CubeCL lowers explicit integer remainder"
+    )]
     fn markdown_floor(&self, config: &EconomyConfig) -> u32 {
         let minutes = native(self.minutes);
         let earnings = native(self.earnings);
@@ -312,7 +161,7 @@ impl<'a> HouseholdFarm<'a> {
         let actor = self.actor;
         let seed = seed_reserve(&self.ledger, control, actor);
         let config = self.ledger.config;
-        let reserve = if comptime!(config.food_income == FoodIncome::PurchasingPower) {
+        let reserve = if comptime!(config.food.income == FoodIncome::PurchasingPower) {
             let stock = self.ledger.value(Field::Grain, actor);
             let daily_lot =
                 CheckedTicks::ceiling_ratio(positive(stock, seed), 1, self.date.days_to_harvest())
@@ -336,19 +185,14 @@ impl<'a> HouseholdFarm<'a> {
         let sales = self.ledger.value(Field::GrainSales, actor);
         let previous = self.ledger.value(Field::ExpectedGrainSales, actor);
         let forecast = plus(
-            ratio(
-                previous,
-                comptime!(SALES_WINDOW - 1),
-                comptime!(SALES_WINDOW),
-            )
-            .record(control),
-            ratio(sales, 365, comptime!(SALES_WINDOW)).record(control),
+            ratio(previous, comptime!(REVIEW_DAYS - 1), comptime!(REVIEW_DAYS)).record(control),
+            ratio(sales, 365, comptime!(REVIEW_DAYS)).record(control),
         )
         .record(control);
         self.ledger.set(Field::ExpectedGrainSales, actor, forecast);
         let quote = self.ledger.number(Field::GrainQuote, actor);
-        let scheduled = self.day % comptime!(SALES_WINDOW)
-            == comptime!(SALES_WINDOW - 1) - actor % comptime!(SALES_WINDOW);
+        let scheduled = self.day % comptime!(REVIEW_DAYS)
+            == comptime!(REVIEW_DAYS - 1) - actor % comptime!(REVIEW_DAYS);
         let review = GrainReview::observe(&self.ledger, control, actor);
         self.ledger.set(
             Field::GrainReviewEarnings,
@@ -532,7 +376,7 @@ impl<'a> HouseholdFarm<'a> {
             ),
             wood,
         );
-        let minutes = comptime!(crate::domain::enterprise::HouseholdProduction::FIREWOOD_MINUTES);
+        let minutes = comptime!(HouseholdProduction::FIREWOOD_MINUTES);
         let gathered = select(
             plots > 0 && !equal(self.ledger.value(Field::Tools, actor), zero()),
             minimum(needed, ticks(time / minutes, 0)),
@@ -573,4 +417,31 @@ impl<'a> HouseholdFarm<'a> {
             max(time, selected_time) - selected_time,
         );
     }
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn adjust_bread_quote(
+    ledger: &mut Ledger<'_>,
+    control: &mut [u32],
+    household: u32,
+) {
+    let config = ledger.config;
+    let reserve = ticks(
+        ledger.number(Field::FoodNeed, household)
+            * (food::HouseholdRation::shopping_days(config) + 1),
+        0,
+    );
+    let excess = positive(ledger.value(Field::Bread, household), reserve);
+    let sales = ledger.value(Field::Sales, household);
+    let multiplier = select(
+        lt(excess, sales),
+        PRICE_SCALE + PRICE_SCALE / 20,
+        select(
+            lt(sales, excess),
+            PRICE_SCALE - PRICE_SCALE / 20,
+            PRICE_SCALE,
+        ),
+    );
+    let quote = pricing::PriceQuote::load(&*ledger, household);
+    quote.adjust(ledger, control, multiplier);
 }

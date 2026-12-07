@@ -89,16 +89,12 @@ impl Supply {
         let kind = economy.actors.kind(actor);
         let producer = !kind.is_household()
             && (kind.bits() == good || pricing::merchant(&economy.ledger, actor));
-        let supplier = household_production::supplier(economy, actor, good);
-        let terms = household_production::TradeFields::new(
-            &economy.actors,
-            economy.ledger.config,
-            actor,
-            good,
-        );
+        let supplier = eligibility::supplier(economy, actor, good);
+        let terms =
+            eligibility::TradeFields::new(&economy.actors, economy.ledger.config, actor, good);
         let available = positive(
             economy.ledger.value_at(terms.stock, actor),
-            household_production::reserve(tables, economy, actor, good),
+            eligibility::reserve(tables, economy, actor, good),
         );
         Supply {
             quote: economy.ledger.number_at(terms.price, actor),

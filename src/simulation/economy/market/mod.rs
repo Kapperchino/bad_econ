@@ -2,6 +2,7 @@ use crate::simulation::system::{Kernel, Partitioning, Tiling};
 pub(in crate::simulation) mod construction;
 pub(super) mod demand;
 pub(in crate::simulation::economy) mod distribution;
+pub(in crate::simulation::economy) mod eligibility;
 pub(in crate::simulation) mod farm_offers;
 pub(in crate::simulation) mod feedback;
 pub(in crate::simulation) mod indexing;

@@ -1,15 +1,16 @@
-use super::{ITEM, RECORD_WORD, StateWords, firm_reserve, word_count};
+use super::{ITEM, RECORD_WORD, firm_reserve, word_count};
 use crate::domain::{Field, State, enterprise::EstateStatus};
 use crate::ledger::TickLayout;
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::configuration::{EconomyConfig, EconomySettings};
+use crate::simulation::economy::policy::POLICY_SCALE;
 use crate::simulation::{
     Device,
     storage::{
-        codes::{KernelActorKind, code_word},
-        layout::ActorLayout,
+        codes::code_word,
         rows::word_layout,
         segments::{Member, Segmented},
+        state::*,
         tiles::{Row, RowMut, Words},
         words::*,
     },
@@ -221,22 +222,6 @@ struct DistributionInput {
 }
 
 #[derive(CubeType, Clone)]
-struct ActorKinds {
-    words: Words,
-    stride: u32,
-}
-
-#[cube]
-impl ActorKinds {
-    fn kind(&self, actor: u32) -> KernelActorKind {
-        KernelActorKind::load(
-            self.words
-                .get(comptime!(ActorLayout::KIND as u32) * self.stride + actor),
-        )
-    }
-}
-
-#[derive(CubeType, Clone)]
 struct ShareAccounts {
     shares: Words,
     offsets: Words,
@@ -274,11 +259,8 @@ impl Kernel for OwnershipPayments {
 
     fn execute(mut input: PaymentInput, space: &Partitioning) {
         let config = EconomyConfig::of(input.config);
-        let ledger = StateWords::new(Words::buffer(&input.state), &config);
-        let actors = ActorKinds {
-            words: Words::buffer(&input.actors),
-            stride: config.actors,
-        };
+        let ledger = Ledger::new(&Words::buffer(&input.state), &config);
+        let actors = ActorTable::buffer(&input.actors);
         let shares = input.shares.tile(space);
         let beneficiaries = Words::of(&input.beneficiaries.tile(space), ITEM);
         let payments = input.payments.tile_mut(space);
@@ -308,7 +290,7 @@ impl Kernel for OwnershipDistribution {
 
     fn execute(mut input: DistributionInput, space: &Partitioning) {
         let config = EconomyConfig::of(input.config);
-        let mut ledger = StateWords::new(Words::buffer(&input.state), &config);
+        let mut ledger = Ledger::new(&Words::buffer(&input.state), &config);
         let accounts = ShareAccounts {
             shares: Words::buffer(&input.shares),
             offsets: Words::buffer(&input.offsets),
@@ -330,8 +312,8 @@ impl Kernel for OwnershipDistribution {
 
 #[cube]
 fn payment(
-    ledger: &StateWords<'_>,
-    actors: &ActorKinds,
+    ledger: &Ledger<'_>,
+    actors: &ActorTable,
     firm: u32,
     units: u32,
     beneficiary: u32,
@@ -341,7 +323,11 @@ fn payment(
     let cash = ledger.value(Field::Cash, firm);
     let kind = actors.kind(firm);
     let reserve = firm_reserve(config, kind, ledger.value(Field::OperatingReserve, firm));
-    let amount = ratio(positive(cash, reserve), config.distribution_rate, 1000);
+    let amount = ratio(
+        positive(cash, reserve),
+        config.distribution_rate,
+        POLICY_SCALE,
+    );
     amount.faults.record(control);
     let payment = ratio(amount.value, units, 1_000_000);
     payment.faults.record(control);
@@ -354,12 +340,7 @@ fn payment(
 }
 
 #[cube]
-fn distribute(
-    ledger: &mut StateWords<'_>,
-    accounts: &ShareAccounts,
-    actor: u32,
-    control: &mut [u32],
-) {
+fn distribute(ledger: &mut Ledger<'_>, accounts: &ShareAccounts, actor: u32, control: &mut [u32]) {
     let start = accounts.offsets.get(actor);
     let end = accounts.offsets.get(actor + 1);
     if actor < ledger.config.actors && start < end {

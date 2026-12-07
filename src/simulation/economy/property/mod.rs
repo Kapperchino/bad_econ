@@ -179,14 +179,15 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<Consolidat
         .code::<EnterpriseModel>(farm)
         .is(EnterpriseModel::Producer);
     let completed = !PropertySite::new(farm).has_construction_project(&economy.ledger);
-    let labor_efficient = if comptime!(config.commercial_wheat == WheatHusbandry::NorfolkFourCourse)
-        && config.home.harvest_days < 365
-    {
-        output * 365 * config.home.cultivation_minutes
-            > labor * farming::CropCalendar::new(config).paid_days(good_word(Good::Grain))
-    } else {
-        output * config.home.cultivation_minutes > labor
-    };
+    let labor_efficient =
+        if comptime!(config.food.commercial_wheat == WheatHusbandry::NorfolkFourCourse)
+            && config.home.seasonal()
+        {
+            output * 365 * config.home.cultivation_minutes
+                > labor * farming::CropCalendar::new(config).paid_days(good_word(Good::Grain))
+        } else {
+            output * config.home.cultivation_minutes > labor
+        };
     Code::<ConsolidationState>::select(
         operating
             && producer
@@ -209,7 +210,7 @@ fn consolidate(
     members: &Members,
 ) {
     let config = economy.ledger.config;
-    let farms = config.grain_farms.len() as u32 - 1;
+    let farms = config.grain_farms.len() - 1;
     let mut statuses = Shared::<[u32]>::new_slice(CONSOLIDATION_WORKGROUP);
     let mut start = 0u32;
     while start < farms {
@@ -473,7 +474,7 @@ fn consolidate_farm(
 }
 
 #[cube]
-fn property_region<'a>(config: &'a EconomyConfig, region: usize) -> RecordView {
+fn property_region(config: &EconomyConfig, region: usize) -> RecordView {
     RecordView::at(
         &config.property_regions,
         region * PropertyRegionRecord::WORDS,
@@ -482,7 +483,7 @@ fn property_region<'a>(config: &'a EconomyConfig, region: usize) -> RecordView {
 
 #[cube]
 fn region_count(config: &EconomyConfig) -> u32 {
-    config.property_regions.len() as u32 / comptime!(PropertyRegionRecord::WORDS as u32)
+    config.property_regions.len() / comptime!(PropertyRegionRecord::WORDS as u32)
 }
 
 #[cube]
@@ -578,17 +579,17 @@ impl PropertySite {
                     0u32,
                 );
             }
-            let whole = divide(output, 1000);
-            let fraction = minus(output, times(whole, 1000).record(control));
+            let whole = divide(output, POLICY_SCALE);
+            let fraction = minus(output, times(whole, POLICY_SCALE).record(control));
             let carried = ledger.number(Field::ScaleRemainder, actor);
             let fractional = fraction.extract(LOW_WORD) * bonus + carried;
             let extra = plus(
                 times(whole, bonus).record(control),
-                ticks(fractional / 1000, 0),
+                ticks(fractional / POLICY_SCALE, 0),
             )
             .record(control);
             let scaled = plus(output, extra).record(control);
-            ledger.set_number(Field::ScaleRemainder, actor, fractional % 1000);
+            ledger.set_number(Field::ScaleRemainder, actor, fractional % POLICY_SCALE);
             scaled
         } else {
             output
@@ -603,8 +604,8 @@ impl PropertySite {
             let mut selected = current;
             for region in 0..config.property_regions.len() / PropertyRegionRecord::WORDS as u32 {
                 selected = select(
-                    current == 0 && contains(&economy.actors, config, region as u32, actor),
-                    region as u32 + 1,
+                    current == 0 && contains(&economy.actors, config, region, actor),
+                    region + 1,
                     selected,
                 );
             }

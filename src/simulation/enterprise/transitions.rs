@@ -19,11 +19,9 @@ enum LandTenure {
 
 impl LandTenure {
     fn of(scenario: &Scenario) -> Self {
-        match scenario.config().property.is_some()
-            || scenario.config().economy == Economy::Industrial
-        {
-            true => Self::Forfeited,
-            false => Self::Portable,
+        match (&scenario.config().property, scenario.config().economy) {
+            (None, Economy::Agrarian) => Self::Portable,
+            _ => Self::Forfeited,
         }
     }
 }

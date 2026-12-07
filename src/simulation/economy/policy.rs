@@ -6,6 +6,7 @@ pub const GRAIN_MARKET_QUOTES: u32 = 32;
 pub const HOUSEHOLD_SEARCH_SAMPLES: u32 = 128;
 pub const COMMUTE_LEGS: u32 = 2;
 pub const POLICY_SCALE: u32 = 1000;
+pub const REVIEW_DAYS: u32 = 30;
 pub const PRICE_SCALE: u32 = 1_000_000;
 pub const PRICE_INDEX_BITS: u32 = 5;
 pub const PRICE_INDEX_LIMIT: u32 = 1 << PRICE_INDEX_BITS;

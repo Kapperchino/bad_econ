@@ -346,7 +346,7 @@ impl Simulation {
         match market {
             Market::Input(Good::Grain) => self.economy.config.grain_rounds as usize,
             Market::Input(good) | Market::Consumer(good)
-                if self.economy.config.food_income == FoodIncome::PurchasingPower
+                if self.economy.config.food.income == FoodIncome::PurchasingPower
                     && !matches!(
                         good,
                         Good::Grain

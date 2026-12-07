@@ -147,7 +147,7 @@ impl PurchaseRequest {
             let held = economy.ledger.stock_with_transit(good, id).record(control);
             let gap = positive(order.wanted, held);
             if comptime!(
-                config.food_income == FoodIncome::PurchasingPower
+                config.food.income == FoodIncome::PurchasingPower
                     && matches!(
                         parameters.market,
                         MarketFlag::Input(_) | MarketFlag::Household
@@ -259,7 +259,7 @@ impl PurchaseRequest {
         {
             search = true;
             wanted = if good == good_word(Good::Grain) {
-                household_production::seed_reserve(&economy.ledger, control, id)
+                home_production::seed_reserve(&economy.ledger, control, id)
             } else {
                 let days = food::HouseholdRation::shopping_days(config);
                 let bread = economy

@@ -344,7 +344,7 @@ pub(in crate::simulation::economy) fn input_counterparty(
                 parameters.settlement_rotation,
             )
     } else {
-        household_production::counterparty(economy, buyer, seller, good, quote, trip)
+        eligibility::counterparty(economy, buyer, seller, good, quote, trip)
     };
     eligible && !exchange::exhausted(economy.ledger.config, tables, parameters, buyer, seller)
 }
@@ -596,7 +596,7 @@ impl OfferRequest {
                 seller_fare: 0,
                 days: 0,
             };
-            if !market_is_purchase_for_household(
+            if !eligibility::household_purchase(
                 &economy.actors,
                 self.buyer,
                 comptime!(parameters.market),

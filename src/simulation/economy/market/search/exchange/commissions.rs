@@ -414,7 +414,7 @@ impl Kernel for CompleteOrders {
                             );
                             let good = input.parameters.traded_good();
                             let actor_table = input.actors.clone();
-                            let terms = household_production::TradeFields::new(
+                            let terms = eligibility::TradeFields::new(
                                 &actor_table,
                                 &input.config,
                                 seller,

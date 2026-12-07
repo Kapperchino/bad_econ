@@ -360,8 +360,7 @@ fn list_wholesaler(input: &mut ListWholesalersTiles, firm: u32) {
                     && good != good_word(Good::Construction)
                     && !equal(ledger.value_at(good, firm), zero())
                 {
-                    let terms =
-                        household_production::TradeFields::new(&economy.actors, config, firm, good);
+                    let terms = eligibility::TradeFields::new(&economy.actors, config, firm, good);
                     ask = ledger.number_at(terms.price, firm);
                     if ask > 0 {
                         store_key(

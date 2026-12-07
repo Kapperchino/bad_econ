@@ -53,7 +53,7 @@ impl HouseholdRation {
     }
 
     pub fn reserve(&self, config: &EconomyConfig) -> u32 {
-        match comptime!(config.food_income) {
+        match comptime!(config.food.income) {
             FoodIncome::PurchasingPower => self.minimum(),
             FoodIncome::Nominal => self.desired,
         }
@@ -61,7 +61,7 @@ impl HouseholdRation {
 
     pub fn purchase(&self, config: &EconomyConfig, parameters: &EconomyParameters) -> u32 {
         select(
-            comptime!(config.food_income == FoodIncome::PurchasingPower)
+            comptime!(config.food.income == FoodIncome::PurchasingPower)
                 && parameters.early_round(),
             self.minimum(),
             self.desired,
@@ -88,7 +88,7 @@ impl HomeKitchen {
     }
 
     pub fn budget_days(ledger: &Ledger<'_>, household: u32, day: u32) -> u32 {
-        let seasonal = Self::available(ledger, household) && ledger.config.home.harvest_days < 365;
+        let seasonal = Self::available(ledger, household) && ledger.config.home.seasonal();
         select(
             seasonal,
             max(
@@ -111,7 +111,7 @@ impl HomeKitchen {
     }
 
     pub fn new(ledger: &Ledger<'_>, household: u32) -> Self {
-        let calibrated = ledger.config.wheat_kg_per_hectare > 0;
+        let calibrated = ledger.config.food.wheat_kg_per_hectare > 0;
         HomeKitchen {
             flour_units: select(calibrated, BAKING_FLOUR_UNITS, 1u32),
             bread_units: select(calibrated, BAKING_BREAD_UNITS, 1u32),
@@ -157,7 +157,7 @@ impl HomeKitchen {
 impl BreadDemand {
     pub fn target(&self, config: &EconomyConfig) -> u32 {
         let gross = select(
-            comptime!(config.food_income == FoodIncome::PurchasingPower),
+            comptime!(config.food.income == FoodIncome::PurchasingPower),
             plus(
                 divide(self.expected_income, POLICY_SCALE),
                 self.daily_savings,
@@ -173,10 +173,10 @@ impl BreadDemand {
                 1,
             ));
         let tier = Code::<BreadTier>::select(
-            per_capita >= u64::cast_from(config.food_rich_salary),
+            per_capita >= u64::cast_from(config.food.rich_salary),
             Code::<BreadTier>::of(BreadTier::Rich),
             Code::<BreadTier>::select(
-                per_capita >= u64::cast_from(config.food_medium_salary),
+                per_capita >= u64::cast_from(config.food.medium_salary),
                 Code::<BreadTier>::of(BreadTier::Medium),
                 Code::<BreadTier>::of(BreadTier::Low),
             ),
@@ -195,10 +195,9 @@ impl BreadDemand {
                 u64::cast_from(self.members * config.household_need * 10),
             ) as u32,
         );
-        select(
-            config.food_medium_salary > 0,
+        config.food.rationed(
             select(
-                comptime!(config.food_income == FoodIncome::PurchasingPower),
+                comptime!(config.food.income == FoodIncome::PurchasingPower),
                 purchasing,
                 nominal,
             ),

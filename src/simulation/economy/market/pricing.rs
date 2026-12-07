@@ -246,7 +246,7 @@ impl FirmPricing {
         let config = ledger.config;
         let payroll = batch_pay(ledger, firm);
         let mut cost = select(
-            farming::FarmSite::new(firm, good).is_farm(ledger) && config.home.harvest_days < 365,
+            farming::FarmSite::new(firm, good).is_farm(ledger) && config.home.seasonal(),
             divide(
                 times(payroll, farming::CropCalendar::new(config).paid_days(good)).record(control),
                 365,
@@ -641,7 +641,7 @@ pub(in crate::simulation::economy) fn offer_price(
     let offered = if good == good_word(Good::Construction) {
         status.is(EnterpriseState::Operating)
     } else {
-        household_production::offers(tables, economy, seller, good)
+        eligibility::offers(tables, economy, seller, good)
     };
     let available = (economy.actors.kind(seller).bits() == good
         || merchant(&economy.ledger, seller))
@@ -660,12 +660,7 @@ pub(in crate::simulation::economy) fn posted_price(
     seller: u32,
     good: u32,
 ) -> u32 {
-    let terms = household_production::TradeFields::new(
-        &economy.actors,
-        economy.ledger.config,
-        seller,
-        good,
-    );
+    let terms = eligibility::TradeFields::new(&economy.actors, economy.ledger.config, seller, good);
     economy.ledger.number_at(terms.price, seller)
 }
 
@@ -964,9 +959,7 @@ impl<'a> ReplacementMarket<'a> {
                         let trip = economy.actors.distance(buyer, seller);
                         let construction = good == good_word(Good::Construction);
                         if trip <= config.search_radius
-                            && household_production::counterparty(
-                                economy, buyer, seller, good, price, trip,
-                            )
+                            && eligibility::counterparty(economy, buyer, seller, good, price, trip)
                             && FirmPricing::new(seller, good)
                                 .offers_delivery(tables, control, economy, buyer, trip, price)
                         {

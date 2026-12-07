@@ -245,7 +245,7 @@ impl Kernel for HistogramTotals {
                 let total = parallel::reduce::<u32>(total, comptime!(Reduction::Sum), &members);
                 if members.unit == 0 && bin < HISTOGRAM_BINS {
                     let target = histogram_word(bin) as usize;
-                    input.control[target] = input.control[target] + total;
+                    input.control[target] += total;
                 }
             }
         }
@@ -333,7 +333,7 @@ impl Kernel for SelectedValidation {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let index = members.item;
-                if index < input.indices.len() as u32 {
+                if index < input.indices.len() {
                     let audit = LedgerAudit::new(
                         &input.state,
                         &input.config,
@@ -487,6 +487,10 @@ impl<'a> LedgerAudit<'a> {
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "CubeCL cannot bundle mutable buffers in a struct"
+    )]
     fn validate_actors(
         &self,
         control: &mut [u32],
@@ -569,6 +573,10 @@ impl<'a> LedgerAudit<'a> {
         total.check(held, control);
     }
 
+    #[allow(
+        clippy::manual_is_multiple_of,
+        reason = "CubeCL lowers explicit integer remainder"
+    )]
     fn mark_transit(
         &self,
         ring_mask: &mut [u32],

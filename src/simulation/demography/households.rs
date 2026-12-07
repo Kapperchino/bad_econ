@@ -31,7 +31,7 @@ impl DemographyRuntime {
         formations: &[HouseholdFormation],
         actors: usize,
     ) -> Result<Self> {
-        match self.model() {
+        match self.model {
             PopulationModel::Cohorts => {
                 let mut grown = self.clone();
                 grown.extend_firms(device, actors);

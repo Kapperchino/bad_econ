@@ -1,9 +1,5 @@
 use crate::simulation::DeviceEconomy;
-use crate::simulation::storage::{
-    layout::{LOW_WORD, TICK_WORDS},
-    state::*,
-    tiles::Words,
-};
+use crate::simulation::storage::{state::*, tiles::Words};
 use crate::simulation::system::Partitioning;
 pub(super) mod acquisitions;
 mod assets;
@@ -34,14 +30,14 @@ use super::{
 };
 use crate::domain::{
     ActorKind, Field, Good, MOVING_FARE,
-    codes::StateCode,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
 use crate::simulation::economy::configuration::{
     EconomyConfig, EconomySettings, Feature, MarketTables,
 };
+use crate::simulation::economy::policy::{POLICY_SCALE, REVIEW_DAYS};
 use crate::simulation::gpu::random::mix;
-use crate::simulation::storage::codes::{Code, KernelActorKind, code_word};
+use crate::simulation::storage::codes::{KernelActorKind, code_word};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::Dimension;
@@ -50,36 +46,6 @@ const ENTRY_CAPITAL: u32 = 10_000;
 const ITEM: Dimension = Dimension(2);
 const RECORD_WORD: Dimension = Dimension(3);
 
-#[derive(CubeType)]
-struct StateWords<'a> {
-    words: Words,
-    config: &'a EconomyConfig,
-}
-
-#[cube]
-impl<'a> StateWords<'a> {
-    fn new(words: Words, config: &'a EconomyConfig) -> Self {
-        StateWords::<'a> { words, config }
-    }
-
-    fn word(&self, #[comptime] field: Field, actor: u32) -> u32 {
-        self.config.coordinate(comptime!(field as u32), actor) * comptime!(TICK_WORDS as u32)
-    }
-
-    fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks {
-        self.words.amount(self.word(field, actor))
-    }
-
-    fn code<E: StateCode>(&self, actor: u32) -> Code<E> {
-        Code::<E>::load(self.value(comptime!(E::FIELD), actor).extract(LOW_WORD))
-    }
-
-    fn set(&mut self, #[comptime] field: Field, actor: u32, value: Ticks) {
-        let word = self.word(field, actor);
-        self.words.set_amount(word, value);
-    }
-}
-const FOUNDING_REVIEW_DAYS: u32 = 30;
 const FOUNDING_STREAM: u32 = 0x464f_554e;
 
 fn reserve_floor(kind: ActorKind, reserve: u64) -> u64 {
@@ -122,12 +88,13 @@ impl FoundingInterest {
                 + economy.ledger.number(Field::OlderAdults, household),
             0u32,
         );
-        let cycle = (day + household) / comptime!(FOUNDING_REVIEW_DAYS);
+        let cycle = (day + household) / comptime!(REVIEW_DAYS);
         let salt =
             mix(household ^ mix(cycle ^ mix(config.checkout_seed ^ comptime!(FOUNDING_STREAM))));
         let mut drawn = 0u32;
         for adult in 0..adults {
-            let draw = (u64::cast_from(mix(adult ^ salt)) * 1000u64) >> 32u64;
+            let draw =
+                (u64::cast_from(mix(adult ^ salt)) * comptime!(POLICY_SCALE as u64)) >> 32u64;
             drawn += u32::cast_from(draw < u64::cast_from(per_mille));
         }
         let individual = u32::cast_from(
@@ -135,10 +102,7 @@ impl FoundingInterest {
                 == code_word::<EntrepreneurialInterest>(EntrepreneurialInterest::Interested),
         );
         FoundingInterest {
-            founders: min(
-                select(pooled, drawn, individual),
-                comptime!(FOUNDING_REVIEW_DAYS),
-            ),
+            founders: min(select(pooled, drawn, individual), comptime!(REVIEW_DAYS)),
         }
     }
 
@@ -147,8 +111,7 @@ impl FoundingInterest {
     }
 
     fn reviews(&self, household: u32, day: u32) -> bool {
-        (day + household) % comptime!(FOUNDING_REVIEW_DAYS) * self.founders
-            % comptime!(FOUNDING_REVIEW_DAYS)
+        (day + household) % comptime!(REVIEW_DAYS) * self.founders % comptime!(REVIEW_DAYS)
             < self.founders
     }
 }
@@ -273,6 +236,32 @@ fn propose_enterprises(input: ProposalInput, space: &Partitioning) -> ProposedRe
     }
 }
 
+#[cube]
+fn produces_good(action: u32) -> bool {
+    action > 0 && action <= comptime!(Good::COUNT as u32)
+}
+
+#[cube]
+fn needs_living_household(action: u32) -> bool {
+    let request = KernelRequest::load(action);
+    action <= comptime!(Good::COUNT as u32)
+        || request.is(RequestKind::ProducerEntry)
+        || request.is(RequestKind::DistributorEntry)
+        || request.is(RequestKind::WageDependency)
+        || request.is(RequestKind::Purchase)
+        || request.is(RequestKind::StoreEntry)
+}
+
+#[cube]
+fn changes_ownership(action: u32) -> bool {
+    let request = KernelRequest::load(action);
+    produces_good(action)
+        || request.is(RequestKind::Invest)
+        || request.is(RequestKind::ProducerEntry)
+        || request.is(RequestKind::DistributorEntry)
+        || request.is(RequestKind::StoreEntry)
+}
+
 #[allow(
     clippy::manual_is_multiple_of,
     reason = "CubeCL lowers explicit integer remainder"
@@ -295,7 +284,7 @@ fn requests(
         if comptime!(config.home_mode == Feature::Enabled)
             && economy.actors.kind(actor).is_household()
         {
-            crate::simulation::economy::production::enterprises::mobility(
+            crate::simulation::economy::households::mobility::plan_move(
                 tables, economy, spatial, quotes, actor, day,
             );
         }
@@ -363,42 +352,39 @@ fn requests(
         if moving > 0 && moving <= day {
             action = KernelRequest::bare(RequestKind::Arrive).bits();
         }
-        let kind = economy.actors.kind(actor).bits();
+        let kind = economy.actors.kind(actor);
         let status = economy.ledger.code::<EnterpriseState>(actor);
         let living = economy.ledger.number(Field::LivingMembers, actor);
-        let action_kind = KernelRequest::load(action).kind();
-        if kind == 0
-            && living == 0
-            && (action <= Good::COUNT as u32 || action_kind >= RequestKind::ProducerEntry as u32)
-        {
+        if kind.is_household() && living == 0 && needs_living_household(action) {
             action = 0;
         }
         let estate = economy.ledger.number(Field::EstateSettled, actor);
-        if kind > 0 && status.is(EnterpriseState::Liquidating) {
+        if !kind.is_household() && status.is(EnterpriseState::Liquidating) {
             action = KernelRequest::bare(RequestKind::Close).bits();
         }
-        if kind == 0
+        if kind.is_household()
             && living == 0
             && (estate == code_word::<EstateStatus>(EstateStatus::Open)
                 || ((estate == code_word::<EstateStatus>(EstateStatus::AwaitingSettlement)
                     || estate == code_word::<EstateStatus>(EstateStatus::Unclaimed))
-                    && (day + actor) % 30 == 0))
+                    && (day + actor) % REVIEW_DAYS == 0))
         {
             action = KernelRequest::bare(RequestKind::Estate).bits();
         }
         let pending = economy.ledger.number(Field::PendingCapacity, actor);
         let building = crate::simulation::economy::property::PropertySite::new(actor)
             .has_construction_project(&economy.ledger);
-        if kind > 0 && status.is(EnterpriseState::Operating) && pending > 0 && !building {
+        if !kind.is_household() && status.is(EnterpriseState::Operating) && pending > 0 && !building
+        {
             action = KernelRequest::new(RequestKind::Expand, pending).bits();
         }
         let invested = economy.ledger.value(Field::EquityInvested, actor);
         if action == 0
-            && kind == 0
+            && kind.is_household()
             && living > 0
             && equal(invested, zero())
             && !lt(capital, ticks(20_000, 0))
-            && (day % 30 == 0 || pending_investment)
+            && (day % REVIEW_DAYS == 0 || pending_investment)
         {
             let samples = select(pending_investment, 1u32, 16u32);
             for sample in 0..samples {
@@ -407,7 +393,7 @@ fn requests(
                     KernelRequest::load(target.extract(0usize)).target(),
                     actor + day * 17 + sample * 31,
                 ) % config.actors;
-                let candidate_kind = economy.actors.kind(candidate).bits();
+                let candidate_kind = economy.actors.kind(candidate);
                 let status = economy.ledger.code::<EnterpriseState>(candidate);
                 let sales = economy.ledger.value(Field::Sales, candidate);
                 let demand = economy.ledger.value(Field::Demand, candidate);
@@ -428,7 +414,7 @@ fn requests(
                 let profitable = !equal(sales, zero()) && lt(packet_cost, times32(price, output));
                 let nearby = economy.actors.distance(actor, candidate) <= config.search_radius;
                 if action == 0
-                    && candidate_kind > 0
+                    && !candidate_kind.is_household()
                     && status.before(EnterpriseState::Liquidating)
                     && profitable
                     && nearby
@@ -439,24 +425,21 @@ fn requests(
                 }
             }
         }
-        if action == 0 && day % 30 == 0 && kind > 0 && status.is(EnterpriseState::Operating) {
+        if action == 0
+            && day % REVIEW_DAYS == 0
+            && !kind.is_household()
+            && status.is(EnterpriseState::Operating)
+        {
             let reserve = economy.ledger.value(Field::OperatingReserve, actor);
             action = opportunities::purchase(
                 &*economy,
                 spatial,
                 actor,
                 day,
-                positive(cash, firm_reserve(config, Code::load(kind), reserve)),
+                positive(cash, firm_reserve(config, kind, reserve)),
             );
         }
-        let action_kind = KernelRequest::load(action).kind();
-        let invests_or_later = action_kind >= RequestKind::Invest as u32;
-        let distributor_or_earlier = action_kind <= RequestKind::DistributorEntry as u32;
-        let store = action_kind == RequestKind::StoreEntry as u32;
-        let ownership_change = (action > 0 && action <= Good::COUNT as u32)
-            || (invests_or_later && distributor_or_earlier)
-            || store;
-        if people > 1 && ownership_change {
+        if people > 1 && changes_ownership(action) {
             economy
                 .ledger
                 .set(Field::InvestmentGood, actor, ticks(action, 0));

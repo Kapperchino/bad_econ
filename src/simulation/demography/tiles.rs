@@ -1,5 +1,6 @@
 use super::{
-    DemographyParameters, DemographyPolicy, HouseholdRange, PERSON_DRAWS, PersonLayout as P,
+    DemographyParameters, DemographyPolicy, HouseholdRange, LIVING, NO_WORKER, PERSON_DRAWS,
+    PersonLayout as P,
 };
 use crate::domain::{Field, Good, GoodAccount, codes::StateCode};
 use crate::simulation::capabilities::PlaneWidth;
@@ -7,10 +8,10 @@ use crate::simulation::parallel::{Reduction, ScanMode, reduce};
 use crate::simulation::{
     Device,
     storage::{
-        codes::{Code, KernelActorKind},
-        layout::{ActorLayout, LOW_WORD, TICK_WORDS},
-        state::{ReadLedger, ReadLedgerExpand, good_column},
-        tiles::{Words, coordinates},
+        codes::Code,
+        layout::{LOW_WORD, TICK_WORDS},
+        state::{ReadLedger, ReadLedgerExpand, good_column, read_ledger},
+        tiles::{Row, Words, coordinates},
         words::*,
     },
     system::{Members, Partitioning},
@@ -88,6 +89,46 @@ impl People {
 
     pub fn identity(&self, person: u32) -> Ticks {
         self.at(person).amount(P::IDENTITY)
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(super) struct MemberSpan {
+    pub start: u32,
+    pub count: u32,
+}
+
+#[cube]
+impl MemberSpan {
+    pub fn of(range: &Row) -> MemberSpan {
+        MemberSpan {
+            start: range.number(HouseholdRange::START),
+            count: range.number(HouseholdRange::COUNT),
+        }
+    }
+
+    pub fn holds(&self, person: u32) -> bool {
+        self.count > 0 && person >= self.start && person - self.start < self.count
+    }
+
+    pub fn find(&self, people: &People, identity: Ticks) -> u32 {
+        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
+        for offset in 0..self.count {
+            let person = self.start + offset;
+            worker = select(equal(people.identity(person), identity), person, worker);
+        }
+        worker
+    }
+
+    pub fn first_eligible(&self, people: &People, parameters: &DemographyParameters) -> u32 {
+        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
+        for offset in 0..self.count {
+            let person = people.at(self.start + offset);
+            let age = person.number(P::AGE);
+            let eligible = parameters.is_working_age(age) && person.number(P::CAUSE) == LIVING;
+            worker = select(eligible && worker == NO_WORKER, self.start + offset, worker);
+        }
+        worker
     }
 }
 
@@ -218,30 +259,6 @@ impl PolicyTables {
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub(super) struct ActorKinds {
-    tile: Tile,
-    stride: u32,
-}
-
-#[cube]
-impl ActorKinds {
-    pub fn of(tile: &Tile, stride: u32) -> ActorKinds {
-        ActorKinds {
-            tile: tile.clone(),
-            stride,
-        }
-    }
-
-    pub fn kind(&self, actor: u32) -> KernelActorKind {
-        KernelActorKind::load(
-            Words::of(&self.tile, WORD)
-                .get(comptime!(ActorLayout::KIND as u32) * self.stride + actor),
-        )
-    }
-}
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
 pub(super) struct StateTiles {
     tile: Tile,
     stride: u32,
@@ -266,32 +283,13 @@ impl StateTiles {
     }
 }
 
-#[cube]
-impl ReadLedger for StateTiles {
+read_ledger!(
+    StateTiles,
+    [],
     fn value_at(&self, field: u32, actor: u32) -> Ticks {
         Words::of(&self.tile, WORD).amount(self.word(field, actor))
     }
-
-    fn number_at(&self, field: u32, actor: u32) -> u32 {
-        self.value_at(field, actor).extract(LOW_WORD)
-    }
-
-    fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks {
-        self.value_at(comptime!(field as u32), actor)
-    }
-
-    fn number(&self, #[comptime] field: Field, actor: u32) -> u32 {
-        self.number_at(comptime!(field as u32), actor)
-    }
-
-    fn good_value(&self, #[comptime] account: GoodAccount, good: u32, actor: u32) -> Ticks {
-        self.value_at(good_column(account, good), actor)
-    }
-
-    fn code<E: StateCode>(&self, actor: u32) -> Code<E> {
-        Code::<E>::load(self.number(comptime!(E::FIELD), actor))
-    }
-}
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum PartialLanes {
@@ -325,6 +323,10 @@ pub(super) struct PartialRow {
 
 #[cube]
 impl PartialRow {
+    #[allow(
+        clippy::manual_is_multiple_of,
+        reason = "CubeCL lowers explicit integer remainder"
+    )]
     pub fn of(row: u32, members: &Members, #[comptime] lanes: PartialLanes) -> PartialRow {
         let width = match comptime!(lanes) {
             PartialLanes::Plane => 32u32,

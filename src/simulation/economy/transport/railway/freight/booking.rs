@@ -279,7 +279,7 @@ impl FreightSettlementTiles {
             let allocation = payment.allocation(trip, &self.config, path);
             let pickup = payment.buyer_rate > 0;
             let mut ledger = economy.ledger;
-            let terms = household_production::TradeFields::new(actors, &self.config, seller, good);
+            let terms = eligibility::TradeFields::new(actors, &self.config, seller, good);
             let price = plus(
                 ledger.value_at(terms.price, seller),
                 ticks(allocation.buyer_rate, 0),

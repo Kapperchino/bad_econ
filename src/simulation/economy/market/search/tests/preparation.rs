@@ -463,7 +463,7 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
         let freezing = 2 * horizon / units;
         let comfort = 4 * horizon / units;
         for probe in [&mut dense, &mut selected] {
-            probe.simulation.economy.config.food_income =
+            probe.simulation.economy.config.food.income =
                 crate::domain::food::FoodIncome::PurchasingPower;
             probe.simulation.economy.config.heating_per_person = 4;
             probe.state.set(Field::HeatingNeed, 0, 4);
