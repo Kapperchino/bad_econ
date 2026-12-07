@@ -8,7 +8,7 @@ use crate::ledger::TickLayout;
 use crate::simulation::gpu::random::mix;
 use crate::simulation::{
     Device,
-    economy::configuration::{Configuration, EconomySettings},
+    economy::configuration::{Configuration, EconomyConfig},
     storage::{
         codes::{assigned_row, code_word, field_word},
         layout::TICK_WORDS,
@@ -248,7 +248,7 @@ pub(super) fn advance(
 #[derive(CubeType, CubeLaunch)]
 struct CohortObservationInput {
     state: TileTensor<'static>,
-    config: EconomySettings,
+    config: EconomyConfig,
     partials: Box<[u32]>,
     #[cube(comptime)]
     lanes: PartialLanes,

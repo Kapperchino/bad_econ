@@ -253,7 +253,7 @@ fn owns(key: u32, members: &Members) -> bool {
 #[derive(CubeType, CubeLaunch)]
 struct LocateInput {
     actors: Box<[u32]>,
-    config: EconomySettings,
+    config: EconomyConfig,
     tables: MarketTables,
     searches: Box<[u32]>,
     control: Box<[u32]>,
@@ -270,7 +270,7 @@ impl Kernel for LocateCustomers {
     type Input = LocateInput;
 
     fn execute(mut input: LocateInput, space: &Partitioning) {
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
         let actors = ActorTable::buffer(&input.actors);
@@ -365,7 +365,7 @@ impl Kernel for FoldCustomers {
 
     fn execute(mut input: LocateInput, space: &Partitioning) {
         let tables = &mut input.tables;
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
         let tallies = Words::buffer(&input.tallies);

@@ -8,7 +8,7 @@ pub(super) use super::property::{landlords, rent};
 pub(super) use super::settlement::{batch, clearing, groups};
 pub(super) use super::transport::{cartage, railway};
 
-pub(super) use super::configuration::{EconomyConfig, EconomySettings, Feature, MarketTables};
+pub(super) use super::configuration::{EconomyConfig, Feature, MarketTables};
 pub(super) use super::market::demand::{PurchaseRequest, trial_packet};
 pub(super) use super::market::proposals::MarketProposal;
 pub(super) use super::parameters::EconomyParameters;

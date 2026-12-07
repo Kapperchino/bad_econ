@@ -33,7 +33,7 @@ use operations::{close, dormant_demand, infrastructure, record_use};
 use regional::RegionalCapacity;
 
 pub(in crate::simulation) use network::RouteAvailability;
-pub use network::{Network, RailNetwork, RailSettings};
+pub use network::{Network, RailNetwork};
 pub(in crate::simulation::economy) use operations::{demand, offer_crew_jobs};
 pub(in crate::simulation::economy) use routing::{DeliveryRequest, FreightRequest, FreightRoute};
 

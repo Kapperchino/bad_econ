@@ -253,7 +253,7 @@ pub(super) fn fold_finished(
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct FilteredBoundaryInput {
-    pub config: EconomySettings,
+    pub config: EconomyConfig,
     pub spatial: Box<[u32]>,
     pub scratch: Box<[u32]>,
     pub control: Box<[u32]>,
@@ -271,7 +271,7 @@ impl Kernel for FilteredBoundary {
     type Input = FilteredBoundaryInput;
 
     fn execute(input: FilteredBoundaryInput, space: &Partitioning) {
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
         let spatial = Words::buffer(&input.spatial);

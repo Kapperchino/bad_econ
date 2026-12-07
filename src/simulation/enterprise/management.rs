@@ -1,8 +1,6 @@
 use super::ITEM;
 use crate::domain::{Field, State, enterprise::EnterpriseState};
-use crate::simulation::economy::configuration::{
-    Configuration, EconomyConfig, EconomySettings, Feature,
-};
+use crate::simulation::economy::configuration::{Configuration, EconomyConfig, Feature};
 use crate::simulation::{
     Device,
     storage::{
@@ -89,7 +87,7 @@ pub(in crate::simulation) struct EnterpriseManagement {
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct AssignmentInput {
     state: Box<[u32]>,
-    config: EconomySettings,
+    config: EconomyConfig,
     firms: Box<[u32]>,
     groups: u32,
     day: u32,
@@ -100,7 +98,7 @@ impl Kernel for EnterpriseManagement {
     type Input = AssignmentInput;
 
     fn execute(input: AssignmentInput, space: &Partitioning) {
-        let config = EconomyConfig::of(input.config);
+        let config = input.config;
         let mut ledger = Ledger::new(&Words::buffer(&input.state), &config);
         let firms = OwnerTable {
             words: Words::buffer(&input.firms),

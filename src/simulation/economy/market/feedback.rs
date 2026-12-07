@@ -900,7 +900,7 @@ impl SegmentTotal {
 pub(in crate::simulation) struct RecordFeedbackInput {
     pub state: Box<[u32]>,
     pub actors: Box<[u32]>,
-    pub config: EconomySettings,
+    pub config: EconomyConfig,
     pub tables: MarketTables,
     pub requests: Box<[u32]>,
     pub proposals: Box<[u32]>,
@@ -928,7 +928,7 @@ impl Kernel for RecordFeedback {
     type Input = RecordFeedbackInput;
 
     fn execute(mut input: RecordFeedbackInput, space: &Partitioning) {
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
         let state = Words::buffer(&input.state);

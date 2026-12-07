@@ -8,38 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use topology::NetworkTopology;
 
 #[derive(CubeType, CubeLaunch)]
-pub struct RailSettings {
-    #[cube(comptime)]
-    pub enabled: Feature,
-    #[cube(comptime)]
-    pub indexing: RouteStorage,
-    pub route_nodes: u32,
-    pub nodes: u32,
-    pub route_index: u32,
-    pub route_rows: u32,
-    pub company_count: u32,
-    pub segment_count: u32,
-    pub speed_multiplier: u32,
-    pub length_unit: u32,
-    pub stations: Box<[u32]>,
-    pub access: Box<[u32]>,
-    pub companies: Box<[u32]>,
-    pub station_companies: Box<[u32]>,
-    pub access_rights: Box<[u32]>,
-    pub segments: Box<[u32]>,
-    pub materials: Box<[u32]>,
-    pub routes: Box<[u32]>,
-    pub quotes: Box<[u32]>,
-    pub regions: Box<[u32]>,
-    pub segment_regions: Box<[u32]>,
-    pub region_count: u32,
-    pub region_base: u32,
-    pub region_blocks: u32,
-    pub initial_actors: u32,
-    pub units_per_level: u32,
-}
-
-#[derive(CubeType)]
 pub struct RailNetwork {
     #[cube(comptime)]
     pub enabled: Feature,
@@ -69,40 +37,6 @@ pub struct RailNetwork {
     pub region_blocks: u32,
     pub initial_actors: u32,
     pub units_per_level: u32,
-}
-
-#[cube]
-impl RailNetwork {
-    pub fn of(settings: RailSettings) -> RailNetwork {
-        RailNetwork {
-            enabled: comptime!(settings.enabled),
-            indexing: comptime!(settings.indexing),
-            route_nodes: settings.route_nodes,
-            nodes: settings.nodes,
-            route_index: settings.route_index,
-            route_rows: settings.route_rows,
-            company_count: settings.company_count,
-            segment_count: settings.segment_count,
-            speed_multiplier: settings.speed_multiplier,
-            length_unit: settings.length_unit,
-            stations: Words::buffer(&settings.stations),
-            access: Words::buffer(&settings.access),
-            companies: Words::buffer(&settings.companies),
-            station_companies: Words::buffer(&settings.station_companies),
-            access_rights: Words::buffer(&settings.access_rights),
-            segments: Words::buffer(&settings.segments),
-            materials: Words::buffer(&settings.materials),
-            routes: Words::buffer(&settings.routes),
-            quotes: Words::buffer(&settings.quotes),
-            regions: Words::buffer(&settings.regions),
-            segment_regions: Words::buffer(&settings.segment_regions),
-            region_count: settings.region_count,
-            region_base: settings.region_base,
-            region_blocks: settings.region_blocks,
-            initial_actors: settings.initial_actors,
-            units_per_level: settings.units_per_level,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -428,9 +362,9 @@ impl Network {
         }
     }
 
-    pub fn launch(&self) -> RailSettingsLaunch {
+    pub fn launch(&self) -> RailNetworkLaunch {
         let topology = &self.topology;
-        RailSettingsLaunch {
+        RailNetworkLaunch {
             enabled: match topology.company_count {
                 0 => Feature::Disabled,
                 _ => Feature::Enabled,

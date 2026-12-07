@@ -765,7 +765,7 @@ impl<'a> OrderRanges<'a> {
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct RangeBoundaryInput {
-    pub config: crate::simulation::economy::configuration::EconomySettings,
+    pub config: crate::simulation::economy::configuration::EconomyConfig,
     pub spatial: Box<[u32]>,
     pub scratch: Box<[u32]>,
     pub control: Box<[u32]>,
@@ -783,7 +783,7 @@ impl Kernel for RangeBoundary {
     type Input = RangeBoundaryInput;
 
     fn execute(input: RangeBoundaryInput, space: &Partitioning) {
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
         let spatial = Words::buffer(&input.spatial);

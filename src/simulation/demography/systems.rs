@@ -11,7 +11,7 @@ use crate::domain::{
 };
 use crate::ledger::TickLayout;
 use crate::simulation::{
-    economy::configuration::{EconomyConfig, EconomySettings, Feature},
+    economy::configuration::{EconomyConfig, Feature},
     parallel::prefix_sum,
     storage::{
         codes::{assigned_row, code_word},
@@ -29,7 +29,7 @@ use cubecl::tile::TileTensor;
 pub(super) struct DemographyInput {
     pub state: Box<[u32]>,
     pub actors: Box<[u32]>,
-    pub config: EconomySettings,
+    pub config: EconomyConfig,
     pub people: TileTensor<'static>,
     pub ranges: TileTensor<'static>,
     pub policy: DemographyPolicy,
@@ -50,7 +50,7 @@ impl Kernel for HouseholdDemography {
 
     fn execute(mut input: DemographyInput, space: &Partitioning) {
         let actors = input.config.actors;
-        let config = EconomyConfig::of(input.config);
+        let config = input.config;
         let ranges = input.ranges.tile(space);
         let tiles = HouseholdTiles {
             state: Words::buffer(&input.state),
@@ -92,7 +92,7 @@ pub(super) struct PopulationInput {
     pub state: TileTensor<'static>,
     pub people: TileTensor<'static>,
     pub partials: Box<[u32]>,
-    pub config: EconomySettings,
+    pub config: EconomyConfig,
     pub parameters: DemographyParameters,
     pub count: u32,
     #[cube(comptime)]

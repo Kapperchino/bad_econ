@@ -2,7 +2,7 @@ use super::{ITEM, RECORD_WORD, firm_reserve, word_count};
 use crate::domain::{Field, State, enterprise::EstateStatus};
 use crate::ledger::TickLayout;
 use crate::simulation::DeviceEconomy;
-use crate::simulation::economy::configuration::{EconomyConfig, EconomySettings};
+use crate::simulation::economy::configuration::EconomyConfig;
 use crate::simulation::economy::policy::POLICY_SCALE;
 use crate::simulation::{
     Device,
@@ -202,7 +202,7 @@ impl OwnershipRuntime {
 struct PaymentInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomySettings,
+    config: EconomyConfig,
     shares: TileTensor<'static>,
     beneficiaries: TileTensor<'static>,
     payments: TileTensor<'static>,
@@ -213,7 +213,7 @@ struct PaymentInput {
 #[derive(CubeType, CubeLaunch)]
 struct DistributionInput {
     state: Box<[u32]>,
-    config: EconomySettings,
+    config: EconomyConfig,
     shares: Box<[u32]>,
     offsets: Box<[u32]>,
     entries: Box<[u32]>,
@@ -258,7 +258,7 @@ impl Kernel for OwnershipPayments {
     type Input = PaymentInput;
 
     fn execute(mut input: PaymentInput, space: &Partitioning) {
-        let config = EconomyConfig::of(input.config);
+        let config = input.config;
         let ledger = Ledger::new(&Words::buffer(&input.state), &config);
         let actors = ActorTable::buffer(&input.actors);
         let shares = input.shares.tile(space);
@@ -289,7 +289,7 @@ impl Kernel for OwnershipDistribution {
     type Input = DistributionInput;
 
     fn execute(mut input: DistributionInput, space: &Partitioning) {
-        let config = EconomyConfig::of(input.config);
+        let config = input.config;
         let mut ledger = Ledger::new(&Words::buffer(&input.state), &config);
         let accounts = ShareAccounts {
             shares: Words::buffer(&input.shares),
