@@ -1075,7 +1075,7 @@ impl Configuration {
             forecast_weight: config.forecast_weight.get(),
             coverage: config.coverage,
             distribution_rate: config.distribution_rate.get(),
-            minimum_price: config.minimum_price,
+            minimum_price: config.minimum_price.get(),
             maximum_price: config.maximum_price,
             delivery_penalty: config.delivery_penalty,
             reserve_low: config.reserve as u32,

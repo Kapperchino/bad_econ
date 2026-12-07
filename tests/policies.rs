@@ -213,7 +213,7 @@ fn proposal_and_decision_kernels_match_independent_policy_formulas() -> Result<(
                 / i128::from(demand.max(1));
             let multiplier = arithmetic::PRICE_TABLE[(32 + imbalance.clamp(-32, 32)) as usize];
             let precise = (precise * u128::from(multiplier) / scale).clamp(
-                u128::from(scenario.config().minimum_price) * scale,
+                u128::from(scenario.config().minimum_price.get()) * scale,
                 u128::from(scenario.config().maximum_price) * scale,
             );
             let price = u64::try_from((precise + scale / 2) / scale)?;

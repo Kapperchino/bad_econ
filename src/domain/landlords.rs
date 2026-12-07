@@ -543,7 +543,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                 .rent
                 .map_or(1, |rent| {
                     rent.household_daily.clamp(
-                        scenario.config().minimum_price,
+                        scenario.config().minimum_price.get(),
                         scenario.config().maximum_price,
                     )
                 })

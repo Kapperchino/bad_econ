@@ -367,7 +367,7 @@ impl<'s> ActorRow<'s> {
             ActorKind::Household => state.get(Field::GrainQuote, i) <= u64::from(c.maximum_price),
             ActorKind::Firm(_) => {
                 (1..=10_000).contains(&state.get(Field::Wage, i))
-                    && (u64::from(c.minimum_price)..=u64::from(c.maximum_price))
+                    && (u64::from(c.minimum_price.get())..=u64::from(c.maximum_price))
                         .contains(&state.get(Field::Price, i))
             }
         }

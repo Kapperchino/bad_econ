@@ -6,6 +6,7 @@ use crate::domain::{
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 pub enum Experiment {
@@ -89,7 +90,7 @@ scenario_config! {
     pub distribution_rate: PerMille,
     pub forecast_weight: PerMille,
     pub coverage: u32,
-    pub minimum_price: u32,
+    pub minimum_price: NonZeroU32,
     pub maximum_price: u32,
     pub delivery_penalty: u32,
     pub batch_size: u32,
@@ -180,7 +181,6 @@ impl ScenarioConfig {
             config.households = 0;
             config.demography.initial_household_members = 1;
         }
-        config.minimum_price = 1;
         config.property = config
             .property
             .take()
@@ -228,13 +228,12 @@ impl ScenarioConfig {
             config.work_cap <= 1440,
             config.reserved_minutes <= 1440,
             (1..=10_000).contains(&config.wage),
-            config.minimum_price > 0,
             config.maximum_price <= 100_000,
-            config.minimum_price <= config.maximum_price,
+            config.minimum_price.get() <= config.maximum_price,
             config
                 .prices
                 .iter()
-                .all(|p| (config.minimum_price..=config.maximum_price).contains(p)),
+                .all(|p| (config.minimum_price.get()..=config.maximum_price).contains(p)),
             (1..=30).contains(&config.coverage),
             config.buffer_days <= 30,
             config.producer_buffer_days.is_none_or(|days| days <= 30),
@@ -294,7 +293,7 @@ impl ScenarioConfig {
             distribution_rate: PerMille::literal(100),
             forecast_weight: PerMille::literal(250),
             coverage: 2,
-            minimum_price: 1,
+            minimum_price: NonZeroU32::MIN,
             maximum_price: 10_000,
             delivery_penalty: 5,
             batch_size: 65_536,
