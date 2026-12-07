@@ -494,7 +494,7 @@ impl SearchStage {
                 CheckoutStep::Place => Grid::Elements(Buyers),
                 CheckoutStep::SortTiles | CheckoutStep::SortRanged => Grid::CheckoutTiles,
                 CheckoutStep::MergeTiles | CheckoutStep::Post => Grid::Elements(SortedOrders),
-                CheckoutStep::Fill => Grid::Groups(Members),
+                CheckoutStep::Fill => Grid::Groups(SortedOrders),
             },
             Self::Exchange(step) => match (step, backend, context.lanes) {
                 (ExchangeStep::Reset, _, _) => Grid::Elements(Exchange(match context.market {

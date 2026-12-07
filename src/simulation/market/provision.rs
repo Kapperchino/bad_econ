@@ -578,6 +578,65 @@ mod tests {
     }
 
     #[test]
+    fn pooled_checkout_settles_every_seller_range_at_empty_bread_shops_on_gpu() -> Result<()> {
+        let scenario = Scenario::industrial(6145, 42, Experiment::Baseline)?;
+        let mut initial = scenario.initial()?;
+        let actors = initial.actors.len();
+        let retail = scenario.fields() - RetailAccount::FIELDS;
+        let households: Vec<usize> = (0..actors)
+            .filter(|&actor| initial.actors.kind(actor).is_household())
+            .collect();
+        let shops: Vec<usize> = initial.actors.firm_indices().collect();
+        for &household in &households {
+            initial.set(Field::Bread, household, 0);
+            initial.set(Field::Flour, household, 0);
+            initial.set(Field::Grain, household, 0);
+            initial.set(Field::LivingMembers, household, 3);
+            initial.set(Field::FoodNeed, household, 3);
+            initial.set(Field::NutritionNeed, household, 2);
+            initial.set(Field::HouseholdBudget, household, 960);
+            initial.set(Field::Cash, household, 10_000);
+        }
+        for &shop in &shops {
+            initial.set_code(shop, EnterpriseModel::Store);
+            initial.set_code(shop, EnterpriseState::Operating);
+            initial.set(Field::RetailOpen, shop, 20);
+            initial.set(Field::Price, shop, 20);
+            initial.set(Field::Bread, shop, 0);
+            initial.values[(retail + Good::Bread.index()) * actors + shop] = 20;
+        }
+        let device = crate::tests::support::device(64)?;
+        let cleared = |trace| -> Result<State> {
+            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+            upload(&simulation, &initial);
+            ProvisionMarket {
+                market: Market::Household,
+                provisioning: Provisioning::Minimum,
+            }
+            .clear(&mut simulation, trace, &mut PhaseEvidence::default())?;
+            simulation.download()
+        };
+        let pooled = cleared(Trace::Discard)?;
+        let separate = cleared(Trace::Record)?;
+        assert_eq!(
+            pooled
+                .values
+                .iter()
+                .zip(&separate.values)
+                .position(|(pooled, separate)| pooled != separate)
+                .map(|index| (index / actors, index % actors)),
+            None
+        );
+        assert!(
+            households
+                .iter()
+                .all(|&household| pooled.get(Field::Purchased, household) == 0
+                    && pooled.get(Field::Cash, household) == 10_000)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn sparse_staple_orders_preserve_checkout_lottery_inventory_and_unfilled_demand_on_gpu()
     -> Result<()> {
         let scenario = Scenario::industrial(6145, 42, Experiment::Baseline)?;
