@@ -110,15 +110,6 @@ impl RegistryPlan {
         metadata: &State,
         migrations: &MigrationRegistry,
         requests: &[PendingRecord],
-    ) -> Result<Option<Self>> {
-        Self::with_growth(scenario, metadata, migrations, requests, 0)
-    }
-
-    fn with_growth(
-        scenario: &Scenario,
-        metadata: &State,
-        migrations: &MigrationRegistry,
-        requests: &[PendingRecord],
         additions: usize,
     ) -> Result<Option<Self>> {
         let supported = requests.iter().all(|record| match record.request.kind() {

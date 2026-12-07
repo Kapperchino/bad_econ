@@ -50,6 +50,28 @@ impl RegistryBindings {
     }
 }
 
+enum RegistryObservation {
+    Existing,
+    Updated,
+}
+
+impl RegistryObservation {
+    fn new(records: &[PendingRecord], settlement: Option<&SettlementBatch>) -> Self {
+        match (
+            settlement,
+            records.iter().all(|record| {
+                matches!(
+                    record.request.kind(),
+                    Some(RequestKind::Produce | RequestKind::Estate | RequestKind::Expand)
+                )
+            }),
+        ) {
+            (None, true) => Self::Existing,
+            _ => Self::Updated,
+        }
+    }
+}
+
 #[derive(Default)]
 struct SettlementRuntimes {
     management: Option<management::EnterpriseManagement>,
@@ -58,17 +80,6 @@ struct SettlementRuntimes {
 }
 
 impl SettlementRuntimes {
-    fn new(
-        simulation: &Simulation,
-        plan: &mut registry::RegistryPlan,
-        batch: Option<&SettlementBatch>,
-    ) -> Result<Self> {
-        match batch {
-            Some(batch) => Self::prepare(simulation, plan, batch),
-            None => Ok(Self::default()),
-        }
-    }
-
     fn prepare(
         simulation: &Simulation,
         plan: &mut registry::RegistryPlan,
@@ -142,7 +153,11 @@ impl Simulation {
             self.clock.day,
             &plan.migrations,
         )?;
-        let runtimes = SettlementRuntimes::new(self, &mut plan, settlement.as_ref())?;
+        let runtimes = settlement
+            .as_ref()
+            .map(|batch| SettlementRuntimes::prepare(self, &mut plan, batch))
+            .transpose()?
+            .unwrap_or_default();
         let newborns = newborn_count(births);
         let next_identity = self.identity_after_births(newborns)?;
         let grown = match newborns {
@@ -202,17 +217,14 @@ impl Simulation {
             .transpose();
         let bindings = RegistryBindings::install(self, plan.actors.take(), buffers);
         let rings = ring_validation(None, settlement.as_ref());
-        let registry_observation =
-            economy::accounting::audit::RegistryObservation::new(births, settlement.as_ref());
+        let registry_observation = RegistryObservation::new(births, settlement.as_ref());
         let observation = population
             .and_then(|population| {
                 match registry_observation {
-                    economy::accounting::audit::RegistryObservation::Existing => {
+                    RegistryObservation::Existing => {
                         self.fault_check().map(|_| self.snapshot.clone())
                     }
-                    economy::accounting::audit::RegistryObservation::Updated => {
-                        self.observe_with_control(rings)
-                    }
+                    RegistryObservation::Updated => self.observe_with_control(rings),
                 }
                 .map(|mut snapshot| {
                     if let Some(population) = population {

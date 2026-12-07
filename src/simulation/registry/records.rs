@@ -20,10 +20,6 @@ word_layout!(
 
 const COUNT_WORDS: usize = 1;
 
-pub(in crate::simulation) struct PendingRecords {
-    pub records: Vec<PendingRecord>,
-}
-
 #[derive(Clone, Copy)]
 pub(in crate::simulation) struct RecordBuffers<'a> {
     pub requests: &'a CubeTensor,
@@ -31,32 +27,35 @@ pub(in crate::simulation) struct RecordBuffers<'a> {
     pub scratch: &'a CubeTensor,
 }
 
-impl PendingRecords {
-    #[cfg(test)]
-    pub fn from_dense(requests: &[RequestWord], births: &[u32]) -> Result<Self> {
-        (requests.len() == births.len())
-            .then(|| Self {
-                records: requests
-                    .iter()
-                    .zip(births)
-                    .enumerate()
-                    .filter(|(_, (request, birth))| request.is_some() || **birth != 0)
-                    .map(|(actor, (&request, &birth))| PendingRecord {
-                        actor: actor as u32,
-                        request,
-                        birth,
-                    })
-                    .collect(),
-            })
-            .context("registry request and birth counts differ")
-    }
+#[cfg(test)]
+pub(in crate::simulation) fn from_dense(
+    requests: &[RequestWord],
+    births: &[u32],
+) -> Result<Vec<PendingRecord>> {
+    (requests.len() == births.len())
+        .then(|| {
+            requests
+                .iter()
+                .zip(births)
+                .enumerate()
+                .filter(|(_, (request, birth))| request.is_some() || **birth != 0)
+                .map(|(actor, (&request, &birth))| PendingRecord {
+                    actor: actor as u32,
+                    request,
+                    birth,
+                })
+                .collect()
+        })
+        .context("registry request and birth counts differ")
+}
 
-    pub fn read(device: &Device, buffers: RecordBuffers<'_>, output: &CubeTensor) -> Result<Self> {
-        let RecordBuffers {
+impl RecordBuffers<'_> {
+    pub fn read(self, device: &Device, output: &CubeTensor) -> Result<Vec<PendingRecord>> {
+        let Self {
             requests,
             births,
             scratch,
-        } = buffers;
+        } = self;
         let actors = requests.meta.num_elements();
         parallel::scan(
             device,
@@ -94,7 +93,7 @@ impl PendingRecords {
             )?;
             records.extend_from_slice(bytemuck::cast_slice(&remainder));
         }
-        Ok(Self { records })
+        Ok(records)
     }
 }
 
@@ -355,16 +354,13 @@ mod tests {
                     },
                 );
                 let before = device.readbacks.bytes();
-                let actual = PendingRecords::read(
-                    &device,
-                    RecordBuffers {
-                        requests: &requests,
-                        births: &births,
-                        scratch: &scratch,
-                    },
-                    &output,
-                )?;
-                assert_eq!(actual.records, expected, "{workgroup} {scan:?} {count}");
+                let actual = RecordBuffers {
+                    requests: &requests,
+                    births: &births,
+                    scratch: &scratch,
+                }
+                .read(&device, &output)?;
+                assert_eq!(actual, expected, "{workgroup} {scan:?} {count}");
                 let minimum = match (device.capabilities.backend, count) {
                     (Backend::Metal, 4096..) => count / 64,
                     _ => 0,
@@ -373,7 +369,7 @@ mod tests {
                     device.readbacks.bytes() - before,
                     (1 + expected.len().max(minimum) * 3) as u64 * 4
                 );
-                let expanded = upload_requests(&device, &actual.records, count + 3);
+                let expanded = upload_requests(&device, &actual, count + 3);
                 assert_eq!(
                     device.read(&expanded)?,
                     expected_requests,

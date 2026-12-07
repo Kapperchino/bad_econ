@@ -1,3 +1,4 @@
+use super::growth::StateStride;
 use super::request::{RequestKind, RequestWord};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
@@ -87,7 +88,7 @@ impl EntryGrowth {
     ) -> Result<Option<Self>> {
         EntryRequests::new(scenario, metadata.actors.len(), requests)
             .map(|requests| {
-                RegistryPlan::with_growth(
+                RegistryPlan::new(
                     scenario,
                     metadata,
                     migrations,
@@ -264,21 +265,20 @@ impl EntryBatch {
         &self.indices
     }
 
-    pub fn grow(
+    pub(super) fn grow(
         &self,
         device: &Device,
         previous: &CubeTensor,
         fields: usize,
-        stride: usize,
+        stride: StateStride,
     ) -> CubeTensor {
-        let before = previous.meta.num_elements() / (fields * TICK_WORDS);
-        let grown = match stride == before {
-            true => previous.clone(),
-            false => StateGrowth {
+        let grown = match stride {
+            StateStride::Retained(_) => previous.clone(),
+            StateStride::Grown(rows) => StateGrowth {
                 previous,
                 fields,
-                before,
-                stride,
+                before: previous.meta.num_elements() / (fields * TICK_WORDS),
+                stride: rows,
             }
             .launch(device),
         };
@@ -287,7 +287,7 @@ impl EntryBatch {
             &self.values,
             &grown,
             &self.indices,
-            stride,
+            stride.rows(),
             Transfer::Scatter,
         );
         grown

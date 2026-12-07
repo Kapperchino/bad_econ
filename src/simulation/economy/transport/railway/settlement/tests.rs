@@ -78,16 +78,14 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
     let count = reused.metadata.actors.len();
     let mut requests = vec![registry::request::RequestWord::NONE; count];
     requests[0] = registry::request::RequestWord::produce(Good::Bread);
-    let pending = registry::records::PendingRecords::from_dense(&requests, &vec![0; count])?;
-    let entries = registry::entries::EntryRequests::new(&scenario, count, &pending.records)
-        .expect("firm entry");
-    let plan = registry::RegistryPlan::new(
+    let pending = registry::records::from_dense(&requests, &vec![0; count])?;
+    let growth = registry::entries::EntryGrowth::new(
         &scenario,
         &reused.metadata,
         &reused.runtimes.migrations,
-        &entries.transitions,
+        &pending,
     )?
-    .expect("entry transition");
+    .expect("firm entry");
     let buffers = reused
         .economy
         .config
@@ -95,7 +93,7 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
         .freight
         .buffers()
         .map(Clone::clone);
-    reused.commit_entries(&entries, plan, &pending.records)?;
+    reused.commit_entries(growth, &pending)?;
     for (before, after) in buffers
         .iter()
         .zip(reused.economy.config.railway.freight.buffers())
@@ -1728,18 +1726,15 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
         let count = simulation.metadata.actors.len();
         let mut requests = vec![registry::request::RequestWord::NONE; count];
         requests[0] = registry::request::RequestWord::produce(Good::Bread);
-        let pending = registry::records::PendingRecords::from_dense(&requests, &vec![0; count])?;
-        let entries =
-            registry::entries::EntryRequests::new(&simulation.scenario, count, &pending.records)
-                .expect("funded bakery entry");
-        let plan = registry::RegistryPlan::new(
+        let pending = registry::records::from_dense(&requests, &vec![0; count])?;
+        let growth = registry::entries::EntryGrowth::new(
             &simulation.scenario,
             &simulation.metadata,
             &simulation.runtimes.migrations,
-            &entries.transitions,
+            &pending,
         )?
-        .expect("bakery registry plan");
-        simulation.commit_entries(&entries, plan, &pending.records)?;
+        .expect("funded bakery entry");
+        simulation.commit_entries(growth, &pending)?;
         simulation.copy_audited(CopyDirection::Save)
     }
 

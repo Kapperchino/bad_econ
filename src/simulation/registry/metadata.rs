@@ -1,5 +1,4 @@
 use super::views::{ITEM, ITEM_WORD, WORD};
-use super::{records::PendingRecord, request::RequestKind};
 use crate::domain::{ActorRows, Scenario};
 use crate::simulation::{
     Device,
@@ -17,30 +16,6 @@ word_layout!(
         metadata: ActorLayout => METADATA,
     }
 );
-
-pub(in crate::simulation) fn patch(
-    device: &Device,
-    scenario: &Scenario,
-    source: &CubeTensor,
-    actors: &ActorRows,
-    requests: &[PendingRecord],
-) -> CubeTensor {
-    patch_actors(
-        device,
-        scenario,
-        source,
-        actors,
-        requests
-            .iter()
-            .filter(|record| {
-                matches!(
-                    record.request.kind(),
-                    Some(RequestKind::Arrive | RequestKind::Expand)
-                )
-            })
-            .map(|record| record.actor as usize),
-    )
-}
 
 pub(in crate::simulation) fn patch_actors(
     device: &Device,

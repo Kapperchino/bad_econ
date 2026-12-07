@@ -252,7 +252,7 @@ fn registry_snapshots_match_full_audits_for_births_estates_and_migration_on_gpu(
                 requests[0] = RequestWord::targeting(RequestKind::Move, firm);
             }
         }
-        let records = registry::records::PendingRecords::from_dense(&requests, &births)?;
+        let records = registry::records::from_dense(&requests, &births)?;
         let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
         simulation.device.write(
             &simulation.economy.state,
@@ -271,10 +271,11 @@ fn registry_snapshots_match_full_audits_for_births_estates_and_migration_on_gpu(
             &scenario,
             &simulation.metadata,
             &simulation.runtimes.migrations,
-            &records.records,
+            &records,
+            0,
         )?
         .expect("supported registry changes");
-        simulation.commit_registry(plan, &records.records)?;
+        simulation.commit_registry(plan, &records)?;
         match case {
             RegistryCase::Capacity | RegistryCase::Estate => {
                 assert_eq!(simulation.snapshot.economy.household_cash, before);
@@ -299,13 +300,13 @@ fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()>
         &simulation.runtimes.enterprise_requests,
         bytemuck::cast_slice(&requests),
     );
-    let records =
-        registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
+    let records = registry::records::from_dense(&requests, &vec![0; requests.len()])?;
     let plan = registry::RegistryPlan::new(
         &scenario,
         &simulation.metadata,
         &simulation.runtimes.migrations,
-        &records.records,
+        &records,
+        0,
     )?
     .expect("capacity registry plan");
     let mut control = simulation.device.read(&simulation.economy.control)?;
@@ -315,7 +316,7 @@ fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()>
         .write(&simulation.economy.control, &control);
     let actors = simulation.metadata.actors.clone();
     let error = simulation
-        .commit_registry(plan, &records.records)
+        .commit_registry(plan, &records)
         .expect_err("the existing GPU fault must propagate");
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
     assert_eq!(simulation.metadata.actors, actors);

@@ -57,13 +57,13 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
     simulation
         .device
         .write(simulation.runtimes.demography.birth_buffer(), &births);
-    let records = crate::simulation::registry::records::PendingRecords::from_dense(
+    let records = crate::simulation::registry::records::from_dense(
         &vec![crate::simulation::registry::request::RequestWord::NONE; births.len()],
         &births,
     )?;
     let grown = simulation.runtimes.demography.grow_births(
         &simulation.device,
-        &records.records,
+        &records,
         previous.next_identity,
         &simulation.market.work.scratch,
     )?;
@@ -146,7 +146,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
                 simulation
                     .device
                     .write(simulation.runtimes.demography.birth_buffer(), &births);
-                let records = crate::simulation::registry::records::PendingRecords::from_dense(
+                let records = crate::simulation::registry::records::from_dense(
                     &vec![crate::simulation::registry::request::RequestWord::NONE; births.len()],
                     &births,
                 )?;
@@ -166,7 +166,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
                 expected.next_identity += 1;
                 simulation.runtimes.demography.grow_births(
                     &simulation.device,
-                    &records.records,
+                    &records,
                     original.next_identity,
                     &simulation.market.work.scratch,
                 )?

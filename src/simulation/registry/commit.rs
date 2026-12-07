@@ -87,9 +87,21 @@ impl RegistryPlan {
                 registry::patch_capacity(device, buffer, requests)
             }
             RegistryTransition::Capacity(registry::CapacityUpdate::Rebuild)
-            | RegistryTransition::Migration => {
-                registry::metadata::patch(device, scenario, buffer, rows, &self.changes)
-            }
+            | RegistryTransition::Migration => registry::metadata::patch_actors(
+                device,
+                scenario,
+                buffer,
+                rows,
+                self.changes
+                    .iter()
+                    .filter(|record| {
+                        matches!(
+                            record.request.kind(),
+                            Some(RequestKind::Arrive | RequestKind::Expand)
+                        )
+                    })
+                    .map(|record| record.actor as usize),
+            ),
         };
         match settlement.filter(|batch| !batch.owners.is_empty()) {
             Some(batch) => registry::metadata::patch_actors(
@@ -169,12 +181,8 @@ impl Simulation {
             records,
             self.clock.day as u32,
         );
-        let pending = registry::records::PendingRecords::read(
-            &self.device,
-            records,
-            &self.market.searches.requests,
-        )?;
-        let records = &pending.records;
+        let pending = records.read(&self.device, &self.market.searches.requests)?;
+        let records = pending.as_slice();
         let count = records
             .iter()
             .filter(|record| record.request.is_some())
@@ -189,6 +197,7 @@ impl Simulation {
                     &self.metadata,
                     &self.runtimes.migrations,
                     records,
+                    0,
                 )?;
                 match plan {
                     Some(plan) => RegistryChange::Transitions(plan),
@@ -208,9 +217,7 @@ impl Simulation {
             RegistryChange::Unchanged => Ok(()),
             RegistryChange::Births => self.commit_births(records, newborns),
             RegistryChange::Transitions(plan) => self.commit_registry(plan, records),
-            RegistryChange::Entries(growth) => {
-                self.commit_entries(&growth.requests, growth.plan, records)
-            }
+            RegistryChange::Entries(growth) => self.commit_entries(growth, records),
             RegistryChange::Rebuild => self.rebuild_enterprises(records, count, newborns),
         }
     }
