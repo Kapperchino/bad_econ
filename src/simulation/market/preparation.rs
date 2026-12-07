@@ -62,8 +62,7 @@ impl BrokerSearch {
     fn new(simulation: &Simulation, round: &MarketRound<'_>) -> Self {
         use crate::domain::enterprise::CommercialNetworks;
         let networks = simulation.economy.config.commercial_networks;
-        let exchange = search::exchange::applies(networks, round.market)
-            && round.parameters.discovery.indexed();
+        let exchange = search::exchange::applies(networks, round.market);
         match (exchange, networks) {
             (false, _) => Self::Disabled,
             (true, CommercialNetworks::Enabled) => Self::Allocations,
@@ -189,7 +188,7 @@ impl MarketRound<'_> {
                 Boundary::Pending,
             ) => Ok(()),
             _ => simulation.each_lane(|simulation| {
-                self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);
+                self.launch_market_boundary(simulation);
                 Ok(())
             }),
         }
@@ -203,9 +202,7 @@ impl MarketRound<'_> {
         match collection {
             OrderCollection::Bitmap | OrderCollection::ConsumerMask => {
                 match OrderSearch::new(self, simulation, collection).finish_orders(simulation)? {
-                    Boundary::Pending => {
-                        self.launch_stage(simulation, EconomyStage::MarketBoundary, 1)
-                    }
+                    Boundary::Pending => self.launch_market_boundary(simulation),
                     Boundary::Prepared => (),
                 }
                 Ok(())
@@ -653,11 +650,7 @@ impl<'a> OrderSearch<'a> {
                         dispatches: simulation.market.searches.dispatches.buffer_arg(),
                         parameters: self.round.parameters.launch(),
                         preparation_resets: orders::preparation_resets(count),
-                        shape: orders::DispatchShape::new(
-                            device,
-                            count,
-                            orders::PreparationWorkgroup::Native,
-                        ),
+                        shape: orders::DispatchShape::new(device, count),
                     },
                 );
             });
@@ -745,8 +738,7 @@ impl<'a> OrderSearch<'a> {
             _ => {
                 self.launch(simulation, stage);
                 simulation.each_lane(|simulation| {
-                    self.round
-                        .launch_stage(simulation, EconomyStage::MarketBoundary, 1);
+                    self.round.launch_market_boundary(simulation);
                     Ok(())
                 })
             }
@@ -799,11 +791,7 @@ impl<'a> OrderSearch<'a> {
                 set,
                 scan: self.round.parameters.scan,
                 collection: self.collection,
-                shape: orders::DispatchShape::new(
-                    device,
-                    count,
-                    orders::PreparationWorkgroup::Native,
-                ),
+                shape: orders::DispatchShape::new(device, count),
             },
         );
     }

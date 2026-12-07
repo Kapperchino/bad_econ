@@ -1,8 +1,8 @@
 use super::batch::{BatchAction, Batches};
 use super::submission::MarketBuyers;
 use super::{
-    CheckoutQueue, FreightActivity, FreightExecution, MarketExecution, MarketReplay, MarketRound,
-    MatchingState, ProvisionMarket, Provisioning,
+    CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MatchingState,
+    ProvisionMarket, Provisioning,
 };
 use crate::domain::{Good, Market, Phase, PhaseEvidence};
 use crate::runtime::ProfileChannel;
@@ -64,10 +64,6 @@ impl ProvisionMarket {
                 &parameters,
                 &simulation.market.work.proposals,
             );
-            #[cfg(test)]
-            if !matches!(simulation.modes.market_execution, MarketExecution::Grouped) {
-                simulation.fault_check()?;
-            }
         }
         Ok(())
     }
@@ -112,9 +108,7 @@ impl ProvisionMarket {
                 _ => Ok(MatchingState::Exhausted),
             }
         })?;
-        if let (Provisioning::Standard, MarketExecution::Grouped) =
-            (self.provisioning, simulation.modes.market_execution)
-        {
+        if let Provisioning::Standard = self.provisioning {
             let recovery = SellerRecovery::for_market(
                 simulation.economy.config.commercial_networks,
                 market,
@@ -260,7 +254,7 @@ impl Simulation {
         };
         for rotation in &mut clock.rotations {
             *rotation = self
-                .parameters(Phase::ProvisionPurchase, Market::Household, 0, round.count)?
+                .parameters(Phase::ProvisionPurchase, Market::Household, round.count)?
                 .settlement_rotation;
             self.clock.matching_round += 1;
         }
@@ -346,7 +340,7 @@ impl Simulation {
             .railway
             .replace_route_availability(routing);
         result?;
-        let parameters = self.parameters(Phase::ProvisionPurchase, Market::Household, 0, 0)?;
+        let parameters = self.parameters(Phase::ProvisionPurchase, Market::Household, 0)?;
         self.feedback_operation(
             EconomyStage::ApplyFeedback,
             self.metadata.actors.len(),

@@ -98,65 +98,52 @@ impl StableOrder {
 }
 
 #[test]
-fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_gpu() -> Result<()>
-{
+fn radix_sorts_preserve_stability_faults_and_restored_dispatches_on_gpu() -> Result<()> {
     let device = crate::simulation::tests::device(64)?;
-    let capacity = 1_010_003;
-    let nibble = SortBuffers::new(&device, capacity);
-    let byte = SortBuffers::new(&device, capacity);
-    for keys in [
-        SortKeys::Actors,
-        SortKeys::Firms {
-            households: 1_000_000,
-        },
-        SortKeys::Firms {
-            households: capacity as u32 - 16_385,
-        },
-        SortKeys::Firms {
-            households: capacity as u32 - 20_480,
-        },
-        SortKeys::Firms {
-            households: capacity as u32 - 20_481,
-        },
-        SortKeys::Firms {
-            households: capacity as u32 - 257,
-        },
-    ] {
-        for scan in [parallel::ScanMode::new(&device), parallel::ScanMode::Shared] {
-            for fault in [Fault::Clear, Fault::Latched, Fault::Pending] {
-                for active in [0, 1, 257, capacity - 1] {
-                    let case = SortCase {
-                        capacity,
-                        active,
-                        scan,
-                        fault,
-                    };
-                    let input = nibble.reset_keys(&device, &case, keys);
-                    byte.reset_keys(&device, &case, keys);
-                    let dispatches = device.read(&byte.dispatches)?;
-                    let parameters = case.parameters();
-                    let [nibble_source, byte_source] =
-                        [(&nibble, Radix::Nibble), (&byte, Radix::Byte)].map(|(buffers, radix)| {
-                            sort_radix(
-                                &device,
-                                &buffers.scratch,
-                                &buffers.control,
-                                &buffers.dispatches,
-                                &parameters,
-                                keys,
-                                radix,
-                            ) as usize
-                        });
-                    assert_eq!(device.read(&byte.dispatches)?, dispatches);
-                    assert_eq!(device.read(&byte.control)?, device.read(&nibble.control)?);
-                    let nibble_words = device.read(&nibble.scratch)?;
-                    let byte_words = device.read(&byte.scratch)?;
-                    match fault {
-                        Fault::Clear => {
-                            let expected = StableOrder::new(&input, active);
-                            for (words, source) in
-                                [(&nibble_words, nibble_source), (&byte_words, byte_source)]
-                            {
+    for capacity in [65_535, 1_010_003] {
+        let buffers = SortBuffers::new(&device, capacity);
+        for keys in [
+            SortKeys::Actors,
+            SortKeys::Firms {
+                households: capacity as u32 - 10_003,
+            },
+            SortKeys::Firms {
+                households: capacity as u32 - 16_385,
+            },
+            SortKeys::Firms {
+                households: capacity as u32 - 20_480,
+            },
+            SortKeys::Firms {
+                households: capacity as u32 - 20_481,
+            },
+            SortKeys::Firms {
+                households: capacity as u32 - 257,
+            },
+        ] {
+            for scan in [parallel::ScanMode::new(&device), parallel::ScanMode::Shared] {
+                for fault in [Fault::Clear, Fault::Latched, Fault::Pending] {
+                    for active in [0, 1, 257, capacity - 1] {
+                        let case = SortCase {
+                            capacity,
+                            active,
+                            scan,
+                            fault,
+                        };
+                        let input = buffers.reset_keys(&device, &case, keys);
+                        let dispatches = device.read(&buffers.dispatches)?;
+                        let source = sort_keys(
+                            &device,
+                            &buffers.scratch,
+                            &buffers.control,
+                            &buffers.dispatches,
+                            &case.parameters(),
+                            keys,
+                        ) as usize;
+                        assert_eq!(device.read(&buffers.dispatches)?, dispatches);
+                        let words = device.read(&buffers.scratch)?;
+                        match fault {
+                            Fault::Clear => {
+                                let expected = StableOrder::new(&input, active);
                                 assert_eq!(words[source..source + active], expected.keys);
                                 assert_eq!(
                                     words[source + capacity..source + capacity + active],
@@ -164,13 +151,7 @@ fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_
                                 );
                                 assert_eq!(words[words.len() - 16..], [u32::MAX; 16]);
                             }
-                            if keys.span(capacity as u32) == 257 {
-                                assert_ne!(nibble_source, byte_source);
-                            }
-                        }
-                        Fault::Latched | Fault::Pending => {
-                            assert_eq!(nibble_words, input);
-                            assert_eq!(byte_words, input);
+                            Fault::Latched | Fault::Pending => assert_eq!(words, input),
                         }
                     }
                 }
@@ -239,7 +220,6 @@ impl SortCase {
             phase: Phase::Opening,
             market: MarketFlag::Labor,
             good: 0,
-            discovery: Discovery::Indexed,
             offset: 0,
             count: self.capacity as u32,
             status_start: 0,
@@ -249,58 +229,27 @@ impl SortCase {
         }
     }
 
-    fn check(&self, device: &Device, actual: &SortBuffers, expected: &SortBuffers) -> Result<()> {
-        let input = actual.reset(device, self);
-        expected.reset(device, self);
-        let parameters = self.parameters();
-        encode_keys(
-            device,
-            &expected.scratch,
-            &expected.control,
-            &expected.dispatches,
-            &parameters,
-            parallel::HistogramScan::Complete,
-            SortKeys::Actors,
-            Radix::Nibble,
-        );
+    fn check(&self, device: &Device, buffers: &SortBuffers) -> Result<()> {
+        let input = buffers.reset(device, self);
         let source = sort_keys(
             device,
-            &actual.scratch,
-            &actual.control,
-            &actual.dispatches,
-            &parameters,
+            &buffers.scratch,
+            &buffers.control,
+            &buffers.dispatches,
+            &self.parameters(),
             SortKeys::Actors,
         ) as usize;
-        assert_eq!(
-            device.read(&actual.control)?,
-            device.read(&expected.control)?
-        );
-        let actual = device.read(&actual.scratch)?;
-        let expected = device.read(&expected.scratch)?;
-        let reference_source =
-            SortPlan::with_radix(&parameters, SortKeys::Actors, Radix::Nibble).output() as usize;
+        let actual = device.read(&buffers.scratch)?;
         match self.fault {
             Fault::Clear => {
                 let order = StableOrder::new(&input, self.active);
                 assert_eq!(actual[source..source + self.active], order.keys);
                 assert_eq!(
-                    expected[reference_source..reference_source + self.active],
-                    order.keys
-                );
-                assert_eq!(
                     actual[source + self.capacity..source + self.capacity + self.active],
                     order.items
                 );
-                assert_eq!(
-                    expected[reference_source + self.capacity
-                        ..reference_source + self.capacity + self.active],
-                    order.items
-                );
             }
-            Fault::Latched | Fault::Pending => {
-                assert_eq!(actual, input);
-                assert_eq!(expected, input);
-            }
+            Fault::Latched | Fault::Pending => assert_eq!(actual, input),
         }
         Ok(())
     }
@@ -311,8 +260,7 @@ fn sort_preserves_dynamic_counts_and_faults_on_gpu() -> Result<()> {
     for workgroup in [32, 256] {
         let device = crate::simulation::tests::device(workgroup)?;
         let capacity = 65554;
-        let actual = SortBuffers::new(&device, capacity);
-        let expected = SortBuffers::new(&device, capacity);
+        let buffers = SortBuffers::new(&device, capacity);
         for scan in [parallel::ScanMode::Shared, parallel::ScanMode::new(&device)] {
             for active in [65537, 0, 1, 33, 257, capacity] {
                 SortCase {
@@ -321,7 +269,7 @@ fn sort_preserves_dynamic_counts_and_faults_on_gpu() -> Result<()> {
                     scan,
                     fault: Fault::Clear,
                 }
-                .check(&device, &actual, &expected)?;
+                .check(&device, &buffers)?;
             }
             for fault in [Fault::Latched, Fault::Pending] {
                 for active in [0, 257] {
@@ -331,7 +279,7 @@ fn sort_preserves_dynamic_counts_and_faults_on_gpu() -> Result<()> {
                         scan,
                         fault,
                     }
-                    .check(&device, &actual, &expected)?;
+                    .check(&device, &buffers)?;
                 }
             }
         }

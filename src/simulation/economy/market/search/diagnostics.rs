@@ -254,7 +254,6 @@ impl Procurement {
         let params = sim.parameters(
             crate::domain::Phase::ProvisionPurchase,
             crate::domain::Market::Input(good),
-            0,
             actors,
         )?;
         ProbeAlternatives::launch_tiled(

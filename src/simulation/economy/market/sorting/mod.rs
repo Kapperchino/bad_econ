@@ -7,9 +7,7 @@ use crate::simulation::parallel::search::{
 use crate::simulation::{
     Device,
     economy::{
-        configuration::Feature,
-        market::search::INPUT_BUYERS_FIELD,
-        parameters::{Discovery, EconomyParameters},
+        configuration::Feature, market::search::INPUT_BUYERS_FIELD, parameters::EconomyParameters,
     },
     parallel,
     storage::{
@@ -512,54 +510,13 @@ pub(in crate::simulation) fn sort_keys(
     parameters: &EconomyParameters,
     keys: SortKeys,
 ) -> u32 {
-    sort_radix(
-        device,
-        scratch,
-        control,
-        dispatches,
-        parameters,
-        keys,
-        Radix::for_count(parameters.count),
-    )
-}
-
-fn sort_radix(
-    device: &Device,
-    scratch: &CubeTensor,
-    control: &CubeTensor,
-    dispatches: &CubeTensor,
-    parameters: &EconomyParameters,
-    keys: SortKeys,
-    radix: Radix,
-) -> u32 {
-    encode_keys(
-        device,
-        scratch,
-        control,
-        dispatches,
-        parameters,
-        parallel::HistogramScan::BlockLocal,
-        keys,
-        radix,
-    );
-    SortPlan::with_radix(parameters, keys, radix).output()
-}
-
-fn encode_keys(
-    device: &Device,
-    scratch: &CubeTensor,
-    control: &CubeTensor,
-    dispatches: &CubeTensor,
-    parameters: &EconomyParameters,
-    histogram: parallel::HistogramScan,
-    keys: SortKeys,
-    radix: Radix,
-) {
+    let radix = Radix::for_count(parameters.count);
+    let output = SortPlan::with_radix(parameters, keys, radix).output();
     let mut parameters = *parameters;
     let count = parameters.count as usize;
-    let capacity = match (parameters.discovery, parameters.sort_count) {
-        (Discovery::Indexed, 1..) => parameters.sort_count as usize,
-        _ => count,
+    let capacity = match parameters.sort_count {
+        0 => count,
+        sorted => sorted as usize,
     };
     let key_span = keys.span(parameters.count).max(1);
     let key_bits = key_span.ilog2() + 1;
@@ -605,7 +562,6 @@ fn encode_keys(
                     control: control.buffer_arg(),
                     parameters: parameters.launch(),
                     stage,
-                    histogram,
                     digit_bits: bits,
                     histogram_span,
                     histogram_bound: histogram_count as u32,
@@ -623,7 +579,6 @@ fn encode_keys(
                 histogram_count,
                 control,
                 dispatches,
-                histogram,
             ),
             _ => parallel::scan_histogram(
                 device,
@@ -632,7 +587,6 @@ fn encode_keys(
                 histogram_count,
                 control,
                 dispatches,
-                histogram,
                 layout,
             ),
         }
@@ -645,6 +599,7 @@ fn encode_keys(
         let span = device.workgroup * parallel::ActiveScanTile::new(device, bound).items();
         prepare_sort_dispatch(device, control, dispatches, native, span);
     }
+    output
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -741,8 +696,6 @@ struct SortInput {
     #[cube(comptime)]
     stage: SortStage,
     #[cube(comptime)]
-    histogram: parallel::HistogramScan,
-    #[cube(comptime)]
     digit_bits: u32,
     #[cube(comptime)]
     histogram_span: u32,
@@ -758,8 +711,6 @@ struct SortTiles {
     parameters: EconomyParameters,
     #[cube(comptime)]
     stage: SortStage,
-    #[cube(comptime)]
-    histogram: parallel::HistogramScan,
     #[cube(comptime)]
     digit_bits: u32,
     #[cube(comptime)]
@@ -777,7 +728,6 @@ impl SortTiles {
             control: input.control,
             parameters: input.parameters,
             stage: comptime!(input.stage),
-            histogram: comptime!(input.histogram),
             digit_bits: comptime!(input.digit_bits),
             histogram_span: comptime!(input.histogram_span),
             histogram_bound: input.histogram_bound,
@@ -799,8 +749,7 @@ impl Kernel for RadixSort {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 if orders::faults_clear(&input.control) {
-                    let size =
-                        orders::RadixPassSize::new(&input.control, &input.parameters, &members);
+                    let size = orders::RadixPassSize::new(&input.control, &members);
                     input.sort(members.item, &size, &members);
                 }
             }
@@ -828,7 +777,6 @@ impl SortTiles {
                 &self.parameters,
                 id,
                 self.key_base,
-                comptime!(self.histogram),
                 comptime!(self.digit_bits),
                 comptime!(self.histogram_span),
                 self.histogram_bound,

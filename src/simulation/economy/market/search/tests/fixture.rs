@@ -226,7 +226,7 @@ impl SearchProbe {
         };
         let simulation = Simulation::new(scenario, device(64)?)?;
         let mut parameters =
-            simulation.parameters(Phase::ProvisionPurchase, market, 0, state.actors.len())?;
+            simulation.parameters(Phase::ProvisionPurchase, market, state.actors.len())?;
         parameters.day = match market {
             Market::Consumer(_) => 0,
             _ => day,

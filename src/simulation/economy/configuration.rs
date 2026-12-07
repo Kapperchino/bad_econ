@@ -1381,9 +1381,7 @@ mod tests {
     #[test]
     fn empty_ring_tracking_preserves_new_bookings_and_dense_audits_on_gpu() -> Result<()> {
         use crate::domain::{FirmSeed, HouseholdSeed, Population, Technique};
-        use crate::simulation::{
-            MarketExecution, Simulation, economy::accounting::audit::RingValidation,
-        };
+        use crate::simulation::{Simulation, economy::accounting::audit::RingValidation};
 
         let device = crate::simulation::tests::device(64)?;
         let mut config = Scenario::baseline(29, 42, Experiment::Transport)?
@@ -1420,35 +1418,32 @@ mod tests {
                 .collect::<Result<_>>()?,
         });
         let scenario = Scenario::new(config)?;
-        for execution in [MarketExecution::Grouped, MarketExecution::Reference] {
-            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-            assert_eq!(simulation.economy.config.state_stride % 32, 0);
-            assert_eq!(simulation.snapshot.transit, [0; Good::COUNT]);
-            simulation.economy.config.enable_ring_occupancy(&device);
-            simulation.modes.market_execution = execution;
-            simulation.advance()?;
-            let tracked = simulation.observe_rings(RingValidation::Occupied)?;
-            let tracked_mask = device.read(
+        let mut simulation = Simulation::new(scenario, device.clone())?;
+        assert_eq!(simulation.economy.config.state_stride % 32, 0);
+        assert_eq!(simulation.snapshot.transit, [0; Good::COUNT]);
+        simulation.economy.config.enable_ring_occupancy(&device);
+        simulation.advance()?;
+        let tracked = simulation.observe_rings(RingValidation::Occupied)?;
+        let tracked_mask = device.read(
+            simulation
+                .recovery
+                .snapshot_copy
+                .ring_mask()
+                .expect("ring mask"),
+        )?;
+        assert!(tracked.transit[Good::Flour as usize - 1] > 0);
+        assert_eq!(tracked.transit[Good::Bread as usize - 1], 0);
+        assert_eq!(simulation.observe()?, tracked);
+        assert_eq!(
+            device.read(
                 simulation
                     .recovery
                     .snapshot_copy
                     .ring_mask()
-                    .expect("ring mask"),
-            )?;
-            assert!(tracked.transit[Good::Flour as usize - 1] > 0);
-            assert_eq!(tracked.transit[Good::Bread as usize - 1], 0);
-            assert_eq!(simulation.observe()?, tracked);
-            assert_eq!(
-                device.read(
-                    simulation
-                        .recovery
-                        .snapshot_copy
-                        .ring_mask()
-                        .expect("ring mask")
-                )?,
-                tracked_mask
-            );
-        }
+                    .expect("ring mask")
+            )?,
+            tracked_mask
+        );
         Ok(())
     }
 

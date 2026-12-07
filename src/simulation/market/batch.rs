@@ -31,7 +31,7 @@ use crate::{
             lanes::{LaneMode, LaneSlot},
             tensor,
         },
-        market::{FreightExecution, MarketExecution},
+        market::FreightExecution,
         runtime::profiling::MarketProfile,
         storage::flags,
         system::{AsBufferArg, Kernel, System},
@@ -290,19 +290,13 @@ impl LaneBatch {
         match (
             trace,
             simulation.device.capabilities.backend,
-            simulation.modes.market_execution,
             simulation.metadata.actors.len(),
             goods.len(),
             plan.qualifies(simulation),
         ) {
-            (
-                Trace::Discard,
-                Backend::Metal,
-                MarketExecution::Grouped,
-                4096..=262_144,
-                2..,
-                Some(()),
-            ) => Some(Self { plan, goods }),
+            (Trace::Discard, Backend::Metal, 4096..=262_144, 2.., Some(())) => {
+                Some(Self { plan, goods })
+            }
             _ => None,
         }
     }

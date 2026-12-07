@@ -20,10 +20,6 @@ use bytemuck::Zeroable;
 pub(in crate::simulation) struct Execution {
     pub(in crate::simulation) decisions: Vec<Decision>,
     pub(in crate::simulation) depth: usize,
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(in crate::simulation) events: usize,
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(in crate::simulation) status_start: usize,
 }
 
 fn read_counters(device: &Device, control: &CubeTensor) -> Result<SchedulerControl> {
@@ -179,8 +175,6 @@ fn schedule(
     let run = Execution {
         decisions: Vec::new(),
         depth: frontier.depth,
-        events: frontier.events,
-        status_start,
     };
     match trace {
         Trace::Record => {
@@ -192,11 +186,7 @@ fn schedule(
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
-            Ok(Execution {
-                events: decisions.len(),
-                decisions,
-                ..run
-            })
+            Ok(Execution { decisions, ..run })
         }
         Trace::Discard => Ok(run),
     }

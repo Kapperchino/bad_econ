@@ -415,7 +415,7 @@ mod tests {
         initial.set(Field::RentArrears, mill, arrears);
         let mut sim =
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
-        let posting = sim.parameters(Phase::Proposal, Market::Labor, 0, initial.actors.len())?;
+        let posting = sim.parameters(Phase::Proposal, Market::Labor, initial.actors.len())?;
         sim.run_stage(
             EconomyStage::Local,
             initial.actors.len(),
@@ -579,12 +579,10 @@ mod tests {
                 sim.device
                     .write(&sim.economy.state, bytemuck::cast_slice(&values));
                 let params = match case.decision {
-                    WageDecision::Hiring => {
-                        sim.parameters(Phase::Proposal, Market::Labor, 0, rows)?
-                    }
+                    WageDecision::Hiring => sim.parameters(Phase::Proposal, Market::Labor, rows)?,
                     WageDecision::Review { days_late } => {
                         let mut params =
-                            sim.parameters(Phase::AccountsDecisions, Market::Labor, 0, rows)?;
+                            sim.parameters(Phase::AccountsDecisions, Market::Labor, rows)?;
                         params.day = 330 - firm as u32 % 30 + days_late;
                         params
                     }

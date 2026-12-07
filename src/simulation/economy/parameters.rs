@@ -38,25 +38,6 @@ pub(in crate::simulation) fn clock_word(
     config.market_table.get(clock_index(word))
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum Discovery {
-    #[cfg(test)]
-    Linear,
-    #[cfg(test)]
-    Original,
-    Indexed,
-}
-
-impl Discovery {
-    pub fn indexed(self) -> bool {
-        match self {
-            #[cfg(test)]
-            Self::Linear => false,
-            _ => true,
-        }
-    }
-}
-
 scalar_launch! {
     #[derive(CubeType, CubeLaunch, Clone, Copy)]
     pub struct EconomyParameters => EconomyParametersLaunch {
@@ -76,8 +57,6 @@ scalar_launch! {
         #[cube(comptime)]
         pub market: MarketFlag,
         pub good: u32,
-        #[cube(comptime)]
-        pub discovery: Discovery,
         pub offset: u32,
         pub count: u32,
         pub status_start: u32,

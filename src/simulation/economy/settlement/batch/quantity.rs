@@ -4,9 +4,6 @@ use crate::simulation::storage::codes::code_word;
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
 use workgroup::{TreeStorage, TreeStorageExpand};
 
-#[cfg(test)]
-mod tests;
-
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuantityMode { Aggregate = 0, Unavailable = 1, Ordered = 2 }
@@ -172,8 +169,7 @@ impl Kernel for QuantitySettlement {
                     let mut balances = QuantityBalances::new(tables, &mut economy, peer, good);
                     let mut shared = Shared::<[Ticks]>::new_slice(3usize);
                     let mut cursor = start;
-                    let deferred = comptime!(input.parameters.discovery == Discovery::Indexed);
-                    while cursor < end && (!deferred || lt(balances.reserve, balances.stock)) {
+                    while cursor < end && lt(balances.reserve, balances.stock) {
                         let index = cursor + members.unit;
                         let mut actor = 0u32;
                         let mut quantity = zero();
@@ -182,7 +178,7 @@ impl Kernel for QuantitySettlement {
                             actor = input
                                 .scratch
                                 .get(SortedOrders::new(source, count).buyer(index));
-                            let base = proposal_word(actor + input.parameters.offset, 0usize);
+                            let base = proposal_word(actor, 0usize);
                             quantity = ticks(
                                 input
                                     .proposals
@@ -228,8 +224,7 @@ impl Kernel for QuantitySettlement {
                                         let actor = input.scratch.get(
                                             SortedOrders::new(source, count).buyer(cursor + offset),
                                         );
-                                        let base =
-                                            proposal_word(actor + input.parameters.offset, 0usize);
+                                        let base = proposal_word(actor, 0usize);
                                         let quantity = ticks(
                                             input.proposals.get(
                                                 base + comptime!(
@@ -266,12 +261,10 @@ impl Kernel for QuantitySettlement {
                         cursor += members.width;
                     }
                     if members.unit == 0 {
-                        if deferred {
-                            input.scratch.set(
-                                scratch_slot(ScratchRegion::FILL_CURSORS, count, peer),
-                                min(cursor, end),
-                            );
-                        }
+                        input.scratch.set(
+                            scratch_slot(ScratchRegion::FILL_CURSORS, count, peer),
+                            min(cursor, end),
+                        );
                         balances.store(&mut economy.ledger, peer, good);
                         range.complete(&mut input.scratch, count, job);
                     }

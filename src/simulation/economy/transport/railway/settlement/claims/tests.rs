@@ -251,7 +251,6 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Steel),
-            0,
             actors as usize,
         )?;
         let advance = |stage| {

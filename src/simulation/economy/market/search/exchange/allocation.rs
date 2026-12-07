@@ -1534,7 +1534,6 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
     let mut parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Tools),
-        0,
         first + firms,
     )?;
     let padding = crate::simulation::gpu::tensor::word_slice(

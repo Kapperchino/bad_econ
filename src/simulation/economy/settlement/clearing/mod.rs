@@ -17,20 +17,15 @@ pub(in crate::simulation::economy) fn actor_settlement(
     id: u32,
     #[comptime] posting: Posting,
 ) {
-    let mut invocation = id;
-    if comptime!(parameters.discovery == Discovery::Indexed) {
-        invocation = parameters.count;
-        if id < control[CONSTRUCTED_EVENTS_WORD] {
-            invocation = scratch.get(SortedOrders::of(parameters).buyer(id) as u32);
-        }
+    let mut actor = parameters.count;
+    if id < control[CONSTRUCTED_EVENTS_WORD] {
+        actor = scratch.get(SortedOrders::of(parameters).buyer(id) as u32);
     }
-    let id = invocation;
-    if id < parameters.count {
-        let actor = id + parameters.offset;
+    if actor < parameters.count {
         let other = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
         let status = KernelEventStatus::load(
             scratch,
-            scratch_slot(ScratchRegion::Statuses, parameters.count, id),
+            scratch_slot(ScratchRegion::Statuses, parameters.count, actor),
         );
         let eligible = match comptime!(posting) {
             Posting::CheckActor => other != NO_ACTOR,
@@ -43,11 +38,11 @@ pub(in crate::simulation::economy) fn actor_settlement(
                 | MarketFlag::Household => buyer_settlement(
                     tables, economy, proposals, control, parameters, actor, other, posting,
                 ),
-                _ => event_settlement(tables, economy, proposals, control, parameters, id, posting),
+                _ => event_settlement(economy, proposals, control, parameters, actor, posting),
             };
             status.store(
                 scratch,
-                scratch_slot(ScratchRegion::Statuses, parameters.count, id),
+                scratch_slot(ScratchRegion::Statuses, parameters.count, actor),
             );
         }
     }
@@ -55,7 +50,6 @@ pub(in crate::simulation::economy) fn actor_settlement(
 
 #[cube]
 fn event_settlement(
-    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
     control: &mut [u32],
@@ -65,15 +59,13 @@ fn event_settlement(
 ) -> KernelEventStatus {
     let config = economy.ledger.config;
     let mut event = LocalWords::new(EVENT_WORDS);
-    construct(
-        tables, economy, proposals, &mut event, control, parameters, id,
-    );
+    construct(economy, proposals, &mut event, control, parameters, id);
     settle::<LocalWords>(
         &mut economy.ledger.words,
         &event,
         control,
         0,
-        id + parameters.offset,
+        id,
         config.state_stride,
         posting,
     )
@@ -423,8 +415,7 @@ impl PeerBalances {
                 let good = parameters.traded_good();
                 balances.cash = economy.ledger.value(Field::Cash, peer);
                 if comptime!(matches!(parameters.market, MarketFlag::Input(_)))
-                    && peer >= parameters.offset
-                    && peer < parameters.offset + parameters.count
+                    && peer < parameters.count
                 {
                     let base = peer as usize * ProposalLayout::WORDS;
                     let supplier = proposals.get((base + ProposalLayout::ACTOR) as u32);

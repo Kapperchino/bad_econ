@@ -56,9 +56,9 @@ pub(in crate::simulation) enum FeedbackOrder {
 
 impl FeedbackOrder {
     pub(in crate::simulation) fn of(parameters: &EconomyParameters) -> Self {
-        match (parameters.discovery, parameters.empty_orders) {
-            (Discovery::Indexed, EmptyOrderMode::Settle) => Self::Grouped,
-            _ => Self::Scattered,
+        match parameters.empty_orders {
+            EmptyOrderMode::Settle => Self::Grouped,
+            EmptyOrderMode::FeedbackOnly => Self::Scattered,
         }
     }
 }
@@ -102,17 +102,11 @@ pub(in crate::simulation) fn journal_capacity(actors: usize) -> usize {
     JournalHeader::WORDS + 2 * slots + slots * FeedbackEntry::WORDS
 }
 
-pub(in crate::simulation) fn staple_tracking(
-    discovery: Discovery,
-    stores: Feature,
-    market: MarketFlag,
-) -> Feature {
-    match (discovery, stores, market) {
-        (
-            Discovery::Indexed,
-            Feature::Enabled,
-            MarketFlag::Household | MarketFlag::Input(InputMarket::Flour),
-        ) => Feature::Enabled,
+pub(in crate::simulation) fn staple_tracking(stores: Feature, market: MarketFlag) -> Feature {
+    match (stores, market) {
+        (Feature::Enabled, MarketFlag::Household | MarketFlag::Input(InputMarket::Flour)) => {
+            Feature::Enabled
+        }
         _ => Feature::Disabled,
     }
 }
@@ -718,15 +712,6 @@ fn keyed_source(source: u32) -> bool {
 }
 
 #[cube]
-fn feedback_events(context: &orders::FeedbackContext, parameters: &EconomyParameters) -> u32 {
-    match comptime!(parameters.discovery) {
-        Discovery::Indexed => context.events,
-        #[cfg(test)]
-        _ => parameters.count,
-    }
-}
-
-#[cube]
 fn record_feedback(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
@@ -740,30 +725,20 @@ fn record_feedback(
     id: u32,
     #[comptime] order: FeedbackOrder,
 ) -> FeedbackOutcome {
-    let count = feedback_events(context, parameters);
     let mut outcome = FeedbackOutcome::absent();
-    if id < count && context.latched == 0 {
+    if id < context.events && context.latched == 0 {
         let source = context.source;
-        let index = match comptime!(parameters.discovery) {
-            Discovery::Indexed => {
-                if source == code_word::<orders::FeedbackSource>(orders::FeedbackSource::Searches) {
-                    requests.get(id)
-                } else {
-                    outcomes.get(SortedOrders::of(parameters).buyer(id) as u32)
-                }
-            }
-            #[cfg(test)]
-            _ => id,
-        };
-        let actor = parameters.offset + index;
+        let actor =
+            if source == code_word::<orders::FeedbackSource>(orders::FeedbackSource::Searches) {
+                requests.get(id)
+            } else {
+                outcomes.get(SortedOrders::of(parameters).buyer(id) as u32)
+            };
         let firm = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
-        let status = KernelEventStatus::load(outcomes, parameters.status_start + index);
+        let status = KernelEventStatus::load(outcomes, parameters.status_start + actor);
         let tracked = comptime!(
-            staple_tracking(
-                parameters.discovery,
-                economy.ledger.config.separate_stores,
-                parameters.market,
-            ) == Feature::Enabled
+            staple_tracking(economy.ledger.config.separate_stores, parameters.market)
+                == Feature::Enabled
         );
         let observed = tracked
             && firm != NO_ACTOR
@@ -974,14 +949,10 @@ impl Kernel for RecordFeedback {
         let tile = comptime!(input.tile);
         let mut journal = FeedbackJournal::new(Words::buffer(&input.journal), input.tiles, tile);
         let span = comptime!(tile.entries());
-        let tracking = comptime!(staple_tracking(
-            parameters.discovery,
-            config.separate_stores,
-            parameters.market,
-        ));
+        let tracking = comptime!(staple_tracking(config.separate_stores, parameters.market));
         let context =
             orders::FeedbackContext::of(&input.feedback, &control, comptime!(input.origin));
-        let events = min(feedback_events(&context, &parameters), input.ids);
+        let events = min(context.events, input.ids);
         let keyed = keyed_source(context.source);
         for group in active_walk(space, max(ceildiv(events, span), 1)) {
             for unit in &group {

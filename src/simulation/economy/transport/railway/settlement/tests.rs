@@ -441,7 +441,6 @@ impl FitFixture {
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Bread),
-            0,
             state.actors.len(),
         )?;
         Ok(Self {
@@ -922,8 +921,7 @@ impl FreightFixture {
             }
         }
         let mut parameters =
-            simulation.parameters(Phase::ProvisionPurchase, Market::Input(good), 0, count)?;
-        parameters.discovery = Discovery::Indexed;
+            simulation.parameters(Phase::ProvisionPurchase, Market::Input(good), count)?;
         parameters.sort_count = shipments as u32;
         let mut proposals = vec![NO_ACTOR; count * ProposalLayout::WORDS];
         let mut scratch = vec![0; orders::scratch_words(count)];
@@ -1098,7 +1096,7 @@ fn freight_execution(
                     count,
                 )?;
                 for priority in queued {
-                    let buyer = (buyers[priority as usize] + parameters.offset) as usize;
+                    let buyer = buyers[priority as usize] as usize;
                     let booking = buyer * FREIGHT_BOOKING_WORDS;
                     assert_eq!(fresh[booking], BookingState::Pending as u32);
                     fresh[booking] = BookingState::Ready as u32;
@@ -1445,7 +1443,6 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
-        0,
         simulation.economy.config.actors as usize,
     )?;
     for case in [
@@ -1566,7 +1563,6 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
-        0,
         simulation.economy.config.actors as usize,
     )?;
     launch(

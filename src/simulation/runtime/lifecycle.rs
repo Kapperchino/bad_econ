@@ -379,7 +379,7 @@ impl Simulation {
     }
 
     fn local(&mut self, phase: Phase) -> Result<()> {
-        let parameters = self.parameters(phase, Market::Labor, 0, self.metadata.actors.len())?;
+        let parameters = self.parameters(phase, Market::Labor, self.metadata.actors.len())?;
         LocalStep::plan(phase)
             .iter()
             .try_for_each(|&step| self.local_step(step, phase, &parameters))
@@ -545,16 +545,8 @@ impl Simulation {
         let day = self.clock.day + 1;
         let profile_hashes = self.profiling(ProfileChannel::PhaseHashes);
         let mut phase_hashes = Vec::new();
-        let checks = match (
-            &self.runtimes.finance,
-            self.modes.freight_execution,
-            self.modes.market_execution,
-        ) {
-            (
-                None,
-                FreightExecution::Buffered,
-                crate::simulation::market::MarketExecution::Grouped,
-            ) => PhaseChecks::Batched,
+        let checks = match (&self.runtimes.finance, self.modes.freight_execution) {
+            (None, FreightExecution::Buffered) => PhaseChecks::Batched,
             _ => PhaseChecks::Immediate,
         };
         Phase::ALL.into_iter().try_for_each(|phase| -> Result<()> {

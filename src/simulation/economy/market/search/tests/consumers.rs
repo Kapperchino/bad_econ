@@ -238,7 +238,6 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
             Market::Consumer(good),
-            0,
             state.actors.len(),
         )?;
         for stock in [100_000, 0] {

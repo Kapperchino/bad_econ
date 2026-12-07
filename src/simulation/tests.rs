@@ -72,114 +72,6 @@ fn replace_people_preserving_workers(
     }
 }
 
-fn compare_market_execution(scenario: Scenario, days: usize) -> Result<()> {
-    let initial = scenario.initial()?;
-    compare_market_state(scenario, initial, days)
-}
-
-fn compare_market_state(scenario: Scenario, initial: State, days: usize) -> Result<()> {
-    let mut grouped = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
-    let mut reference = Simulation::from_state(scenario, initial, device(64)?)?;
-    reference.modes.market_execution = MarketExecution::Reference;
-    for day in 0..days {
-        for phase in Phase::ALL {
-            let expected = reference.phase(phase, Trace::Record)?;
-            let actual = grouped.phase(phase, Trace::Record)?;
-            assert_eq!(actual.events, expected.events, "day {day} {phase:?}");
-            assert_eq!(actual.decisions, expected.decisions, "day {day} {phase:?}");
-            assert_eq!(
-                grouped.download()?,
-                reference.download()?,
-                "day {day} {phase:?}"
-            );
-        }
-        assert_eq!(grouped.snapshot, reference.snapshot, "day {day}");
-    }
-    Ok(())
-}
-
-#[test]
-fn price_blocks_preserve_rotated_search_and_unaffordable_food_diagnostics() -> Result<()> {
-    let mut config = Scenario::baseline(769, 52, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.firms = 3;
-    config.population = Some(Population {
-        households: (1..=769)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position: match identity % 3 {
-                    0 => Position { x: 999, y: 999 },
-                    1 => Position { x: 0, y: 0 },
-                    _ => Position { x: 500, y: 500 },
-                },
-                cash: match identity % 4 {
-                    0 => 1,
-                    1 => 35,
-                    _ => 5000,
-                },
-                inventories: Good::food([0, 0, u64::from(identity > 256) * 100]),
-                fatigue: 0,
-            })
-            .collect(),
-        firms: (770..=772)
-            .map(|identity| FirmSeed {
-                identity,
-                position: Position { x: 0, y: 0 },
-                owner: 1,
-                good: Good::Bread,
-                cash: 0,
-                inventories: [0; Good::COUNT],
-                capacity: 1,
-                technique: Technique {
-                    labor_minutes: 60,
-                    input_ticks: 1,
-                    output_ticks: 1,
-                },
-                wage: 1,
-                price: 10,
-            })
-            .collect(),
-    });
-    let scenario = Scenario::new(config)?;
-    let mut initial = scenario.initial()?;
-    for household in 0..769 {
-        initial.set(Field::Price, household, 10 * (household as u64 / 128 + 1));
-    }
-    compare_market_state(scenario, initial, 2)
-}
-
-#[test]
-fn grouped_markets_match_coordinate_scheduler_at_every_phase() -> Result<()> {
-    for experiment in [
-        Experiment::Baseline,
-        Experiment::Shortage,
-        Experiment::Transport,
-        Experiment::Concentrated,
-    ] {
-        let mut config = Scenario::baseline(193, 42, experiment)?.config().clone();
-        config.firms = 12;
-        config.batch_size = 31;
-        compare_market_execution(Scenario::new(config)?, 2)?;
-    }
-    Ok(())
-}
-
-#[test]
-fn cooperative_consumer_markets_preserve_trades_and_accounting_at_every_phase() -> Result<()> {
-    for experiment in [Experiment::Baseline, Experiment::Concentrated] {
-        let mut config = Scenario::industrial(97, 42, experiment)?.config().clone();
-        config.commercial_networks = crate::domain::enterprise::CommercialNetworks::Disabled;
-        config.household_cash = 50_000;
-        config.household_liquidity = crate::domain::HouseholdLiquidity::Uniform;
-        config.buffer_days = 30;
-        config.producer_buffer_days = None;
-        config.shipment_speed = 1000;
-        compare_market_execution(Scenario::new(config)?, 3)?;
-    }
-    Ok(())
-}
-
 struct MarketFault {
     phase: Phase,
     field: Field,
@@ -187,7 +79,7 @@ struct MarketFault {
 }
 
 #[test]
-fn grouped_market_faults_match_reference_and_restore_the_audited_state() -> Result<()> {
+fn market_faults_match_across_traces_and_restore_the_audited_state() -> Result<()> {
     let cases = [
         MarketFault {
             phase: Phase::Commitment,
@@ -224,14 +116,8 @@ fn grouped_market_faults_match_reference_and_restore_the_audited_state() -> Resu
         let scenario = Scenario::baseline(3, 42, Experiment::Concentrated)?;
         let initial = scenario.initial()?;
         let mut messages = Vec::new();
-        for (execution, trace) in [
-            (MarketExecution::Grouped, Trace::Record),
-            (MarketExecution::Grouped, Trace::Discard),
-            (MarketExecution::Original, Trace::Discard),
-            (MarketExecution::Reference, Trace::Record),
-        ] {
+        for trace in [Trace::Record, Trace::Discard] {
             let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-            simulation.modes.market_execution = execution;
             for phase in Phase::ALL
                 .into_iter()
                 .take_while(|phase| *phase != case.phase)
@@ -1264,7 +1150,6 @@ fn device_markets_and_checkpoint_replay_match_original_gpu_phases() -> Result<()
         let mut expected = Simulation::new(scenario, device.clone())?;
         let traces = match case {
             Comparison::OriginalReplay => {
-                expected.modes.market_execution = MarketExecution::Original;
                 expected.modes.audit_execution = AuditExecution::Original;
                 expected.modes.registry_execution = RegistryExecution::Reference;
                 [Trace::Record; 3]
@@ -1412,56 +1297,49 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
     });
     let scenario = Scenario::new(config)?;
     for available in [8, 7] {
-        let mut outcomes = Vec::new();
-        for execution in [MarketExecution::Grouped, MarketExecution::Original] {
-            let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-            simulation.modes.market_execution = execution;
-            let mut state = simulation.download()?;
-            state.set(Field::Time, 0, u64::from(u32::MAX));
-            for firm in 1..=9 {
-                state.set(
-                    Field::Slots,
-                    firm,
-                    u64::from(firm <= available || firm == 9),
-                );
-                state.set(Field::LaborMinutes, firm, 1);
-                state.set(Field::InputTicks, firm, 0);
-                state.set(Field::EquipmentCondition, firm, 1000);
-            }
-            state.set(Field::LaborMinutes, 9, u64::from(u32::MAX));
-            state.set(Field::EquipmentCondition, 9, u64::from(u32::MAX));
-            simulation.device.write(
-                &simulation.economy.state,
-                bytemuck::cast_slice(&encode(&state.values)),
+        let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
+        let mut state = simulation.download()?;
+        state.set(Field::Time, 0, u64::from(u32::MAX));
+        for firm in 1..=9 {
+            state.set(
+                Field::Slots,
+                firm,
+                u64::from(firm <= available || firm == 9),
             );
-            let mut evidence = PhaseEvidence::default();
-            let result = simulation.run_market(
-                Market::Labor,
-                Phase::Commitment,
-                Trace::Record,
-                &mut evidence,
-            );
-            outcomes.push(result.as_ref().err().map(ToString::to_string));
-            match available {
-                8 => {
-                    result?;
-                    assert_eq!(
-                        simulation.device.read(&simulation.market.work.proposals)?
-                            [ProposalLayout::ACTOR],
-                        1
-                    );
-                }
-                _ => assert!(
-                    outcomes
-                        .last()
-                        .unwrap()
-                        .as_ref()
-                        .context("visited fault")?
-                        .contains("ARITHMETIC_OVERFLOW")
-                ),
-            }
+            state.set(Field::LaborMinutes, firm, 1);
+            state.set(Field::InputTicks, firm, 0);
+            state.set(Field::EquipmentCondition, firm, 1000);
         }
-        assert_eq!(outcomes[0], outcomes[1]);
+        state.set(Field::LaborMinutes, 9, u64::from(u32::MAX));
+        state.set(Field::EquipmentCondition, 9, u64::from(u32::MAX));
+        simulation.device.write(
+            &simulation.economy.state,
+            bytemuck::cast_slice(&encode(&state.values)),
+        );
+        let mut evidence = PhaseEvidence::default();
+        let result = simulation.run_market(
+            Market::Labor,
+            Phase::Commitment,
+            Trace::Record,
+            &mut evidence,
+        );
+        match available {
+            8 => {
+                result?;
+                assert_eq!(
+                    simulation.device.read(&simulation.market.work.proposals)?
+                        [ProposalLayout::ACTOR],
+                    1
+                );
+            }
+            _ => assert!(
+                result
+                    .err()
+                    .context("visited fault")?
+                    .to_string()
+                    .contains("ARITHMETIC_OVERFLOW")
+            ),
+        }
     }
     Ok(())
 }

@@ -45,8 +45,6 @@ pub(in crate::simulation) struct PhaseBuffers {
     pub scratch: CubeTensor,
     pub feedback: CubeTensor,
     pub journal: CubeTensor,
-    #[cfg(test)]
-    pub links: CubeTensor,
 }
 
 struct BufferSizes {
@@ -55,8 +53,6 @@ struct BufferSizes {
     scratch: usize,
     feedback: usize,
     journal: usize,
-    #[cfg(test)]
-    links: usize,
 }
 
 impl BufferSizes {
@@ -73,8 +69,6 @@ impl BufferSizes {
                 Feature::Disabled => CONTROL_WORDS + actors * TICK_WORDS,
             },
             journal: feedback::journal_capacity(actors),
-            #[cfg(test)]
-            links: batch * LinkLayout::WORDS_PER_EVENT,
         };
         if cfg!(test) {
             sizes.events = sizes.events.max(batch * EVENT_WORDS).max(
@@ -97,8 +91,6 @@ impl PhaseBuffers {
         Self {
             events: device.empty(sizes.events),
             scratch: device.empty(sizes.scratch),
-            #[cfg(test)]
-            links: device.empty(sizes.links),
             proposals: device.empty(sizes.proposals),
             feedback: device.tensor(&vec![0; sizes.feedback]),
             journal: device.empty(sizes.journal),
@@ -117,8 +109,6 @@ impl PhaseBuffers {
             proposals: device.resize_scratch(&self.proposals, sizes.proposals),
             events: device.resize_scratch(&self.events, sizes.events),
             scratch: device.resize_scratch(&self.scratch, sizes.scratch),
-            #[cfg(test)]
-            links: device.empty(sizes.links),
             feedback: device.resize_scratch(
                 &self.feedback,
                 sizes.feedback.max(self.feedback.meta.num_elements()),

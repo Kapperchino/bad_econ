@@ -10,7 +10,6 @@ impl Kernel for PayrollSettlement {
 
     fn execute(input: SettlementInput, space: &Partitioning) {
         let mut input = SettlementTiles::of(input);
-        let tables = &mut input.tables;
         input.parameters.refresh(&mut input.config);
         let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
         for group in active_walk(space, active) {
@@ -44,7 +43,6 @@ impl Kernel for PayrollSettlement {
                                 .scratch
                                 .get(SortedOrders::new(source, count).buyer(index));
                             construct(
-                                tables,
                                 &mut economy,
                                 &mut input.proposals,
                                 &mut event,
@@ -57,11 +55,11 @@ impl Kernel for PayrollSettlement {
                                 &event,
                                 &mut input.control,
                                 0,
-                                actor + input.parameters.offset,
+                                actor,
                                 input.config.state_stride,
                                 comptime!(Posting::CheckActor),
                             ));
-                            let base = proposal_word(actor + input.parameters.offset, 0usize);
+                            let base = proposal_word(actor, 0usize);
                             quantity = u64::cast_from(
                                 input
                                     .proposals
@@ -98,7 +96,7 @@ impl Kernel for PayrollSettlement {
                                 &event,
                                 &mut input.control,
                                 0,
-                                actor + input.parameters.offset,
+                                actor,
                                 input.config.state_stride,
                                 comptime!(Posting::ApplyActor),
                             ));
@@ -226,8 +224,7 @@ mod tests {
                     device.write(&simulation.market.work.scratch, &scratch);
                     device.write(&simulation.economy.control, &control);
                 }
-                let parameters =
-                    actual.parameters(Phase::WorkPayment, Market::Payroll, 0, count)?;
+                let parameters = actual.parameters(Phase::WorkPayment, Market::Payroll, count)?;
                 EconomySystem::launch_tiled(&device, Tiling::whole(ITEMS, 1, workgroup), |_| {
                     EconomyInputLaunch {
                         state: expected.economy.state.buffer_arg(),

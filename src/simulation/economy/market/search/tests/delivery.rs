@@ -177,7 +177,7 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         .device
         .write(&simulation.economy.spatial, &spatial);
     let mut parameters =
-        simulation.parameters(Phase::ProvisionPurchase, Market::Consumer(good), 0, count)?;
+        simulation.parameters(Phase::ProvisionPurchase, Market::Consumer(good), count)?;
     parameters.settlement_rotation = rotation;
     Ok(SearchProbe {
         simulation,

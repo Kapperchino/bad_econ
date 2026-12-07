@@ -139,7 +139,7 @@ pub(in crate::simulation::economy) fn propose(
     if invocation < config.actors {
         let market = comptime!(parameters.market);
         let mut id = invocation;
-        if comptime!(market == MarketFlag::Household && parameters.discovery.indexed()) {
+        if comptime!(market == MarketFlag::Household) {
             id = QueryTiles::new(spatial, config).member(invocation);
         }
         let mut search = false;
@@ -271,10 +271,7 @@ pub(in crate::simulation::economy) fn propose(
                         let previous = j;
                         let rotated = scan.rotated(cursor);
                         let mut skipped = 0u32;
-                        if parameters.traded_good() == good_word(Good::Bread)
-                            && comptime!(parameters.discovery.indexed())
-                            && stride == 1
-                        {
+                        if parameters.traded_good() == good_word(Good::Bread) && stride == 1 {
                             let block = rotated / DISCOVERY_BLOCK;
                             let quote = sellers.discovery_quote(block);
                             let cash = purchasing_power;

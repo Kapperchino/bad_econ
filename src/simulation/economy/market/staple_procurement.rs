@@ -39,7 +39,6 @@ impl Simulation {
             let parameters = self.parameters(
                 Phase::ProvisionPurchase,
                 Market::Input(Good::Flour),
-                0,
                 self.economy.config.actors as usize,
             )?;
             let output = self.device.empty(2 * METRICS * firms);

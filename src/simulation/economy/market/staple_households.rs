@@ -60,7 +60,7 @@ struct HouseholdMarketTotals {
 impl HouseholdMarketOpen {
     pub(in crate::simulation) fn capture(sim: &Simulation) -> Result<Self> {
         let count = sim.actors().len();
-        let parameters = sim.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
+        let parameters = sim.parameters(Phase::ProvisionPurchase, Market::Household, count)?;
         let orders = sim.device.tensor(&vec![0; OpeningOrder::WORDS * count]);
         let faults = ControlBuffer::new(&sim.device);
         CaptureOrders::launch_tiled(

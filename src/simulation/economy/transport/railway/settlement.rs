@@ -1,8 +1,6 @@
 use super::*;
 use crate::simulation::DeviceEconomy;
-use crate::simulation::economy::parameters::{
-    Discovery, MarketClock, MarketClockLayout, clock_word,
-};
+use crate::simulation::economy::parameters::{MarketClock, MarketClockLayout, clock_word};
 use crate::simulation::system::{Kernel, Partitioning};
 
 use crate::domain::codes::word_codes;
@@ -345,14 +343,10 @@ struct FreightParameters {
     #[cube(comptime)]
     clock: MarketClock,
     #[cube(comptime)]
-    discovery: Discovery,
-    #[cube(comptime)]
     scan: parallel::ScanMode,
     good: u32,
     day: u32,
     count: u32,
-    offset: u32,
-    sort_count: u32,
     sort_source: u32,
 }
 
@@ -360,13 +354,10 @@ impl From<&EconomyParameters> for FreightParametersLaunch {
     fn from(parameters: &EconomyParameters) -> Self {
         Self {
             clock: parameters.clock,
-            discovery: parameters.discovery,
             scan: parameters.scan,
             good: parameters.good,
             day: parameters.day,
             count: parameters.count,
-            offset: parameters.offset,
-            sort_count: parameters.sort_count,
             sort_source: parameters.sort_source,
         }
     }
@@ -382,7 +373,7 @@ impl FreightParameters {
     }
 
     fn active(&self, control: &[u32]) -> u32 {
-        orders::active_count(control, comptime!(self.discovery), self.sort_count)
+        orders::active(control)
     }
 }
 

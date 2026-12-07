@@ -212,8 +212,8 @@ mod tests {
     }
 
     #[test]
-    fn active_histogram_prefix_sums_preserve_sparse_tiles_wrapping_and_faults_on_gpu() -> Result<()>
-    {
+    fn active_histogram_block_prefix_sums_preserve_sparse_tiles_wrapping_and_faults_on_gpu()
+    -> Result<()> {
         for workgroup in [32, 256] {
             let device = crate::simulation::tests::device(workgroup)?;
             let boundary =
@@ -251,27 +251,23 @@ mod tests {
                             &dispatches,
                             capacity,
                         );
-                        scan_active(
-                            &device,
-                            &buffer,
-                            offset,
-                            bound,
-                            &control,
-                            &dispatches,
-                            HistogramScan::Complete,
-                        );
+                        scan_active(&device, &buffer, offset, bound, &control, &dispatches);
                         let actual = device.read(&buffer)?;
+                        let span = workgroup as usize
+                            * ActiveScanTile::new(&device, bound).items() as usize;
                         let expected = match state {
-                            ActiveScanState::Ready => {
-                                let mut total = 0u32;
-                                input
-                                    .iter()
-                                    .map(|value| {
-                                        total = total.wrapping_add(*value);
-                                        total
-                                    })
-                                    .collect::<Vec<_>>()
-                            }
+                            ActiveScanState::Ready => input
+                                .chunks(span)
+                                .flat_map(|block| {
+                                    block
+                                        .iter()
+                                        .scan(0u32, |total, value| {
+                                            *total = total.wrapping_add(*value);
+                                            Some(*total)
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                                .collect::<Vec<_>>(),
                             ActiveScanState::Faulted => input.clone(),
                         };
                         assert_eq!(
@@ -355,12 +351,6 @@ mod tests {
 
 const ACTIVE_SCAN_ITEMS: u32 = 8;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum HistogramScan {
-    Complete,
-    BlockLocal,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct HistogramLayout {
     pub bins: u32,
@@ -396,7 +386,6 @@ pub(super) fn scan_active(
     count: usize,
     control: &CubeTensor,
     dispatches: &CubeTensor,
-    output: HistogramScan,
 ) {
     scan_histogram(
         device,
@@ -405,7 +394,6 @@ pub(super) fn scan_active(
         count,
         control,
         dispatches,
-        output,
         HistogramLayout {
             bins: 16,
             source_workgroup: device.workgroup,
@@ -420,7 +408,6 @@ pub(super) fn scan_histogram(
     count: usize,
     control: &CubeTensor,
     dispatches: &CubeTensor,
-    output: HistogramScan,
     layout: HistogramLayout,
 ) {
     let items = ActiveScanTile::new(device, count).items();
@@ -459,17 +446,7 @@ pub(super) fn scan_histogram(
     for (index, level) in hierarchy.levels.iter().enumerate() {
         launch(index, level, HistogramPass::Scan(mode));
     }
-    let first = match output {
-        HistogramScan::Complete => 0,
-        HistogramScan::BlockLocal => 1,
-    };
-    for (index, level) in hierarchy
-        .offset_levels()
-        .iter()
-        .enumerate()
-        .skip(first)
-        .rev()
-    {
+    for (index, level) in hierarchy.offset_levels().iter().enumerate().skip(1).rev() {
         launch(index, level, HistogramPass::AddOffsets);
     }
 }
