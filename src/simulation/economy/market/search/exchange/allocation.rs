@@ -683,6 +683,42 @@ fn allocate_broker(
     }
 }
 
+#[cube]
+fn apply(
+    config: &EconomyConfig,
+    tables: &mut MarketTables,
+    buyer: u32,
+    broker: u32,
+    accepted: u32,
+) {
+    let amount = ticks(accepted, 0);
+    let ask = read(config, tables, buyer, comptime!(Column::Ask));
+    let rate = relationships::commission_rate(config, tables, broker);
+    write(config, tables, buyer, rate, comptime!(Column::Rate));
+    let gross = commission(ask, amount, rate);
+    let requested = ticks(
+        read(config, tables, buyer, comptime!(Column::RequestQuantity)),
+        0,
+    );
+    let previous = unit_fee(commission(ask, requested, rate), requested);
+    let unit = read(config, tables, buyer, comptime!(Column::UnitScore));
+    write(
+        config,
+        tables,
+        buyer,
+        unit - min(unit, previous) + unit_fee(gross, amount),
+        comptime!(Column::UnitScore),
+    );
+    write_wide(config, tables, buyer, gross, comptime!(WideColumn::Charge));
+    write_wide(
+        config,
+        tables,
+        buyer,
+        amount,
+        comptime!(WideColumn::Quantity),
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() -> anyhow::Result<()>

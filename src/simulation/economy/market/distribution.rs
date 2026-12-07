@@ -507,8 +507,13 @@ pub(in crate::simulation::economy) fn plan_shifts(
             == crate::domain::enterprise::CommercialNetworks::Enabled
     ) && pricing::distributor(&economy.ledger, firm)
     {
-        let service =
-            market::search::relationships::staffing(tables, &economy.ledger, control, firm, day);
+        let service = market::search::exchange::relationships::staffing(
+            tables,
+            &economy.ledger,
+            control,
+            firm,
+            day,
+        );
         demand = plus(demand, service).record(control);
     }
     let units = minimum(demand, daily_handling_capacity(&*economy, firm));

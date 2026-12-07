@@ -415,6 +415,53 @@ impl Kernel for FoldCustomers {
     }
 }
 
+pub(in crate::simulation) fn locate_customers(
+    simulation: &Simulation,
+    parameters: &EconomyParameters,
+) {
+    use crate::simulation::gpu::tensor::word_slice;
+    use geography::{
+        FoldCustomers, FoldCustomersInputLaunch, LOCATE_LANES, LocateCustomers, LocateInputLaunch,
+        tally_groups, tally_words,
+    };
+    let device = &simulation.device;
+    let config = &simulation.economy.config;
+    let keys = config.broker_directory.actors.len() * CUSTOMER_ZONES;
+    let journal = &simulation.market.work.journal;
+    let groups = tally_groups(journal.meta.num_elements(), keys);
+    let words = tally_words(keys, groups);
+    let tallies = match journal.meta.num_elements() >= words {
+        true => word_slice(journal, 0, words),
+        false => device.empty(words),
+    };
+    LocateCustomers::launch_tiled(
+        device,
+        Tiling::whole(ITEMS, groups * LOCATE_LANES as usize, LOCATE_LANES),
+        |_| LocateInputLaunch {
+            actors: simulation.economy.actors.buffer_arg(),
+            config: config.launch(),
+            tables: config.commercial_tables(),
+            searches: simulation.market.searches.requests.buffer_arg(),
+            control: simulation.economy.control.buffer_arg(),
+            tallies: tallies.buffer_arg(),
+            keys: keys as u32,
+            groups: groups as u32,
+            parameters: parameters.launch(),
+        },
+    );
+    FoldCustomers::launch_tiled(device, Tiling::whole(ITEMS, keys, device.workgroup), |_| {
+        FoldCustomersInputLaunch {
+            config: config.launch(),
+            tables: config.commercial_tables(),
+            control: simulation.economy.control.buffer_arg(),
+            tallies: tallies.buffer_arg(),
+            keys: keys as u32,
+            groups: groups as u32,
+            parameters: parameters.launch(),
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

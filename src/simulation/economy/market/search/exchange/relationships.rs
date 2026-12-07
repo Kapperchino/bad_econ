@@ -407,7 +407,7 @@ impl Relationship {
         let mut current = zero();
         let mut previous_value = zero();
         let mut returning = false;
-        let mut members = exchange::record_slots(config, tables, buyer, key);
+        let mut members = record_slots(config, tables, buyer, key);
         let row = portfolio(config, buyer) + comptime!(PORTFOLIO_HEADER);
         while members != 0 {
             let slot = members.trailing_zeros();
@@ -510,7 +510,7 @@ impl Relationship {
                 ticks(u32::MAX, u32::MAX),
             );
             if !full {
-                exchange::invalidate_topology(config, tables, buyer);
+                invalidate_topology(config, tables, buyer);
             }
             tables.commercial_mut().portfolios[at + 5] = importance.extract(LOW_WORD);
             tables.commercial_mut().portfolios[at + 6] = importance.extract(HIGH_WORD);
