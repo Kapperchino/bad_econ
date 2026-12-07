@@ -4147,7 +4147,6 @@ pub(in crate::simulation) fn finish(
     simulation: &Simulation,
     parameters: &EconomyParameters,
     recovery: SellerRecovery,
-    profile: &crate::simulation::runtime::profiling::MarketProfile,
 ) {
     let device = &simulation.device;
     let lanes = match (device.capabilities.plane_width(), parameters.market) {
@@ -4163,7 +4162,6 @@ pub(in crate::simulation) fn finish(
     let groups = (parameters.count as usize * lanes_per_order)
         .div_ceil(device.workgroup as usize)
         .max(1);
-    let window = profile.start(device);
     CompleteOrders::launch_tiled(
         device,
         Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup),
@@ -4193,10 +4191,7 @@ pub(in crate::simulation) fn finish(
             recovery,
         },
     );
-    profile.end(device, window, "BROKER", "SettleOrdersAndRelationships");
-    let window = profile.start(device);
     post_commissions(simulation, parameters.scan, recovery);
-    profile.end(device, window, "BROKER", "PostCommissionsAndRelease");
 }
 
 #[derive(CubeType, CubeLaunch)]

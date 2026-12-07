@@ -3,7 +3,6 @@ use super::{
     rebase_lane_buffer, rebase_lane_words, transport::railway,
 };
 use crate::domain::{ActorKind, Good, Scenario, State};
-use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
     Device,
@@ -952,7 +951,6 @@ impl Configuration {
         changes: crate::domain::landlords::RentalChanges<'_>,
         directory: BrokerDirectory,
     ) -> Self {
-        let mut timer = StageTimer::start(ProfileChannel::Stages);
         let cartage = match changes {
             crate::domain::landlords::RentalChanges::Selected(_)
                 if state.actors.iter_from(previous.len()).all(|actor| {
@@ -967,9 +965,7 @@ impl Configuration {
             _ => CartageAccounts::new(device, state),
         };
         let rentals = self.rentals.updated(scenario, previous, state, changes);
-        timer.lap("CONFIG_PART Rentals");
         let railway = self.railway.updated(device, scenario, state);
-        timer.lap("CONFIG_PART Railway");
         let firms = state.actors.len() - scenario.population_rows();
         let old_firms = (self.actors - self.first_firm) as usize;
         let config = scenario.config();
@@ -980,7 +976,7 @@ impl Configuration {
             && self.shipment_speed == config.shipment_speed
             && self.starting_wage == config.wage
             && self.commercial_networks == config.commercial_networks;
-        let updated = Self::with_rentals(
+        Self::with_rentals(
             device,
             scenario,
             state,
@@ -1005,9 +1001,7 @@ impl Configuration {
                 false => directory.buffer(device, scenario.population_rows(), firms),
             },
             directory,
-        );
-        timer.report("CONFIG_PART Buffers");
-        updated
+        )
     }
 
     pub(in crate::simulation) fn relocate_brokers(

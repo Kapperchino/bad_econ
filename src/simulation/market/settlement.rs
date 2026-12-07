@@ -21,7 +21,6 @@ use crate::{
             },
             transport::railway::{RouteAvailability, settlement::Stage as FreightStage},
         },
-        runtime::profiling::MarketProfile,
         system::{AsBufferArg, System, Tiling},
     },
 };
@@ -74,7 +73,7 @@ pub(super) enum SettlementOrders {
     Continuation(InputOrders),
 }
 
-impl MarketRound<'_> {
+impl MarketRound {
     pub(super) fn settle_orders(
         mut self,
         simulation: &mut Simulation,
@@ -142,51 +141,46 @@ impl MarketRound<'_> {
     }
 
     fn sort_orders(&self, simulation: &Simulation, observed: Option<usize>, limit: usize) -> u32 {
-        self.profile
-            .measure(&simulation.device, "SORT", EconomyStage::GroupSort, || {
-                let sort_keys = SortKeys::for_market(
-                    self.market,
-                    simulation.scenario.population_rows() as u32,
-                    simulation.economy.config.home_mode,
+        let sort_keys = SortKeys::for_market(
+            self.market,
+            simulation.scenario.population_rows() as u32,
+            simulation.economy.config.home_mode,
+        );
+        match (
+            self.pools_checkout(simulation),
+            self.index,
+            limit,
+            simulation.device.capabilities.backend,
+            observed,
+        ) {
+            (true, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _) => {
+                sorting::sort_checkout(
+                    &simulation.device,
+                    &simulation.market.work.scratch,
+                    &simulation.economy.control,
+                    self.count as u32,
                 );
-                match (
-                    self.pools_checkout(simulation),
-                    self.index,
-                    limit,
-                    simulation.device.capabilities.backend,
-                    observed,
-                ) {
-                    (true, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _) => {
-                        sorting::sort_checkout(
-                            &simulation.device,
-                            &simulation.market.work.scratch,
-                            &simulation.economy.control,
-                            self.count as u32,
-                        );
-                        orders::ScratchRegion::AlternatePeers.start(self.count) as u32
-                    }
-                    (.., Some(1..=INPUT_TILE)) => {
-                        self.sort_input_tile(simulation);
-                        0
-                    }
-                    _ => sorting::sort_keys(
-                        &simulation.device,
-                        &simulation.market.work.scratch,
-                        &simulation.economy.control,
-                        &simulation.market.searches.dispatches,
-                        &EconomyParameters {
-                            sort_count: match (self.parameters.clock, self.profile) {
-                                (MarketClock::Device, _) | (_, MarketProfile::Enabled(_)) => {
-                                    limit as u32
-                                }
-                                (MarketClock::Scalars, _) => self.parameters.sort_count,
-                            },
-                            ..self.parameters
-                        },
-                        sort_keys,
-                    ),
-                }
-            })
+                orders::ScratchRegion::AlternatePeers.start(self.count) as u32
+            }
+            (.., Some(1..=INPUT_TILE)) => {
+                self.sort_input_tile(simulation);
+                0
+            }
+            _ => sorting::sort_keys(
+                &simulation.device,
+                &simulation.market.work.scratch,
+                &simulation.economy.control,
+                &simulation.market.searches.dispatches,
+                &EconomyParameters {
+                    sort_count: match self.parameters.clock {
+                        MarketClock::Device => limit as u32,
+                        MarketClock::Scalars => self.parameters.sort_count,
+                    },
+                    ..self.parameters
+                },
+                sort_keys,
+            ),
+        }
     }
 
     pub(super) fn sort_input_tile(&self, simulation: &Simulation) {
@@ -204,17 +198,8 @@ impl MarketRound<'_> {
     fn launch_supplier_ranges(&self, simulation: &Simulation, firms: usize) {
         match SupplierJoin::new(simulation, &self.parameters, firms) {
             SupplierJoin::Fused => {
-                let started = std::time::Instant::now();
-                self.profile.measure(
-                    &simulation.device,
-                    "MARKET",
-                    EconomyStage::SupplierRanges,
-                    || {
-                        self.dispatch_stage(simulation, EconomyStage::SupplierRanges, firms);
-                        self.dispatch_range_boundary(simulation, firms);
-                    },
-                );
-                self.report_stage(simulation, "MARKET", EconomyStage::SupplierRanges, started);
+                self.dispatch_stage(simulation, EconomyStage::SupplierRanges, firms);
+                self.dispatch_range_boundary(simulation, firms);
             }
             SupplierJoin::Separate => {
                 self.launch_stage(simulation, EconomyStage::SupplierRanges, firms);
@@ -283,12 +268,7 @@ impl MarketRound<'_> {
             MarketBatch::Grouped => {
                 self.launch_stage(simulation, EconomyStage::GroupExecute, limit)
             }
-            MarketBatch::Batched(settlement) => self.profile.measure(
-                &simulation.device,
-                "BATCH",
-                EconomyStage::GroupExecute,
-                || self.settle_batch(simulation, settlement),
-            ),
+            MarketBatch::Batched(settlement) => self.settle_batch(simulation, settlement),
         }
     }
 

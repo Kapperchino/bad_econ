@@ -300,7 +300,7 @@ pub fn launch_buffered(
     stage: Stage,
     execution: Execution,
     resource_selection: ResourceSelection,
-) -> usize {
+) {
     let buffers = &config.railway.freight;
     if let Stage::Snapshot = stage {
         FreightDispatch::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
@@ -318,10 +318,7 @@ pub fn launch_buffered(
     }
     match StageRoute::from(stage) {
         StageRoute::SortClaims => claims::sort_buffered(device, buffers, control, execution),
-        StageRoute::AdmitClaims => {
-            admit_claims(device, buffers, control, execution);
-            1
-        }
+        StageRoute::AdmitClaims => admit_claims(device, buffers, control, execution),
         StageRoute::Queue => {
             FreightQueue::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| QueueInputLaunch {
                 progress: buffers.ledger.buffer_arg(),
@@ -329,14 +326,13 @@ pub fn launch_buffered(
                 workgroup: device.workgroup,
                 chunks: buffers.share_chunks as u32,
                 execution,
-            });
-            1
+            })
         }
         StageRoute::Kernel(stage) => {
             let fusion = DispatchFusion::of(execution, ClaimStorage::new(config));
-            let launches = std::iter::once(&stage)
+            std::iter::once(&stage)
                 .chain(stage.followups())
-                .map(|&kernel| {
+                .for_each(|&kernel| {
                     SettleFreight::launch_tiled(
                         device,
                         settlement_dispatch(device, config, parameters, kernel, execution, fusion),
@@ -371,9 +367,7 @@ pub fn launch_buffered(
                             execution,
                         },
                     )
-                })
-                .count();
-            launches + usize::from(stage == KernelStage::Snapshot)
+                });
         }
     }
 }

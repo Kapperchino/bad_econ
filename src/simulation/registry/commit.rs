@@ -4,12 +4,11 @@ use super::{
     request::{RequestKind, RequestWord},
     settlement::SettlementBatch,
 };
-use crate::runtime::ProfileChannel;
 use crate::{
     domain::{ActorRows, demography::PopulationObservation},
     simulation::{
         DeviceEconomy, Simulation, demography, economy::accounting::audit::RingValidation,
-        enterprise, runtime::profiling,
+        enterprise,
     },
 };
 use anyhow::{Context, Result};
@@ -200,7 +199,6 @@ impl Simulation {
         grown
     }
     pub(in crate::simulation) fn commit_enterprises(&mut self, audit: RegistryAudit) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let records = registry::records::RecordBuffers {
             requests: &self.runtimes.enterprise_requests,
             births: self.runtimes.demography.birth_buffer(),
@@ -225,21 +223,7 @@ impl Simulation {
                 &self.device.read(self.runtimes.demography.birth_buffer())?,
             )?,
         };
-        checkpoint("PendingRecords");
         let records = &pending.records;
-        if ProfileChannel::Registry.enabled() {
-            let requests = records
-                .iter()
-                .filter(|record| record.request.is_some())
-                .fold(
-                    std::collections::BTreeMap::<u32, usize>::new(),
-                    |mut counts, record| {
-                        *counts.entry(record.request.code()).or_default() += 1;
-                        counts
-                    },
-                );
-            eprintln!("REGISTRY {} Requests {requests:?}", self.clock.day);
-        }
         let count = records
             .iter()
             .filter(|record| record.request.is_some())
@@ -255,7 +239,6 @@ impl Simulation {
                     &self.runtimes.migrations,
                     records,
                 )?;
-                checkpoint("RegistryPlan");
                 match plan {
                     Some(plan) => RegistryChange::Transitions(plan),
                     None => {
@@ -265,7 +248,6 @@ impl Simulation {
                             &self.runtimes.migrations,
                             records,
                         )?;
-                        checkpoint("EntryGrowth");
                         growth.map_or(RegistryChange::Rebuild, RegistryChange::Entries)
                     }
                 }

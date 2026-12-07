@@ -1,6 +1,5 @@
 use super::commit::{RegistryAudit, apply_records, newborn_count};
 use super::{self as registry, records::PendingRecord};
-use crate::runtime::{ProfileChannel, StageTimer};
 use crate::{
     domain::ActorRows,
     simulation::{
@@ -8,7 +7,7 @@ use crate::{
         enterprise::{management, ownership},
         gpu::tensor,
         reporting::observation::ObservationBuffers,
-        runtime::{checkpoint::Recovery, profiling},
+        runtime::checkpoint::Recovery,
         storage::layout::{ActorMetadataRows, TICK_WORDS, WORD_BYTES},
     },
 };
@@ -87,7 +86,6 @@ impl Simulation {
         births: &[PendingRecord],
         registry_audit: RegistryAudit,
     ) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let newborns = newborn_count(births);
         let next_identity = self.identity_after_births(newborns)?;
         let batch = registry::entries::EntryBatch::new(
@@ -99,7 +97,6 @@ impl Simulation {
             &mut plan,
             next_identity,
         )?;
-        checkpoint("EntryBatch");
         let ring_indices = batch.indices().clone();
         let count = batch.metadata.actors.len();
         let allocation = EntryAllocation::new(self, &batch.metadata.actors)?;
@@ -110,7 +107,6 @@ impl Simulation {
             self.scenario.fields(),
             stride,
         );
-        checkpoint("GrowState");
         let mut settlement = registry::settlement::SettlementBatch::new(
             &self.device,
             &self.scenario,
@@ -120,7 +116,6 @@ impl Simulation {
             self.clock.day,
             &plan.migrations,
         )?;
-        checkpoint("SettlementBatch");
         let mut metadata = batch.metadata;
         if let Some(mut actors) = plan.actors.take() {
             actors.extend(metadata.actors.iter_from(actors.len()));
@@ -138,7 +133,6 @@ impl Simulation {
         let rental_changes = plan
             .changed_rentals(settlement.as_ref())
             .collect::<Vec<_>>();
-        let timer = StageTimer::start(ProfileChannel::Stages);
         let (mut config, runtimes) = std::thread::scope(|scope| {
             let runtimes =
                 scope.spawn(|| RegistryRuntimes::new(&self.device, &self.scenario, &metadata));
@@ -159,8 +153,6 @@ impl Simulation {
             scenario,
         } = runtimes?;
         config.set_state_stride(&self.device, stride as u32);
-        timer.report(format_args!("CONFIG {}", self.clock.day));
-        checkpoint("Configuration");
         let additions = metadata
             .actors
             .iter_from(self.metadata.actors.len())
@@ -176,7 +168,6 @@ impl Simulation {
             &enterprise_requests,
             settlement.as_ref(),
         );
-        checkpoint("ActorMetadata");
         let spatial = match plan.transition {
             registry::RegistryTransition::Migration => plan.migrate_spatial(self, &metadata.actors),
             _ => registry::spatial::extend(
@@ -187,7 +178,6 @@ impl Simulation {
                 &additions,
             ),
         };
-        checkpoint("Spatial");
         let mut demography = match newborns {
             0 => self.runtimes.demography.clone(),
             _ => self.grow_births(births)?,
@@ -198,7 +188,6 @@ impl Simulation {
                 demography = demography.form_households(&self.device, formations, count)?;
             }
         }
-        checkpoint("Demography");
         let research = self
             .runtimes
             .research
@@ -206,7 +195,6 @@ impl Simulation {
             .map(|research| research.with_actors(&metadata.actors, stride as u32))
             .transpose()?;
 
-        checkpoint("Miscellaneous");
         let market = self.market.resized(
             &self.device,
             &metadata.actors,
@@ -252,7 +240,6 @@ impl Simulation {
                 enterprise_requests,
             },
         };
-        checkpoint("Buffers");
         next.device.clear_except_fault(&next.economy.control);
         apply_records(
             DeviceEconomy {
@@ -265,7 +252,6 @@ impl Simulation {
             &next.economy.control,
             next.clock.day as u32,
         );
-        checkpoint("Apply");
         let rings = registry_audit.rings(Some(&ring_indices), settlement.as_ref());
         next.runtimes.demography.remap_workers_from(
             &next.device,
@@ -274,10 +260,8 @@ impl Simulation {
             &self.runtimes.demography,
         );
         next.snapshot = next.observe_with_control(rings)?;
-        checkpoint("Observe");
         allocation.check_reserved(&next)?;
         *self = next;
-        checkpoint("RegistryCommit");
         Ok(())
     }
 }

@@ -1,5 +1,4 @@
 use crate::domain::{Checkpoint, State};
-use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::{Device, Simulation, gpu::tensor};
 use anyhow::Result;
 
@@ -83,15 +82,6 @@ impl Simulation {
         self.state_snapshot(CopyDirection::Save)
     }
     pub(in crate::simulation) fn copy_audited(&mut self, direction: CopyDirection) -> Result<()> {
-        let started = StageTimer::on_day(ProfileChannel::Stages, self.clock.day);
-        if started.is_running() {
-            eprintln!(
-                "COPYSHAPE words={} modulo={}",
-                self.economy.state.meta.num_elements(),
-                self.economy.state.meta.num_elements() % 4
-            );
-        }
-        started.synced(&self.device)?.report("COPYWAIT");
         match direction {
             CopyDirection::Save => self.recovery.snapshot_copy.save_state(
                 &self.device,
@@ -123,22 +113,14 @@ impl Simulation {
                 }
             }
         }
-        started.synced(&self.device)?.report("COPYSTATE");
-        let research_started = started.restarted();
         if let Some(research) = &self.runtimes.research {
             match direction {
                 CopyDirection::Save => research.save_audited(&self.device)?,
                 CopyDirection::Restore => research.restore_audited(&self.device)?,
             }
         }
-        research_started
-            .synced(&self.device)?
-            .report("COPYRESEARCH");
-        let demography_started = started.restarted();
         self.runtimes.demography.copy(&self.device, direction);
         self.device.sync()?;
-        demography_started.report("COPYDEMOGRAPHY");
-        started.report(format_args!("AUDIT {} Copy", self.clock.day));
         Ok(())
     }
 

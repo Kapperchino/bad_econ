@@ -1,4 +1,3 @@
-use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::{
     CopyDirection, Simulation, Trace,
@@ -334,7 +333,6 @@ impl Simulation {
     }
 
     fn audit_day(&mut self) -> Result<()> {
-        let timer = self.stage_timer(ProfileChannel::Stages);
         self.railways(economy::transport::railway::RailStage::Close);
         if let Some(research) = &self.runtimes.research {
             research.enqueue_phase(
@@ -347,10 +345,6 @@ impl Simulation {
         }
         self.snapshot =
             self.observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
-        timer.report(format_args!(
-            "AUDIT {} InitialObservation",
-            self.clock.day + 1
-        ));
         self.clock.day = add(self.clock.day, 1)?;
         self.snapshot.day = self.clock.day;
         self.snapshot.weather = self.scenario.weather(self.clock.day);
@@ -441,12 +435,7 @@ impl Simulation {
     }
 
     pub(in crate::simulation) fn railways(&self, stage: economy::transport::railway::RailStage) {
-        let timer = self.stage_timer(ProfileChannel::Stages);
         economy::transport::railway::launch(self.gpu(), &self.economy.control, stage);
-        timer
-            .synced(&self.device)
-            .expect("railway profiling synchronization")
-            .report(format_args!("RAILWAY {stage:?}"));
     }
 
     pub fn advance(&mut self) -> Result<()> {
@@ -507,9 +496,6 @@ impl Simulation {
 
     fn run_day(&mut self) -> Result<()> {
         self.timings.clear();
-        let day = self.clock.day + 1;
-        let profile_hashes = self.profiling(ProfileChannel::PhaseHashes);
-        let mut phase_hashes = Vec::new();
         let checks = match (
             &self.runtimes.finance,
             self.modes.freight_execution,
@@ -531,15 +517,8 @@ impl Simulation {
                 events: evidence.events,
                 frontier_depth: evidence.frontier_depth,
             });
-            if profile_hashes {
-                phase_hashes.push((phase, self.download()?.digest()));
-            }
             Ok(())
-        })?;
-        for (phase, hash) in phase_hashes {
-            eprintln!("PHASE_HASH day={day} phase={phase:?} hash={hash}");
-        }
-        Ok(())
+        })
     }
 
     pub fn command(&mut self, command: SimulationCommand) -> Result<()> {

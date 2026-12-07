@@ -4,7 +4,6 @@ use super::{
     enterprise::{EnterpriseState, Ownership, OwnershipShare},
     property::PropertyUse,
 };
-use crate::runtime::{ProfileChannel, StageTimer};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -240,7 +239,6 @@ impl RentalRegistry {
             .any(|actor| actor.kind == ActorKind::Firm(Good::Housing));
         match (state.actors.len() >= previous.len(), housing) {
             (true, false) => {
-                let timer = StageTimer::start(ProfileChannel::Stages);
                 let additions = state
                     .actors
                     .iter_from(previous.len())
@@ -254,8 +252,6 @@ impl RentalRegistry {
                 for &account in additions.iter().flatten() {
                     counts[account] += 1;
                 }
-                let planned = timer.elapsed();
-                let cloning = timer.restarted();
                 let mut assignments = Vec::with_capacity(state.actors.len());
                 assignments.extend_from_slice(&self.assignments);
                 let accounts = self
@@ -277,8 +273,6 @@ impl RentalRegistry {
                     locations: self.locations.clone(),
                     regions: self.regions.clone(),
                 };
-                cloning.report("RENTALS_PART Clone");
-                let appending = timer.restarted();
                 for (offset, &assignment) in additions.iter().enumerate() {
                     if let Some(account) = assignment {
                         current.accounts[account]
@@ -287,41 +281,22 @@ impl RentalRegistry {
                     }
                 }
                 current.assignments.extend_from_slice(&additions);
-                if let (Some(planned), Some(appended)) = (planned, appending.elapsed()) {
-                    eprintln!(
-                        "RENTALS_PART Appends {:.3} actors={}",
-                        (planned + appended).as_secs_f64() * 1000.0,
-                        additions.len()
-                    );
-                }
-                let refreshing = timer.restarted();
                 let changes = match changes {
                     #[cfg(test)]
                     RentalChanges::Compared => previous.rental_changes(&state.actors),
                     RentalChanges::Selected(changes) => changes.to_vec(),
                 };
-                let changed = changes.len();
                 current.refresh(scenario, state, changes);
-                refreshing.trace(|milliseconds| {
-                    eprintln!("RENTALS_PART Refresh {milliseconds:.3} actors={changed}")
-                });
                 current
             }
-            _ => {
-                let timer = StageTimer::start(ProfileChannel::Stages);
-                let current = Self::build(
-                    scenario,
-                    state,
-                    Some(RentalHistory {
-                        registry: self,
-                        actors: previous,
-                    }),
-                );
-                timer.trace(|milliseconds| {
-                    eprintln!("RENTALS_PART Build {milliseconds:.3} housing={housing}")
-                });
-                current
-            }
+            _ => Self::build(
+                scenario,
+                state,
+                Some(RentalHistory {
+                    registry: self,
+                    actors: previous,
+                }),
+            ),
         }
     }
 
@@ -348,7 +323,6 @@ impl RentalRegistry {
                 }
             });
         if current {
-            let timer = StageTimer::start(ProfileChannel::Stages);
             let moves = changes
                 .iter()
                 .filter_map(|&index| {
@@ -366,17 +340,7 @@ impl RentalRegistry {
                 1..=255 => RentalRefreshMode::Sparse,
                 _ => RentalRefreshMode::Dense,
             };
-            timer.trace(|milliseconds| {
-                eprintln!(
-                    "RENTALS_PART MovePlan {milliseconds:.3} actors={} moves={} accounts={} tenants={}",
-                    changes.len(),
-                    moves.len(),
-                    self.accounts.len(),
-                    self.assignments.len()
-                )
-            });
-            let applying = timer.restarted();
-            let refresh = match mode {
+            match mode {
                 RentalRefreshMode::Current => RentalRefresh::Current,
                 RentalRefreshMode::Sparse => {
                     for movement in moves {
@@ -412,11 +376,7 @@ impl RentalRegistry {
                     }
                     RentalRefresh::Changed
                 }
-            };
-            applying.trace(|milliseconds| {
-                eprintln!("RENTALS_PART MoveApply {milliseconds:.3} mode={mode:?}")
-            });
-            refresh
+            }
         } else {
             *self = Self::new(scenario, state);
             RentalRefresh::Changed

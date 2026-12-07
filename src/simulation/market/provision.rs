@@ -195,20 +195,16 @@ impl Simulation {
         capacity: usize,
         queue: CheckoutQueue,
     ) -> Result<MatchingState> {
-        use crate::simulation::{
-            economy::{
-                configuration::CHECKOUT_CLOCK_START,
-                market::{CheckoutClock, orders},
-                parameters::MarketClock,
-            },
-            runtime::profiling::MarketProfile,
+        use crate::simulation::economy::{
+            configuration::CHECKOUT_CLOCK_START,
+            market::{CheckoutClock, orders},
+            parameters::MarketClock,
         };
         let mut round = MarketRound::new(
             self,
             Market::Household,
             Phase::ProvisionPurchase,
             Trace::Discard,
-            &MarketProfile::Disabled,
         )?;
         round.parameters.sort_count = capacity as u32;
         round.parameters.clock = MarketClock::Device;

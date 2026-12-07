@@ -1,5 +1,5 @@
 use super::{
-    BidRequest, BidTiming, FeedbackTiming, MarketRound, MatchingState, Provisioning,
+    BidRequest, FeedbackTiming, MarketRound, MatchingState, Provisioning,
     preparation::{GrainSearch, Reservation},
     settlement::SettlementOrders,
     submission::{self, MarketSubmission},
@@ -32,7 +32,6 @@ use crate::{
             tensor,
         },
         market::{FreightExecution, MarketExecution},
-        runtime::profiling::MarketProfile,
         storage::flags,
         system::{AsBufferArg, Kernel, System},
     },
@@ -185,7 +184,7 @@ impl BatchPlan {
         }
     }
 
-    fn settle(self, simulation: &mut Simulation, search: LaneSearch<'_>) -> Result<MatchingState> {
+    fn settle(self, simulation: &mut Simulation, search: LaneSearch) -> Result<MatchingState> {
         if let Self::Fuel = self {
             simulation.run_stage(
                 EconomyStage::CapFuelOrders,
@@ -202,13 +201,13 @@ impl BatchPlan {
         simulation: &mut Simulation,
         tables: &LaneTables,
         members: &[usize],
-        searches: &[LaneSearch<'_>],
+        searches: &[LaneSearch],
     ) -> Result<()> {
         let searches = searches.iter().collect::<Vec<_>>();
         match self {
             Self::Consumer | Self::Fuel => collect_batched(simulation, tables, members, &searches),
             Self::Rounds => STAGED_COLLECTIONS.into_iter().try_for_each(|collection| {
-                let (members, searches): (Vec<usize>, Vec<&LaneSearch<'_>>) = members
+                let (members, searches): (Vec<usize>, Vec<&LaneSearch>) = members
                     .iter()
                     .zip(&searches)
                     .filter(|(_, search)| search.settlement.collection() == collection)
@@ -321,20 +320,6 @@ impl LaneBatch {
         }
     }
 
-    fn markets(&self, lanes: &[usize]) -> Vec<Market> {
-        lanes
-            .iter()
-            .map(|&lane| self.plan.market(self.goods[lane]))
-            .collect()
-    }
-
-    fn profiles(&self, simulation: &Simulation, lanes: &[usize]) -> Vec<MarketProfile> {
-        self.markets(lanes)
-            .into_iter()
-            .map(|market| MarketProfile::new(&simulation.device, simulation.clock.day + 1, market))
-            .collect()
-    }
-
     fn everyone(&self) -> Vec<usize> {
         (0..self.goods.len()).collect()
     }
@@ -375,29 +360,16 @@ impl LaneBatch {
                 |states, round| -> Result<Vec<RoundState>> {
                     simulation.modes.provisioning = Provisioning::Standard;
                     simulation.clock.matching_round = round;
-                    let profiles = self.profiles(simulation, &everyone);
                     let active = everyone
                         .iter()
                         .copied()
                         .filter(|&lane| states[lane].searching())
                         .collect::<Vec<_>>();
-                    let matching = group.wave(
-                        simulation,
-                        self.plan,
-                        &active
-                            .iter()
-                            .map(|&lane| LaneTurn {
-                                lane,
-                                profile: &profiles[lane],
-                            })
-                            .collect::<Vec<_>>(),
-                        |simulation, turn, good| {
-                            open_round(simulation, good, turn.profile, trace, states[turn.lane])
-                        },
-                    )?;
-                    let states = self.advanced(states, &active, matching);
-                    resolve_profiles(simulation, self.markets(&active).into_iter(), profiles)?;
-                    Ok(states)
+                    let matching =
+                        group.wave(simulation, self.plan, &active, |simulation, lane, good| {
+                            open_round(simulation, good, trace, states[lane])
+                        })?;
+                    Ok(self.advanced(states, &active, matching))
                 },
             )
             .map(|_| ())
@@ -428,18 +400,11 @@ impl LaneBatch {
                         .into_iter()
                         .filter(|&lane| states[lane].searching() && round < rounds[lane])
                         .collect::<Vec<_>>();
-                    let profiles = self.profiles(simulation, &members);
-                    let matching = group.wave(
-                        simulation,
-                        self.plan,
-                        &LaneTurn::aligned(&members, &profiles),
-                        |simulation, turn, good| {
-                            open_consumer(simulation, good, turn.profile, trace)
-                        },
-                    )?;
-                    let states = self.advanced(states, &members, matching);
-                    resolve_profiles(simulation, self.markets(&members).into_iter(), profiles)?;
-                    Ok(states)
+                    let matching =
+                        group.wave(simulation, self.plan, &members, |simulation, _, good| {
+                            open_consumer(simulation, good, trace)
+                        })?;
+                    Ok(self.advanced(states, &members, matching))
                 },
             )
             .map(|_| ())
@@ -480,21 +445,6 @@ impl LaneBatch {
     }
 }
 
-fn resolve_profiles(
-    simulation: &Simulation,
-    markets: impl Iterator<Item = Market>,
-    profiles: Vec<MarketProfile>,
-) -> Result<()> {
-    markets.zip(profiles).try_for_each(|(market, profile)| {
-        profile.resolve(
-            market,
-            simulation.clock.matching_round,
-            &simulation.economy.config,
-            &simulation.economy.control,
-        )
-    })
-}
-
 #[derive(Clone, Copy)]
 enum Settlement {
     Observed,
@@ -517,35 +467,19 @@ impl Settlement {
     }
 }
 
-struct LaneSearch<'p> {
-    round: MarketRound<'p>,
+struct LaneSearch {
+    round: MarketRound,
     settlement: Settlement,
     grain: GrainSearch,
 }
 
-impl<'p> LaneSearch<'p> {
-    fn prepared(simulation: &Simulation, round: MarketRound<'p>, settlement: Settlement) -> Self {
+impl LaneSearch {
+    fn prepared(simulation: &Simulation, round: MarketRound, settlement: Settlement) -> Self {
         Self {
             round,
             settlement,
             grain: round.prepare_supply(simulation, settlement.collection()),
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct LaneTurn<'p> {
-    lane: usize,
-    profile: &'p MarketProfile,
-}
-
-impl<'p> LaneTurn<'p> {
-    fn aligned(lanes: &[usize], profiles: &'p [MarketProfile]) -> Vec<Self> {
-        lanes
-            .iter()
-            .zip(profiles)
-            .map(|(&lane, profile)| Self { lane, profile })
-            .collect()
     }
 }
 
@@ -906,7 +840,7 @@ fn collect_batched(
     simulation: &mut Simulation,
     tables: &LaneTables,
     members: &[usize],
-    searches: &[&LaneSearch<'_>],
+    searches: &[&LaneSearch],
 ) -> Result<()> {
     let groups = members
         .iter()
@@ -919,7 +853,7 @@ fn collect_batched(
             groups
         });
     groups.into_iter().try_for_each(|key| {
-        let (group, grouped): (Vec<usize>, Vec<&LaneSearch<'_>>) = members
+        let (group, grouped): (Vec<usize>, Vec<&LaneSearch>) = members
             .iter()
             .zip(searches)
             .filter(|&(&member, search)| CollectGroup::of(member, search) == key)
@@ -944,7 +878,7 @@ struct CollectGroup {
 }
 
 impl CollectGroup {
-    fn of(member: usize, search: &LaneSearch<'_>) -> Self {
+    fn of(member: usize, search: &LaneSearch) -> Self {
         Self {
             collection: search.settlement.collection(),
             grain: search.grain,
@@ -961,7 +895,7 @@ fn collect_group(
     simulation: &mut Simulation,
     tables: &LaneTables,
     members: &[usize],
-    searches: &[&LaneSearch<'_>],
+    searches: &[&LaneSearch],
 ) -> Result<()> {
     match searches.first() {
         None => Ok(()),
@@ -1046,25 +980,24 @@ impl LaneGroup {
         Ok(Self { tables, lanes })
     }
 
-    fn wave<'p>(
+    fn wave(
         &mut self,
         simulation: &mut Simulation,
         plan: BatchPlan,
-        turns: &[LaneTurn<'p>],
-        mut open: impl FnMut(&mut Simulation, LaneTurn<'p>, Good) -> Result<LaneSearch<'p>>,
+        lanes: &[usize],
+        mut open: impl FnMut(&mut Simulation, usize, Good) -> Result<LaneSearch>,
     ) -> Result<Vec<MatchingState>> {
-        let searches = turns
+        let searches = lanes
             .iter()
-            .map(|&turn| {
-                let Lane { good, buffers } = &mut self.lanes[turn.lane];
+            .map(|&lane| {
+                let Lane { good, buffers } = &mut self.lanes[lane];
                 buffers.within(simulation, SwapScope::Search, |simulation| {
-                    open(simulation, turn, *good)
+                    open(simulation, lane, *good)
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let members = turns.iter().map(|turn| turn.lane).collect::<Vec<_>>();
-        plan.collect(simulation, &self.tables, &members, &searches)?;
-        members
+        plan.collect(simulation, &self.tables, lanes, &searches)?;
+        lanes
             .iter()
             .zip(searches)
             .map(|(&lane, search)| {
@@ -1086,18 +1019,17 @@ impl LaneGroup {
     }
 }
 
-fn open_round<'p>(
+fn open_round(
     simulation: &mut Simulation,
     good: Good,
-    profile: &'p MarketProfile,
     trace: Trace,
     state: RoundState,
-) -> Result<LaneSearch<'p>> {
+) -> Result<LaneSearch> {
     let market = Market::Input(good);
     let routing = simulation.economy.config.railway.route_availability();
     let (round, settlement, bids) = match state {
         RoundState::Continuing { capacity } => {
-            let round = MarketRound::reopen_input(simulation, market, profile)?;
+            let round = MarketRound::reopen_input(simulation, market)?;
             (
                 round,
                 Settlement::Continuation { capacity, routing },
@@ -1105,27 +1037,21 @@ fn open_round<'p>(
             )
         }
         _ => (
-            MarketRound::open(simulation, market, Phase::ProvisionPurchase, trace, profile)?,
+            MarketRound::open(simulation, market, Phase::ProvisionPurchase, trace)?,
             Settlement::Observed,
             BidRequest::Open(Phase::ProvisionPurchase),
         ),
     };
-    simulation.collect_producer_bids(market, bids, BidTiming::Untimed)?;
+    simulation.collect_producer_bids(market, bids)?;
     Ok(LaneSearch::prepared(simulation, round, settlement))
 }
 
-fn open_consumer<'p>(
-    simulation: &mut Simulation,
-    good: Good,
-    profile: &'p MarketProfile,
-    trace: Trace,
-) -> Result<LaneSearch<'p>> {
+fn open_consumer(simulation: &mut Simulation, good: Good, trace: Trace) -> Result<LaneSearch> {
     let round = MarketRound::open(
         simulation,
         Market::Consumer(good),
         Phase::ProvisionPurchase,
         trace,
-        profile,
     )?;
     let collection = round.order_collection(simulation);
     Ok(LaneSearch::prepared(
@@ -1135,7 +1061,7 @@ fn open_consumer<'p>(
     ))
 }
 
-fn settle(simulation: &mut Simulation, search: LaneSearch<'_>) -> Result<MatchingState> {
+fn settle(simulation: &mut Simulation, search: LaneSearch) -> Result<MatchingState> {
     let mut round = search.round;
     let collection = search.settlement.collection();
     round.finish_collection(simulation, collection)?;
@@ -1154,7 +1080,7 @@ fn settle(simulation: &mut Simulation, search: LaneSearch<'_>) -> Result<Matchin
         Settlement::Continuation { capacity, .. } => MatchingState::DeviceInput { capacity },
         _ => round.complete_matching(simulation, submission.activity)?,
     };
-    round.finish_commercial(simulation)?;
+    round.finish_commercial(simulation);
     round.record_feedback(simulation, FeedbackTiming::Terminal);
     simulation.retail_feedback(round.market)?;
     Ok(matching)

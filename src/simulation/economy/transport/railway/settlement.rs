@@ -161,7 +161,7 @@ pub use dispatch::{FreightLaunch, ResourceSelection, launch_buffered};
 #[cfg(test)]
 pub use storage::prepare_claims;
 pub use storage::{
-    Buffers, ClaimPreparation, ClaimStorage, ClaimWork, WaveBookings, prepare_market_claims,
+    Buffers, ClaimPreparation, ClaimStorage, ClaimWork, prepare_market_claims,
     reserve_active_market, reserve_claims_for_replay, reserve_market_claims,
 };
 #[cfg(test)]
