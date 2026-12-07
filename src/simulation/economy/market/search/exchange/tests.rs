@@ -212,7 +212,7 @@ fn missed_shortfalls_ignore_peers_past_the_firm_rows_on_gpu() -> anyhow::Result<
     use crate::domain::commerce::{FAILED_DAY, FAILED_GOOD, FAILED_PEER};
     let scenario = tools_market()?;
     let first = scenario.population_rows();
-    let owner = scenario.index_of(11).unwrap();
+    let Row(owner) = scenario.row_of(Identity(11)).unwrap();
     let device = crate::tests::support::device(64)?;
     let simulation = Simulation::new(scenario, device.clone())?;
     let portfolios = &simulation.economy.config.portfolios;
