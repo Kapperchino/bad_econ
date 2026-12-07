@@ -303,9 +303,8 @@ impl ActorDay {
                         }
                     }
                 }
-                let shortage =
-                    economy.ledger.number(Field::FoodNeed, id) - consumed.extract(LOW_WORD);
-                economy.ledger.set_number(Field::Shortage, id, shortage);
+                let shortage = minus(economy.ledger.value(Field::FoodNeed, id), consumed);
+                economy.ledger.set(Field::Shortage, id, shortage);
                 let previous_fatigue = economy.ledger.number(Field::Fatigue, id);
                 let work = paid.minutes;
                 let workers = match comptime!(config.household_members) {
@@ -513,5 +512,66 @@ impl ActorDay {
                 positive(stock, target),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Experiment, Scenario};
+    use crate::simulation::{
+        Simulation,
+        system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    };
+    use crate::tests::support::device;
+    use anyhow::Result;
+
+    #[derive(CubeType, CubeLaunch)]
+    struct CloseInput {
+        state: Words,
+        actors: ActorTable,
+        config: EconomyConfig,
+        control: Box<[u32]>,
+    }
+
+    struct CloseProbe;
+
+    #[cube]
+    impl Kernel for CloseProbe {
+        type Input = CloseInput;
+
+        fn execute(mut input: CloseInput, space: &Partitioning) {
+            let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+            for group in space {
+                for unit in &group {
+                    if Members::of(space, &unit).item == 0 {
+                        ActorDay::new(0, 0).close_production(&mut input.control, &mut economy);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shortages_keep_the_high_word_of_food_need_on_gpu() -> Result<()> {
+        let scenario = Scenario::baseline(4, 42, Experiment::Baseline)?;
+        let need = (1u64 << 33) + 10;
+        let mut initial = scenario.initial()?;
+        initial.set(Field::FoodNeed, 0, need);
+        let mut simulation = Simulation::from_state(scenario, initial, device(64)?)?;
+        let before = simulation.download()?;
+        let device = &simulation.device;
+        CloseProbe::launch_tiled(device, Tiling::whole(ITEMS, 1, device.workgroup()), |_| {
+            CloseInputLaunch {
+                state: simulation.economy.state.buffer_arg(),
+                actors: simulation.economy.actors.buffer_arg(),
+                config: simulation.economy.config.launch(),
+                control: simulation.economy.control.buffer_arg(),
+            }
+        });
+        let closed = simulation.download()?;
+        let consumed = closed.get(Field::Consumed, 0) - before.get(Field::Consumed, 0);
+        assert_eq!(closed.get(Field::Shortage, 0), need - consumed);
+        Ok(())
     }
 }
