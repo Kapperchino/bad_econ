@@ -12,8 +12,6 @@ pub(crate) mod reporting;
 pub mod research;
 mod runtime;
 mod storage;
-#[cfg(test)]
-mod tests;
 
 use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};

@@ -10,6 +10,8 @@ pub(super) mod settlement;
 pub(super) mod spatial;
 mod staging;
 mod systems;
+#[cfg(test)]
+mod tests;
 mod transitions;
 mod views;
 use crate::domain::{ActorRows, Economy, Field, Position, Scenario, State};

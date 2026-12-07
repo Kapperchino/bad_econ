@@ -7,6 +7,8 @@ mod preparation;
 mod provision;
 mod settlement;
 mod submission;
+#[cfg(test)]
+mod tests;
 
 use crate::simulation::capabilities::Backend;
 use crate::simulation::economy::market::producer_bids::{BidRound, SellerDirectory};
