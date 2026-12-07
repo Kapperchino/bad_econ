@@ -185,10 +185,6 @@ impl Mover {
     }
 }
 
-#[allow(
-    clippy::manual_is_multiple_of,
-    reason = "CubeCL lowers explicit integer remainder"
-)]
 #[cube]
 fn work_target(
     economy: &mut EconomyView<'_>,
@@ -227,7 +223,7 @@ fn work_target(
     .value;
     let nearby = employer > 0
         && economy.actors.distance(household, assigned_row(employer)) <= config.commute_speed;
-    let scheduled = (day + household) % REVIEW_DAYS == 0;
+    let scheduled = (day + household).is_multiple_of(REVIEW_DAYS);
     let plots = economy.ledger.number(Field::LandPlots, household);
     let cultivation = CheckedTicks::ceiling_ratio(
         times32(plots, config.home.annual_yield_per_plot),

@@ -245,10 +245,6 @@ impl SearchInput {
         }
     }
 
-    #[allow(
-        clippy::manual_is_multiple_of,
-        reason = "CubeCL lowers explicit integer remainder"
-    )]
     fn append_plane(
         &mut self,
         #[comptime] list: AppendList,
@@ -281,7 +277,7 @@ impl SearchInput {
                 value,
             );
         }
-        if members.unit % width == 0 {
+        if members.unit.is_multiple_of(width) {
             self.scratch
                 .set(block_slot(comptime!(list.block()), actors, block), total);
         }

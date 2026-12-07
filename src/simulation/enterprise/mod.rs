@@ -228,10 +228,6 @@ fn changes_ownership(action: u32) -> bool {
         || request.is(RequestKind::StoreEntry)
 }
 
-#[allow(
-    clippy::manual_is_multiple_of,
-    reason = "CubeCL lowers explicit integer remainder"
-)]
 #[cube]
 fn requests(
     tables: &MarketTables,
@@ -334,7 +330,7 @@ fn requests(
             && (estate == code_word::<EstateStatus>(EstateStatus::Open)
                 || ((estate == code_word::<EstateStatus>(EstateStatus::AwaitingSettlement)
                     || estate == code_word::<EstateStatus>(EstateStatus::Unclaimed))
-                    && (day + actor) % REVIEW_DAYS == 0))
+                    && (day + actor).is_multiple_of(REVIEW_DAYS)))
         {
             action = KernelRequest::bare(RequestKind::Estate).bits();
         }
@@ -351,7 +347,7 @@ fn requests(
             && living > 0
             && equal(invested, zero())
             && !lt(capital, ticks(20_000, 0))
-            && (day % REVIEW_DAYS == 0 || pending_investment)
+            && (day.is_multiple_of(REVIEW_DAYS) || pending_investment)
         {
             let samples = select(pending_investment, 1u32, 16u32);
             for sample in 0..samples {
@@ -393,7 +389,7 @@ fn requests(
             }
         }
         if action == 0
-            && day % REVIEW_DAYS == 0
+            && day.is_multiple_of(REVIEW_DAYS)
             && !kind.is_household()
             && status.is(EnterpriseState::Operating)
         {

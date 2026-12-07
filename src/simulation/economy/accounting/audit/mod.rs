@@ -505,10 +505,6 @@ impl<'a> LedgerAudit<'a> {
         total.check(held, control);
     }
 
-    #[allow(
-        clippy::manual_is_multiple_of,
-        reason = "CubeCL lowers explicit integer remainder"
-    )]
     fn mark_transit(
         &self,
         ring_mask: &mut [u32],
@@ -523,7 +519,7 @@ impl<'a> LedgerAudit<'a> {
         match comptime!(self.tracking) {
             RingTracking::ObservedPlane | RingTracking::ObservedOccupiedPlane => {
                 let present = plane_any(!equal(amount, zero()));
-                if present && members.unit % 32 == 0 {
+                if present && members.unit.is_multiple_of(32) {
                     ring_mask[block as usize] = 1;
                 }
             }

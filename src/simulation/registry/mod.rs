@@ -284,10 +284,6 @@ impl Relocation {
     }
 }
 
-#[allow(
-    clippy::manual_div_ceil,
-    reason = "CubeCL lowers explicit integer division"
-)]
 #[cube]
 fn move_actor(
     state: &mut StateWords,
@@ -315,7 +311,7 @@ fn move_actor(
         );
         let distance = max(x, dx) - min(x, dx) + max(y, dy) - min(y, dy);
         let speed = relocation.shipment_speed;
-        let duration = max((distance + speed - 1) / speed, 1);
+        let duration = max(distance.div_ceil(speed), 1);
         state.set_number(Field::PreviousX, actor, x);
         state.set_number(Field::PreviousY, actor, y);
         state.set_number(Field::MoveX, actor, dx);

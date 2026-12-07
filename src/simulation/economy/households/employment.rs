@@ -299,10 +299,6 @@ pub(crate) fn bid_for_vacancies(
     }
 }
 
-#[allow(
-    clippy::manual_is_multiple_of,
-    reason = "CubeCL lowers explicit integer remainder"
-)]
 #[cube]
 pub(crate) fn adjust_wage(
     ledger: &mut Ledger<'_>,
@@ -326,7 +322,7 @@ pub(crate) fn adjust_wage(
                 && farming::FarmSite::new(firm, good).is_farm(&*ledger);
             let batch = ledger.value(Field::OutputTicks, firm);
             cut = ledger.number(Field::Slots, firm) == 0
-                && (day + firm) % REVIEW_DAYS == 0
+                && (day + firm).is_multiple_of(REVIEW_DAYS)
                 && !seasonal_idle
                 && !equal(excess, zero())
                 && equal(ledger.value(Field::Unfilled, firm), zero())

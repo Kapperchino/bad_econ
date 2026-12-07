@@ -245,10 +245,6 @@ impl ActorDay {
         }
     }
 
-    #[allow(
-        clippy::manual_is_multiple_of,
-        reason = "CubeCL supports integer remainder"
-    )]
     fn close_production(&self, control: &mut [u32], economy: &mut EconomyView<'_>) {
         let id = self.actor;
         let day = self.day;
@@ -294,7 +290,7 @@ impl ActorDay {
                     for offset in 0..Good::COUNT {
                         let interval = config.market_table.get(offset as u32);
                         if interval > 1
-                            && ((day + id) % max(interval, 1) == 0
+                            && ((day + id).is_multiple_of(max(interval, 1))
                                 || consumption::scaled_luxury(config, offset as u32 + 1))
                             && economy.ledger.number(Field::LivingMembers, id) > 0
                         {

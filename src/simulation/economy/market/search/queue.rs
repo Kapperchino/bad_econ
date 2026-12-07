@@ -90,10 +90,6 @@ fn range_head(keys: &Shared<[u64]>, i: u32) -> bool {
 }
 
 #[cube]
-#[allow(
-    clippy::manual_is_multiple_of,
-    reason = "CubeCL lowers explicit integer remainder"
-)]
 fn tile_ranges(
     input: &mut SearchInput,
     keys: &Shared<[u64]>,
@@ -114,7 +110,7 @@ fn tile_ranges(
     let planes = ceildiv(members.width, plane_width);
     let rank = plane_exclusive_sum(heads);
     let plane_total = plane_sum(heads);
-    if members.unit % plane_width == 0 {
+    if members.unit.is_multiple_of(plane_width) {
         input
             .scratch
             .set(block_slot(0u32, count, plane), plane_total);

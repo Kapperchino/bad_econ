@@ -485,10 +485,6 @@ impl<'a> HouseholdDay<'a> {
         profile
     }
 
-    #[allow(
-        clippy::manual_div_ceil,
-        reason = "CubeCL lowers explicit integer division"
-    )]
     fn observe(&mut self, profile: &HouseholdProfile) {
         let config = self.ledger.config;
         self.set_number(Field::LivingMembers, profile.living);
@@ -518,13 +514,13 @@ impl<'a> HouseholdDay<'a> {
         self.plan_food(
             income.salary,
             profile.living,
-            ((profile.demand + WIDE_SCALE - 1) / WIDE_SCALE) as u32,
+            profile.demand.div_ceil(WIDE_SCALE) as u32,
         );
         self.set_number(
             Field::NutritionNeed,
             config.food.rationed(
                 profile.living * config.household_need,
-                ((profile.demand + WIDE_SCALE - 1) / WIDE_SCALE) as u32,
+                profile.demand.div_ceil(WIDE_SCALE) as u32,
             ),
         );
     }
@@ -579,9 +575,7 @@ impl<'a> HouseholdDay<'a> {
     }
 
     #[allow(
-        clippy::manual_is_multiple_of,
         clippy::manual_range_contains,
-        clippy::manual_div_ceil,
         reason = "CubeCL lowers explicit runtime guards"
     )]
     fn individual_mortality(&mut self, mut living: u32) {
@@ -597,10 +591,8 @@ impl<'a> HouseholdDay<'a> {
         if self.policy.parameters.births > 0 {
             let infant_food = config.food.rationed(
                 config.household_need,
-                (self.policy.food(comptime!(AgeBand::Infant as u32)) * config.household_need
-                    + POLICY_SCALE
-                    - 1)
-                    / POLICY_SCALE,
+                (self.policy.food(comptime!(AgeBand::Infant as u32)) * config.household_need)
+                    .div_ceil(POLICY_SCALE),
             );
             let support = family_support(&self.ledger, self.household, need + infant_food);
             let support = Code::select(
@@ -722,7 +714,7 @@ impl<'a> HouseholdDay<'a> {
                     && index != selected
                     && cause == LIVING;
                 if independent
-                    && (self.day + person.number(P::IDENTITY)) % DAYS_PER_YEAR == 0
+                    && (self.day + person.number(P::IDENTITY)).is_multiple_of(DAYS_PER_YEAR)
                     && living > 1
                 {
                     self.ledger.set(

@@ -312,10 +312,6 @@ pub(super) struct PartialRow {
 
 #[cube]
 impl PartialRow {
-    #[allow(
-        clippy::manual_is_multiple_of,
-        reason = "CubeCL lowers explicit integer remainder"
-    )]
     pub fn of(row: u32, members: &Members, #[comptime] lanes: PartialLanes) -> PartialRow {
         let width = match comptime!(lanes) {
             PartialLanes::Plane => 32u32,
@@ -323,7 +319,7 @@ impl PartialRow {
         };
         PartialRow {
             index: row / width,
-            leader: members.unit % width == 0,
+            leader: members.unit.is_multiple_of(width),
         }
     }
 }

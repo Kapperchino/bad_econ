@@ -438,10 +438,6 @@ impl HeatingDemand {
         divide_up(remaining, units, control)
     }
 
-    #[allow(
-        clippy::manual_div_ceil,
-        reason = "CubeCL lowers explicit integer division"
-    )]
     pub fn serve(&self, ledger: &mut Ledger<'_>, control: &mut [u32]) {
         let household = self.household;
         let config = ledger.config;
@@ -475,7 +471,7 @@ impl HeatingDemand {
             let remaining = need - coal.extract(LOW_WORD) * 2;
             let wood = minimum(wood_stock, ticks(remaining, 0));
             let unmet = remaining - wood.extract(LOW_WORD);
-            let additional = minimum(minus(coal_stock, coal), ticks((unmet + 1) / 2, 0));
+            let additional = minimum(minus(coal_stock, coal), ticks(unmet.div_ceil(2), 0));
             let burned_coal = plus(coal, additional).record(control);
             ledger.set_good(
                 GoodAccount::Inventory,

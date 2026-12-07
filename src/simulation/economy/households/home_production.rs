@@ -74,10 +74,6 @@ impl GrainReview {
         }
     }
 
-    #[allow(
-        clippy::manual_is_multiple_of,
-        reason = "CubeCL lowers explicit integer remainder"
-    )]
     fn markdown_floor(&self, config: &EconomyConfig) -> u32 {
         let minutes = native(self.minutes);
         let earnings = native(self.earnings);
@@ -87,7 +83,7 @@ impl GrainReview {
         let remainder = (earnings % denominator) * cultivation;
         let cost = whole * cultivation
             + remainder / denominator
-            + u64::cast_from(remainder % denominator != 0);
+            + u64::cast_from(!remainder.is_multiple_of(denominator));
         let floor = u32::cast_from(min(cost, u64::cast_from(config.maximum_price)));
         select(
             minutes == 0,

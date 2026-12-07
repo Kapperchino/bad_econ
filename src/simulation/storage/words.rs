@@ -314,13 +314,9 @@ pub fn bounded_product_ratio(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
     quotient
 }
 
-#[allow(
-    clippy::manual_is_multiple_of,
-    reason = "CubeCL supports integer remainder"
-)]
 #[cube]
 pub fn ceildiv(a: u32, b: u32) -> u32 {
-    a / b + u32::cast_from(a % b != 0)
+    a / b + u32::cast_from(!a.is_multiple_of(b))
 }
 #[cube]
 pub fn read_ticks(values: &Words, coordinate: u32) -> Ticks {
