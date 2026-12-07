@@ -20,7 +20,7 @@ use crate::simulation::{
     Device,
     economy::layout::ActorLayout as A,
     storage::{tiles::Words, words::*},
-    system::{System, Tiling},
+    system::{AsBufferArg, System, Tiling},
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -336,7 +336,13 @@ fn move_actor(
     }
 }
 
-pub(super) fn apply(gpu: DeviceEconomy<'_>, requests: &CubeTensor, scratch: &CubeTensor, day: u32) {
+pub(super) fn apply(
+    gpu: DeviceEconomy<'_>,
+    requests: &CubeTensor,
+    scratch: &CubeTensor,
+    control: &CubeTensor,
+    day: u32,
+) {
     let DeviceEconomy {
         device,
         state,
@@ -377,6 +383,7 @@ pub(super) fn apply(gpu: DeviceEconomy<'_>, requests: &CubeTensor, scratch: &Cub
             actors: binder.bind(actors, &[WORD], &[actor_words]),
             requests: binder.bind(requests, &[WORD], &[elements]),
             incoming: binder.bind(scratch, &[WORD], &[scratch_words]),
+            control: control.buffer_arg(),
             relocation: Relocation::of(&gpu, day),
             count: config.actors,
         },

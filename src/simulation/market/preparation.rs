@@ -172,7 +172,7 @@ impl MarketRound {
             ..OrderSearch::new(self, simulation, collection)
         };
         let boundary = match self.market {
-            Market::Labor | Market::Payroll | Market::Distribution => {
+            Market::Labor | Market::Payroll => {
                 self.prepare_proposals(
                     simulation,
                     Preparation::new(self.market, self.round.index()),

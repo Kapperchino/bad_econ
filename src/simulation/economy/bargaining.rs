@@ -59,17 +59,13 @@ impl KernelWageBounds {
     fn quote(&self, faults: &mut KernelFaults) -> WageQuote {
         let hourly = ceil_ratio(self.gross_needed, 1, self.payable_hours, faults);
         let floor = grid_ceil(maximum(self.legal, hourly), self.quantum, faults);
-        let cap = kept(
-            ratio(
-                self.funded,
-                BARGAINING_SCALE,
-                BARGAINING_SCALE * self.payable_hours,
-            ),
-            faults,
-        );
         WageQuote {
             minimum: floor,
-            maximum: grid_floor(cap, self.quantum, faults),
+            maximum: grid_floor(
+                divide(self.funded, self.payable_hours),
+                self.quantum,
+                faults,
+            ),
         }
     }
 }
@@ -585,5 +581,115 @@ mod tests {
     #[test]
     fn exact_bracket_and_fraction_inversion_on_gpu() -> Result<()> {
         check(crate::tests::support::device(64)?)
+    }
+
+    word_layout!(#[derive(Debug)] struct WageCase {
+        legal: TickLayout => LEGAL,
+        gross: TickLayout => GROSS,
+        funded: TickLayout => FUNDED,
+        hours: u32 => HOURS,
+        quantum: u32 => QUANTUM,
+    });
+
+    #[derive(CubeType, CubeLaunch)]
+    struct WageProbeInput {
+        input: Words,
+        output: Words,
+        control: Box<[u32]>,
+    }
+
+    struct WageProbe;
+
+    #[cube]
+    impl Kernel for WageProbe {
+        type Input = WageProbeInput;
+
+        fn execute(mut probe: WageProbeInput, space: &Partitioning) {
+            let cases = probe.input.len() as usize / WageCase::WORDS;
+            for group in space {
+                for unit in &group {
+                    let id = Members::of(space, &unit).item as usize;
+                    if id < cases {
+                        let case = RecordView::at(&probe.input, id * WageCase::WORDS);
+                        let mut faults = KernelFaults::none();
+                        let quote = KernelWageBounds {
+                            legal: case.amount(WageCase::LEGAL),
+                            gross_needed: case.amount(WageCase::GROSS),
+                            funded: case.amount(WageCase::FUNDED),
+                            payable_hours: case.number(WageCase::HOURS),
+                            quantum: case.number(WageCase::QUANTUM),
+                        }
+                        .quote(&mut faults);
+                        faults.record(&mut probe.control);
+                        probe
+                            .output
+                            .set_amount((id * 2 * TICK_WORDS) as u32, quote.minimum);
+                        probe
+                            .output
+                            .set_amount(((id * 2 + 1) * TICK_WORDS) as u32, quote.maximum);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wage_caps_divide_funding_by_payable_minutes_without_overflow_on_gpu() -> Result<()> {
+        let device = crate::tests::support::device(64)?;
+        let cases = [
+            WageCase {
+                legal: 10.into(),
+                gross: 1000.into(),
+                funded: 100_000.into(),
+                hours: 480,
+                quantum: 5,
+            },
+            WageCase {
+                legal: 0.into(),
+                gross: 0.into(),
+                funded: 1_000_000_000_000.into(),
+                hours: 5_000_000,
+                quantum: 1,
+            },
+            WageCase {
+                legal: 0.into(),
+                gross: 0.into(),
+                funded: u64::MAX.into(),
+                hours: u32::MAX,
+                quantum: 1,
+            },
+        ];
+        let input = device.tensor(bytemuck::cast_slice(&cases));
+        let output = device.empty(cases.len() * 2 * TICK_WORDS);
+        let control = ControlBuffer::new(&device);
+        WageProbe::launch_tiled(
+            &device,
+            Tiling::whole(ITEMS, cases.len(), device.workgroup()),
+            |_| WageProbeInputLaunch {
+                input: input.buffer_arg(),
+                output: output.buffer_arg(),
+                control: control.tensor().buffer_arg(),
+            },
+        );
+        let quotes = device
+            .read(&output)?
+            .chunks_exact(TICK_WORDS)
+            .map(|words| u64::from(words[0]) | (u64::from(words[1]) << 32))
+            .collect::<Vec<_>>();
+        let expected = cases
+            .iter()
+            .flat_map(|case| {
+                let hours = u64::from(case.hours);
+                let quantum = u64::from(case.quantum);
+                let hourly = u64::from(case.gross).div_ceil(hours);
+                [
+                    u64::from(case.legal).max(hourly).div_ceil(quantum) * quantum,
+                    u64::from(case.funded) / hours / quantum * quantum,
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(quotes, expected);
+        assert_eq!(control.read(&device)?.fault_flags()?, FaultFlags::empty());
+        Ok(())
     }
 }

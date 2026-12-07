@@ -272,25 +272,10 @@ impl Simulation {
             Phase::ProvisionPurchase => self.provision(trace, &mut evidence),
             Phase::AccountsDecisions => {
                 self.local(phase)?;
-                match &self.runtimes.ownership {
-                    Some(ownership) => {
-                        ownership.distribute(self.gpu(), &self.economy.control);
-                        self.fault_check()
-                    }
-                    None => {
-                        self.fault_check()?;
-                        self.run_market(
-                            MarketTurn::standard(
-                                Market::Distribution,
-                                phase,
-                                trace,
-                                MatchingRound::LAST,
-                            ),
-                            &mut evidence,
-                        )?;
-                        self.market_result(&mut evidence)
-                    }
-                }
+                self.runtimes
+                    .ownership
+                    .distribute(self.gpu(), &self.economy.control);
+                self.fault_check()
             }
             Phase::Audit => self.audit_day(),
             _ => self.local(phase),

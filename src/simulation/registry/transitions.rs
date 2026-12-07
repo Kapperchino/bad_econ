@@ -127,7 +127,7 @@ impl SettlementRuntimes {
 
     fn commit(self, simulation: &mut Simulation) {
         if let Some(ownership) = self.ownership {
-            simulation.runtimes.ownership = Some(ownership);
+            simulation.runtimes.ownership = ownership;
         }
         if let Some(management) = self.management {
             simulation.runtimes.management = management;

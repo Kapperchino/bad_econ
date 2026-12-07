@@ -119,10 +119,7 @@ impl<'a> GroupedOrders<'a> {
                     active = self.scratch.get(sorted.peer(cursor)) == key;
                     if active {
                         let actor = self.scratch.get(sorted.buyer(cursor));
-                        if comptime!(
-                            parameters.market == MarketFlag::Payroll
-                                || parameters.market == MarketFlag::Distribution
-                        ) {
+                        if comptime!(parameters.market == MarketFlag::Payroll) {
                             construct(
                                 economy,
                                 &mut self.proposals,

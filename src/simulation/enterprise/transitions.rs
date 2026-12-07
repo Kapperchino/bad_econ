@@ -6,7 +6,7 @@ use crate::{
     domain::{Economy, Field, MOVING_FARE, Position, Scenario, State, demography::LivingState},
     simulation::{
         enterprise::HouseholdFormation,
-        registry::request::{RequestKind, RequestWord},
+        registry::request::{Request, RequestWord},
     },
 };
 use anyhow::{Context, Result, anyhow};
@@ -49,15 +49,7 @@ fn rehouse(state: &mut State, formation: &HouseholdFormation) -> Result<()> {
     Ok(())
 }
 
-fn depart(
-    state: &mut State,
-    scenario: &Scenario,
-    actor: usize,
-    request: RequestWord,
-) -> Result<()> {
-    let destination = request
-        .checked_target()
-        .context("missing migration destination")?;
+fn depart(state: &mut State, scenario: &Scenario, actor: usize, destination: usize) -> Result<()> {
     let position = state
         .actors
         .get(destination)
@@ -133,21 +125,26 @@ pub(crate) fn transitions_in_rows(
     requests
         .iter()
         .enumerate()
-        .try_for_each(|(actor, &request)| match request.kind() {
-            Some(RequestKind::Move) => depart(state, scenario, actor, request),
-            Some(RequestKind::Arrive) => {
+        .try_for_each(|(actor, &request)| match request.decode() {
+            Request::Move(destination) => depart(state, scenario, actor, destination),
+            Request::Arrive => {
                 arrive(state, scenario, actor);
                 Ok(())
             }
-            Some(RequestKind::WageDependency) => {
+            Request::WageDependency => {
                 depend_on_wages(state, actor);
                 Ok(())
             }
-            Some(RequestKind::Expand) => expand(state, actor),
-            Some(RequestKind::Invest) => settlement.invest(state, actor, request.target()),
-            Some(RequestKind::Close) => settlement.close_firm(state, actor),
-            Some(RequestKind::Estate) => settlement.inherit(state, actor),
-            _ => Ok(()),
+            Request::Expand(_) => expand(state, actor),
+            Request::Invest(target) => settlement.invest(state, actor, target),
+            Request::Close => settlement.close_firm(state, actor),
+            Request::Estate => settlement.inherit(state, actor),
+            Request::Malformed => Err(anyhow!("malformed registry request")),
+            Request::None
+            | Request::Produce(_)
+            | Request::Household
+            | Request::SourcedEntry(_)
+            | Request::Purchase(_) => Ok(()),
         })?;
     acquisitions::settle(state, scenario, requests, global_row)
 }

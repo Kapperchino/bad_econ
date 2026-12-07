@@ -1,6 +1,4 @@
-use crate::domain::enterprise::EstateStatus;
 use crate::simulation::economy::*;
-use crate::simulation::storage::codes::code_word;
 
 #[derive(CubeType)]
 pub(crate) struct MarketProposal {
@@ -36,41 +34,14 @@ impl MarketProposal {
         search::supply_score(economy, parameters, buyer, wanted, expected, price)
     }
 
-    pub fn payment(
-        economy: &EconomyView<'_>,
-        control: &mut [u32],
-        id: u32,
-        #[comptime] market: MarketFlag,
-    ) -> Self {
-        let config = economy.ledger.config;
-        let mut quantity = zero();
-        let recipient = match comptime!(market) {
-            MarketFlag::Payroll => {
-                quantity = economy.ledger.value(Field::Due, id);
-                economy.ledger.number(Field::Employer, id) - 1
-            }
-            MarketFlag::Distribution => {
-                let kind = economy.actors.kind(id);
-                if !kind.is_household() {
-                    let cash_reserve = select(
-                        kind.bits() == good_word(Good::Housing),
-                        zero(),
-                        ticks(config.reserve_low, config.reserve_high),
-                    );
-                    let reserve = maximum(
-                        cash_reserve,
-                        economy.ledger.value(Field::OperatingReserve, id),
-                    );
-                    let surplus = positive(economy.ledger.value(Field::Cash, id), reserve);
-                    quantity =
-                        ratio(surplus, config.distribution_rate, POLICY_SCALE).record(control);
-                }
-                economy.actors.owner(id)
-            }
-            _ => no_actor(),
-        };
+    pub fn payroll(economy: &EconomyView<'_>, id: u32) -> Self {
+        let quantity = economy.ledger.value(Field::Due, id);
         MarketProposal {
-            peer: select(equal(quantity, zero()), NO_ACTOR, recipient),
+            peer: select(
+                equal(quantity, zero()),
+                NO_ACTOR,
+                economy.ledger.number(Field::Employer, id) - 1,
+            ),
             quantity,
             trip: 0,
         }
@@ -134,16 +105,10 @@ pub(crate) fn propose(
                 chosen.trip = labor.trip;
                 search = labor.vacancies;
             }
-            MarketFlag::Payroll | MarketFlag::Distribution => {
-                let payment = MarketProposal::payment(&*economy, control, id, comptime!(market));
+            MarketFlag::Payroll => {
+                let payment = MarketProposal::payroll(&*economy, id);
                 chosen.seller = payment.peer;
                 chosen.quantity = payment.quantity;
-                if comptime!(market == MarketFlag::Distribution) && chosen.seller != NO_ACTOR {
-                    let estate = economy.ledger.number(Field::EstateSettled, chosen.seller);
-                    if estate == code_word::<EstateStatus>(EstateStatus::Unclaimed) {
-                        chosen.seller = comptime!(NO_ACTOR);
-                    }
-                }
             }
             _ => (),
         }

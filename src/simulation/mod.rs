@@ -49,7 +49,7 @@ pub(crate) struct Runtimes {
     pub(crate) demography: demography::DemographyRuntime,
     pub(crate) research: Option<research::ResearchRuntime>,
     pub(crate) finance: Option<finance::FinanceRuntime>,
-    pub(crate) ownership: Option<OwnershipRuntime>,
+    pub(crate) ownership: OwnershipRuntime,
     pub(crate) management: EnterpriseManagement,
     pub(crate) migrations: registry::MigrationRegistry,
     pub(crate) enterprise_requests: CubeTensor,

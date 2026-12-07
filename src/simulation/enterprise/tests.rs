@@ -67,6 +67,21 @@ fn propose(simulation: &Simulation, device: &Device, day: u32) {
 }
 
 #[test]
+fn transitions_reject_investments_and_purchases_without_a_target() -> Result<()> {
+    let scenario = Scenario::baseline(4, 42, Experiment::Concentrated)?;
+    let initial = scenario.initial()?;
+    [RequestKind::Invest, RequestKind::Purchase]
+        .into_iter()
+        .try_for_each(|kind| {
+            let mut requests = vec![RequestWord::NONE; initial.actors.len()];
+            requests[0] = RequestWord::bare(kind);
+            let mut state = initial.clone();
+            assert!(transitions(&mut state, &scenario, &requests).is_err());
+            anyhow::Ok(())
+        })
+}
+
+#[test]
 fn cached_migration_needs_select_reachable_destinations_on_gpu() -> anyhow::Result<()> {
     #[derive(Clone, Copy, Debug)]
     enum Supplies {

@@ -205,9 +205,46 @@ impl Kernel for FitCheck {
     }
 }
 
+#[derive(CubeType, CubeLaunch)]
+struct CandidateWalkInput {
+    freight: FreightSettlementInput,
+    company: u32,
+}
+
+struct CandidateWalk;
+
+#[cube]
+impl Kernel for CandidateWalk {
+    type Input = CandidateWalkInput;
+
+    fn execute(input: CandidateWalkInput, space: &Partitioning) {
+        let mut freight = input.freight;
+        for group in space {
+            for unit in &group {
+                if Members::of(space, &unit).item == 0 {
+                    let seller = freight.config.actors - 9;
+                    let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
+                        .candidate(&freight.config, input.company);
+                    let mut walk = RouteWalk::new(&path);
+                    let mut record = walk.next_region(&freight.config.railway);
+                    let mut count = 0u32;
+                    while record < freight.config.railway.region_count {
+                        count += 1;
+                        record = walk.next_region(&freight.config.railway);
+                    }
+                    freight.bookings.set(0, path.carrier);
+                    freight.bookings.set(1, count);
+                    freight.bookings.set(2, path.fee);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum FitRoute {
     Short,
+    Boundary,
     Repeated,
     ManyNodes,
     Property,
@@ -221,6 +258,7 @@ impl FitRoute {
             serde_json::from_str(include_str!("../../../../../../scenarios/railway.json"))?;
         config.railway.length_unit = match self {
             Self::Short => 1000,
+            Self::Boundary => 500,
             Self::Repeated | Self::ManyNodes | Self::Property => 200,
             Self::Long => 20,
         };
@@ -442,45 +480,61 @@ impl FitFixture {
         );
     }
 
-    fn launch(&self, quantity: u64, method: FitMethod) {
+    fn freight(&self) -> FreightSettlementInputLaunch {
         let simulation = &self.simulation;
         let device = &simulation.device;
         let buffers = &simulation.economy.config.railway.freight;
+        FreightSettlementInputLaunch {
+            state: simulation.economy.state.buffer_arg(),
+            actors: simulation.economy.actors.buffer_arg(),
+            spatial: simulation.economy.spatial.buffer_arg(),
+            config: simulation.economy.config.launch(),
+            proposals: simulation.market.work.proposals.buffer_arg(),
+            scratch: simulation.market.work.scratch.buffer_arg(),
+            control: simulation.economy.control.buffer_arg(),
+            resources: buffers.resources.buffer_arg(),
+            accounts: buffers.accounts.buffer_arg(),
+            bookings: self.output.buffer_arg(),
+            queue: buffers.queue.buffer_arg(),
+            claims: buffers.claims.buffer_arg(),
+            claim_source: claims::settlement_source(buffers),
+            claim_capacity: buffers.claim_capacity as u32,
+            progress: buffers.progress.buffer_arg(),
+            share_start: buffers.share_start() as u32,
+            share_chunks: buffers.share_chunks as u32,
+            terms: buffers.admission_terms(device),
+            parameters: (&self.parameters).into(),
+            stage: KernelStage::Propose,
+            fusion: DispatchFusion::Deferred,
+            resource_selection: ResourceSelection::AllFirms,
+            execution: Execution::Immediate(Wave::Initial),
+        }
+    }
+
+    fn launch(&self, quantity: u64, method: FitMethod) {
+        let device = &self.simulation.device;
         FitCheck::launch_tiled(
             device,
             Tiling::whole(ITEMS, self.workers as usize, device.workgroup()),
             |_| FitCheckInputLaunch {
-                freight: FreightSettlementInputLaunch {
-                    state: simulation.economy.state.buffer_arg(),
-                    actors: simulation.economy.actors.buffer_arg(),
-                    spatial: simulation.economy.spatial.buffer_arg(),
-                    config: simulation.economy.config.launch(),
-                    proposals: simulation.market.work.proposals.buffer_arg(),
-                    scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.economy.control.buffer_arg(),
-                    resources: buffers.resources.buffer_arg(),
-                    accounts: buffers.accounts.buffer_arg(),
-                    bookings: self.output.buffer_arg(),
-                    queue: buffers.queue.buffer_arg(),
-                    claims: buffers.claims.buffer_arg(),
-                    claim_source: claims::settlement_source(buffers),
-                    claim_capacity: buffers.claim_capacity as u32,
-                    progress: buffers.counters.buffer_arg(),
-                    share_start: buffers.share_start() as u32,
-                    share_chunks: buffers.share_chunks as u32,
-                    terms: buffers.admission_terms(device),
-                    parameters: (&self.parameters).into(),
-                    stage: KernelStage::Propose,
-                    fusion: DispatchFusion::Deferred,
-                    resource_selection: ResourceSelection::AllFirms,
-                    execution: Execution::Immediate(Wave::Initial),
-                },
+                freight: self.freight(),
                 quantity_low: quantity as u32,
                 quantity_high: (quantity >> 32) as u32,
                 workers: self.workers,
                 method,
             },
         );
+    }
+
+    fn walk_candidate(&self, company: u32) -> Result<Vec<u32>> {
+        let device = &self.simulation.device;
+        CandidateWalk::launch_tiled(device, Tiling::whole(ITEMS, 1, device.workgroup()), |_| {
+            CandidateWalkInputLaunch {
+                freight: self.freight(),
+                company,
+            }
+        });
+        device.read_range(&self.output, 0, 3)
     }
 }
 
@@ -566,8 +620,9 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
                 let mut values = device.read_range(&fixture.output, 0, 4)?;
                 match route {
                     FitRoute::Long => assert!(values[1] > 16),
-                    FitRoute::Repeated | FitRoute::ManyNodes => assert_eq!(values[1], 8),
-                    FitRoute::Property => assert_eq!(values[1], 4),
+                    FitRoute::Repeated | FitRoute::ManyNodes => assert_eq!(values[1], 9),
+                    FitRoute::Property => assert_eq!(values[1], 5),
+                    FitRoute::Boundary => assert_eq!(values[1], 2),
                     FitRoute::Short => assert_eq!(values[1], 1),
                 }
                 assert!(values[2] >= values[3]);
@@ -598,6 +653,7 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
 fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> Result<()> {
     for route in [
         FitRoute::Short,
+        FitRoute::Boundary,
         FitRoute::Repeated,
         FitRoute::ManyNodes,
         FitRoute::Property,
@@ -631,9 +687,27 @@ fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> 
 }
 
 #[test]
+fn road_candidates_between_stations_walk_no_rail_regions_on_gpu() -> Result<()> {
+    let fixture = FitFixture::new(FitRoute::Short, 64, 1)?;
+    assert_eq!(fixture.walk_candidate(0)?, [0, 1, 7]);
+    assert_eq!(fixture.walk_candidate(1)?, [u32::MAX, 0, 0]);
+    Ok(())
+}
+
+#[test]
+fn rail_routes_charge_every_region_they_occupy_on_gpu() -> Result<()> {
+    let within = FitFixture::new(FitRoute::Short, 64, 1)?;
+    assert_eq!(within.walk_candidate(0)?, [0, 1, 2 + 5]);
+    let across = FitFixture::new(FitRoute::Boundary, 64, 1)?;
+    assert_eq!(across.walk_candidate(0)?, [0, 2, 2 * 2 + 2 * 5]);
+    Ok(())
+}
+
+#[test]
 fn freight_fit_methods_agree_across_routes_and_wide_faults_on_gpu() -> Result<()> {
     [
         FitRoute::Short,
+        FitRoute::Boundary,
         FitRoute::Repeated,
         FitRoute::ManyNodes,
         FitRoute::Property,

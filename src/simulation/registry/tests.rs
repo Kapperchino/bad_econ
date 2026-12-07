@@ -10,7 +10,7 @@ use crate::simulation::{
         request::{HouseholdSplit, RequestKind, RequestWord},
     },
     runtime::checkpoint::CopyDirection,
-    storage::layout::TICK_WORDS,
+    storage::{flags::FaultFlags, layout::TICK_WORDS},
 };
 use crate::tests::support::device;
 use anyhow::{Context, Result};
@@ -202,8 +202,6 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
     original
         .runtimes
         .ownership
-        .as_ref()
-        .context("ownership runtime")?
         .distribute(original.gpu(), &original.economy.control);
     assert_eq!(
         original.download()?.get(Field::Cash, 2),
@@ -246,6 +244,25 @@ fn gpu_estate_settlement_preserves_the_owner_of_the_heirs_migration_destination(
     assert!(settled.ownership.contains(&ownership));
     assert!(settled.get(Field::MoveDue, 1) > settled.day);
     Checkpoint::new(&scenario, &settled)?;
+    Ok(())
+}
+
+#[test]
+fn gpu_unfunded_dense_migration_records_an_overflow_fault() -> Result<()> {
+    let scenario = Scenario::baseline(4, 42, Experiment::Concentrated)?;
+    let mut initial = scenario.initial()?;
+    let short = u64::from(MOVING_FARE) - 1;
+    let total = initial.get(Field::Cash, 0) + initial.get(Field::Cash, 1);
+    initial.set(Field::Cash, 0, total - short);
+    initial.set(Field::Cash, 1, short);
+    let mut gpu = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
+    let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
+    requests[1] = RequestWord::targeting(RequestKind::Move, scenario.population_rows());
+    let pending = pending_requests(&gpu, &requests)?;
+    let plan = registry_plan(&scenario, &gpu, &pending)?.context("dense migration")?;
+    assert!(gpu.commit_registry(plan, &[]).is_err());
+    let faults = FaultFlags::read(&gpu.device.read(&gpu.economy.control)?)?;
+    assert!(faults.contains(FaultFlags::ARITHMETIC_OVERFLOW));
     Ok(())
 }
 

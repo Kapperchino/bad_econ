@@ -58,7 +58,7 @@ pub(super) fn apply_records(
 ) {
     match settlement {
         Some(batch) => batch.apply(gpu, requests, control, day),
-        None => registry::apply(gpu, requests, scratch, day),
+        None => registry::apply(gpu, requests, scratch, control, day),
     }
 }
 

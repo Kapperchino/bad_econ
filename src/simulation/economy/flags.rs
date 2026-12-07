@@ -85,7 +85,6 @@ pub enum MarketFlag {
     Consumer(ConsumerMarket),
     Household,
     Payroll,
-    Distribution,
 }
 impl From<Market> for MarketFlag {
     fn from(market: Market) -> Self {
@@ -102,7 +101,6 @@ impl From<Market> for MarketFlag {
             Market::Consumer(_) => Self::Consumer(ConsumerMarket::Other),
             Market::Household => Self::Household,
             Market::Payroll => Self::Payroll,
-            Market::Distribution => Self::Distribution,
         }
     }
 }
