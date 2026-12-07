@@ -452,9 +452,7 @@ impl<'s> ActorRow<'s> {
             ]
             .into_iter()
             .all(|field| state.get(field, i) == 0),
-            (ActorKind::Firm(Good::Flour), false)
-                if c.historical_mills() == MillModel::Historical =>
-            {
+            (ActorKind::Firm(Good::Flour), false) if c.mill_model() == MillModel::Historical => {
                 let method = state.get(Field::ActiveMethod, i);
                 let mill = match method {
                     0 => Some(super::food::FlourMill::TraditionalWindmill),

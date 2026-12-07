@@ -1,5 +1,4 @@
 use super::batch::{BatchAction, Batches};
-use super::feedback::StapleRequests;
 use super::submission::MarketBuyers;
 use super::{
     CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MarketTurn,
@@ -12,7 +11,10 @@ use crate::simulation::{
         self, EconomyStage,
         configuration::CHECKOUT_BATCH_ROUNDS,
         flags,
-        market::search::exchange::{self, SellerRecovery},
+        market::{
+            feedback::StapleRequests,
+            search::exchange::{self, SellerRecovery},
+        },
         transport::railway::{self, RailStage, freight},
     },
     gpu::{control::ControlWords, tensor::word_slice},

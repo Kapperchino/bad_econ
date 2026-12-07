@@ -116,11 +116,7 @@ impl Inspection {
         let enterprise_model = enterprise::EnterpriseModel::try_from(value(Field::EnterpriseModel))
             .unwrap_or_default();
         let production_method = ProductionMethod::optional(value(Field::ActiveMethod))?;
-        let flour_mill = match (
-            enterprise_model,
-            actor.kind,
-            scenario.config().historical_mills(),
-        ) {
+        let flour_mill = match (enterprise_model, actor.kind, scenario.config().mill_model()) {
             (
                 enterprise::EnterpriseModel::Producer,
                 ActorKind::Firm(Good::Flour),

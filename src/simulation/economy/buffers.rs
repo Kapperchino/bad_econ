@@ -1,9 +1,8 @@
+use crate::domain::StoreNetwork;
 use crate::simulation::{
     Device,
     economy::{
-        self, EconomyStage,
-        configuration::{Configuration, Feature},
-        market::feedback,
+        self, EconomyStage, configuration::Configuration, market::feedback,
         parameters::EconomyParameters,
     },
     system::{AsBufferArg, ITEMS, System, Tiling},
@@ -58,7 +57,7 @@ struct BufferSizes {
 }
 
 impl BufferSizes {
-    fn for_actors(actors: usize, stores: Feature) -> Self {
+    fn for_actors(actors: usize, stores: StoreNetwork) -> Self {
         Self {
             proposals: actors * ProposalLayout::WORDS,
             events: (actors.div_ceil(economy::accounting::audit::TILE_ACTORS)
@@ -66,8 +65,8 @@ impl BufferSizes {
                 .max(actors.div_ceil(WORD_BITS as usize)),
             scratch: scratch::scratch_words(actors),
             feedback: match stores {
-                Feature::Enabled => feedback::initial_words(actors),
-                Feature::Disabled => CONTROL_WORDS + actors * TICK_WORDS,
+                StoreNetwork::Separate => feedback::initial_words(actors),
+                StoreNetwork::Combined => CONTROL_WORDS + actors * TICK_WORDS,
             },
             journal: feedback::journal_capacity(actors),
         }
@@ -75,7 +74,7 @@ impl BufferSizes {
 }
 
 impl PhaseBuffers {
-    pub(crate) fn new(device: &Device, actors: usize, stores: Feature) -> Self {
+    pub(crate) fn new(device: &Device, actors: usize, stores: StoreNetwork) -> Self {
         let sizes = BufferSizes::for_actors(actors, stores);
         Self {
             events: device.empty(sizes.events),
@@ -86,7 +85,7 @@ impl PhaseBuffers {
         }
     }
 
-    pub(crate) fn resized(&self, device: &Device, actors: usize, stores: Feature) -> Self {
+    pub(crate) fn resized(&self, device: &Device, actors: usize, stores: StoreNetwork) -> Self {
         let sizes = BufferSizes::for_actors(actors, stores);
         Self {
             proposals: device.resize_scratch(&self.proposals, sizes.proposals),
@@ -145,7 +144,7 @@ impl EconomyBuffers<'_> {
         if matches!(
             (stage, parameters.phase),
             (EconomyStage::Local, crate::domain::Phase::WorkPayment)
-        ) && config.separate_stores == Feature::Enabled
+        ) && config.store_network == StoreNetwork::Separate
             && config.price_response > 0
         {
             economy::EconomySystem::launch_tiled(

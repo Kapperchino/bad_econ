@@ -1,5 +1,5 @@
 use super::InputGoods;
-use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
+use crate::simulation::economy::configuration::{EconomyConfig, MarketTables};
 use crate::simulation::economy::*;
 
 #[cfg(test)]
@@ -211,7 +211,7 @@ fn receive_shipment(
 #[cube]
 fn empty_seller_bulk(config: &EconomyConfig, parameters: &EconomyParameters) -> bool {
     let good = parameters.traded_good();
-    comptime!(config.cohorts == Feature::Enabled)
+    comptime!(config.household_members == HouseholdMembers::Multiple)
         || good == good_word(Good::Coal)
         || good == good_word(Good::Wood)
         || good == good_word(Good::LuxuryClothes)
@@ -476,7 +476,7 @@ impl PeerBalances {
             MarketFlag::Labor => {
                 let mut shifts = employment::shifts(config, quantity);
                 let mut rate = self.quote;
-                if comptime!(config.bargaining.enabled == Feature::Enabled) {
+                if comptime!(config.bargaining.wages == WageSetting::Bargained) {
                     rate = quantity.extract(LOW_WORD);
                 }
                 let labor = ledger.number(Field::LaborMinutes, peer);
@@ -484,7 +484,7 @@ impl PeerBalances {
                 let first = goods.first;
                 let second = goods.second;
                 let unit_input = ledger.value(Field::InputTicks, peer);
-                if comptime!(config.cohorts == Feature::Enabled) {
+                if comptime!(config.household_members == HouseholdMembers::Multiple) {
                     shifts = minimum(ticks(shifts, 0), self.slots).extract(LOW_WORD);
                     shifts = batch::bounded_capacity(self.cash, times32(rate, labor), shifts);
                     shifts = batch::bounded_capacity(

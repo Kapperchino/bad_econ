@@ -62,7 +62,8 @@ pub(crate) fn staple(
     let dealer = pricing::distributor(&economy.ledger, buyer);
     if dealer
         && (good == good_word(Good::Grain)
-            || (good == good_word(Good::Bread) && comptime!(config.home_mode == Feature::Enabled))
+            || (good == good_word(Good::Bread)
+                && comptime!(config.home_production == HomeProduction::Available))
             || (comptime!(config.commercial_networks == CommercialNetworks::Enabled)
                 && good != good_word(Good::Construction)
                 && good != good_word(Good::Housing)
@@ -84,7 +85,7 @@ pub(crate) fn staple(
     if !dealer
         && comptime!(
             matches!(parameters.market, MarketFlag::Input(_))
-                && config.home_mode == Feature::Enabled
+                && config.home_production == HomeProduction::Available
                 && config.economy == Economy::Industrial
         )
         && (good == good_word(Good::Grain) || good == good_word(Good::Flour))

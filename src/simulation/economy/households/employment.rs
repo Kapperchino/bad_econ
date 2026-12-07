@@ -15,9 +15,9 @@ impl ShiftBudget {
             ledger.value(Field::BusinessOpeningCash, firm),
             rent::obligation(ledger, control, firm),
         );
-        let wage = match comptime!(config.bargaining.enabled) {
-            Feature::Enabled => legal_grid_rate(config),
-            Feature::Disabled => ledger.number(Field::Wage, firm),
+        let wage = match comptime!(config.bargaining.wages) {
+            WageSetting::Bargained => legal_grid_rate(config),
+            WageSetting::Posted => ledger.number(Field::Wage, firm),
         };
         ShiftBudget {
             cash,
@@ -188,25 +188,25 @@ pub(crate) fn finish_day(economy: &mut EconomyView<'_>, control: &mut [u32], act
 #[cube]
 pub(crate) fn team(ledger: &Ledger<'_>, actor: u32) -> u32 {
     let config = ledger.config;
-    match comptime!(config.cohorts) {
-        Feature::Enabled => max(ledger.number(Field::EligibleWorkers, actor), 1),
-        Feature::Disabled => u32::new(1),
+    match comptime!(config.household_members) {
+        HouseholdMembers::Multiple => max(ledger.number(Field::EligibleWorkers, actor), 1),
+        HouseholdMembers::Single => u32::new(1),
     }
 }
 
 #[cube]
 pub(crate) fn shifts(config: &EconomyConfig, quantity: Ticks) -> u32 {
-    match comptime!(config.cohorts) {
-        Feature::Enabled => max(quantity.extract(HIGH_WORD), 1),
-        Feature::Disabled => u32::new(1),
+    match comptime!(config.household_members) {
+        HouseholdMembers::Multiple => max(quantity.extract(HIGH_WORD), 1),
+        HouseholdMembers::Single => u32::new(1),
     }
 }
 
 #[cube]
 pub(crate) fn payroll_members(actors: &ActorTable, config: &EconomyConfig, actor: u32) -> u32 {
-    match comptime!(config.cohorts) {
-        Feature::Enabled => max(actors.capacity(actor), 1),
-        Feature::Disabled => u32::new(1),
+    match comptime!(config.household_members) {
+        HouseholdMembers::Multiple => max(actors.capacity(actor), 1),
+        HouseholdMembers::Single => u32::new(1),
     }
 }
 

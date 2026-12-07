@@ -179,6 +179,12 @@ pub(crate) enum ShopDirectory {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum StapleShops {
+    Indexed,
+    Scanned,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum SearchBuyers {
     Prepared,
     BrokerRetries,
@@ -189,7 +195,7 @@ pub(crate) struct ProgramOptions {
     pub(crate) collection: OrderCollection,
     pub(crate) buyers: SearchBuyers,
     pub(crate) directory: ShopDirectory,
-    pub(crate) local_shops: Feature,
+    pub(crate) local_shops: StapleShops,
     pub(crate) quote_source: QuoteSource,
     pub(crate) input_offers: SupplySource,
     pub(crate) consumer_reserves: ConsumerReserves,
@@ -201,7 +207,7 @@ impl Default for ProgramOptions {
             collection: OrderCollection::Bitmap,
             buyers: SearchBuyers::Prepared,
             directory: ShopDirectory::Build,
-            local_shops: Feature::Disabled,
+            local_shops: StapleShops::Scanned,
             quote_source: QuoteSource::FromLedger,
             input_offers: SupplySource::Listed,
             consumer_reserves: ConsumerReserves::Ledger,

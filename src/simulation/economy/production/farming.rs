@@ -436,7 +436,7 @@ impl<'a> FarmProduction<'a> {
             .record(control);
             ledger.set(Field::HarvestedThisYear, actor, total);
             finished
-        } else if comptime!(config.historical_mills == Feature::Enabled)
+        } else if comptime!(config.mills == MillModel::Historical)
             && good == good_word(Good::Flour)
             && !pricing::merchant(&*ledger, actor)
         {

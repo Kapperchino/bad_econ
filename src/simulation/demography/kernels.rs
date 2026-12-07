@@ -5,7 +5,7 @@ use super::{
     PopulationModel, Stage,
 };
 use crate::simulation::economy::{
-    configuration::{EconomyConfig, Feature},
+    configuration::{EconomyConfig, HouseholdMembers},
     households::{
         DAY_MINUTES, NORMAL_WORK_MINUTES,
         food::{BreadDemand, HomeKitchen},
@@ -163,7 +163,7 @@ pub(super) fn family_support(
             times32(
                 select(plots > 0, 0, rent::household_quote(ledger, household)),
                 select(
-                    comptime!(config.cohorts == Feature::Enabled),
+                    comptime!(config.household_members == HouseholdMembers::Multiple),
                     ledger.number(Field::LivingMembers, household),
                     1,
                 ),
@@ -499,7 +499,7 @@ impl<'a> HouseholdDay<'a> {
         self.set_number(Field::HeatingServed, 0);
         self.set_number(Field::Worker, profile.worker);
         let mut available = profile.available;
-        if comptime!(config.cohorts == Feature::Enabled) {
+        if comptime!(config.household_members == HouseholdMembers::Multiple) {
             available = profile.shortest_day * profile.workers;
             self.set_number(Field::EligibleWorkers, profile.workers);
         }
@@ -634,7 +634,7 @@ impl<'a> HouseholdDay<'a> {
                 let mut work = select(index == selected, minutes, 0);
                 let eligible = self.policy.parameters.is_working_age(age);
                 let capacity = daily_capacity(config, person.number(P::FATIGUE));
-                if comptime!(config.cohorts == Feature::Enabled) {
+                if comptime!(config.household_members == HouseholdMembers::Multiple) {
                     let hired = paid_workers > 0 && shift > 0 && eligible && capacity >= shift;
                     work = select(hired, shift, 0);
                     paid_workers -= u32::cast_from(hired);
@@ -711,7 +711,10 @@ impl<'a> HouseholdDay<'a> {
                 .cause(draw);
                 person.set_number(P::CAUSE, cause);
                 living -= u32::cast_from(cause > 0);
-                if comptime!(config.cohorts == Feature::Enabled) && eligible && cause == LIVING {
+                if comptime!(config.household_members == HouseholdMembers::Multiple)
+                    && eligible
+                    && cause == LIVING
+                {
                     delegate = person.amount(P::IDENTITY);
                 }
                 let independent = age >= ADULTHOOD
@@ -757,7 +760,7 @@ impl<'a> HouseholdDay<'a> {
                 }
             }
         }
-        if comptime!(config.cohorts == Feature::Enabled) {
+        if comptime!(config.household_members == HouseholdMembers::Multiple) {
             self.set(Field::CohortDelegate, delegate);
         }
         self.set_number(Field::LivingMembers, living);

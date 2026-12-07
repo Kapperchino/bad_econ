@@ -13,7 +13,7 @@ use crate::ledger::TickLayout;
 use crate::simulation::system::{HOUSEHOLD, METRIC, PEOPLE, PERSON, PERSON_WORD, RANGE_WORD};
 use crate::simulation::{
     economy::{
-        configuration::{EconomyConfig, Feature},
+        configuration::{EconomyConfig, HouseholdMembers},
         state::{ActorTable, ReadLedger, ReadLedgerExpand},
     },
     parallel::prefix_sum,
@@ -109,7 +109,7 @@ fn occupation(
     person: &Row,
     state: &StateTiles,
     parameters: &DemographyParameters,
-    #[comptime] cohorts: Feature,
+    #[comptime] household_members: HouseholdMembers,
     index: u32,
 ) -> u32 {
     let age = person.number(P::AGE);
@@ -121,7 +121,7 @@ fn occupation(
             .code::<EnterpriseState>(assigned_row(firm))
             .before(EnterpriseState::Closed);
     let farmer = state.number(Field::LandPlots, household) > 0;
-    let participant = selected || comptime!(cohorts == Feature::Enabled);
+    let participant = selected || comptime!(household_members == HouseholdMembers::Multiple);
     let mut category = select(
         participant,
         code_word::<Occupation>(Occupation::Unemployed),
@@ -154,7 +154,7 @@ fn person_counts(
     person: &Row,
     state: &StateTiles,
     parameters: &DemographyParameters,
-    #[comptime] cohorts: Feature,
+    #[comptime] household_members: HouseholdMembers,
     index: u32,
     count: u32,
 ) -> Array<u32> {
@@ -166,7 +166,7 @@ fn person_counts(
     let counted = index < count;
     let cause = person.number(P::CAUSE);
     let living = counted && cause == LIVING;
-    let category = occupation(person, state, parameters, cohorts, index);
+    let category = occupation(person, state, parameters, household_members, index);
     let exposure = select(counted, person.number(P::EXPOSURE), 0);
     let cold = select(counted, person.number(P::SEX_AND_COLD_EXPOSURE) >> 1, 0);
     counts[T::LIVING] = u32::cast_from(living);
@@ -209,7 +209,7 @@ impl Kernel for PopulationCounting {
                     &Row::of(&people.at(&unit), PERSON_WORD),
                     &state,
                     &input.parameters,
-                    comptime!(input.config.cohorts),
+                    comptime!(input.config.household_members),
                     index,
                     input.count,
                 );

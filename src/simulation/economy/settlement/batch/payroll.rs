@@ -174,7 +174,7 @@ mod tests {
         let device = crate::tests::support::device(workgroup)?;
         let mut actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
-        for payroll in [Feature::Disabled, Feature::Enabled] {
+        for payroll in [PayrollTax::Untaxed, PayrollTax::Withheld] {
             for simulation in [&mut actual, &mut expected] {
                 simulation.economy.config.payroll = payroll;
                 simulation.economy.config.tax_base_rate = 100;

@@ -192,12 +192,9 @@ impl Simulation {
             .map(|research| research.with_actors(&metadata.actors, stride as u32))
             .transpose()?;
 
-        let market = self.market.resized(
-            &self.device,
-            &metadata.actors,
-            count,
-            config.separate_stores,
-        );
+        let market =
+            self.market
+                .resized(&self.device, &metadata.actors, count, config.store_network);
         let mut next = Self {
             scenario,
             device: self.device.clone(),

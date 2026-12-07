@@ -6,7 +6,7 @@ use crate::simulation::parallel::sort::sort_pairs;
 use crate::simulation::{
     Device,
     economy::{
-        configuration::Feature,
+        configuration::HomeProduction,
         flags::{self, EventStatus, KernelEventStatus},
         layout::{ProposalLayout, proposal_word},
         market::search::InputColumn,
@@ -62,11 +62,11 @@ impl Radix {
 }
 
 impl SortKeys {
-    pub fn for_market(market: Market, households: u32, home_mode: Feature) -> Self {
+    pub fn for_market(market: Market, households: u32, home_production: HomeProduction) -> Self {
         match market {
             Market::Labor => Self::Firms { households },
             Market::Input(Good::Grain) | Market::Consumer(Good::Grain)
-                if home_mode == Feature::Enabled =>
+                if home_production == HomeProduction::Available =>
             {
                 Self::Actors
             }

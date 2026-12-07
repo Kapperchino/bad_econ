@@ -139,7 +139,7 @@ pub(crate) fn collect(
             match tenants {
                 Tenants::Households => {
                     let charged = !equal(daily, zero());
-                    let partial = comptime!(config.cohorts == Feature::Enabled)
+                    let partial = comptime!(config.household_members == HouseholdMembers::Multiple)
                         && charged
                         && config.rental_businesses > 0
                         && economy.ledger.number(Field::HousingAvailable, actor)

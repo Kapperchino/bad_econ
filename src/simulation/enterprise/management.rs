@@ -1,6 +1,6 @@
 use super::ITEM;
 use crate::domain::{Field, State, enterprise::EnterpriseState};
-use crate::simulation::economy::configuration::{Configuration, EconomyConfig, Feature};
+use crate::simulation::economy::configuration::{Configuration, EconomyConfig, HomeProduction};
 use crate::simulation::{
     Device,
     economy::state::*,
@@ -143,7 +143,7 @@ impl EnterpriseManagement {
 #[cube]
 fn assign(ledger: &mut Ledger<'_>, firms: &OwnerTable, groups: u32, day: u32, group: u32) {
     let config = ledger.config;
-    if group < groups && comptime!(config.home_mode == Feature::Enabled) {
+    if group < groups && comptime!(config.home_production == HomeProduction::Available) {
         let owner = firms.field(group, OwnerGroup::OWNER);
         let start = firms.field(group, OwnerGroup::START);
         let end = firms.field(group, OwnerGroup::END);

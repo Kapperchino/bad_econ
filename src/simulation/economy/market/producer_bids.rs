@@ -96,10 +96,16 @@ pub(crate) enum SellerDirectory {
 }
 
 impl SellerDirectory {
-    pub fn for_market(networks: CommercialNetworks, market: Market, home: Feature) -> Option<Self> {
+    pub fn for_market(
+        networks: CommercialNetworks,
+        market: Market,
+        home: HomeProduction,
+    ) -> Option<Self> {
         match (market, home, networks) {
             (Market::Input(Good::Grain), _, _)
-            | (Market::Input(Good::Bread), Feature::Enabled, _) => Some(Self::FarmsAndFirms),
+            | (Market::Input(Good::Bread), HomeProduction::Available, _) => {
+                Some(Self::FarmsAndFirms)
+            }
             (Market::Input(good), _, CommercialNetworks::Enabled)
                 if !matches!(good, Good::Construction | Good::Housing | Good::Railway) =>
             {

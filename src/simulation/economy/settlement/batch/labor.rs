@@ -221,9 +221,9 @@ fn settle_labor(
         let end = range.end();
         let peer = range.peer;
         let balances = LaborBalances::new(&*ledger, peer);
-        let limit = match comptime!(config.cohorts) {
-            Feature::Disabled => length,
-            Feature::Enabled => ledger.number(Field::Slots, peer) + 1,
+        let limit = match comptime!(config.household_members) {
+            HouseholdMembers::Single => length,
+            HouseholdMembers::Multiple => ledger.number(Field::Slots, peer) + 1,
         };
         let capacity = balances.capacity(limit);
         let mut accepted = 0u32;
@@ -246,7 +246,7 @@ fn settle_labor(
             }
             let word = actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH;
             let mut shifts = 1u32;
-            if comptime!(config.cohorts == Feature::Enabled) && index < end {
+            if comptime!(config.household_members == HouseholdMembers::Multiple) && index < end {
                 shifts = max(proposals.get(word as u32), 1);
             }
             let eligible = select(prior.contains(comptime!(EventStatus::Accepted)), shifts, 0);
@@ -254,7 +254,7 @@ fn settle_labor(
             if index < end {
                 let before = accepted + prefix.inclusive - eligible;
                 let decision = capacity.decision(prior, before);
-                if comptime!(config.cohorts == Feature::Enabled) {
+                if comptime!(config.household_members == HouseholdMembers::Multiple) {
                     proposals.set(
                         word as u32,
                         min(eligible, max(capacity.limit(), before) - before),

@@ -8,7 +8,7 @@ use crate::{
         Simulation,
         economy::{
             EconomyStage,
-            configuration::Feature,
+            configuration::HouseholdMembers,
             market::{
                 orders,
                 sorting::{self, INPUT_TILE, SortKeys},
@@ -136,7 +136,7 @@ impl MarketRound {
         let sort_keys = SortKeys::for_market(
             self.market,
             simulation.scenario.population_rows() as u32,
-            simulation.economy.config.home_mode,
+            simulation.economy.config.home_production,
         );
         match (
             self.checkout,
@@ -241,8 +241,8 @@ impl MarketRound {
         match (self.market, config.bargaining.as_ref()) {
             (Market::Payroll, _) => MarketBatch::Batched(BatchSettlement::Payroll),
             (Market::Labor, None) => MarketBatch::Batched(BatchSettlement::Labor(
-                match (simulation.economy.config.cohorts, self.scale) {
-                    (Feature::Enabled, MarketScale::Large(_)) => LaborExecution::Deferred,
+                match (simulation.economy.config.household_members, self.scale) {
+                    (HouseholdMembers::Multiple, MarketScale::Large(_)) => LaborExecution::Deferred,
                     _ => LaborExecution::Complete,
                 },
             )),

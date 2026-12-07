@@ -14,13 +14,14 @@ use crate::simulation::capabilities::Backend;
 use crate::simulation::economy::market::producer_bids::{BidRound, SellerDirectory};
 use crate::simulation::system::ITEMS;
 use crate::{
-    domain::{ActorRows, Good, Market, Phase, PhaseEvidence, Scenario, food::FoodIncome},
+    domain::{
+        ActorRows, Good, Market, Phase, PhaseEvidence, Scenario, StoreNetwork, food::FoodIncome,
+    },
     simulation::{
         Device, Simulation, Trace,
         economy::{
             EconomyStage, EconomySystem, StageExtent,
             buffers::{EconomyBuffers, PhaseBuffers},
-            configuration::Feature,
             flags::{self, EventStatus},
             market::{MarketStart, demand::ConsumerReserves, orders, search},
             parameters::{EconomyParameters, EmptyOrderMode, MarketClock},
@@ -59,7 +60,7 @@ impl MarketWork {
         device: &Device,
         rows: &ActorRows,
         actors: usize,
-        stores: Feature,
+        stores: StoreNetwork,
     ) -> Self {
         let searches = self.searches.resized(device, rows);
         Self {
@@ -478,7 +479,7 @@ impl Simulation {
         SellerDirectory::for_market(
             self.economy.config.commercial_networks,
             market,
-            self.economy.config.home_mode,
+            self.economy.config.home_production,
         )
         .map_or(Ok(()), |sellers| {
             let parameters = match request {
@@ -660,14 +661,14 @@ impl MarketRound {
                 market,
                 trace,
                 provisioning,
-                simulation.economy.config.separate_stores,
+                simulation.economy.config.store_network,
             ) {
                 (
                     MarketScale::Large(_),
                     Market::Household,
                     Trace::Discard,
                     Provisioning::Minimum | Provisioning::Choice,
-                    Feature::Enabled,
+                    StoreNetwork::Separate,
                 ) => CheckoutPool::Pooled,
                 _ => CheckoutPool::Separate,
             },

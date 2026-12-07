@@ -128,7 +128,7 @@ pub(crate) fn construct(
                     let shifts = employment::shifts(config, quantity);
                     let labor = economy.ledger.number(Field::LaborMinutes, other);
                     let mut offered_wage = economy.ledger.number(Field::Wage, other);
-                    if comptime!(config.bargaining.enabled == Feature::Enabled) {
+                    if comptime!(config.bargaining.wages == WageSetting::Bargained) {
                         offered_wage = quantity.extract(LOW_WORD);
                     }
                     let wage = times32(offered_wage, labor * shifts);
@@ -212,7 +212,7 @@ pub(crate) fn construct(
                         prior,
                         comptime!(AuthorizationFlags::EQUAL),
                     );
-                    if comptime!(config.payroll == Feature::Enabled) {
+                    if comptime!(config.payroll == PayrollTax::Withheld) {
                         let accrued = plus(prior, quantity).record(control);
                         let members = employment::payroll_members(&economy.actors, config, actor);
                         let before = PayrollAccrual::new(prior, members, config, control);

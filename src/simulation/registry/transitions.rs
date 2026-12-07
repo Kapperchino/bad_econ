@@ -244,14 +244,14 @@ impl Simulation {
                 match (
                     &runtimes.management,
                     plan.transition,
-                    self.economy.config.property_mode,
+                    self.economy.config.property,
                     self.economy.config.rental_businesses,
                 ) {
                     (Some(_), _, _, _)
                     | (
                         _,
                         registry::RegistryTransition::Migration,
-                        configuration::Feature::Enabled,
+                        configuration::PropertyModel::Regional,
                         _,
                     )
                     | (_, registry::RegistryTransition::Migration, _, 1..) => {

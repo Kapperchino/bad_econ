@@ -447,7 +447,7 @@ impl RentalGroup {
             && site.authorized(&economy.ledger, owner)
         {
             site.request_construction(economy);
-            if comptime!(config.property_mode == Feature::Disabled) {
+            if comptime!(config.property == PropertyModel::Implicit) {
                 economy.ledger.set_number(Field::ReservedPlots, firm, 1);
             }
         }

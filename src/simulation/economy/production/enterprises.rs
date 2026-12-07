@@ -2,7 +2,6 @@ use crate::domain::{
     enterprise::{BusinessScale, EnterpriseModel},
     property::CONSTRUCTION_WORK_PER_PLOT,
 };
-use crate::simulation::economy::configuration::Feature;
 use crate::simulation::economy::*;
 
 #[cube]
@@ -21,9 +20,9 @@ pub(crate) fn expand(
             .ledger
             .code::<EnterpriseState>(firm)
             .is(EnterpriseState::Operating);
-        let added_workers = comptime!(match config.property_mode {
-            Feature::Disabled => 1u32,
-            Feature::Enabled => 0u32,
+        let added_workers = comptime!(match config.property {
+            PropertyModel::Implicit => 1u32,
+            PropertyModel::Regional => 0u32,
         }) + economy.ledger.number(Field::WorkersPerPlot, firm);
         let busy = economy.ledger.number(Field::Slots, firm) == 0
             && economy.ledger.number(Field::Plan, firm) >= capacity;
@@ -59,9 +58,9 @@ pub(crate) fn expand(
             economy.ledger.set_number(
                 Field::PendingCapacity,
                 firm,
-                comptime!(match config.property_mode {
-                    Feature::Disabled => 1u32,
-                    Feature::Enabled => 0u32,
+                comptime!(match config.property {
+                    PropertyModel::Implicit => 1u32,
+                    PropertyModel::Regional => 0u32,
                 }),
             );
         }
@@ -427,7 +426,10 @@ impl FirmPolicy {
         let firm = self.firm;
         let config = economy.ledger.config;
         let distributor = pricing::merchant(&economy.ledger, firm);
-        if comptime!(config.home_mode == Feature::Enabled) || distributor || config.firm_rent > 0 {
+        if comptime!(config.home_production == HomeProduction::Available)
+            || distributor
+            || config.firm_rent > 0
+        {
             let labor = economy.ledger.number(Field::Wage, firm)
                 * economy.ledger.number(Field::LaborMinutes, firm);
             let output = max(economy.ledger.number(Field::OutputTicks, firm), 1);
@@ -493,7 +495,7 @@ impl FirmPolicy {
         let distributor = pricing::merchant(&economy.ledger, firm);
         let mut available = cash;
         if !economy.actors.kind(firm).is_household()
-            && (comptime!(config.home_mode == Feature::Enabled) || distributor)
+            && (comptime!(config.home_production == HomeProduction::Available) || distributor)
         {
             let labor = times32(
                 economy.ledger.number(Field::Wage, firm),

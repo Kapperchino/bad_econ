@@ -123,7 +123,8 @@ pub(crate) fn prepare_quotes(
     let config = economy.ledger.config;
     let member = members.item;
     let sites = SpatialView::new(spatial, config);
-    if comptime!(config.home_mode == Feature::Enabled) && member < sites.firm_count() {
+    if comptime!(config.home_production == HomeProduction::Available) && member < sites.firm_count()
+    {
         let destination = sites.firm(member);
         LocalNeeds::new(tables, economy, spatial, destination, day).store(
             quotes,
@@ -275,8 +276,8 @@ fn work_target(
             firms.get((offset + day + household) % length),
         );
         let good = economy.actors.kind(firm).bits();
-        let shifts = match comptime!(config.cohorts) {
-            Feature::Enabled => select(
+        let shifts = match comptime!(config.household_members) {
+            HouseholdMembers::Multiple => select(
                 employer > 0,
                 economy.ledger.number(Field::Employed, household),
                 min(
@@ -284,7 +285,7 @@ fn work_target(
                     economy.ledger.number(Field::Slots, firm),
                 ),
             ),
-            Feature::Disabled => u32::new(1),
+            HouseholdMembers::Single => u32::new(1),
         };
         let paid = times32(
             economy.ledger.number(Field::Wage, firm),

@@ -85,7 +85,7 @@ impl ActorDay {
         if kind.is_trading_firm() {
             if milling::historical(&*economy, id) {
                 milling::select_method(economy, id, day);
-            } else if comptime!(config.home_mode == Feature::Enabled) {
+            } else if comptime!(config.home_production == HomeProduction::Available) {
                 enterprises::FirmPolicy::new(id).select_method(control, economy);
             }
             let planned = if pricing::merchant(&economy.ledger, id) {
@@ -229,7 +229,7 @@ impl ActorDay {
                 .increase(control, Field::UnscaledProduced, id, completed);
         }
         if kind.is_household()
-            && comptime!(config.home_mode == Feature::Enabled)
+            && comptime!(config.home_production == HomeProduction::Available)
             && economy.ledger.number(Field::LivingMembers, id) > 0
         {
             enterprises::expand(tables, economy, control, id);
@@ -312,15 +312,17 @@ impl ActorDay {
                 economy.ledger.set_number(Field::Shortage, id, shortage);
                 let previous_fatigue = economy.ledger.number(Field::Fatigue, id);
                 let work = paid.minutes;
-                let workers = match comptime!(config.cohorts) {
-                    Feature::Enabled => max(economy.ledger.number(Field::EligibleWorkers, id), 1),
-                    Feature::Disabled => 1u32,
+                let workers = match comptime!(config.household_members) {
+                    HouseholdMembers::Multiple => {
+                        max(economy.ledger.number(Field::EligibleWorkers, id), 1)
+                    }
+                    HouseholdMembers::Single => 1u32,
                 };
                 let home = economy.ledger.number(Field::HomeMinutes, id);
                 let research = economy.ledger.number(Field::ResearchMinutes, id);
-                let exertion = match comptime!(config.cohorts) {
-                    Feature::Enabled => (work + home + research) / workers,
-                    Feature::Disabled => work + research,
+                let exertion = match comptime!(config.household_members) {
+                    HouseholdMembers::Multiple => (work + home + research) / workers,
+                    HouseholdMembers::Single => work + research,
                 };
                 let fatigue = config.fatigue.next(previous_fatigue, work, exertion);
                 economy.ledger.set_number(Field::Fatigue, id, fatigue);
@@ -425,7 +427,7 @@ impl ActorDay {
                 plus(plus(revenue, rail_revenue).record(control), cartage_revenue).record(control),
             );
         }
-        if kind.is_household() && comptime!(config.home_mode == Feature::Enabled) {
+        if kind.is_household() && comptime!(config.home_production == HomeProduction::Available) {
             home_production::adjust_bread_quote(&mut economy.ledger, control, id);
             home_production::HouseholdFarm::new(&mut economy.ledger, id, day)
                 .close_grain_sales(control);
@@ -434,17 +436,17 @@ impl ActorDay {
         if kind.produces(Good::Railway) {
             firm.reserve_operating_costs(tables, control, economy);
             employment::adjust_wage(&mut economy.ledger, control, id, kind.bits(), day, zero());
-            if comptime!(config.home_mode == Feature::Enabled) {
+            if comptime!(config.home_production == HomeProduction::Available) {
                 firm.advance_lifecycle(tables, control, economy, day);
             }
         }
         if kind.is_trading_firm() {
-            if comptime!(config.home_mode == Feature::Enabled) {
+            if comptime!(config.home_production == HomeProduction::Available) {
                 let packets = economy.ledger.number(Field::Plan, id)
                     - economy.ledger.number(Field::Slots, id);
                 firm.maintain(control, &mut economy.ledger, packets);
             }
-            if comptime!(config.home_mode == Feature::Enabled)
+            if comptime!(config.home_production == HomeProduction::Available)
                 || pricing::merchant(&economy.ledger, id)
             {
                 firm.advance_lifecycle(tables, control, economy, day);
@@ -468,7 +470,8 @@ impl ActorDay {
             let mut excess = positive(stock, target);
             let mut unfilled = orders.unfilled;
             if comptime!(
-                config.economy == Economy::Industrial && config.home_mode == Feature::Enabled
+                config.economy == Economy::Industrial
+                    && config.home_production == HomeProduction::Available
             ) && config.home.seasonal()
                 && kind.produces(Good::Grain)
                 && farming::FarmSite::new(id, kind.bits()).is_farm(&economy.ledger)

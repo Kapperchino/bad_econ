@@ -1,11 +1,11 @@
 use super::ENTRY_CAPITAL;
 use crate::domain::{
-    Field, Good, MillModel, Scenario, State, Technique,
+    Field, Good, MillModel, Scenario, State, StoreNetwork, Technique,
     enterprise::{EnterpriseModel, EnterpriseState},
     food::FlourMill,
     industry::Recipe,
 };
-use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
+use crate::simulation::economy::configuration::{EconomyConfig, MarketTables};
 use crate::simulation::economy::policy::REVIEW_DAYS;
 use crate::simulation::economy::spatial::SpatialView;
 use crate::simulation::economy::state::*;
@@ -64,7 +64,7 @@ impl EntryPlan {
             position: state.actors.at(owner).position,
             model: EnterpriseModel::Producer,
             recipe: match good {
-                Good::Flour if config.historical_mills() == MillModel::Historical => {
+                Good::Flour if config.mill_model() == MillModel::Historical => {
                     FlourMill::TraditionalWindmill.recipe(config)
                 }
                 _ => Recipe {
@@ -108,7 +108,7 @@ impl EntryPlan {
                 inputs: [None, None],
             },
             EnterpriseModel::Producer
-                if good == Good::Flour && config.historical_mills() == MillModel::Historical =>
+                if good == Good::Flour && config.mill_model() == MillModel::Historical =>
             {
                 FlourMill::TraditionalWindmill.recipe(config)
             }
@@ -349,7 +349,7 @@ pub(crate) fn discover(
         if kind > 0
             && active
             && (producer
-                || (comptime!(config.separate_stores == Feature::Enabled)
+                || (comptime!(config.store_network == StoreNetwork::Separate)
                     && economy
                         .ledger
                         .code::<EnterpriseModel>(source)

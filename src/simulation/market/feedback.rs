@@ -1,17 +1,17 @@
 use super::{MarketRound, MatchingRound, Provisioning};
-use crate::domain::{Good, Market, Phase};
+use crate::domain::{Market, Phase};
 use crate::simulation::{
     Simulation,
     economy::{
         EconomyStage,
         buffers::EconomyBuffers,
-        configuration::Feature,
+        flags::MarketFlag,
         market::{
             feedback::{
                 FeedbackOrder, FeedbackTile, FoldFeedback, FoldFeedbackInputLaunch,
                 FoldObservations, FoldObservationsInputLaunch, ObservationInputLaunch,
                 ObservationPass, PublishStapleObservations, RecordFeedback,
-                RecordFeedbackInputLaunch, fixed_words, record_capacity, staple_tracking,
+                RecordFeedbackInputLaunch, StapleRequests, fixed_words, record_capacity,
             },
             orders::{FeedbackOrigin, FeedbackSource},
         },
@@ -27,12 +27,6 @@ use anyhow::Result;
 pub(super) enum FeedbackTiming {
     During,
     Terminal,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum StapleRequests {
-    Observed,
-    Unobserved,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,7 +86,7 @@ impl Simulation {
             true => self.market.work.journal.clone(),
             false => device.empty(words),
         };
-        let tracking = staple_tracking(config.separate_stores, parameters.market);
+        let staples = StapleRequests::of(config.store_network, parameters.market);
         let tiling = || Tiling::whole(ITEMS, tiles * tile.lanes as usize, tile.lanes);
         RecordFeedback::launch_tiled(device, tiling(), |_| RecordFeedbackInputLaunch {
             state: self.economy.state.buffer_arg(),
@@ -111,7 +105,7 @@ impl Simulation {
             origin,
             order,
             tile,
-            tracking,
+            staples,
         });
         FoldFeedback::launch_tiled(device, tiling(), |_| FoldFeedbackInputLaunch {
             feedback: self.market.work.feedback.buffer_arg(),
@@ -121,18 +115,13 @@ impl Simulation {
             origin,
             order,
             tile,
-            stores: config.separate_stores,
-            tracking,
+            stores: config.store_network,
+            staples,
         });
     }
 
     pub(super) fn staple_requests(&self, market: Market) -> StapleRequests {
-        match (self.economy.config.separate_stores, market) {
-            (Feature::Enabled, Market::Household | Market::Input(Good::Flour)) => {
-                StapleRequests::Observed
-            }
-            _ => StapleRequests::Unobserved,
-        }
+        StapleRequests::of(self.economy.config.store_network, MarketFlag::from(market))
     }
 
     pub(super) fn clear_staple_observations(&self) {

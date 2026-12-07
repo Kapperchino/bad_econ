@@ -13,9 +13,9 @@ pub(crate) fn scaled_luxury(config: &EconomyConfig, good: u32) -> bool {
 #[cube]
 pub(crate) fn consumers(ledger: &Ledger<'_>, actor: u32) -> u32 {
     let config = ledger.config;
-    match comptime!(config.cohorts) {
-        Feature::Enabled => ledger.number(Field::LivingMembers, actor),
-        Feature::Disabled => u32::new(1),
+    match comptime!(config.household_members) {
+        HouseholdMembers::Multiple => ledger.number(Field::LivingMembers, actor),
+        HouseholdMembers::Single => u32::new(1),
     }
 }
 

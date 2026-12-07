@@ -504,7 +504,7 @@ impl DeliveryRequest {
 #[cube]
 impl RailNetwork {
     pub(crate) fn has_routes(&self) -> bool {
-        comptime!(self.enabled == Feature::Enabled) && self.route_nodes > 0
+        comptime!(self.service == RailService::Operating) && self.route_nodes > 0
     }
 
     pub(super) fn nearest_station(&self, actors: &ActorTable, actor: u32) -> u32 {

@@ -32,7 +32,9 @@ use crate::domain::{
     ActorKind, Field, Good, MOVING_FARE,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
-use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
+use crate::simulation::economy::configuration::{
+    EconomyConfig, HomeProduction, HouseholdMembers, MarketTables,
+};
 use crate::simulation::economy::policy::{POLICY_SCALE, REVIEW_DAYS};
 use crate::simulation::gpu::random::mix;
 use crate::simulation::storage::codes::{KernelActorKind, code_word};
@@ -76,8 +78,8 @@ struct FoundingInterest {
 impl FoundingInterest {
     fn new(economy: &EconomyView<'_>, household: u32, day: u32, per_mille: u32) -> Self {
         let config = economy.ledger.config;
-        let pooled =
-            comptime!(config.cohorts == Feature::Enabled) && economy.actors.capacity(household) > 1;
+        let pooled = comptime!(config.household_members == HouseholdMembers::Multiple)
+            && economy.actors.capacity(household) > 1;
         let adults = select(
             pooled,
             economy.ledger.number(Field::YoungAdults, household)
@@ -115,8 +117,8 @@ impl FoundingInterest {
 #[cube]
 pub(crate) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
     let config = economy.ledger.config;
-    let pooled =
-        comptime!(config.cohorts == Feature::Enabled) && economy.actors.capacity(household) > 1;
+    let pooled = comptime!(config.household_members == HouseholdMembers::Multiple)
+        && economy.actors.capacity(household) > 1;
     let living = economy.ledger.value(Field::LivingMembers, household);
     select(pooled, max(living.extract(0usize), 1), 1)
 }
@@ -245,7 +247,7 @@ fn requests(
     let actor = members.item;
     let mut action = 0u32;
     if actor < config.actors {
-        if comptime!(config.home_mode == Feature::Enabled)
+        if comptime!(config.home_production == HomeProduction::Available)
             && economy.actors.kind(actor).is_household()
         {
             crate::simulation::economy::households::mobility::plan_move(
@@ -261,13 +263,14 @@ fn requests(
         let people = founder_shares(&*economy, actor);
         let interest = FoundingInterest::new(&*economy, actor, day, entrepreneurship);
         let capital = divide(cash, people);
-        let pending_investment = comptime!(config.cohorts == Feature::Enabled)
+        let pending_investment = comptime!(config.household_members == HouseholdMembers::Multiple)
             && KernelRequest::load(target.extract(0usize)).is(RequestKind::Invest);
         let eligible = !pending_investment
-            && comptime!(config.home_mode == Feature::Enabled)
+            && comptime!(config.home_production == HomeProduction::Available)
             && household
             && (interest.interested()
-                || (comptime!(config.cohorts == Feature::Enabled) && !equal(target, zero())))
+                || (comptime!(config.household_members == HouseholdMembers::Multiple)
+                    && !equal(target, zero())))
             && !equal(living, zero())
             && equal(invested, zero())
             && equal(arrears, zero())

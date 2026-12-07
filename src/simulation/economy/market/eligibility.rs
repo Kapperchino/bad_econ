@@ -76,7 +76,7 @@ pub(crate) fn supplier(economy: &EconomyView<'_>, actor: u32, good: u32) -> bool
     let config = economy.ledger.config;
     let k = economy.actors.kind(actor);
     let household_good = good == good_word(Good::Bread)
-        || (comptime!(config.home_mode == Feature::Enabled)
+        || (comptime!(config.home_production == HomeProduction::Available)
             && good == good_word(Good::Grain)
             && economy.ledger.number(Field::LivingMembers, actor) > 0
             && economy.ledger.number(Field::GrainQuote, actor) > 0);
@@ -118,7 +118,7 @@ pub(crate) fn counterparty(
         output == good && !seller_is_dealer
     } else if buyer_is_dealer && seller_is_dealer {
         market::distribution::profitable_resale(economy, buyer, seller, good, quote, trip)
-    } else if comptime!(economy.ledger.config.separate_stores == Feature::Enabled) {
+    } else if comptime!(economy.ledger.config.store_network == StoreNetwork::Separate) {
         let buyer_kind = economy.actors.kind(buyer);
         let store = pricing::shop(&economy.ledger, seller);
         let factory = output > 0 && !pricing::merchant(&economy.ledger, seller);
@@ -145,7 +145,8 @@ pub(crate) fn counterparty(
             || (economy.actors.kind(buyer).bits() == good_word(Good::Flour)
                 && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
     } else {
-        output > 0 || comptime!(economy.ledger.config.home_mode == Feature::Disabled)
+        output > 0
+            || comptime!(economy.ledger.config.home_production == HomeProduction::Unavailable)
     }
 }
 

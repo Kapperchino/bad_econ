@@ -237,7 +237,7 @@ impl SearchInput {
                     if searching {
                         if comptime!(matches!(market, MarketFlag::Input(_))) {
                             let mut candidates = max_word();
-                            if comptime!(self.program.options.local_shops == Feature::Enabled)
+                            if comptime!(self.program.options.local_shops == StapleShops::Indexed)
                                 && k.is_household()
                             {
                                 candidates = local::pickup_mask(&economy, &self.searches, id);

@@ -19,7 +19,7 @@ fn class_listings(eligible: u32, class: u32) -> u32 {
 fn listing_class(economy: &EconomyView<'_>, parameters: &EconomyParameters, buyer: u32) -> u32 {
     let config = economy.ledger.config;
     let mut class = code_word::<ListingClass>(ListingClass::All);
-    if comptime!(config.separate_stores == Feature::Enabled)
+    if comptime!(config.store_network == StoreNetwork::Separate)
         && !economy.actors.kind(buyer).is_household()
     {
         if pricing::shop(&economy.ledger, buyer) {

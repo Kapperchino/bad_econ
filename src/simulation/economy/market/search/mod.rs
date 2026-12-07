@@ -48,7 +48,8 @@ use stage::*;
 pub(crate) use stage::{
     BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid, JobQueue,
     LaunchContext, LocalCollection, MatchPlan, OrderCollection, Population, PreparationRound,
-    ProgramOptions, SearchBuyers, SearchStage, ShopDirectory, StatusReset, SupplyStep, Workgroup,
+    ProgramOptions, SearchBuyers, SearchStage, ShopDirectory, StapleShops, StatusReset, SupplyStep,
+    Workgroup,
 };
 mod filter;
 mod fuel;

@@ -15,13 +15,13 @@ pub enum Experiment {
     Concentrated,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum MillModel {
     Historical,
     Generic,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum StoreNetwork {
     Separate,
     Combined,
@@ -141,7 +141,7 @@ impl ScenarioConfig {
         self.distributors.iter().chain(&self.stores)
     }
 
-    pub fn historical_mills(&self) -> MillModel {
+    pub fn mill_model(&self) -> MillModel {
         match (
             self.economy,
             self.food.map(|food| food.milling),
@@ -155,7 +155,7 @@ impl ScenarioConfig {
         }
     }
 
-    pub fn separate_stores(&self) -> StoreNetwork {
+    pub fn store_network(&self) -> StoreNetwork {
         match !self.stores.is_empty()
             || (self.version.supports(ScenarioFeature::SeparateStores)
                 && (self.economy == Economy::Industrial || !self.distributors.is_empty()))

@@ -1296,7 +1296,7 @@ pub(super) fn consider(
         }
         if comptime!(
             parameters.market == MarketFlag::Input(InputMarket::Grain)
-                && config.separate_stores == Feature::Enabled
+                && config.store_network == StoreNetwork::Separate
         ) && selection.proposal.peer != NO_ACTOR
         {
             let published = config.market_table.get(

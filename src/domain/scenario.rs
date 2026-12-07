@@ -252,7 +252,7 @@ impl Scenario {
         let actor = self.actor(index);
         match actor.kind {
             ActorKind::Firm(Good::Flour)
-                if self.basis.config.historical_mills() == MillModel::Historical
+                if self.basis.config.mill_model() == MillModel::Historical
                     && self.merchant(actor.identity).is_none() =>
             {
                 food::FlourMill::TraditionalWindmill
@@ -306,7 +306,7 @@ impl Scenario {
                 inputs: good.inputs(),
             }),
             Some(ProductionMethod::SteamMilling)
-                if self.basis.config.historical_mills() == MillModel::Historical
+                if self.basis.config.mill_model() == MillModel::Historical
                     && actor.capacity < food::FlourMill::MEDIUM_CAPACITY =>
             {
                 Err(anyhow!("steam milling requires a medium or large mill"))

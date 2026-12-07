@@ -107,12 +107,21 @@ pub(crate) fn journal_capacity(actors: usize) -> usize {
     JournalHeader::WORDS + 2 * slots + slots * FeedbackEntry::WORDS
 }
 
-pub(crate) fn staple_tracking(stores: Feature, market: MarketFlag) -> Feature {
-    match (stores, market) {
-        (Feature::Enabled, MarketFlag::Household | MarketFlag::Input(InputMarket::Flour)) => {
-            Feature::Enabled
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum StapleRequests {
+    Observed,
+    Unobserved,
+}
+
+impl StapleRequests {
+    pub(crate) fn of(stores: StoreNetwork, market: MarketFlag) -> Self {
+        match (stores, market) {
+            (
+                StoreNetwork::Separate,
+                MarketFlag::Household | MarketFlag::Input(InputMarket::Flour),
+            ) => Self::Observed,
+            _ => Self::Unobserved,
         }
-        _ => Feature::Disabled,
     }
 }
 
@@ -208,11 +217,11 @@ impl FirmFeedback {
             | select(self.observed.overflow, OBSERVED_OVERFLOW, 0u32)
     }
 
-    fn fold(&self, feedback: &mut [u32], staple: &StapleJournal, #[comptime] stores: Feature) {
+    fn fold(&self, feedback: &mut [u32], staple: &StapleJournal, #[comptime] stores: StoreNetwork) {
         if self.owner && (self.unfilled.value > 0 || self.unfilled.overflow) {
             add_count(feedback, unfilled_offset(self.key - 1), &self.unfilled);
         }
-        if comptime!(stores == Feature::Enabled) && self.owner && self.observations > 0 {
+        if comptime!(stores == StoreNetwork::Separate) && self.owner && self.observations > 0 {
             add_count(
                 feedback,
                 staple.terminal_offset(self.key - 1),
@@ -525,7 +534,7 @@ impl FeedbackJournal {
         staple: &StapleJournal,
         tiles: u32,
         #[comptime] shape: FeedbackTile,
-        #[comptime] stores: Feature,
+        #[comptime] stores: StoreNetwork,
         members: &Members,
     ) {
         let span = comptime!(shape.entries());
@@ -566,7 +575,7 @@ impl FeedbackJournal {
         staple: &StapleJournal,
         tiles: u32,
         #[comptime] shape: FeedbackTile,
-        #[comptime] stores: Feature,
+        #[comptime] stores: StoreNetwork,
         members: &Members,
     ) {
         let span = comptime!(shape.entries());
@@ -729,7 +738,7 @@ fn record_feedback(
     context: &orders::FeedbackContext,
     id: u32,
     #[comptime] order: FeedbackOrder,
-    #[comptime] tracking: Feature,
+    #[comptime] staples: StapleRequests,
 ) -> FeedbackOutcome {
     let mut outcome = FeedbackOutcome::absent();
     if id < context.events && context.latched == 0 {
@@ -742,7 +751,7 @@ fn record_feedback(
             };
         let firm = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
         let status = KernelEventStatus::load(outcomes, parameters.status_start + actor);
-        let observed = comptime!(tracking == Feature::Enabled)
+        let observed = comptime!(staples == StapleRequests::Observed)
             && firm != NO_ACTOR
             && economy.actors.kind(actor).is_household()
             && pricing::merchant(&economy.ledger, firm);
@@ -922,7 +931,7 @@ pub(crate) struct RecordFeedbackInput {
     #[cube(comptime)]
     pub tile: FeedbackTile,
     #[cube(comptime)]
-    pub tracking: Feature,
+    pub staples: StapleRequests,
 }
 
 pub(crate) struct RecordFeedback;
@@ -945,7 +954,7 @@ impl Kernel for RecordFeedback {
         let tile = comptime!(input.tile);
         let mut journal = FeedbackJournal::new(input.journal, input.tiles, tile);
         let span = comptime!(tile.entries());
-        let tracking = comptime!(input.tracking);
+        let staples = comptime!(input.staples);
         let context =
             orders::FeedbackContext::of(&input.feedback, &control, comptime!(input.origin));
         let events = min(context.events, input.ids);
@@ -958,7 +967,7 @@ impl Kernel for RecordFeedback {
                     journal.set_header(comptime!(JournalHeader::SOURCE), context.source);
                     journal.set_header(comptime!(JournalHeader::RECORDED), context.events);
                     journal.set_header(comptime!(JournalHeader::LATCHED), context.latched);
-                    if comptime!(tracking == Feature::Enabled) {
+                    if comptime!(staples == StapleRequests::Observed) {
                         journal.set_header(
                             comptime!(JournalHeader::SNAPSHOT),
                             StapleJournal::new(config.actors).records(&input.feedback),
@@ -985,7 +994,7 @@ impl Kernel for RecordFeedback {
                             &context,
                             id,
                             comptime!(input.order),
-                            tracking,
+                            staples,
                         );
                         entries.stash(local, &outcome);
                         requested += journal.field(id, comptime!(FeedbackEntry::REQUEST));
@@ -993,7 +1002,7 @@ impl Kernel for RecordFeedback {
                     if keyed {
                         journal.collect(&mut entries, comptime!(input.order), tile, &members);
                     }
-                    if comptime!(tracking == Feature::Enabled) {
+                    if comptime!(staples == StapleRequests::Observed) {
                         let total =
                             parallel::reduce::<u32>(requested, comptime!(Reduction::Sum), &members);
                         if members.unit == 0 {
@@ -1019,9 +1028,9 @@ pub(crate) struct FoldFeedbackInput {
     #[cube(comptime)]
     pub tile: FeedbackTile,
     #[cube(comptime)]
-    pub stores: Feature,
+    pub stores: StoreNetwork,
     #[cube(comptime)]
-    pub tracking: Feature,
+    pub staples: StapleRequests,
 }
 
 pub(crate) struct FoldFeedback;
@@ -1068,7 +1077,7 @@ impl Kernel for FoldFeedback {
                         ),
                     }
                 }
-                if comptime!(input.tracking == Feature::Enabled) && members.group < tiles {
+                if comptime!(input.staples == StapleRequests::Observed) && members.group < tiles {
                     journal.allocate_requests(&mut input.feedback, &staple, tiles, tile, &members);
                 }
             }

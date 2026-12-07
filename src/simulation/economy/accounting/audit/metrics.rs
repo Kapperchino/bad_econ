@@ -535,7 +535,7 @@ impl Metric {
                 )
                 .bits();
                 amount = u64::cast_from(category == self.field);
-                if comptime!(config.cohorts == Feature::Enabled) {
+                if comptime!(config.household_members == HouseholdMembers::Multiple) {
                     let living = ledger.number(Field::LivingMembers, actor);
                     let workers = min(living, ledger.number(Field::EligibleWorkers, actor));
                     amount = u64::cast_from(select(

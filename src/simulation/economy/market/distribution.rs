@@ -65,8 +65,8 @@ impl FlourClearance {
         };
         if comptime!(
             config.economy == Economy::Industrial
-                && config.home_mode == Feature::Enabled
-                && config.separate_stores == Feature::Enabled
+                && config.home_production == HomeProduction::Available
+                && config.store_network == StoreNetwork::Separate
         ) && good == good_word(Good::Flour)
             && output != good
             && config.price_response > 0
@@ -356,7 +356,7 @@ pub(crate) fn open(
     firm: u32,
 ) {
     let mut terms = RetailTerms::new(&*economy, control, firm);
-    let wholesale = comptime!(economy.ledger.config.separate_stores == Feature::Enabled)
+    let wholesale = comptime!(economy.ledger.config.store_network == StoreNetwork::Separate)
         && pricing::distributor(&economy.ledger, firm)
         && economy.ledger.config.price_response > 0;
     if wholesale {
@@ -443,7 +443,7 @@ pub(crate) fn record(economy: &mut EconomyView<'_>, feedback: &mut [u32], good: 
         let prior_unfilled =
             config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32);
         let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
-        let rejected = if comptime!(config.separate_stores == Feature::Enabled) {
+        let rejected = if comptime!(config.store_network == StoreNetwork::Separate) {
             StapleJournal::new(config.actors).corrected(feedback, firm, legacy)
         } else {
             legacy

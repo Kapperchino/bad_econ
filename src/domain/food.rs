@@ -305,7 +305,7 @@ pub fn upgraded_recipe(
     good: Good,
     base: Technique,
 ) -> Recipe {
-    match (method, good, config.historical_mills()) {
+    match (method, good, config.mill_model()) {
         (ProductionMethod::SteamMilling, Good::Flour, MillModel::Historical) => {
             FlourMill::SteamMill.recipe(config)
         }

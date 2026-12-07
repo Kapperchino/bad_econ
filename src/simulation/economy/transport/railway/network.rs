@@ -7,10 +7,16 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use topology::NetworkTopology;
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum RailService {
+    Absent,
+    Operating,
+}
+
 #[derive(CubeType, CubeLaunch)]
 pub struct RailNetwork {
     #[cube(comptime)]
-    pub enabled: Feature,
+    pub service: RailService,
     #[cube(comptime)]
     pub indexing: RouteStorage,
     pub route_nodes: u32,
@@ -362,9 +368,9 @@ impl Network {
     pub fn launch(&self) -> RailNetworkLaunch {
         let topology = &self.topology;
         RailNetworkLaunch {
-            enabled: match topology.company_count {
-                0 => Feature::Disabled,
-                _ => Feature::Enabled,
+            service: match topology.company_count {
+                0 => RailService::Absent,
+                _ => RailService::Operating,
             },
             indexing: topology.indexing,
             route_nodes: match self.availability {

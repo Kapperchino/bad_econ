@@ -1,5 +1,5 @@
 use crate::simulation::economy::buffers::DeviceEconomy;
-use crate::simulation::economy::configuration::{Configuration, Feature};
+use crate::simulation::economy::configuration::{Configuration, PropertyModel};
 use crate::simulation::system::{ITEM, WORD};
 mod commit;
 pub(super) mod entries;
@@ -255,8 +255,8 @@ enum LandReset {
 
 impl LandReset {
     fn new(config: &Configuration) -> Self {
-        match (config.property_mode, config.economy) {
-            (Feature::Enabled, _) | (_, Economy::Industrial) => Self::Cleared,
+        match (config.property, config.economy) {
+            (PropertyModel::Regional, _) | (_, Economy::Industrial) => Self::Cleared,
             _ => Self::Kept,
         }
     }

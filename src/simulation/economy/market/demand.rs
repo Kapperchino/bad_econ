@@ -253,7 +253,7 @@ impl PurchaseRequest {
         }
         if !k.is_household()
             && economy.ledger.number(Field::EnterpriseModel, id) == 0
-            && comptime!(config.home_mode == Feature::Enabled)
+            && comptime!(config.home_production == HomeProduction::Available)
         {
             wanted = ProducerReplenishment::new(control, &*economy, id, k.bits()).units(control);
         }
@@ -285,7 +285,8 @@ impl PurchaseRequest {
         }
         if !k.is_household()
             && comptime!(
-                config.home_mode == Feature::Enabled && config.property_mode == Feature::Disabled
+                config.home_production == HomeProduction::Available
+                    && config.property == PropertyModel::Implicit
             )
             && good == good_word(Good::Wood)
             && economy.ledger.number(Field::Slots, id) == 0
@@ -302,7 +303,7 @@ impl PurchaseRequest {
         if !k.is_household()
             && k.bits() != good_word(Good::Railway)
             && good == good_word(Good::Tools)
-            && comptime!(config.home_mode == Feature::Enabled)
+            && comptime!(config.home_production == HomeProduction::Available)
         {
             let tools = ticks(HOME_FIRM_TOOL_UNITS, 0);
             wanted = select(search, maximum(wanted, tools), tools);
@@ -318,7 +319,7 @@ impl PurchaseRequest {
                     ticks(comptime!(FlourMill::SteamMill.grain_per_batch()), 0),
                 );
             }
-            let days = if comptime!(config.home_mode == Feature::Enabled) {
+            let days = if comptime!(config.home_production == HomeProduction::Available) {
                 config.coverage + config.ring
             } else {
                 consumption::input_coverage(config, k.bits())
@@ -386,16 +387,17 @@ impl ProducerReplenishment {
 #[cube]
 pub(crate) fn trial_packet(ledger: &Ledger<'_>, firm: u32, good: u32) -> Ticks {
     let config = ledger.config;
-    let empty =
-        comptime!(config.economy == Economy::Industrial && config.home_mode == Feature::Enabled)
-            && ledger
-                .code::<EnterpriseModel>(firm)
-                .is(EnterpriseModel::Producer)
-            && ledger
-                .code::<EnterpriseState>(firm)
-                .is(EnterpriseState::Operating)
-            && !farming::FarmSite::new(firm, good).is_farm(ledger)
-            && equal(ledger.value_at(good, firm), zero())
-            && equal(ledger.value(Field::Pipeline, firm), zero());
+    let empty = comptime!(
+        config.economy == Economy::Industrial
+            && config.home_production == HomeProduction::Available
+    ) && ledger
+        .code::<EnterpriseModel>(firm)
+        .is(EnterpriseModel::Producer)
+        && ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating)
+        && !farming::FarmSite::new(firm, good).is_farm(ledger)
+        && equal(ledger.value_at(good, firm), zero())
+        && equal(ledger.value(Field::Pipeline, firm), zero());
     ticks(u32::cast_from(empty), 0)
 }

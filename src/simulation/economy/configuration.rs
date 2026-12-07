@@ -66,37 +66,34 @@ macro_rules! launch_copy {
     };
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub enum Feature {
-    #[default]
-    Disabled,
-    Enabled,
-}
-impl From<bool> for Feature {
-    fn from(enabled: bool) -> Self {
-        match enabled {
-            true => Self::Enabled,
-            false => Self::Disabled,
-        }
-    }
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum HouseholdMembers {
+    Single,
+    Multiple,
 }
 
-impl From<MillModel> for Feature {
-    fn from(mills: MillModel) -> Self {
-        match mills {
-            MillModel::Historical => Self::Enabled,
-            MillModel::Generic => Self::Disabled,
-        }
-    }
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum HomeProduction {
+    Unavailable,
+    Available,
 }
 
-impl From<StoreNetwork> for Feature {
-    fn from(stores: StoreNetwork) -> Self {
-        match stores {
-            StoreNetwork::Separate => Self::Enabled,
-            StoreNetwork::Combined => Self::Disabled,
-        }
-    }
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum PropertyModel {
+    Implicit,
+    Regional,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum PayrollTax {
+    Untaxed,
+    Withheld,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum RingOccupancy {
+    Untracked,
+    Tracked,
 }
 
 #[derive(Clone, Copy)]
@@ -122,15 +119,6 @@ struct PortfolioCopy {
     dest: usize,
     count: usize,
 }
-impl<T> From<Option<&T>> for Feature {
-    fn from(value: Option<&T>) -> Self {
-        match value {
-            None => Self::Disabled,
-            Some(_) => Self::Enabled,
-        }
-    }
-}
-
 scalar_launch! {
     #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
     pub struct TaxBracket => TaxBracketLaunch {
@@ -141,7 +129,7 @@ scalar_launch! {
 }
 scalar_launch! {
     #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-    pub struct HomeProduction => HomeProductionLaunch {
+    pub struct HomeProductionTerms => HomeProductionTermsLaunch {
         pub baking_minutes: u32,
         pub cultivation_minutes: u32,
         pub harvest_start: u32,
@@ -150,7 +138,7 @@ scalar_launch! {
         pub grain_price: u32,
     }
 }
-impl HomeProduction {
+impl HomeProductionTerms {
     fn new(value: HouseholdProduction, grain_price: u32) -> Self {
         match value {
             HouseholdProduction::Unavailable => Self {
@@ -177,7 +165,7 @@ impl HomeProduction {
     }
 }
 #[cube]
-impl HomeProduction {
+impl HomeProductionTerms {
     pub fn seasonal(&self) -> bool {
         self.harvest_days < DAYS_PER_YEAR
     }
@@ -280,7 +268,7 @@ pub struct MarketTables {
     pub price_table: Box<[u32]>,
     opening: Box<[u32]>,
     #[cube(comptime)]
-    pub(crate) ring_occupancy_mode: Feature,
+    pub(crate) ring_occupancy: RingOccupancy,
     commercial: ComptimeOption<CommercialTables>,
 }
 
@@ -302,9 +290,9 @@ pub struct EconomyConfig {
     pub brokers: u32,
     pub retail_rotation: u32,
     #[cube(comptime)]
-    pub separate_stores: Feature,
+    pub store_network: StoreNetwork,
     #[cube(comptime)]
-    pub historical_mills: Feature,
+    pub mills: MillModel,
     pub search_radius: u32,
     pub map_size: u32,
     pub checkout_seed: u32,
@@ -316,8 +304,8 @@ pub struct EconomyConfig {
     #[cube(comptime)]
     pub economy: Economy,
     #[cube(comptime)]
-    pub cohorts: Feature,
-    pub home: HomeProduction,
+    pub household_members: HouseholdMembers,
+    pub home: HomeProductionTerms,
     pub market_table: Words,
     #[cube(comptime)]
     pub commercial_networks: CommercialNetworks,
@@ -338,7 +326,7 @@ pub struct EconomyConfig {
     pub price_response: u32,
     pub shop_discovery: u32,
     #[cube(comptime)]
-    pub payroll: Feature,
+    pub payroll: PayrollTax,
     pub tax_base_rate: u32,
     pub employee_charge: u32,
     pub household_rent: u32,
@@ -348,10 +336,10 @@ pub struct EconomyConfig {
     #[cube(comptime)]
     pub lane_mode: LaneMode,
     #[cube(comptime)]
-    pub home_mode: Feature,
+    pub home_production: HomeProduction,
     pub tax_brackets: Sequence<TaxBracket>,
     #[cube(comptime)]
-    pub property_mode: Feature,
+    pub property: PropertyModel,
     pub property_regions: Words,
     pub grain_farms: Words,
     pub rental_accounts: Words,
@@ -449,9 +437,9 @@ impl MarketTables {
     }
 
     pub(crate) fn ring_goods(&self, actor: u32) -> u32 {
-        match comptime!(self.ring_occupancy_mode) {
-            Feature::Enabled => self.opening[comptime!(OPENING_PRICE_WORDS) + actor as usize],
-            Feature::Disabled => u32::new(comptime!((1i64 << Good::COUNT) - 1)),
+        match comptime!(self.ring_occupancy) {
+            RingOccupancy::Tracked => self.opening[comptime!(OPENING_PRICE_WORDS) + actor as usize],
+            RingOccupancy::Untracked => u32::new(comptime!((1i64 << Good::COUNT) - 1)),
         }
     }
 
@@ -460,7 +448,7 @@ impl MarketTables {
     }
 
     pub(crate) fn mark_ring_goods(&mut self, actor: u32, goods: u32) {
-        if comptime!(self.ring_occupancy_mode == Feature::Enabled) {
+        if comptime!(self.ring_occupancy == RingOccupancy::Tracked) {
             let at = comptime!(OPENING_PRICE_WORDS) + actor as usize;
             let held = self.opening[at];
             if held & goods != goods {
@@ -511,10 +499,10 @@ impl MarketOpening {
         }
     }
 
-    fn mode(&self) -> Feature {
+    fn occupancy(&self) -> RingOccupancy {
         match self {
-            Self::Prices(_) => Feature::Disabled,
-            Self::TrackedRings(_) => Feature::Enabled,
+            Self::Prices(_) => RingOccupancy::Untracked,
+            Self::TrackedRings(_) => RingOccupancy::Tracked,
         }
     }
 
@@ -548,8 +536,8 @@ pub struct Configuration {
     pub grain_rounds: u32,
     pub first_firm: u32,
     pub retail_rotation: u32,
-    pub separate_stores: Feature,
-    pub historical_mills: Feature,
+    pub store_network: StoreNetwork,
+    pub mills: MillModel,
     pub search_radius: u32,
     pub map_size: u32,
     pub checkout_seed: u32,
@@ -560,8 +548,8 @@ pub struct Configuration {
     pub household_need: u32,
     pub food: FoodConfig,
     pub economy: Economy,
-    pub cohorts: Feature,
-    pub home: HomeProduction,
+    pub household_members: HouseholdMembers,
+    pub home: HomeProductionTerms,
     market_opening: MarketOpening,
     pub market_table: CubeTensor,
     pub commercial_networks: CommercialNetworks,
@@ -581,7 +569,7 @@ pub struct Configuration {
     pub starting_wage: u32,
     pub price_response: u32,
     pub shop_discovery: u32,
-    pub payroll: Feature,
+    pub payroll: PayrollTax,
     pub tax_base_rate: u32,
     pub employee_charge: u32,
     pub household_rent: u32,
@@ -591,9 +579,9 @@ pub struct Configuration {
     pub portfolios: CubeTensor,
     pub broker_table: CubeTensor,
     pub(crate) broker_directory: BrokerDirectory,
-    pub home_mode: Feature,
+    pub home_production: HomeProduction,
     pub tax_brackets: Vec<TaxBracket>,
-    pub property_mode: Feature,
+    pub property: PropertyModel,
     pub property_regions: CubeTensor,
     pub grain_farms: CubeTensor,
     pub producer_bids: ProducerBids,
@@ -789,8 +777,8 @@ impl Configuration {
         self.market_opening.track_rings(device, self.state_stride);
     }
 
-    pub(crate) fn ring_occupancy_mode(&self) -> Feature {
-        self.market_opening.mode()
+    pub(crate) fn ring_occupancy(&self) -> RingOccupancy {
+        self.market_opening.occupancy()
     }
 
     pub(crate) fn set_state_stride(&mut self, device: &Device, stride: u32) {
@@ -972,7 +960,7 @@ impl Configuration {
                 .clamp(MATCHING_ROUNDS, MAX_GRAIN_COLLECTION_ROUNDS),
             _ => MATCHING_ROUNDS,
         };
-        let home = HomeProduction::new(config.household_production, config.prices[0]);
+        let home = HomeProductionTerms::new(config.household_production, config.prices[0]);
         let harvest_calendar = calendar::dealer_harvest_calendar(
             home.harvest_start,
             home.harvest_days,
@@ -994,7 +982,7 @@ impl Configuration {
             ring: scenario.ring() as u32,
             grain_rounds: grain_rounds as u32,
             first_firm: scenario.population_rows() as u32,
-            separate_stores: config.separate_stores().into(),
+            store_network: config.store_network(),
             retail_rotation: (config.merchants().count() as u32)
                 .div_ceil(
                     DISCOVERY_CANDIDATES.saturating_mul(
@@ -1005,7 +993,7 @@ impl Configuration {
                     ),
                 )
                 .clamp(1, Good::COUNT as u32),
-            historical_mills: config.historical_mills().into(),
+            mills: config.mill_model(),
             search_radius: config.search_radius,
             map_size: config.map_size,
             checkout_seed: (config.seed ^ (config.seed >> 32)) as u32,
@@ -1016,9 +1004,15 @@ impl Configuration {
             household_need: config.household_need,
             food: FoodConfig::new(config.food),
             economy: config.economy,
-            cohorts: Feature::from(config.people.as_ref()),
+            household_members: match config.people {
+                None => HouseholdMembers::Single,
+                Some(_) => HouseholdMembers::Multiple,
+            },
             home,
-            property_mode: Feature::from(config.property.as_ref()),
+            property: match config.property {
+                None => PropertyModel::Implicit,
+                Some(_) => PropertyModel::Regional,
+            },
             producer_bids: ProducerBids::new(
                 device,
                 &state.actors,
@@ -1058,9 +1052,9 @@ impl Configuration {
                     },
                 ),
             )),
-            home_mode: match config.household_production {
-                HouseholdProduction::Unavailable => Feature::Disabled,
-                HouseholdProduction::Available { .. } => Feature::Enabled,
+            home_production: match config.household_production {
+                HouseholdProduction::Unavailable => HomeProduction::Unavailable,
+                HouseholdProduction::Available { .. } => HomeProduction::Available,
             },
             market_opening,
             commercial_networks: config.commercial_networks,
@@ -1093,7 +1087,10 @@ impl Configuration {
             price_response: config.behavior.price_response.get(),
             shop_discovery: state.shop_discovery.per_mille(),
             bargaining: BargainingConfig::new(config.bargaining.as_ref()),
-            payroll: Feature::from(config.payroll.as_ref()),
+            payroll: match config.payroll {
+                None => PayrollTax::Untaxed,
+                Some(_) => PayrollTax::Withheld,
+            },
             tax_base_rate: config.payroll.as_ref().map_or(0, |policy| policy.base_rate),
             household_rent: config.rent.map_or(0, |policy| policy.household_daily),
             firm_rent: config.rent.map_or(0, |policy| policy.firm_daily),
@@ -1125,7 +1122,7 @@ impl Configuration {
         MarketTablesLaunch {
             price_table: self.price_table.buffer_arg(),
             opening: self.market_opening.buffer().buffer_arg(),
-            ring_occupancy_mode: self.market_opening.mode(),
+            ring_occupancy: self.market_opening.occupancy(),
             commercial: None.into(),
         }
     }
@@ -1147,7 +1144,7 @@ impl Configuration {
             small_business_expansion,
             industrial_expansion,
             rental_businesses,
-            property_mode,
+            property,
             actors,
             state_stride,
             fields,
@@ -1155,8 +1152,8 @@ impl Configuration {
             grain_rounds,
             first_firm,
             retail_rotation,
-            separate_stores,
-            historical_mills,
+            store_network,
+            mills,
             search_radius,
             map_size,
             checkout_seed,
@@ -1164,7 +1161,7 @@ impl Configuration {
             shipment_speed,
             household_need,
             economy,
-            cohorts,
+            household_members,
             commercial_networks,
             work_cap,
             reserved_minutes,
@@ -1186,7 +1183,7 @@ impl Configuration {
             employee_charge,
             household_rent,
             firm_rent,
-            home_mode,
+            home_production,
         };
             rental_accounts: self.rental_accounts.buffer_arg(),
             property_regions: self.property_regions.buffer_arg(),

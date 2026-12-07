@@ -250,10 +250,7 @@ impl StartingProduction {
     }
 
     pub fn shelf_demand(&self, config: &ScenarioConfig, site: &MerchantSite) -> PerGood<u64> {
-        match (
-            config.separate_stores(),
-            self.store_ids.contains(&site.firm),
-        ) {
+        match (config.store_network(), self.store_ids.contains(&site.firm)) {
             (StoreNetwork::Separate, true) => self.store_shelves,
             (StoreNetwork::Separate, false)
                 if site.good != Good::Grain || self.general_warehouses == 0 =>

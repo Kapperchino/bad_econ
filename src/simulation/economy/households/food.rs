@@ -83,7 +83,7 @@ pub(crate) struct HomeKitchen {
 #[cube]
 impl HomeKitchen {
     pub fn available(ledger: &Ledger<'_>, household: u32) -> bool {
-        comptime!(ledger.config.home_mode == Feature::Enabled)
+        comptime!(ledger.config.home_production == HomeProduction::Available)
             && ledger.number(Field::LandPlots, household) > 0
     }
 
@@ -164,7 +164,7 @@ impl BreadDemand {
         let salary = native(gross);
         let per_capita = salary
             / u64::cast_from(select(
-                comptime!(config.cohorts == Feature::Enabled),
+                comptime!(config.household_members == HouseholdMembers::Multiple),
                 max(self.members, 1),
                 1,
             ));

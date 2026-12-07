@@ -130,7 +130,7 @@ fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 
         (_, Good::Railway, _) => good.initial_price(),
         (Economy::Agrarian, _, _) => good.initial_price(),
         (Economy::Industrial, _, _) => {
-            let technique = match (good, config.historical_mills()) {
+            let technique = match (good, config.mill_model()) {
                 (Good::Flour, MillModel::Historical) => {
                     food::FlourMill::TraditionalWindmill
                         .recipe(config)

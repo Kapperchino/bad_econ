@@ -609,11 +609,11 @@ pub(crate) fn dispatch(
     let carriers = config.cartage_accounts.meta.num_elements() as u32;
     let partners = carriers - config.cartage_firms;
     let pickups = match (
-        config.ring_occupancy_mode(),
+        config.ring_occupancy(),
         config.actors,
         (config.ring as usize - 1) * config.actors as usize <= manifest.meta.num_elements(),
     ) {
-        (Feature::Disabled, MANIFEST_ACTORS.., true) => {
+        (RingOccupancy::Untracked, MANIFEST_ACTORS.., true) => {
             IndexPickups::launch_tiled(
                 device,
                 Tiling::whole(ITEMS, config.actors as usize, device.workgroup),

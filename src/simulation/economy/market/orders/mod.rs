@@ -4,7 +4,8 @@ use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::scatter::{ScatterGroups, scatter_words};
 use crate::simulation::{
     economy::{
-        configuration::{EconomyConfig, Feature},
+        bargaining::WageSetting,
+        configuration::EconomyConfig,
         flags::*,
         layout::{ProposalLayout, proposal_word},
         parameters::*,
@@ -585,7 +586,7 @@ impl<'a> OrderRanges<'a> {
                         MarketFlag::Consumer(_) | MarketFlag::Payroll
                     )
                     || parameters.market == MarketFlag::Labor
-                        && config.bargaining.enabled == Feature::Disabled
+                        && config.bargaining.wages == WageSetting::Posted
             ) {
                 run.slots = 1;
             }

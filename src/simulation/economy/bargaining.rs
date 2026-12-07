@@ -4,10 +4,7 @@ use crate::domain::{
     codes::word_codes,
 };
 use crate::simulation::{
-    economy::{
-        configuration::{EconomyConfig, Feature},
-        policy::MAXIMUM_WAGE,
-    },
+    economy::{configuration::EconomyConfig, policy::MAXIMUM_WAGE},
     storage::{codes::Code, flags::KernelFaults, layout::LOW_WORD, words::*},
 };
 use cubecl::prelude::*;
@@ -100,10 +97,17 @@ impl WageQuote {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub enum WageSetting {
+    #[default]
+    Posted,
+    Bargained,
+}
+
 #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
 pub struct BargainingConfig {
     #[cube(comptime)]
-    pub enabled: Feature,
+    pub wages: WageSetting,
     pub legal_minimum: u32,
     pub quantum: u32,
     pub daily_cash_cost: u32,
@@ -123,7 +127,7 @@ impl BargainingConfig {
         match policy {
             None => Self::default(),
             Some(policy) => Self {
-                enabled: Feature::Enabled,
+                wages: WageSetting::Bargained,
                 legal_minimum: policy.legal_minimum,
                 quantum: policy.quantum,
                 daily_cash_cost: policy.daily_cash_cost,
@@ -142,7 +146,7 @@ impl BargainingConfig {
     }
     pub fn launch(self) -> BargainingConfigLaunch {
         BargainingConfigLaunch {
-            enabled: self.enabled,
+            wages: self.wages,
             legal_minimum: self.legal_minimum,
             quantum: self.quantum,
             daily_cash_cost: self.daily_cash_cost,

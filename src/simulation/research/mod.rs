@@ -526,9 +526,7 @@ impl ResearchRuntime {
             })
             .collect::<Result<Arc<[_]>>>()?;
         let runtime = Self {
-            historical_mills: u32::from(
-                scenario.config().historical_mills() == MillModel::Historical,
-            ),
+            historical_mills: u32::from(scenario.config().mill_model() == MillModel::Historical),
             header: encoded.header,
             state_stride: initial.actors.len() as u32,
             configuration: device.tensor(&encoded.configuration[Header::WORDS..]),

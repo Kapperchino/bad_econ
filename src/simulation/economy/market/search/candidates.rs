@@ -266,7 +266,7 @@ pub(crate) fn supplier_start(
     if comptime!(
         parameters.market == MarketFlag::Input(InputMarket::Grain)
             && config.economy == Economy::Industrial
-            && config.home_mode == Feature::Enabled
+            && config.home_production == HomeProduction::Available
     ) && end - start > HOUSEHOLD_SEARCH_SAMPLES
     {
         while start < end {
@@ -290,7 +290,7 @@ pub(crate) fn supplier_samples(
 ) -> u32 {
     let industrial = comptime!(
         config.economy == Economy::Industrial
-            && config.home_mode == Feature::Enabled
+            && config.home_production == HomeProduction::Available
             && matches!(
                 parameters.market,
                 MarketFlag::Input(_) | MarketFlag::Consumer(_)
@@ -706,7 +706,7 @@ impl OfferRequest {
             score = ticks(quote + price.days * config.delivery_penalty, 0u32);
             amount = ticks(1u32, 0u32);
             if comptime!(market == MarketFlag::Labor) {
-                if comptime!(config.bargaining.enabled == Feature::Enabled) {
+                if comptime!(config.bargaining.wages == WageSetting::Bargained) {
                     let members = employment::payroll_members(&economy.actors, config, id);
                     let negotiation = negotiate(
                         NegotiationRequest {
@@ -732,7 +732,7 @@ impl OfferRequest {
                 let team = employment::team(&economy.ledger, id);
                 let slots = economy.ledger.number(Field::Slots, firm);
                 let shifts = min(slots, team);
-                if comptime!(config.cohorts == Feature::Enabled) {
+                if comptime!(config.household_members == HouseholdMembers::Multiple) {
                     amount = ticks(amount.extract(LOW_WORD), shifts);
                 }
                 let duration = economy.ledger.number(Field::LaborMinutes, firm)
@@ -747,7 +747,7 @@ impl OfferRequest {
                     ),
                     duration,
                 );
-                if comptime!(config.home_mode == Feature::Enabled) {
+                if comptime!(config.home_production == HomeProduction::Available) {
                     let conditions = 500
                         + economy.ledger.number(Field::EquipmentCondition, firm) / 2
                         + economy.ledger.number(Field::SafetyProvision, firm) / 4;

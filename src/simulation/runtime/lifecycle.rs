@@ -415,11 +415,9 @@ impl Simulation {
             }
             LocalStep::ClearFeedback => self.feedback_operation(
                 EconomyStage::ClearFeedback,
-                match self.economy.config.separate_stores {
-                    economy::configuration::Feature::Enabled => {
-                        feedback::fixed_words(self.metadata.actors.len())
-                    }
-                    economy::configuration::Feature::Disabled => {
+                match self.economy.config.store_network {
+                    StoreNetwork::Separate => feedback::fixed_words(self.metadata.actors.len()),
+                    StoreNetwork::Combined => {
                         CONTROL_WORDS + self.metadata.actors.len() * TICK_WORDS
                     }
                 },

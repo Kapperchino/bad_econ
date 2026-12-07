@@ -316,7 +316,7 @@ pub(crate) fn demand(economy: &mut EconomyView<'_>, firm: u32, good: u32) -> Tic
     let requested_material = good == good_word(Good::Coal)
         || good == good_word(Good::Steel)
         || good == good_word(Good::Locomotives);
-    if comptime!(config.railway.enabled == Feature::Enabled)
+    if comptime!(config.railway.service == RailService::Operating)
         && requested_material
         && economy.actors.kind(firm).produces(Good::Railway)
     {

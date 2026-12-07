@@ -172,7 +172,7 @@ impl Scenario {
                 },
             );
             if self.basis.config.population.is_none()
-                && self.basis.config.separate_stores() == StoreNetwork::Separate
+                && self.basis.config.store_network() == StoreNetwork::Separate
             {
                 let demand = self
                     .basis

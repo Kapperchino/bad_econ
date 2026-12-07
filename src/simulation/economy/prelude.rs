@@ -8,7 +8,10 @@ pub(super) use super::property::{landlords, rent};
 pub(super) use super::settlement::{batch, clearing, groups};
 pub(super) use super::transport::{cartage, railway};
 
-pub(super) use super::configuration::{EconomyConfig, Feature, MarketTables};
+pub(super) use super::configuration::{
+    EconomyConfig, HomeProduction, HouseholdMembers, MarketTables, PayrollTax, PropertyModel,
+    RingOccupancy,
+};
 pub(super) use super::market::demand::{PurchaseRequest, trial_packet};
 pub(super) use super::market::lanes::{LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words};
 pub(super) use super::market::proposals::MarketProposal;
@@ -19,7 +22,9 @@ pub(super) use super::settlement::events::{Posting, apply, construct, settle};
 pub(super) use super::settlement::withholding::PayrollAccrual;
 pub(super) use crate::simulation::{
     economy::{
-        bargaining::{NegotiationRequest, NegotiationStatus, legal_grid_rate, negotiate},
+        bargaining::{
+            NegotiationRequest, NegotiationStatus, WageSetting, legal_grid_rate, negotiate,
+        },
         flags::{
             ConsumerMarket, EventStatus, InputMarket, KernelAuthorization, KernelEventStatus,
             LATCH_WORD, MarketFlag, RANGE_SLOTS_WORD,
@@ -49,8 +54,8 @@ pub(super) use crate::simulation::{
 };
 pub(super) use crate::{
     domain::{
-        ActorKind, BASE_FIELDS, Field, Good, GoodAccount, PRODUCTION_FIELDS, Phase, TRANSIT_FIELDS,
-        enterprise::EnterpriseState,
+        ActorKind, BASE_FIELDS, Field, Good, GoodAccount, MillModel, PRODUCTION_FIELDS, Phase,
+        StoreNetwork, TRANSIT_FIELDS, enterprise::EnterpriseState,
     },
     ledger::{AuthorizationFlags, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS},
 };

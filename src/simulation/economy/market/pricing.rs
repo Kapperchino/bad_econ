@@ -32,7 +32,7 @@ pub(crate) fn shop(ledger: &Ledger<'_>, firm: u32) -> bool {
 
 #[cube]
 pub(crate) fn household_seller(ledger: &Ledger<'_>, firm: u32) -> bool {
-    comptime!(ledger.config.separate_stores == Feature::Disabled) || shop(ledger, firm)
+    comptime!(ledger.config.store_network == StoreNetwork::Combined) || shop(ledger, firm)
 }
 
 #[cube]
@@ -312,7 +312,8 @@ impl FirmPricing {
         )
         .marked_down;
         let ordinary = comptime!(
-            config.economy == Economy::Industrial && config.home_mode == Feature::Enabled
+            config.economy == Economy::Industrial
+                && config.home_production == HomeProduction::Available
         ) && fare > 0
             && config.price_response > 0
             && self.good != good_word(Good::Construction);
@@ -411,7 +412,7 @@ impl FirmPricing {
         let mut response = inventory_response;
         let repricing = self.quote_rule(ledger, excess, orders);
         if comptime!(config.economy == Economy::Industrial)
-            && comptime!(config.home_mode == Feature::Enabled)
+            && comptime!(config.home_production == HomeProduction::Available)
             && config.price_response > 0
             && repricing.is_not(QuoteRule::Inventory)
         {

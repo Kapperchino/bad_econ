@@ -4,20 +4,20 @@ use crate::simulation::economy::market::lanes::LaneMode;
 use crate::simulation::economy::scratch;
 use crate::simulation::system::ITEMS;
 use crate::{
-    domain::{Economy, Good, Market, commerce::PORTFOLIO_SLOTS},
+    domain::{Economy, Good, Market, StoreNetwork, commerce::PORTFOLIO_SLOTS},
     simulation::{
         Simulation, Trace,
         economy::{
             EconomyStage,
-            configuration::Feature,
+            configuration::HomeProduction,
             market::{
                 indexing, orders,
                 search::{
                     self, BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid,
                     JobQueue, LaunchContext, LocalCollection, MarketSearch, MatchPlan,
                     OrderCollection, Population, PreparationRound, ProgramOptions, SearchBuyers,
-                    SearchInputLaunch, SearchStage, StatusReset, SupplySource, SupplyStep,
-                    Workgroup,
+                    SearchInputLaunch, SearchStage, StapleShops, StatusReset, SupplySource,
+                    SupplyStep, Workgroup,
                     exchange::Propagation,
                     quotes::{QUOTE_MASK_WORDS, QuoteSource},
                 },
@@ -74,21 +74,6 @@ impl BrokerSearch {
 
     fn listings(self) -> bool {
         matches!(self, Self::Listings | Self::Allocations)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StapleShops {
-    Indexed,
-    Scanned,
-}
-
-impl StapleShops {
-    const fn local_shops(self) -> Feature {
-        match self {
-            Self::Indexed => Feature::Enabled,
-            Self::Scanned => Feature::Disabled,
-        }
     }
 }
 
@@ -287,10 +272,10 @@ impl MarketRound {
 
 impl OrderSearch {
     fn new(round: MarketRound, simulation: &Simulation, collection: OrderCollection) -> Self {
-        let members = match (round.market, simulation.economy.config.home_mode) {
+        let members = match (round.market, simulation.economy.config.home_production) {
             (
                 Market::Household | Market::Consumer(Good::Bread) | Market::Input(Good::Bread),
-                Feature::Disabled,
+                HomeProduction::Unavailable,
             ) => round.count,
             _ => simulation.metadata.actors.firms(),
         };
@@ -307,11 +292,11 @@ impl OrderSearch {
         use crate::simulation::economy::market::demand::ConsumerReserves;
         use search::ShopDirectory;
         match (
-            simulation.economy.config.separate_stores,
+            simulation.economy.config.store_network,
             self.round.consumer_reserves(),
         ) {
-            (Feature::Enabled, ConsumerReserves::Capture) => ShopDirectory::Save,
-            (Feature::Enabled, ConsumerReserves::Cached) => ShopDirectory::Reuse,
+            (StoreNetwork::Separate, ConsumerReserves::Capture) => ShopDirectory::Save,
+            (StoreNetwork::Separate, ConsumerReserves::Cached) => ShopDirectory::Reuse,
             _ => ShopDirectory::Build,
         }
     }
@@ -319,7 +304,7 @@ impl OrderSearch {
     fn refresh_index(&self, simulation: &Simulation, preparation: Preparation) {
         let refresh = match (self.round.market, preparation) {
             (Market::Household, Preparation::Repeat) => {
-                simulation.economy.config.separate_stores == Feature::Disabled
+                simulation.economy.config.store_network == StoreNetwork::Combined
             }
             (
                 Market::Labor
@@ -394,7 +379,7 @@ impl OrderSearch {
         match (
             (self.round.market, config.economy),
             capabilities.platform,
-            (config.home_mode, config.separate_stores),
+            (config.home_production, config.store_network),
             self.round.trace,
             self.round.scale,
             config.spatial_side,
@@ -402,7 +387,7 @@ impl OrderSearch {
             (
                 (Market::Input(Good::Flour), _) | (Market::Input(Good::Grain), Economy::Industrial),
                 Platform::MetalSimdgroups,
-                (Feature::Enabled, Feature::Enabled),
+                (HomeProduction::Available, StoreNetwork::Separate),
                 Trace::Discard,
                 MarketScale::Large(_),
                 1,
@@ -414,7 +399,7 @@ impl OrderSearch {
     fn grain_search(&self, simulation: &Simulation) -> GrainSearch {
         match (
             self.round.market,
-            simulation.economy.config.home_mode,
+            simulation.economy.config.home_production,
             simulation.economy.config.spatial_side,
             self.round.scale,
             self.round.parameters.scan,
@@ -422,7 +407,7 @@ impl OrderSearch {
         ) {
             (
                 Market::Input(Good::Grain),
-                Feature::Enabled,
+                HomeProduction::Available,
                 1,
                 MarketScale::Large(_),
                 ScanMode::Plane,
@@ -836,7 +821,7 @@ impl OrderSearch {
             collection: self.collection,
             buyers: self.buyers,
             directory: self.shop_directory(simulation),
-            local_shops: self.staple_shops(simulation).local_shops(),
+            local_shops: self.staple_shops(simulation),
             quote_source: self.quote_source(simulation),
             input_offers: self
                 .input_offers(simulation)

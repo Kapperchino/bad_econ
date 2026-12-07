@@ -49,13 +49,13 @@ impl AuditInput<'_> {
             None => RingTracking::Untracked,
         };
         let actor_ring_tracking = match (
-            config.ring_occupancy_mode(),
+            config.ring_occupancy(),
             &self.rings,
             ring_tracking,
             device.capabilities.plane_profile(config.state_stride),
         ) {
             (
-                Feature::Enabled,
+                RingOccupancy::Tracked,
                 RingValidation::Occupied,
                 RingTracking::Observed,
                 PlaneProfile::Wide,
@@ -176,10 +176,10 @@ enum RingSeeding {
 }
 
 impl RingSeeding {
-    fn seeds(self, tracking: RingTracking, occupancy: Feature) -> bool {
+    fn seeds(self, tracking: RingTracking, occupancy: RingOccupancy) -> bool {
         self == Self::Seeded
             && tracking != RingTracking::ObservedOccupiedPlane
-            && occupancy == Feature::Enabled
+            && occupancy == RingOccupancy::Tracked
     }
 }
 
@@ -414,11 +414,7 @@ impl<'a> LedgerAudit<'a> {
     fn seed_selected(&self, tables: &mut MarketTables, actor: u32) {
         let config = self.ledger.config;
         let valid = comptime!(!self.tracking.uses_plane()) || actor < config.actors;
-        if comptime!(
-            self.seeding
-                .seeds(self.tracking, tables.ring_occupancy_mode)
-        ) && valid
-        {
+        if comptime!(self.seeding.seeds(self.tracking, tables.ring_occupancy)) && valid {
             tables.mark_ring_goods(actor, self.transit_goods(actor));
         }
     }
@@ -552,7 +548,7 @@ impl<'a> LedgerAudit<'a> {
             let payroll_reserve = self.ledger.value(Field::PayrollReserve, actor);
             let tax = self.ledger.value(Field::TaxTreasury, actor);
             let charge = self.ledger.value(Field::ChargeTreasury, actor);
-            if comptime!(config.payroll == Feature::Enabled) {
+            if comptime!(config.payroll == PayrollTax::Withheld) {
                 let accrued = PayrollAccrual::new(
                     self.ledger.value(Field::GrossIncome, actor),
                     employment::payroll_members(actors, config, actor),
@@ -580,10 +576,7 @@ impl<'a> LedgerAudit<'a> {
                 );
             }
             transit.check(self.ledger.value(Field::Transit, actor), control);
-            if comptime!(
-                self.seeding
-                    .seeds(self.tracking, tables.ring_occupancy_mode)
-            ) {
+            if comptime!(self.seeding.seeds(self.tracking, tables.ring_occupancy)) {
                 tables.mark_ring_goods(actor, self.transit_goods(actor));
             }
         }
@@ -606,7 +599,7 @@ impl<'a> LedgerAudit<'a> {
         let mut region = HistogramEntry::empty();
         if actor < config.actors && actors.kind(actor).is_household() {
             let living = select(
-                comptime!(config.cohorts == Feature::Enabled),
+                comptime!(config.household_members == HouseholdMembers::Multiple),
                 self.ledger.number(Field::LivingMembers, actor),
                 1,
             );

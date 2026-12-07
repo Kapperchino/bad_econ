@@ -28,7 +28,7 @@ mod route_table;
 mod routing;
 
 use layout::*;
-use network::RailNetworkExpand;
+use network::{RailNetworkExpand, RailService};
 use operations::{close, dormant_demand, infrastructure, record_use};
 use regional::RegionalCapacity;
 

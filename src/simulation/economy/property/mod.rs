@@ -98,20 +98,25 @@ pub(crate) fn launch(
     control: &CubeTensor,
     phase: Phase,
 ) {
-    let stages: &[PropertyStage] = match (config.property_mode, phase) {
-        (Feature::Enabled, Phase::Opening) => &[PropertyStage::Initialize, PropertyStage::Allocate],
+    let stages: &[PropertyStage] = match (config.property, phase) {
+        (PropertyModel::Regional, Phase::Opening) => {
+            &[PropertyStage::Initialize, PropertyStage::Allocate]
+        }
         (_, Phase::PhysicalClose) => &[PropertyStage::Construct],
         _ => &[],
     };
     let consolidation = match (
-        config.property_mode,
+        config.property,
         phase,
         config.economy,
-        config.home_mode,
+        config.home_production,
     ) {
-        (Feature::Disabled, Phase::AccountsDecisions, Economy::Industrial, Feature::Enabled) => {
-            Some(PropertyStage::Consolidate)
-        }
+        (
+            PropertyModel::Implicit,
+            Phase::AccountsDecisions,
+            Economy::Industrial,
+            HomeProduction::Available,
+        ) => Some(PropertyStage::Consolidate),
         _ => None,
     };
     for stage in stages.iter().copied().chain(consolidation) {
@@ -668,12 +673,12 @@ impl PropertySite {
             actor,
             comptime!(CONSTRUCTION_WORK_PER_PLOT),
         );
-        let status = match comptime!(ledger.config.property_mode) {
-            Feature::Enabled => {
+        let status = match comptime!(ledger.config.property) {
+            PropertyModel::Regional => {
                 ledger.set_number(Field::RequestedPlots, actor, 1);
                 Code::<ProjectStatus>::of(ProjectStatus::Requested)
             }
-            Feature::Disabled => Code::<ProjectStatus>::of(ProjectStatus::Building),
+            PropertyModel::Implicit => Code::<ProjectStatus>::of(ProjectStatus::Building),
         };
         ledger.set_code(actor, status);
     }
@@ -681,7 +686,7 @@ impl PropertySite {
     pub fn authorized(&self, ledger: &Ledger<'_>, owner: u32) -> bool {
         let config = ledger.config;
         let mut allowed = true;
-        if comptime!(config.property_mode == Feature::Enabled) {
+        if comptime!(config.property == PropertyModel::Regional) {
             let region = ledger.number(Field::PropertyRegion, self.actor);
             allowed = false;
             if region > 0 {

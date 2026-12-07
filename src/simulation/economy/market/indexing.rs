@@ -70,9 +70,11 @@ enum Listing {
 }
 
 impl Listing {
-    fn of(market: MarketFlag, stores: Feature) -> Self {
+    fn of(market: MarketFlag, stores: StoreNetwork) -> Self {
         match (market, stores) {
-            (MarketFlag::Consumer(_) | MarketFlag::Household, Feature::Enabled) => Self::Shops,
+            (MarketFlag::Consumer(_) | MarketFlag::Household, StoreNetwork::Separate) => {
+                Self::Shops
+            }
             (MarketFlag::Input(InputMarket::Construction), _) => Self::Producers,
             _ => Self::Suppliers,
         }
@@ -97,7 +99,7 @@ pub(super) fn discoverable(
             let producer = !k.is_household()
                 && k.bits() == good
                 && status.before(EnterpriseState::Liquidating);
-            match comptime!(Listing::of(market, economy.ledger.config.separate_stores)) {
+            match comptime!(Listing::of(market, economy.ledger.config.store_network)) {
                 Listing::Shops => {
                     pricing::shop(&economy.ledger, firm)
                         && status.before(EnterpriseState::Liquidating)
@@ -212,8 +214,8 @@ fn index_block(config: &EconomyConfig, block: u32) -> u32 {
 fn index_segment(config: &EconomyConfig, parameters: &EconomyParameters) -> SegmentCells {
     let cells = market_grid(config).cell_count();
     let good = parameters.traded_good();
-    let households =
-        good == good_word(Good::Bread) && comptime!(config.home_mode == Feature::Disabled);
+    let households = good == good_word(Good::Bread)
+        && comptime!(config.home_production == HomeProduction::Unavailable);
     let segments = SpatialSegments::new(cells, config.actors);
     let part = select(
         households,

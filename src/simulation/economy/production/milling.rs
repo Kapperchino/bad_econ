@@ -3,7 +3,7 @@ use crate::simulation::economy::*;
 
 #[cube]
 pub(crate) fn historical(economy: &EconomyView<'_>, firm: u32) -> bool {
-    comptime!(economy.ledger.config.historical_mills == Feature::Enabled)
+    comptime!(economy.ledger.config.mills == MillModel::Historical)
         && economy.actors.kind(firm).produces(Good::Flour)
         && !pricing::merchant(&economy.ledger, firm)
 }

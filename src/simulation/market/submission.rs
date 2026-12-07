@@ -1,4 +1,4 @@
-use super::feedback::{MarketFeedback, StapleRequests};
+use super::feedback::MarketFeedback;
 use super::settlement::SettlementOrders;
 use super::{
     BidRequest, CheckoutQueue, FreightActivity, FreightExecution, InputOrders, LargeTier,
@@ -14,7 +14,8 @@ use crate::{
             configuration::CHECKOUT_BATCH_ROUNDS,
             flags,
             market::{
-                MarketStart, orders::FeedbackSource, search::OrderCollection, sorting::INPUT_TILE,
+                MarketStart, feedback::StapleRequests, orders::FeedbackSource,
+                search::OrderCollection, sorting::INPUT_TILE,
             },
             parameters::MarketClock,
             transport::railway::{RouteAvailability, freight::ClaimStorage},
