@@ -443,6 +443,10 @@ impl HeatingDemand {
         divide_up(remaining, units, control)
     }
 
+    #[allow(
+        clippy::manual_div_ceil,
+        reason = "CubeCL lowers explicit integer division"
+    )]
     pub fn serve(&self, ledger: &mut Ledger<'_>, control: &mut [u32]) {
         let household = self.household;
         let config = ledger.config;

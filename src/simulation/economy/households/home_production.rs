@@ -78,6 +78,10 @@ impl GrainReview {
         }
     }
 
+    #[allow(
+        clippy::manual_is_multiple_of,
+        reason = "CubeCL lowers explicit integer remainder"
+    )]
     fn markdown_floor(&self, config: &EconomyConfig) -> u32 {
         let minutes = native(self.minutes);
         let earnings = native(self.earnings);

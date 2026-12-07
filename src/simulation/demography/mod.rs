@@ -207,7 +207,7 @@ fn admit_people(device: &Device, people: usize, households: usize) -> Result<()>
         .context("person registry capacity exhausted: too many people")
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 struct DemographyParameters {
     minimum_age: u32,
@@ -240,7 +240,7 @@ impl DemographyParameters {
         age >= self.minimum_age && age < self.retirement_age
     }
 
-    fn launch(self) -> DemographyParametersLaunch {
+    fn launch(&self) -> DemographyParametersLaunch {
         DemographyParametersLaunch {
             minimum_age: self.minimum_age,
             retirement_age: self.retirement_age,

@@ -311,6 +311,10 @@ pub(in crate::simulation::economy) fn bid_for_vacancies(
     }
 }
 
+#[allow(
+    clippy::manual_is_multiple_of,
+    reason = "CubeCL lowers explicit integer remainder"
+)]
 #[cube]
 pub(in crate::simulation::economy) fn adjust_wage(
     ledger: &mut Ledger<'_>,

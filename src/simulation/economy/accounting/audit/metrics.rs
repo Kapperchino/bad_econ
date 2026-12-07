@@ -474,6 +474,10 @@ impl Metric {
             || (self.kind == Good::COUNT as u32 + 1 && kind > 0)
     }
 
+    #[allow(
+        clippy::match_like_matches_macro,
+        reason = "CubeCL expands match but not matches!"
+    )]
     fn needs_stock(&self) -> bool {
         match self.source {
             Source::PRICE_FIELD | Source::PRICE_SQUARE | Source::PRICED_FIRM => true,

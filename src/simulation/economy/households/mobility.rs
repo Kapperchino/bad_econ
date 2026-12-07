@@ -186,6 +186,10 @@ impl Mover {
     }
 }
 
+#[allow(
+    clippy::manual_is_multiple_of,
+    reason = "CubeCL lowers explicit integer remainder"
+)]
 #[cube]
 fn work_target(
     economy: &mut EconomyView<'_>,

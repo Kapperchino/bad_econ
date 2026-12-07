@@ -57,7 +57,7 @@ use cubecl::prelude::*;
 fn events(count: u32, probability: u64, seed: u32, stream: u32) -> u32 {
     let draw = mix(seed + stream * 0x9e3779b9u32);
     let scale = comptime!(PROBABILITY_SCALE);
-    let threshold = u64::cast_from(draw) * (scale >> 16) >> 16;
+    let threshold = (u64::cast_from(draw) * (scale >> 16)) >> 16;
     let expected = u64::cast_from(count) * min(probability, scale);
     (expected / scale) as u32 + u32::cast_from(threshold < expected % scale)
 }

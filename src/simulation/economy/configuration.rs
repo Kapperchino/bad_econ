@@ -924,17 +924,14 @@ impl Configuration {
     }
 
     pub(in crate::simulation) fn initialize_ring_occupancy(&mut self, device: &Device) {
-        match (
+        if let (true, Backend::Metal, RING_OCCUPANCY_MIN_ACTORS.., PlaneProfile::Wide, 1..=32) = (
             cfg!(all(target_os = "macos", target_arch = "aarch64")),
             device.capabilities.backend,
             self.actors,
             device.capabilities.plane_profile(self.state_stride),
             Good::COUNT,
         ) {
-            (true, Backend::Metal, RING_OCCUPANCY_MIN_ACTORS.., PlaneProfile::Wide, 1..=32) => {
-                self.enable_ring_occupancy(device)
-            }
-            _ => (),
+            self.enable_ring_occupancy(device);
         }
     }
 

@@ -210,7 +210,7 @@ fn consolidate(
     members: &Members,
 ) {
     let config = economy.ledger.config;
-    let farms = config.grain_farms.len() as u32 - 1;
+    let farms = config.grain_farms.len() - 1;
     let mut statuses = Shared::<[u32]>::new_slice(CONSOLIDATION_WORKGROUP);
     let mut start = 0u32;
     while start < farms {
@@ -474,7 +474,7 @@ fn consolidate_farm(
 }
 
 #[cube]
-fn property_region<'a>(config: &'a EconomyConfig, region: usize) -> RecordView {
+fn property_region(config: &EconomyConfig, region: usize) -> RecordView {
     RecordView::at(
         &config.property_regions,
         region * PropertyRegionRecord::WORDS,
@@ -483,7 +483,7 @@ fn property_region<'a>(config: &'a EconomyConfig, region: usize) -> RecordView {
 
 #[cube]
 fn region_count(config: &EconomyConfig) -> u32 {
-    config.property_regions.len() as u32 / comptime!(PropertyRegionRecord::WORDS as u32)
+    config.property_regions.len() / comptime!(PropertyRegionRecord::WORDS as u32)
 }
 
 #[cube]
@@ -604,8 +604,8 @@ impl PropertySite {
             let mut selected = current;
             for region in 0..config.property_regions.len() / PropertyRegionRecord::WORDS as u32 {
                 selected = select(
-                    current == 0 && contains(&economy.actors, config, region as u32, actor),
-                    region as u32 + 1,
+                    current == 0 && contains(&economy.actors, config, region, actor),
+                    region + 1,
                     selected,
                 );
             }
