@@ -1,4 +1,4 @@
-use crate::domain::codes::word_codes;
+use crate::domain::{Economy, codes::word_codes, enterprise::FoodAccess};
 use crate::simulation::economy::*;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 
@@ -11,7 +11,7 @@ word_codes! {
     }
 }
 
-pub(in crate::simulation::economy) const MOVING_FEE: u32 = 100;
+const MOVING_FEE: u32 = 100;
 
 word_layout!(LocalNeedsRecord {
     bread: u32 => BREAD,
@@ -87,13 +87,9 @@ impl LocalNeeds {
                         .code::<EnterpriseState>(seller)
                         .before(EnterpriseState::Liquidating)
                         && trip <= config.search_radius
-                        && household_production::offers(tables, &*economy, seller, good);
-                    let terms = household_production::TradeFields::new(
-                        &economy.actors,
-                        config,
-                        seller,
-                        good,
-                    );
+                        && eligibility::offers(tables, &*economy, seller, good);
+                    let terms =
+                        eligibility::TradeFields::new(&economy.actors, config, seller, good);
                     let price = economy.ledger.number_at(terms.price, seller);
                     needs.bread = select(
                         available && price > 0 && good == good_word(Good::Bread),
@@ -191,7 +187,7 @@ impl Mover {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn work_target(
+fn work_target(
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     quotes: &Words,
@@ -329,4 +325,55 @@ pub(in crate::simulation::economy) fn work_target(
         }
     }
     target
+}
+
+#[cube]
+pub(in crate::simulation) fn plan_move(
+    tables: &MarketTables,
+    economy: &mut EconomyView<'_>,
+    spatial: &Words,
+    quotes: &Words,
+    household: u32,
+    day: u32,
+) {
+    let config = economy.ledger.config;
+    let needs_food = economy.ledger.number(Field::Shortage, household) > 0
+        && economy
+            .ledger
+            .code::<FoodAccess>(household)
+            .is(FoodAccess::MissingSupply);
+    let idle = economy.ledger.number(Field::Employed, household) == 0;
+    let landless = economy.ledger.number(Field::LandPlots, household) == 0;
+    let settled = economy.ledger.number(Field::MoveDue, household) == 0;
+    let alive = economy.ledger.number(Field::LivingMembers, household) > 0;
+    let mut target = 0u32;
+    if comptime!(config.economy == Economy::Industrial) && settled && alive {
+        target = work_target(economy, spatial, quotes, household, day);
+    }
+    let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
+    if target == 0 && needs_food && idle && landless && settled && alive {
+        for sample in 0..16u32 {
+            let candidate = (household + day * 17 + sample * 31) % config.actors;
+            let receiving = !economy.actors.kind(candidate).is_household()
+                || economy.ledger.number(Field::LivingMembers, candidate) > 0;
+            let accessible = receiving
+                && pricing::household_seller(&economy.ledger, candidate)
+                && eligibility::offers(tables, &*economy, candidate, good_word(Good::Bread));
+            let trip = economy.actors.distance(household, candidate);
+            let days = max(ceildiv(trip, config.shipment_speed), 1) + config.coverage;
+            let food = times32(
+                economy.ledger.number(Field::FoodNeed, household),
+                economy.ledger.number(Field::Price, candidate),
+            );
+            let moving_budget = plus(ticks(MOVING_FEE, 0), times(food, days).value).value;
+            let affordable = !lt(economy.ledger.value(Field::Cash, household), moving_budget);
+            if accessible && affordable && candidate != household && trip < nearest {
+                target = candidate + 1;
+                nearest = trip;
+            }
+        }
+    }
+    economy
+        .ledger
+        .set_number(Field::MoveTarget, household, target);
 }

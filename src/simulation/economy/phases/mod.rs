@@ -230,7 +230,7 @@ impl ActorDay {
         {
             enterprises::expand(tables, economy, control, id);
             let has_kitchen = food::HomeKitchen::available(&economy.ledger, id);
-            let mut farm = household_production::HouseholdFarm::new(&mut economy.ledger, id, day);
+            let mut farm = home_production::HouseholdFarm::new(&mut economy.ledger, id, day);
             farm.open_grain_quote();
             if has_kitchen {
                 farm.produce(control);
@@ -252,7 +252,7 @@ impl ActorDay {
         let kind = economy.actors.kind(id);
         match kind.bits() {
             ActorKind::HOUSEHOLD_WORD => {
-                let paid = household_production::PaidWork::load(&economy.ledger, control, id);
+                let paid = home_production::PaidWork::load(&economy.ledger, control, id);
                 let prior_income = economy.ledger.value(Field::IncomeForecast, id);
                 let income = blend(
                     prior_income,
@@ -444,8 +444,8 @@ impl ActorDay {
             );
         }
         if kind.is_household() && comptime!(config.home_mode == Feature::Enabled) {
-            enterprises::household_quote(&mut economy.ledger, control, id);
-            household_production::HouseholdFarm::new(&mut economy.ledger, id, day)
+            home_production::adjust_bread_quote(&mut economy.ledger, control, id);
+            home_production::HouseholdFarm::new(&mut economy.ledger, id, day)
                 .close_grain_sales(control);
         }
         let firm = enterprises::FirmPolicy::new(id);

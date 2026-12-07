@@ -1,97 +1,9 @@
 use crate::domain::{
-    Economy,
-    enterprise::{BusinessScale, EnterpriseModel, FoodAccess},
+    enterprise::{BusinessScale, EnterpriseModel},
     property::CONSTRUCTION_WORK_PER_PLOT,
 };
 use crate::simulation::economy::configuration::Feature;
 use crate::simulation::economy::*;
-
-#[cube]
-pub(crate) fn mobility(
-    tables: &MarketTables,
-    economy: &mut EconomyView<'_>,
-    spatial: &Words,
-    quotes: &Words,
-    household: u32,
-    day: u32,
-) {
-    let config = economy.ledger.config;
-    let needs_food = economy.ledger.number(Field::Shortage, household) > 0
-        && economy
-            .ledger
-            .code::<FoodAccess>(household)
-            .is(FoodAccess::MissingSupply);
-    let idle = economy.ledger.number(Field::Employed, household) == 0;
-    let landless = economy.ledger.number(Field::LandPlots, household) == 0;
-    let settled = economy.ledger.number(Field::MoveDue, household) == 0;
-    let alive = economy.ledger.number(Field::LivingMembers, household) > 0;
-    let mut target = 0u32;
-    if comptime!(config.economy == Economy::Industrial) && settled && alive {
-        target = households::mobility::work_target(economy, spatial, quotes, household, day);
-    }
-    let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
-    if target == 0 && needs_food && idle && landless && settled && alive {
-        for sample in 0..16u32 {
-            let candidate = (household + day * 17 + sample * 31) % config.actors;
-            let receiving = !economy.actors.kind(candidate).is_household()
-                || economy.ledger.number(Field::LivingMembers, candidate) > 0;
-            let accessible = receiving
-                && pricing::household_seller(&economy.ledger, candidate)
-                && household_production::offers(
-                    tables,
-                    &*economy,
-                    candidate,
-                    good_word(Good::Bread),
-                );
-            let trip = economy.actors.distance(household, candidate);
-            let days = max(ceildiv(trip, config.shipment_speed), 1) + config.coverage;
-            let food = times32(
-                economy.ledger.number(Field::FoodNeed, household),
-                economy.ledger.number(Field::Price, candidate),
-            );
-            let moving_budget = plus(
-                ticks(households::mobility::MOVING_FEE, 0),
-                times(food, days).value,
-            )
-            .value;
-            let affordable = !lt(economy.ledger.value(Field::Cash, household), moving_budget);
-            if accessible && affordable && candidate != household && trip < nearest {
-                target = candidate + 1;
-                nearest = trip;
-            }
-        }
-    }
-    economy
-        .ledger
-        .set_number(Field::MoveTarget, household, target);
-}
-
-#[cube]
-pub(in crate::simulation::economy) fn household_quote(
-    ledger: &mut Ledger<'_>,
-    control: &mut [u32],
-    household: u32,
-) {
-    let config = ledger.config;
-    let reserve = ticks(
-        ledger.number(Field::FoodNeed, household)
-            * (food::HouseholdRation::shopping_days(config) + 1),
-        0,
-    );
-    let excess = positive(ledger.value(Field::Bread, household), reserve);
-    let sales = ledger.value(Field::Sales, household);
-    let multiplier = select(
-        lt(excess, sales),
-        PRICE_SCALE + PRICE_SCALE / 20,
-        select(
-            lt(sales, excess),
-            PRICE_SCALE - PRICE_SCALE / 20,
-            PRICE_SCALE,
-        ),
-    );
-    let quote = pricing::PriceQuote::load(&*ledger, household);
-    quote.adjust(ledger, control, multiplier);
-}
 
 #[cube]
 pub(in crate::simulation::economy) fn expand(

@@ -12,10 +12,8 @@ pub(super) mod settlement;
 mod systems;
 pub(super) mod transport;
 use accounting::observation;
-use households::{
-    KernelFatigue, blend, consumption, employment, food, production as household_production,
-};
-use market::{feedback, indexing, orders, pricing, proposals, search, sorting};
+use households::{KernelFatigue, blend, consumption, employment, food, home_production};
+use market::{eligibility, feedback, indexing, orders, pricing, proposals, search, sorting};
 use production::{enterprises, farming, milling};
 use property::{landlords, rent};
 use settlement::{batch, clearing, events, groups};
@@ -167,18 +165,5 @@ impl EconomyStage {
                 | EconomyStage::GroupFinalize
                 | EconomyStage::FinalizeFixedWages
         )
-    }
-}
-
-#[cube]
-fn market_is_purchase_for_household(
-    actors: &ActorTable,
-    buyer: u32,
-    #[comptime] market: MarketFlag,
-) -> bool {
-    match comptime!(market) {
-        MarketFlag::Consumer(_) | MarketFlag::Household => true,
-        MarketFlag::Input(_) => actors.kind(buyer).is_household(),
-        _ => false,
     }
 }

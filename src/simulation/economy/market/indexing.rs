@@ -128,7 +128,7 @@ pub(super) fn discoverable(
                 Listing::Producers => producer && !distributor,
                 Listing::Suppliers => {
                     producer
-                        || household_production::offers(tables, economy, firm, good)
+                        || eligibility::offers(tables, economy, firm, good)
                         || (distributor
                             && ((firm + parameters.day + good)
                                 % economy.ledger.config.retail_rotation

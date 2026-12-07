@@ -109,13 +109,12 @@ pub(in crate::simulation::economy) fn buyer_settlement(
             quantity.extract(HIGH_WORD),
         );
     }
-    let terms =
-        household_production::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
+    let terms = eligibility::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
     let price = economy.ledger.value_at(terms.price, other);
-    let retained = household_production::reserve(tables, &*economy, other, good);
+    let retained = eligibility::reserve(tables, &*economy, other, good);
     plus(retained, quantity).faults.record(control);
     let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-    if market_is_purchase_for_household(&economy.actors, actor, comptime!(parameters.market)) {
+    if eligibility::household_purchase(&economy.actors, actor, comptime!(parameters.market)) {
         let total = times(quantity, price.extract(LOW_WORD)).record(control);
         let cash = economy.ledger.value(Field::Cash, actor);
         let stock = plus(economy.ledger.value_at(good, actor), quantity);
@@ -279,12 +278,8 @@ pub(in crate::simulation::economy) fn empty_seller_safe(
         ticks(u32::MAX, 0),
         ticks(1, 0),
     );
-    let terms = household_production::TradeFields::new(
-        &economy.actors,
-        config,
-        peer,
-        parameters.traded_good(),
-    );
+    let terms =
+        eligibility::TradeFields::new(&economy.actors, config, peer, parameters.traded_good());
     let quote = ledger.number_at(terms.price, peer);
     let cost = times(quantity, quote);
     let cash = plus(ledger.value(Field::Cash, peer), cost.value);
@@ -311,7 +306,7 @@ pub(in crate::simulation::economy) fn empty_seller_settlement(
 ) -> KernelEventStatus {
     let config = economy.ledger.config;
     let quantity = empty_seller_quantity(config, proposals, parameters, actor);
-    let terms = household_production::TradeFields::new(
+    let terms = eligibility::TradeFields::new(
         &economy.actors,
         economy.ledger.config,
         peer,
@@ -418,7 +413,7 @@ impl PeerBalances {
                     let base = peer as usize * ProposalLayout::WORDS;
                     let supplier = proposals.get((base + ProposalLayout::ACTOR) as u32);
                     if supplier < economy.ledger.config.actors && supplier != peer {
-                        let terms = household_production::TradeFields::new(
+                        let terms = eligibility::TradeFields::new(
                             &economy.actors,
                             economy.ledger.config,
                             supplier,
@@ -451,8 +446,8 @@ impl PeerBalances {
                     }
                 }
                 balances.outbound_freight = economy.ledger.value(Field::OutboundFreight, peer);
-                balances.reserve = household_production::reserve(tables, &*economy, peer, good);
-                let terms = household_production::TradeFields::new(
+                balances.reserve = eligibility::reserve(tables, &*economy, peer, good);
+                let terms = eligibility::TradeFields::new(
                     &economy.actors,
                     economy.ledger.config,
                     peer,
@@ -689,13 +684,11 @@ impl PeerBalances {
                 economy
                     .ledger
                     .set(Field::OutboundFreight, peer, self.outbound_freight);
+                economy
+                    .ledger
+                    .set_at(eligibility::trade_stock_field(good), peer, self.stock);
                 economy.ledger.set_at(
-                    household_production::trade_stock_field(good),
-                    peer,
-                    self.stock,
-                );
-                economy.ledger.set_at(
-                    household_production::TradeFields::new(
+                    eligibility::TradeFields::new(
                         &economy.actors,
                         economy.ledger.config,
                         peer,

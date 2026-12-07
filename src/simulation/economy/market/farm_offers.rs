@@ -864,12 +864,8 @@ impl Ask {
         good: u32,
         rotation: u32,
     ) -> Ask {
-        let terms = household_production::TradeFields::new(
-            &economy.actors,
-            economy.ledger.config,
-            seller,
-            good,
-        );
+        let terms =
+            eligibility::TradeFields::new(&economy.actors, economy.ledger.config, seller, good);
         let price = economy.ledger.number_at(terms.price, seller);
         Ask {
             seller,
@@ -878,7 +874,7 @@ impl Ask {
             price,
             stock: positive(
                 economy.ledger.value_at(terms.stock, seller),
-                household_production::reserve(tables, economy, seller, good),
+                eligibility::reserve(tables, economy, seller, good),
             ),
             rotation,
         }
@@ -901,7 +897,7 @@ impl Ask {
                 economy.ledger.number(Field::NutritionNeed, self.seller),
                 food::HouseholdRation::shopping_days(config) + 1,
             );
-            let farm = household_production::HouseholdFarm::new(
+            let farm = home_production::HouseholdFarm::new(
                 &mut economy.ledger,
                 self.seller,
                 parameters.day,
@@ -1272,8 +1268,7 @@ fn surplus_offer(
         && !pricing::merchant(&economy.ledger, seller);
     SurplusOffer {
         household,
-        eligible: (household || producer)
-            && household_production::offers(tables, economy, seller, good),
+        eligible: (household || producer) && eligibility::offers(tables, economy, seller, good),
     }
 }
 

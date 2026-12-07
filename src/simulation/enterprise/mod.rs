@@ -295,7 +295,7 @@ fn requests(
         if comptime!(config.home_mode == Feature::Enabled)
             && economy.actors.kind(actor).is_household()
         {
-            crate::simulation::economy::production::enterprises::mobility(
+            crate::simulation::economy::households::mobility::plan_move(
                 tables, economy, spatial, quotes, actor, day,
             );
         }
