@@ -18,7 +18,7 @@ const RUNTIME_RESERVE_BYTES: u64 = 128 * 1024 * 1024;
 
 impl Scenario {
     pub fn memory_estimate(&self) -> u64 {
-        let config = self.config();
+        let config = &self.basis.config;
         let actors = self.actors() as u64;
         let state_len = self.state_len() as u64;
         let state = state_len * TICK_BYTES * STATE_COPIES;
@@ -60,7 +60,7 @@ impl Scenario {
     }
 
     fn market_bytes(&self) -> u64 {
-        let config = self.config();
+        let config = &self.basis.config;
         let firms = self.actors() - self.population_rows();
         let wholesale_words = wholesale::words(firms)
             + wholesale::quote_words(firms)

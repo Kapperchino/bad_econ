@@ -1,8 +1,9 @@
 use super::codes::WordCode;
 use super::{
     Actor, ActorKind, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good, HiringTerm,
-    HousingState, ProductionMethod, Scenario, ScenarioConfig, State, StateColumn, Technique,
-    company, demography, employment, enterprise, industry, landlords, property, research,
+    HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig, State,
+    StateColumn, Technique, company, demography, employment, enterprise, industry, landlords,
+    property, research,
 };
 use anyhow::{Context, Result, anyhow};
 
@@ -346,11 +347,10 @@ impl<'s> ActorRow<'s> {
         let cleared_slot = ((state.day % scenario.ring() as u64 + scenario.ring() as u64 - 1)
             % scenario.ring() as u64) as usize;
         Good::ALL.into_iter().all(|good| {
-            let slot = StateColumn::Shipment {
+            let slot = scenario.layout().column(LayoutColumn::Shipment {
                 good,
                 slot: cleared_slot,
-                ring: scenario.ring(),
-            };
+            });
             state.get(slot, i) == 0
         })
     }
@@ -452,7 +452,9 @@ impl<'s> ActorRow<'s> {
             ]
             .into_iter()
             .all(|field| state.get(field, i) == 0),
-            (ActorKind::Firm(Good::Flour), false) if c.historical_mills() => {
+            (ActorKind::Firm(Good::Flour), false)
+                if c.historical_mills() == MillModel::Historical =>
+            {
                 let method = state.get(Field::ActiveMethod, i);
                 let mill = match method {
                     0 => Some(super::food::FlourMill::TraditionalWindmill),

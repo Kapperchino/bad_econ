@@ -85,7 +85,7 @@ fn regular_hires_review_competing_offers_at_expiry_and_can_replace_lost_shifts_o
     population.households[2].position.x = 200;
     population.firms[1].wage = 3;
     population.firms[2].position.x = 100;
-    population.firms[2].inventories[Good::Wood as usize - 1] = 1000;
+    population.firms[2].inventories[Good::Wood] = 1000;
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
     state.set(Field::Job, 0, 4);

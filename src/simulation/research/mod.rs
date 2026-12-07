@@ -19,7 +19,9 @@ use super::{
     system::{System, Tiling},
 };
 use crate::arithmetic::hex;
-use crate::domain::{Good, Phase, ProductionMethod, Scenario, State, codes::WordCode, research::*};
+use crate::domain::{
+    Good, MillModel, Phase, ProductionMethod, Scenario, State, codes::WordCode, research::*,
+};
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
@@ -69,7 +71,7 @@ pub struct StrikeObservation {
 impl From<&SummaryLayout> for ResearchSummary {
     fn from(summary: &SummaryLayout) -> Self {
         Self {
-            consumed: summary.consumed.map(u64::from),
+            consumed: summary.consumed.map(u64::from).into(),
             attempts: summary.attempts.into(),
             discoveries: summary.discoveries.into(),
             remaining_service: summary.remaining_service.into(),
@@ -523,7 +525,9 @@ impl ResearchRuntime {
             })
             .collect::<Result<Arc<[_]>>>()?;
         let runtime = Self {
-            historical_mills: u32::from(scenario.config().historical_mills()),
+            historical_mills: u32::from(
+                scenario.config().historical_mills() == MillModel::Historical,
+            ),
             header: encoded.header,
             state_stride: initial.actors.len() as u32,
             configuration: device.tensor(&encoded.configuration[Header::WORDS..]),

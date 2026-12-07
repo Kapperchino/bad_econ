@@ -1,13 +1,13 @@
-use super::codes::WordCode;
+use super::codes::{Counts, word_codes};
 use super::{
-    ActorKind, Economy, Field, Good, Scenario, State,
+    ActorKind, Economy, Field, Good, PerGood, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use crate::arithmetic::add;
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct BusinessAccount {
     pub opening_cash: u64,
     pub closing_cash: u64,
@@ -36,46 +36,43 @@ impl BusinessAccount {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct EconomyObservation {
     pub workforce: u64,
     pub subsistence: u64,
     pub inactive: u64,
-    #[serde(default)]
     pub rural_employed: u64,
-    #[serde(default)]
     pub transport_workers: u64,
-    #[serde(default)]
     pub cartage_minutes: u64,
-    #[serde(default)]
     pub cartage_receipts: u64,
-    #[serde(default)]
     pub awaiting_pickup: u64,
     pub household_cash: u64,
-    pub active_by_good: [u64; Good::COUNT],
-    #[serde(deserialize_with = "read_business_types")]
-    pub business_types: [u64; 4],
-    pub business_states: [u64; 4],
-    pub firm_cash: [u64; Good::COUNT],
-    pub accounts: [BusinessAccount; Good::COUNT],
+    pub active_by_good: PerGood<u64>,
+    pub business_types: Counts<BusinessType, { BusinessType::ALL.len() }>,
+    pub business_states: Counts<EnterpriseState, { EnterpriseState::Closed as usize }>,
+    pub firm_cash: PerGood<u64>,
+    pub accounts: PerGood<BusinessAccount>,
 }
 
-fn read_business_types<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<[u64; 4], D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Counts {
-        Current([u64; 4]),
-        Legacy([u64; 3]),
-    }
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusinessType {
+    Producer = 0,
+    Distributor = 1,
+    Store = 2,
+    Landlord = 3,
+}
+}
 
-    Ok(match Counts::deserialize(deserializer)? {
-        Counts::Current(counts) => counts,
-        Counts::Legacy([producers, distributors, landlords]) => {
-            [producers, distributors, 0, landlords]
+impl BusinessType {
+    fn of(output: Good, model: EnterpriseModel) -> Self {
+        match (output, model) {
+            (Good::Housing, _) => Self::Landlord,
+            (_, EnterpriseModel::Producer) => Self::Producer,
+            (_, EnterpriseModel::Distributor) => Self::Distributor,
+            (_, EnterpriseModel::Store) => Self::Store,
         }
-    })
+    }
 }
 
 impl EconomyObservation {
@@ -176,19 +173,17 @@ impl EconomyObservation {
     }
 
     fn with_firm(mut self, state: &State, index: usize, output: Good) -> Result<Self> {
-        let good = output.index();
-        let status = state.get(Field::EnterpriseStatus, index);
-        let business = match (output, EnterpriseModel::at(state, index)) {
-            (Good::Housing, _) => 3,
-            (_, model) => model.word() as usize,
-        };
-        if status < EnterpriseState::Closed as u64 {
-            self.active_by_good[good] += 1;
-            self.business_types[business] += 1;
-            self.business_states[status as usize] += 1;
+        match state.code::<EnterpriseState>(index)? {
+            EnterpriseState::Closed => (),
+            status => {
+                self.active_by_good[output] += 1;
+                self.business_types[BusinessType::of(output, EnterpriseModel::at(state, index))] +=
+                    1;
+                self.business_states[status] += 1;
+            }
         }
-        self.firm_cash[good] = add(self.firm_cash[good], state.get(Field::Cash, index))?;
-        self.accounts[good] = self.accounts[good].including(state, index)?;
+        self.firm_cash[output] = add(self.firm_cash[output], state.get(Field::Cash, index))?;
+        self.accounts[output] = self.accounts[output].including(state, index)?;
         Ok(self)
     }
 }

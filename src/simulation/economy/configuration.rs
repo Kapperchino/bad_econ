@@ -2,7 +2,7 @@ use super::{
     LaneSlot, market::search::exchange::BrokerDirectory, property::PropertyRegionRecord,
     rebase_lane_buffer, rebase_lane_words, transport::railway,
 };
-use crate::domain::{ActorKind, Good, Scenario, State};
+use crate::domain::{ActorKind, Good, MillModel, Scenario, State, StoreNetwork};
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
     Device,
@@ -59,6 +59,24 @@ impl From<bool> for Feature {
         match enabled {
             true => Self::Enabled,
             false => Self::Disabled,
+        }
+    }
+}
+
+impl From<MillModel> for Feature {
+    fn from(mills: MillModel) -> Self {
+        match mills {
+            MillModel::Historical => Self::Enabled,
+            MillModel::Generic => Self::Disabled,
+        }
+    }
+}
+
+impl From<StoreNetwork> for Feature {
+    fn from(stores: StoreNetwork) -> Self {
+        match stores {
+            StoreNetwork::Separate => Self::Enabled,
+            StoreNetwork::Combined => Self::Disabled,
         }
     }
 }
@@ -1360,7 +1378,7 @@ mod tests {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn empty_ring_tracking_preserves_new_bookings_and_dense_audits_on_gpu() -> Result<()> {
-        use crate::domain::{FirmSeed, HouseholdSeed, Population, Technique};
+        use crate::domain::{FirmSeed, HouseholdSeed, PerGood, Population, Technique};
         use crate::simulation::{Simulation, economy::accounting::audit::RingValidation};
 
         let device = crate::simulation::tests::device(64)?;
@@ -1373,15 +1391,15 @@ mod tests {
                     identity,
                     position: Position { x: 0, y: 0 },
                     cash: 100_000,
-                    inventories: [0; Good::COUNT],
+                    inventories: PerGood::default(),
                     fatigue: 0,
                 })
                 .collect(),
             firms: [Good::Grain, Good::Flour, Good::Bread]
                 .into_iter()
                 .map(|good| {
-                    let mut inventories = [0; Good::COUNT];
-                    inventories[good as usize - 1] = 1_000;
+                    let mut inventories = PerGood::default();
+                    inventories[good] = 1_000;
                     Ok(FirmSeed {
                         identity: 29 + good as u64,
                         position: Position { x: 100, y: 0 },
@@ -1400,7 +1418,7 @@ mod tests {
         let scenario = Scenario::new(config)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
         assert_eq!(simulation.economy.config.state_stride % 32, 0);
-        assert_eq!(simulation.snapshot.transit, [0; Good::COUNT]);
+        assert_eq!(simulation.snapshot.transit, PerGood::default());
         simulation.economy.config.enable_ring_occupancy(&device);
         simulation.advance()?;
         let tracked = simulation.observe_rings(RingValidation::Occupied)?;
@@ -1411,8 +1429,8 @@ mod tests {
                 .ring_mask()
                 .expect("ring mask"),
         )?;
-        assert!(tracked.transit[Good::Flour as usize - 1] > 0);
-        assert_eq!(tracked.transit[Good::Bread as usize - 1], 0);
+        assert!(tracked.transit[Good::Flour] > 0);
+        assert_eq!(tracked.transit[Good::Bread], 0);
         assert_eq!(simulation.observe()?, tracked);
         assert_eq!(
             device.read(

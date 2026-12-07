@@ -60,12 +60,12 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
     config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
     let population = config.population.as_mut().expect("explicit population");
     population.households[0].cash = 50_000;
-    population.households[0].inventories[Good::Tools as usize - 1] = 2;
-    population.households[0].inventories[Good::Wood as usize - 1] = 20;
+    population.households[0].inventories[Good::Tools] = 2;
+    population.households[0].inventories[Good::Wood] = 20;
     for firm in &mut population.firms {
         if firm.good == Good::Railway {
             for good in [Good::Coal, Good::Steel, Good::Locomotives] {
-                firm.inventories[good as usize - 1] = 100;
+                firm.inventories[good] = 100;
             }
         }
     }
@@ -925,7 +925,7 @@ impl FreightFixture {
                 .collect(),
         };
         for buyer in 0..shipments {
-            let delivery = state.cartage_coordinate(good, 9, scenario.ring(), buyer);
+            let delivery = state.cartage_coordinate(good, 9, scenario.layout(), buyer);
             let amount = u64::from(load.accepts(buyer));
             state.values[delivery.0 as usize] = amount;
             state.set(Field::RoadFreight, buyer, amount);
@@ -1224,14 +1224,14 @@ fn freight_execution(
         let delivery = actual.shipment_coordinate(
             good,
             (parameters.day as usize + 1) % scenario.ring(),
-            scenario.ring(),
+            scenario.layout(),
             buyer,
         );
         assert_eq!(
             actual.values[delivery.0 as usize],
             u64::from(delivered_buyers.contains(&buyer))
         );
-        let animal = actual.cartage_coordinate(good, 9, scenario.ring(), buyer);
+        let animal = actual.cartage_coordinate(good, 9, scenario.layout(), buyer);
         let waiting = u64::from(load.accepts(buyer) && !delivered_buyers.contains(&buyer));
         assert_eq!(actual.get(Field::RoadFreight, buyer), waiting);
         assert_eq!(actual.get(Field::CartagePayable, buyer), waiting * 27);
@@ -1743,15 +1743,15 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     for household in &mut population.households {
         household.cash = 50_000;
         household.position = Position { x: 900, y: 0 };
-        household.inventories[Good::Bread as usize - 1] = 100;
+        household.inventories[Good::Bread] = 100;
     }
-    population.households[0].inventories[Good::Tools as usize - 1] = 10;
-    population.households[0].inventories[Good::Wood as usize - 1] = 100;
+    population.households[0].inventories[Good::Tools] = 10;
+    population.households[0].inventories[Good::Wood] = 100;
     for firm in &mut population.firms {
         firm.cash = 1_000_000;
         if firm.good == Good::Railway {
             for good in [Good::Coal, Good::Steel, Good::Locomotives] {
-                firm.inventories[good as usize - 1] = 100;
+                firm.inventories[good] = 100;
             }
         }
     }
@@ -1795,7 +1795,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     match contention {
         ClaimContention::Absent => {
             assert_eq!(grown_capacity, 0);
-            assert!(buffered.snapshot.used[Good::Railway as usize - 1] > 0);
+            assert!(buffered.snapshot.used[Good::Railway] > 0);
         }
         ClaimContention::Present => {
             assert!(
@@ -1814,7 +1814,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
                 (0..seller)
                     .map(|actor| recovered.get(Field::Purchased, actor))
                     .sum::<u64>(),
-                buffered.snapshot.used[Good::Railway as usize - 1],
+                buffered.snapshot.used[Good::Railway],
                 [
                     recovered.get(Field::RailOperating, seller + 1),
                     recovered.get(Field::RailOperating, seller + 2)

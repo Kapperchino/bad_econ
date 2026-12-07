@@ -6,7 +6,7 @@ use crate::simulation::registry::request::{RequestKind, RequestWord};
 use crate::{
     arithmetic::{add, mul},
     domain::{
-        ActorKind, ActorRows, Field, Good, Scenario, State, StateColumn,
+        ActorKind, ActorRows, ColumnIndex, Field, Good, LayoutColumn, Scenario, State, StateColumn,
         enterprise::{EnterpriseState, EstateStatus, Ownership, OwnershipShare},
         finance::{LoanField, LoanStatus},
         property::PropertyConfig,
@@ -238,14 +238,14 @@ impl EstateRegion {
         })
     }
 
-    fn transfers(self, column: StateColumn) -> bool {
+    fn transfers(self, column: ColumnIndex) -> bool {
         matches!(self, Self::Shared) || !TransferableAssets::is_land(column)
     }
 }
 
 fn transfer_estate(state: &mut State, scenario: &Scenario, from: usize, to: usize) -> Result<()> {
     let region = EstateRegion::of(scenario, state, from, to)?;
-    TransferableAssets::estate(scenario.ring())
+    TransferableAssets::estate(scenario.layout())
         .filter(|&column| region.transfers(column))
         .try_for_each(|column| {
             let amount = state.get(column, from);
@@ -301,26 +301,23 @@ struct Freight {
 
 impl Freight {
     fn recount(state: &mut State, scenario: &Scenario, actor: usize) -> Result<Self> {
-        let ring = scenario.ring();
+        let layout = scenario.layout();
         let wage = u64::from(scenario.config().wage);
         Good::ALL
             .into_iter()
             .try_fold(Self::default(), |freight, good| {
                 let (freight, transit) =
-                    (0..ring).try_fold((freight, 0u64), |(freight, transit), slot| {
+                    (0..layout.ring()).try_fold((freight, 0u64), |(freight, transit), slot| {
                         let waiting = state.get(
-                            StateColumn::Cartage {
-                                good,
-                                days: slot,
-                                ring,
-                            },
+                            layout.column(LayoutColumn::Cartage { good, days: slot }),
                             actor,
                         );
                         let awaiting = add(freight.awaiting, waiting)?;
                         let rate =
                             slot as u64 * u64::from(CART_BILLABLE_MINUTES_PER_UNIT_DAY) * wage;
                         let payable = add(freight.payable, mul(waiting, rate)?)?;
-                        let shipped = state.get(StateColumn::Shipment { good, slot, ring }, actor);
+                        let shipped =
+                            state.get(layout.column(LayoutColumn::Shipment { good, slot }), actor);
                         let transit = add(transit, add(shipped, waiting)?)?;
                         anyhow::Ok((
                             Self {
@@ -399,7 +396,7 @@ fn liquidate(
                 .rows
                 .get(&share.household)
                 .context("liquidation shareholder is missing")?;
-            TransferableAssets::liquidation(scenario.ring()).try_for_each(|column| {
+            TransferableAssets::liquidation(scenario.layout()).try_for_each(|column| {
                 let balance = state.get(column, firm);
                 let amount = share.portion(balance);
                 state.set(column, firm, balance - amount);

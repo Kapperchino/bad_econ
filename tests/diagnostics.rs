@@ -42,8 +42,8 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
     }
     let closing = simulation.download()?;
     let accounts = &simulation.snapshot.economy.accounts;
-    assert!(accounts.iter().any(|account| account.profit() < 0));
-    assert!(accounts.iter().any(|account| account.revenue > 0));
+    assert!(accounts.values().any(|account| account.profit() < 0));
+    assert!(accounts.values().any(|account| account.revenue > 0));
     for (index, actor) in closing
         .actors
         .iter()
@@ -66,11 +66,10 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
                         trading.get(Field::Price, index)
                     } else {
                         trading.get(
-                            StateColumn::Retail {
+                            scenario.layout().column(LayoutColumn::Retail {
                                 account: RetailAccount::Quote,
                                 good,
-                                fields: scenario.fields(),
-                            },
+                            }),
                             index,
                         )
                     };
@@ -103,7 +102,7 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
             .snapshot
             .economy
             .active_by_good
-            .iter()
+            .values()
             .sum::<u64>(),
         closing
             .actors

@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::{
-    Experiment, FirmSeed, HouseholdSeed, Market, Phase, PhaseEvidence, Population, Position,
-    Scenario, Technique,
+    Experiment, FirmSeed, HouseholdSeed, Market, PerGood, Phase, PhaseEvidence, Population,
+    Position, Scenario, Technique,
     commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, RELATIONSHIP_WORDS},
     enterprise::MerchantSite,
 };
@@ -223,14 +223,14 @@ fn tools_market() -> anyhow::Result<Scenario> {
             identity: 1,
             position: site,
             cash: 1000,
-            inventories: [0; Good::COUNT],
+            inventories: PerGood::default(),
             fatigue: 0,
         }],
         firms: (2..=12)
             .map(|identity| {
-                let mut inventories = [0; Good::COUNT];
+                let mut inventories = PerGood::default();
                 if identity < 8 {
-                    inventories[Good::Tools as usize - 1] = 100;
+                    inventories[Good::Tools] = 100;
                 }
                 FirmSeed {
                     identity,
@@ -570,7 +570,7 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
         .iter_mut()
         .find(|f| f.identity == 7)
         .unwrap()
-        .inventories[Good::Tools as usize - 1] = 25;
+        .inventories[Good::Tools] = 25;
     let scenario = Scenario::new(settings)?;
     let device = crate::simulation::tests::device(64)?;
     let first = scenario.population_rows();
@@ -815,8 +815,8 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         let mut settings = scenario.config().clone();
         for firm in &mut settings.population.as_mut().unwrap().firms {
             match firm.identity {
-                2..=5 => firm.inventories[good as usize - 1] = 0,
-                6 => firm.inventories[good as usize - 1] = spare,
+                2..=5 => firm.inventories[Good::Tools] = 0,
+                6 => firm.inventories[Good::Tools] = spare,
                 12 => firm.cash = 0,
                 _ => (),
             }
@@ -1179,7 +1179,7 @@ fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore() ->
     use crate::simulation::CopyDirection;
 
     let mut settings = tools_market()?.config().clone();
-    settings.population.as_mut().unwrap().households[0].inventories[Good::Bread as usize - 1] = 100;
+    settings.population.as_mut().unwrap().households[0].inventories[Good::Bread] = 100;
     let scenario = Scenario::new(settings)?;
     let mut opening = scenario.initial()?;
     let homes = scenario.population_rows();

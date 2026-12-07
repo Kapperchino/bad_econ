@@ -392,7 +392,7 @@ impl Network {
                 regions: device.tensor(&topology.regions),
                 segment_regions: device.tensor(&topology.segment_regions),
                 region_count: geography.regions.len() as u32,
-                region_base: crate::domain::StateColumn::ring_end(scenario.ring()) as u32,
+                region_base: scenario.layout().ring_end() as u32,
                 region_blocks: geography.blocks(scenario.actors()) as u32,
                 initial_actors: scenario.actors() as u32,
                 units_per_level: config.units_per_level,

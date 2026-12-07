@@ -54,13 +54,13 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         .into_iter()
         .enumerate()
         .map(|(index, good)| {
-            let mut inventories = [0; Good::COUNT];
+            let mut inventories = PerGood::default();
             match good {
                 Good::Construction => {
-                    inventories[Good::Wood as usize - 1] = 100;
-                    inventories[Good::Tools as usize - 1] = 100;
+                    inventories[Good::Wood] = 100;
+                    inventories[Good::Tools] = 100;
                 }
-                _ => inventories[good as usize - 1] = 2000,
+                _ => inventories[good] = 2000,
             }
             FirmSeed {
                 identity: 1000 + index as u64,
@@ -94,7 +94,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     });
     let shop = &mut config.population.as_mut().unwrap().firms[4];
     shop.cash = 100_000;
-    shop.inventories[Good::Bread as usize - 1] = 0;
+    shop.inventories[Good::Bread] = 0;
     config.distributors = vec![enterprise::Distributor {
         firm: shop.identity,
         good: Good::Bread,
@@ -218,7 +218,7 @@ fn transition_economy() -> Result<Scenario> {
         households: Households {
             position: Position { x: 0, y: 0 },
             cash: 5000,
-            inventories: [0; Good::COUNT],
+            inventories: PerGood::default(),
         }
         .seeds(1..=3),
         firms: [400, 700, 900]
@@ -306,16 +306,16 @@ fn liquidation_distributes_assets_and_deliveries_by_shares_without_reusing_ident
     for (index, firm) in population.firms.iter_mut().enumerate() {
         firm.owner = index as u64 + 1;
     }
-    population.firms[0].inventories = [0; Good::COUNT];
-    population.firms[0].inventories[Good::Tools as usize - 1] = 5;
-    population.firms[0].inventories[Good::Bread as usize - 1] = 7;
+    population.firms[0].inventories = PerGood::default();
+    population.firms[0].inventories[Good::Tools] = 5;
+    population.firms[0].inventories[Good::Bread] = 7;
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
     state.day = 26;
     state.set(Field::Bread, 3, 0);
     let slot = 28 % scenario.ring();
     let delivery = state
-        .shipment_coordinate(Good::Bread, slot, scenario.ring(), 3)
+        .shipment_coordinate(Good::Bread, slot, scenario.layout(), 3)
         .0 as usize;
     state.values[delivery] = 7;
     state.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len() + 3] = 7;

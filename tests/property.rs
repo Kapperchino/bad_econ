@@ -58,9 +58,9 @@ fn development() -> Result<ScenarioConfig> {
             .into_iter()
             .enumerate()
             .map(|(index, good)| {
-                let mut inventories = [0; Good::COUNT];
-                inventories[Good::Tools as usize - 1] = 40;
-                inventories[Good::Wood as usize - 1] = 40;
+                let mut inventories = PerGood::default();
+                inventories[Good::Tools] = 40;
+                inventories[Good::Wood] = 40;
                 FirmSeed {
                     identity: 101 + index as u64,
                     position: Position { x: 250, y: 250 },
@@ -143,7 +143,7 @@ fn unused_contractor_capacity_expires_without_using_wood_or_tools_on_gpu() -> Re
     let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let state = simulation.download()?;
-    let good = Good::Construction as usize - 1;
+    let good = Good::Construction;
     assert!(simulation.snapshot.produced[good] > 0);
     assert_eq!(
         simulation.snapshot.consumption[good],
@@ -180,17 +180,11 @@ fn contractors_build_housing_farms_and_factories_and_displace_only_local_farmers
             initial.get(Field::Grain, household)
         );
     }
-    assert!(simulation.snapshot.produced[Good::Construction as usize - 1] > 0);
-    assert_eq!(
-        simulation.snapshot.inventories[Good::Construction as usize - 1],
-        0
-    );
-    assert_eq!(
-        simulation.snapshot.transit[Good::Construction as usize - 1],
-        0
-    );
-    assert!(simulation.snapshot.used[Good::Wood as usize - 1] > 0);
-    assert!(simulation.snapshot.used[Good::Tools as usize - 1] > 0);
+    assert!(simulation.snapshot.produced[Good::Construction] > 0);
+    assert_eq!(simulation.snapshot.inventories[Good::Construction], 0);
+    assert_eq!(simulation.snapshot.transit[Good::Construction], 0);
+    assert!(simulation.snapshot.used[Good::Wood] > 0);
+    assert!(simulation.snapshot.used[Good::Tools] > 0);
     assert_eq!(first.get(Field::Produced, 9), 0);
     assert_eq!(first.get(Field::Produced, 10), 0);
     assert_eq!(first.get(Field::OccupiedPlots, 9), 0);
@@ -199,14 +193,8 @@ fn contractors_build_housing_farms_and_factories_and_displace_only_local_farmers
         simulation.advance()?;
         replay.advance()?;
         assert_eq!(simulation.download()?, replay.download()?);
-        assert_eq!(
-            simulation.snapshot.inventories[Good::Construction as usize - 1],
-            0
-        );
-        assert_eq!(
-            simulation.snapshot.transit[Good::Construction as usize - 1],
-            0
-        );
+        assert_eq!(simulation.snapshot.inventories[Good::Construction], 0);
+        assert_eq!(simulation.snapshot.transit[Good::Construction], 0);
     }
     let completed = simulation.download()?;
     for site in [0, 9, 10] {

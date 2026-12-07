@@ -20,12 +20,13 @@ pub use phase::{Market, Phase, PhaseEvidence};
 pub use policy::PerMille;
 pub(crate) use scenario::DemographicRecords;
 pub use scenario::{
-    Experiment, SCENARIO_VERSION, Scenario, ScenarioConfig, ScenarioFeature, ScenarioVersion,
+    Experiment, MillModel, SCENARIO_VERSION, Scenario, ScenarioConfig, ScenarioFeature,
+    ScenarioVersion, StoreNetwork,
 };
 pub use state::{
-    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, CommercialAccount, Field, GoodAccount,
-    PRODUCTION_FIELDS, RetailAccount, STATE_HASH_VERSION, State, StateColumn, TRANSIT_FIELDS,
-    TradingRelationship, USED_FIELDS,
+    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, ColumnIndex, CommercialAccount, Field,
+    GoodAccount, LayoutColumn, PRODUCTION_FIELDS, RetailAccount, RetailHistory, STATE_HASH_VERSION,
+    State, StateColumn, StateLayout, TRANSIT_FIELDS, TradingRelationship, USED_FIELDS,
 };
 
 pub mod bargaining;

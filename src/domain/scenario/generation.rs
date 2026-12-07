@@ -164,16 +164,17 @@ impl Scenario {
             labs,
             ..Default::default()
         });
-        let mut scenario = Self::new(config)?;
-        let railway =
-            railway::RailwayConfig::generated(&scenario.initial_actors, scenario.config.map_size);
-        scenario.set_railway(railway)?;
-        Ok(scenario)
+        let scenario = Self::new(config)?;
+        let railway = railway::RailwayConfig::generated(
+            &scenario.initial_actors,
+            scenario.basis.config.map_size,
+        );
+        scenario.with_railway(railway)
     }
 
     pub(super) fn generated(&self) -> Result<State> {
         let actors = self.actors();
-        let config = &self.config;
+        let config = &self.basis.config;
         let food_reserve = supply::StartingReserves::new(config);
         let settlement = employment::InitialSettlement::new(config);
         let mut state = self.empty_opening_state(self.next_identity());
@@ -184,14 +185,19 @@ impl Scenario {
             let cash = match kind {
                 ActorKind::Household => match &self.cohorts {
                     Some(layout) => layout.rows[actor].cash,
-                    None => self.initial_employment.cash(config, actor)?,
+                    None => self
+                        .basis
+                        .initial_employment
+                        .cash(config, self.source(actor))?,
                 },
-                ActorKind::Firm(_) => self.production.working_cash(config, merchant)?,
+                ActorKind::Firm(_) => self.basis.production.working_cash(config, merchant)?,
             };
             state.set(Field::Cash, actor, cash);
             let farmers = match (kind, &self.cohorts) {
                 (ActorKind::Household, Some(layout)) => Some(layout.rows[actor].farmers),
-                (ActorKind::Household, None) => Some(u32::from(settlement.worker(actor).is_none())),
+                (ActorKind::Household, None) => {
+                    Some(u32::from(settlement.worker(self.source(actor)).is_none()))
+                }
                 _ => None,
             };
             if let Some(farm) =
@@ -212,9 +218,10 @@ impl Scenario {
                     }
                 }
                 ActorKind::Firm(output) => {
-                    for stock in self
-                        .production
-                        .inventory(config, &food_reserve, output, merchant)
+                    for stock in
+                        self.basis
+                            .production
+                            .inventory(config, &food_reserve, output, merchant)
                     {
                         stock.seed(&mut state, actor)?;
                     }
@@ -222,7 +229,7 @@ impl Scenario {
                         Field::Price,
                         actor,
                         u64::from(match merchant {
-                            Some(store) => self.starting_prices.retail(store, config),
+                            Some(store) => self.basis.starting_prices.retail(store, config),
                             None => self.initial_price(output),
                         }),
                     );
@@ -233,7 +240,7 @@ impl Scenario {
                             Economy::Agrarian => {
                                 u64::from(entry.capacity) * u64::from(config.packet_output)
                             }
-                            Economy::Industrial => self.production.daily(output, merchant),
+                            Economy::Industrial => self.basis.production.daily(output, merchant),
                         },
                     );
                 }

@@ -5,7 +5,7 @@ use super::{
     property::PropertyUse,
 };
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ pub const MAINTENANCE_DAYS: u32 = 30;
 pub const DEFAULT_HOUSING_UNITS: u32 = 8;
 pub const EXPANSION_OCCUPANCY_PERCENT: u32 = 95;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct RentalBusiness {
     pub homes: u64,
     pub income: u64,
@@ -590,19 +590,16 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                 tenant,
                 AssignedRow::from(Some(account.landlord)).word(),
             );
-            match (
+            if let (true, ActorKind::Household, 0) = (
                 automatic,
                 state.actors.at(tenant).kind,
                 state.get(Field::LandPlots, tenant),
             ) {
-                (true, ActorKind::Household, 0) => {
-                    plots += match scenario.config().property {
-                        Some(_) => state.get(Field::OccupiedPlots, tenant),
-                        None => u64::from(state.actors.at(tenant).capacity),
-                    };
-                    state.set(Field::OccupiedPlots, tenant, 0);
-                }
-                _ => (),
+                plots += match scenario.config().property {
+                    Some(_) => state.get(Field::OccupiedPlots, tenant),
+                    None => u64::from(state.actors.at(tenant).capacity),
+                };
+                state.set(Field::OccupiedPlots, tenant, 0);
             }
         }
         let site = account.landlord;

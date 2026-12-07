@@ -1,5 +1,8 @@
 use super::policy::policy_document;
-use super::{Actor, ActorKind, Field, Good, PerMille, Position, Scenario, ScenarioConfig, State};
+use super::{
+    Actor, ActorKind, Field, Good, PerGood, PerMille, Position, Scenario, ScenarioConfig, State,
+    scenario::SourceIndex,
+};
 use crate::arithmetic::add;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -144,8 +147,8 @@ pub struct HouseholdSeed {
     pub identity: u64,
     pub position: Position,
     pub cash: u64,
-    #[serde(deserialize_with = "super::industry::goods_array")]
-    pub inventories: [u64; Good::COUNT],
+    #[serde(deserialize_with = "PerGood::legacy")]
+    pub inventories: PerGood<u64>,
     pub fatigue: u32,
 }
 
@@ -157,8 +160,8 @@ pub struct FirmSeed {
     pub owner: u64,
     pub good: Good,
     pub cash: u64,
-    #[serde(deserialize_with = "super::industry::goods_array")]
-    pub inventories: [u64; Good::COUNT],
+    #[serde(deserialize_with = "PerGood::legacy")]
+    pub inventories: PerGood<u64>,
     pub capacity: u32,
     pub technique: Technique,
     pub wage: u32,
@@ -221,7 +224,7 @@ impl Population {
             .then_some(population)
             .context("invalid population identities, ownership, positions, or resources")
     }
-    pub fn index_of(&self, identity: u64) -> Option<usize> {
+    pub(super) fn index_of(&self, identity: u64) -> Option<SourceIndex> {
         self.households
             .binary_search_by_key(&identity, |actor| actor.identity)
             .ok()
@@ -231,6 +234,7 @@ impl Population {
                     .ok()
                     .map(|index| self.households.len() + index)
             })
+            .map(SourceIndex)
     }
     fn seed(&self, index: usize) -> Option<Seed<'_>> {
         match index.checked_sub(self.households.len()) {
@@ -249,13 +253,13 @@ impl Population {
             .max(self.firms.last().map(|actor| actor.identity).unwrap_or(0))
             + 1
     }
-    pub fn actor(&self, index: usize) -> Actor {
-        match self.seed(index).expect("population row") {
+    pub(super) fn actor(&self, source: SourceIndex) -> Actor {
+        match self.seed(source.0).expect("population row") {
             Seed::Household(seed) => Actor {
                 identity: seed.identity,
                 position: seed.position,
                 kind: ActorKind::Household,
-                owner: index as u32,
+                owner: source.0 as u32,
                 capacity: 1,
             },
             Seed::Firm(seed) => Actor {
@@ -276,17 +280,16 @@ impl Population {
     pub fn initial(&self, scenario: &Scenario) -> Result<State> {
         let mut state = scenario.empty_opening_state(self.next_identity());
         for (source, seed) in self.households.iter().enumerate() {
-            let row = scenario.row(source);
+            let row = scenario.row(SourceIndex(source));
             for (field, value) in [
                 (Field::Cash, seed.cash),
                 (Field::Fatigue, u64::from(seed.fatigue)),
             ]
             .into_iter()
             .chain(
-                Good::ALL
-                    .map(Field::inventory)
-                    .into_iter()
-                    .zip(seed.inventories),
+                seed.inventories
+                    .iter()
+                    .map(|(good, &value)| (Field::inventory(good), value)),
             ) {
                 state.set(field, row, add(state.get(field, row), value)?);
             }
@@ -308,11 +311,9 @@ impl Population {
                 index,
                 u64::from(seed.capacity) * u64::from(seed.technique.output_ticks),
             );
-            Good::ALL
-                .map(Field::inventory)
-                .into_iter()
-                .zip(seed.inventories)
-                .for_each(|(field, value)| state.set(field, index, value));
+            seed.inventories
+                .iter()
+                .for_each(|(good, &value)| state.set(Field::inventory(good), index, value));
         });
         let totals = self.totals()?;
         state.initial_cash = totals.cash;
@@ -330,18 +331,7 @@ impl Population {
                 cash: actor.cash,
                 goods: actor.inventories,
             }))
-            .try_fold(InitialTotals::default(), |total, next| {
-                let cash = add(total.cash, next.cash)?;
-                let mut goods = total.goods;
-                goods
-                    .iter_mut()
-                    .zip(next.goods)
-                    .try_for_each(|(total, next)| {
-                        *total = add(*total, next)?;
-                        Ok::<_, anyhow::Error>(())
-                    })?;
-                Ok(InitialTotals { cash, goods })
-            })
+            .try_fold(InitialTotals::default(), InitialTotals::plus)
     }
 }
 
@@ -363,5 +353,20 @@ impl Seed<'_> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct InitialTotals {
     pub cash: u64,
-    pub goods: [u64; Good::COUNT],
+    pub goods: PerGood<u64>,
+}
+
+impl InitialTotals {
+    fn plus(self, other: Self) -> Result<Self> {
+        Good::ALL.into_iter().try_fold(
+            Self {
+                cash: add(self.cash, other.cash)?,
+                ..self
+            },
+            |mut total, good| {
+                total.goods[good] = add(total.goods[good], other.goods[good])?;
+                Ok(total)
+            },
+        )
+    }
 }

@@ -78,8 +78,7 @@ impl Simulation {
                 .ok_or_else(|| anyhow::anyhow!("benchmark day timing unavailable"))?;
             let mut output = 0u128;
             for good in crate::domain::Good::ALL {
-                let i = good as usize - 1;
-                output += u128::from(self.snapshot.produced[i].saturating_sub(previous[i]))
+                output += u128::from(self.snapshot.produced[good].saturating_sub(previous[good]))
                     * u128::from(self.scenario.initial_price(good));
             }
             eprintln!(

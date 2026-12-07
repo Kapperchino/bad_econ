@@ -1,5 +1,5 @@
 use super::{
-    ActorKind, ActorRows, Field, Good, Position, Scenario, State, StateColumn, actors::Axis,
+    ActorKind, ActorRows, Field, Good, LayoutColumn, Position, Scenario, State, actors::Axis,
     property::PropertyConfig,
 };
 use anyhow::{Context, Result, anyhow};
@@ -351,7 +351,7 @@ pub enum RailStatus {
     Suspended,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct RailwayBusiness {
     pub built_segments: u64,
     pub operating_segments: u64,
@@ -370,6 +370,7 @@ impl RailwayBusiness {
     }
 }
 
+enumerated! {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug)]
 pub enum RailCapacityField {
@@ -377,9 +378,10 @@ pub enum RailCapacityField {
     Available,
     Demand,
 }
+}
 
 impl RailCapacityField {
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = Self::ALL.len();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -479,10 +481,9 @@ impl RailGeography {
     ) -> usize {
         let stride = scenario.actors();
         state.position(
-            StateColumn::RailCapacity {
-                offset: field as usize * self.blocks(stride) + region / stride,
-                ring: scenario.ring(),
-            },
+            scenario.layout().column(LayoutColumn::RailCapacity(
+                field as usize * self.blocks(stride) + region / stride,
+            )),
             region % stride,
         )
     }

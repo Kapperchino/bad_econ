@@ -29,8 +29,8 @@ fn heating_scenario(households: u32) -> Result<Scenario> {
             .into_iter()
             .enumerate()
             .map(|(index, good)| {
-                let mut inventories = [0; Good::COUNT];
-                inventories[good as usize - 1] = 1000;
+                let mut inventories = PerGood::default();
+                inventories[good] = 1000;
                 Ok(FirmSeed {
                     identity: u64::from(households) + index as u64 + 1,
                     position: Position { x: 0, y: 0 },
@@ -93,8 +93,8 @@ fn cold_households_burn_substitute_fuels_and_conserve_every_unit() -> Result<()>
             .collect::<Vec<_>>(),
         [3, 3, 3, 0, 1]
     );
-    assert_eq!(simulation.snapshot.consumption[Good::Coal as usize - 1], 3);
-    assert_eq!(simulation.snapshot.consumption[Good::Wood as usize - 1], 5);
+    assert_eq!(simulation.snapshot.consumption[Good::Coal], 3);
+    assert_eq!(simulation.snapshot.consumption[Good::Wood], 5);
     assert_eq!(
         state
             .people
@@ -123,7 +123,7 @@ fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()
     config.shipment_speed = 50;
     let population = config.population.as_mut().unwrap();
     population.households[0].cash = 3;
-    population.households[0].inventories[Good::Bread as usize - 1] = 100;
+    population.households[0].inventories[Good::Bread] = 100;
     population.firms[0].price = 3;
     population.firms[0].cash = 500;
     population.firms[1].price = 1;
@@ -174,7 +174,10 @@ fn unheated_exposure_has_a_distinct_cause_and_checkpoint_replay() -> Result<()> 
     replay.advance()?;
     let state = original.download()?;
     assert_eq!(state, replay.download()?);
-    assert_eq!(original.snapshot.population.deaths, [0, 0, 0, 3]);
+    assert_eq!(
+        original.snapshot.population.deaths,
+        demography::DeathCounts::from([0, 0, 0, 3])
+    );
     assert_eq!(original.snapshot.population.living, 0);
     assert!(state.people.iter().all(|person| matches!(
         person.state,

@@ -88,7 +88,7 @@ impl Simulation {
                 &self.economy.state,
                 &self.recovery.audited,
                 self.economy.config.state_stride as usize,
-                self.scenario.ring(),
+                self.scenario.layout(),
             ),
             CopyDirection::Restore => {
                 self.recovery

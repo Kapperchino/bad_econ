@@ -1,5 +1,5 @@
 use super::{
-    Economy, Good, PerGood, ScenarioConfig,
+    Economy, Good, MillModel, PerGood, ScenarioConfig,
     enterprise::{HouseholdProduction, MerchantSite},
     food,
 };
@@ -130,8 +130,8 @@ fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 
         (_, Good::Railway, _) => good.initial_price(),
         (Economy::Agrarian, _, _) => good.initial_price(),
         (Economy::Industrial, _, _) => {
-            let technique = match good {
-                Good::Flour if config.historical_mills() => {
+            let technique = match (good, config.historical_mills()) {
+                (Good::Flour, MillModel::Historical) => {
                     food::FlourMill::TraditionalWindmill
                         .recipe(config)
                         .technique

@@ -1,4 +1,4 @@
-use super::codes::{WordCode, word_codes};
+use super::codes::{Counts, word_codes};
 use super::policy::policy_document;
 use super::{Field, Good, PerMille, State};
 use anyhow::{Context, Result, anyhow};
@@ -221,7 +221,7 @@ impl DemographicPolicy {
             0 => 0,
             age if age < self.minimum_work_age_years => 1,
             age if age >= self.retirement_age_years => 4,
-            0..45 => 2,
+            1..45 => 2,
             _ => 3,
         }
     }
@@ -254,9 +254,9 @@ impl DemographicPolicy {
                 .collect(),
             people => people.to_vec(),
         };
-        self.from_seeds(state, seeds)
+        self.seeded(state, seeds)
     }
-    pub(super) fn from_seeds(&self, state: &State, seeds: Vec<PersonSeed>) -> Result<Vec<Person>> {
+    pub(super) fn seeded(&self, state: &State, seeds: Vec<PersonSeed>) -> Result<Vec<Person>> {
         let households = state
             .actors
             .iter()
@@ -332,41 +332,25 @@ impl Occupation {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub type OccupationCounts = Counts<Occupation, { Occupation::ALL.len() }>;
+pub type DeathCounts = Counts<DeathCause, { DeathCause::ALL.len() }>;
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct PopulationObservation {
-    #[serde(default)]
-    pub occupations: [u64; 6],
+    pub occupations: OccupationCounts,
     pub living: u64,
     pub dependents: u64,
     pub births: u64,
-    #[serde(deserialize_with = "death_counts")]
-    pub deaths: [u64; 4],
+    pub deaths: DeathCounts,
     pub work_minutes: u64,
     pub famine_exposure: u64,
-    #[serde(default)]
     pub cold_exposure: u64,
-}
-
-fn death_counts<'de, D>(deserializer: D) -> std::result::Result<[u64; 4], D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let counts = Vec::<u64>::deserialize(deserializer)?;
-    match counts.as_slice() {
-        [background, occupational, famine] => Ok([*background, *occupational, *famine, 0]),
-        [background, occupational, famine, cold] => {
-            Ok([*background, *occupational, *famine, *cold])
-        }
-        _ => Err(serde::de::Error::custom(
-            "expected three or four death causes",
-        )),
-    }
 }
 
 impl PopulationObservation {
     pub fn unemployment_rate(&self) -> Option<f64> {
-        let unemployed = self.occupations[Occupation::Unemployed as usize];
-        let workforce = unemployed + self.occupations[Occupation::WageWorker as usize];
+        let unemployed = self.occupations[Occupation::Unemployed];
+        let workforce = unemployed + self.occupations[Occupation::WageWorker];
         match workforce {
             0 => None,
             count => Some(100.0 * unemployed as f64 / count as f64),
@@ -445,12 +429,10 @@ impl PopulationObservation {
                             _ if participant => Occupation::Unemployed,
                             _ => Occupation::OtherAdult,
                         };
-                        observation.occupations[category as usize] += 1;
+                        observation.occupations[category] += 1;
                         observation.dependents += u64::from(category == Occupation::Dependent);
                     }
-                    LivingState::Deceased { cause, .. } => {
-                        observation.deaths[cause.word() as usize - 1] += 1
-                    }
+                    LivingState::Deceased { cause, .. } => observation.deaths[cause] += 1,
                 }
                 observation.work_minutes += u64::from(person.work_minutes);
                 observation.famine_exposure += u64::from(person.famine_exposure);
@@ -597,23 +579,21 @@ impl CohortPopulation {
                 _ => adults - owner,
             };
             let paid = value(Employed).min(adults - owner - farmers);
-            let counts = [
-                farmers,
-                paid,
-                owner,
-                adults - owner - farmers - paid,
-                dependents,
-                0,
-            ];
-            for (sum, count) in total.occupations.iter_mut().zip(counts) {
-                *sum += count;
-            }
+            [
+                (Occupation::Farmer, farmers),
+                (Occupation::WageWorker, paid),
+                (Occupation::Owner, owner),
+                (Occupation::Unemployed, adults - owner - farmers - paid),
+                (Occupation::Dependent, dependents),
+            ]
+            .into_iter()
+            .for_each(|(occupation, count)| total.occupations[occupation] += count);
             total.living += living;
             total.dependents += dependents;
             total.births += value(CohortBirths);
-            for (sum, cause) in total.deaths.iter_mut().zip(DeathCause::ALL) {
-                *sum += value(cause.field());
-            }
+            DeathCause::ALL
+                .into_iter()
+                .for_each(|cause| total.deaths[cause] += value(cause.field()));
             total.work_minutes += value(Hours) + value(HomeMinutes) + value(CartageMinutes);
             total.famine_exposure += living * value(CohortFamineExposure);
             total.cold_exposure += living * value(CohortColdExposure);

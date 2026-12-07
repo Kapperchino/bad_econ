@@ -106,13 +106,8 @@ fn repeated_harvests_supply_the_industrial_population_on_gpu() -> Result<()> {
         }
         let population = &simulation.snapshot.population;
         assert!(population.living >= u64::from(people) * 9 / 10);
-        assert!(
-            population.deaths[demography::DeathCause::Famine as usize - 1] < u64::from(people) / 20
-        );
-        assert_eq!(
-            simulation.snapshot.household_production[Good::Flour as usize - 1],
-            0
-        );
+        assert!(population.deaths[demography::DeathCause::Famine] < u64::from(people) / 20);
+        assert_eq!(simulation.snapshot.household_production[Good::Flour], 0);
     }
     Ok(())
 }
@@ -169,8 +164,8 @@ fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
         households: (1..=12)
             .map(|identity| {
                 let mut inventories = Good::food([0, 0, 100_000]);
-                inventories[Good::Wood as usize - 1] = 100_000;
-                inventories[Good::Tools as usize - 1] = 1;
+                inventories[Good::Wood] = 100_000;
+                inventories[Good::Tools] = 1;
                 HouseholdSeed {
                     identity,
                     position: Position { x: 500, y: 500 },
@@ -190,7 +185,7 @@ fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
                 owner: 1,
                 good,
                 cash: 1_000_000,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,
@@ -404,7 +399,7 @@ fn threshing_and_consolidation_respect_rotation_and_seed_corn_on_gpu() -> Result
         total_plots: 4,
         allocations: Vec::new(),
     });
-    config.population.as_mut().unwrap().firms[0].inventories[Good::Tools as usize - 1] = 10;
+    config.population.as_mut().unwrap().firms[0].inventories[Good::Tools] = 10;
     config.research = Some(ResearchConfig {
         labs: vec![ResearchLab {
             owner: 13,
@@ -497,8 +492,8 @@ fn household_wheat_market(grain: u64, bread: u64, timber_wage: u32) -> Result<Sc
     for household in &mut population.households[1..] {
         household.position.x = 0;
     }
-    population.households[0].inventories[Good::Grain as usize - 1] = grain;
-    population.households[0].inventories[Good::Bread as usize - 1] = bread;
+    population.households[0].inventories[Good::Grain] = grain;
+    population.households[0].inventories[Good::Bread] = bread;
     let mill = &mut population.firms[0];
     mill.good = Good::Flour;
     mill.technique = Technique::new(60, 10, 10)?;
@@ -550,7 +545,7 @@ fn grain_dealer_orders_against_the_harvest_at_delivery_on_gpu() -> Result<()> {
             let mut opening = config.clone();
             let firms = &mut opening.population.as_mut().unwrap().firms;
             firms[0].cash = 0;
-            firms[1].inventories[Good::Grain as usize - 1] = target - gap;
+            firms[1].inventories[Good::Grain] = target - gap;
             let scenario = Scenario::new(opening)?;
             let mut state = scenario.initial()?;
             state.day = day;
@@ -588,10 +583,10 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
         margin_per_mille: PerMille::literal(250),
     });
     for good in [Good::Cotton, Good::Dye, Good::Flax, Good::Wood] {
-        warehouse.inventories[good as usize - 1] = 150;
+        warehouse.inventories[good] = 150;
     }
     for producer in &mut firms[1..] {
-        producer.inventories[producer.good as usize - 1] = 100;
+        producer.inventories[producer.good] = 100;
     }
     let scenario = Scenario::new(config)?;
     let dealer = scenario.index_of(13).unwrap();
@@ -680,9 +675,9 @@ fn farmers_short_of_food_money_can_sell_when_distributor_orders_are_scarce_on_gp
     config.food = Some(FoodPolicy::industrial());
     config.distributors[0].units_per_shift = 1;
     let population = config.population.as_mut().unwrap();
-    population.households[1].inventories[Good::Grain as usize - 1] = 100;
+    population.households[1].inventories[Good::Grain] = 100;
     for household in &mut population.households[..2] {
-        household.inventories[Good::Bread as usize - 1] = 0;
+        household.inventories[Good::Bread] = 0;
     }
     for producer in &mut population.firms {
         if producer.identity != 14 {
@@ -694,7 +689,7 @@ fn farmers_short_of_food_money_can_sell_when_distributor_orders_are_scarce_on_gp
         let households = &mut run.population.as_mut().unwrap().households;
         households[seller].cash = 0;
         households[1 - seller].cash = cash;
-        households[1 - seller].inventories[Good::Bread as usize - 1] = bread;
+        households[1 - seller].inventories[Good::Bread] = bread;
         let scenario = Scenario::new(run)?;
         let mut state = scenario.initial()?;
         for farmer in [0, 1] {
@@ -774,7 +769,7 @@ fn a_mill_rebuilds_its_grain_buffer_and_reserves_for_installed_capacity_on_gpu()
     let mut config = grain_dealer_scenario(0, 100_000)?.config().clone();
     config.economy = Economy::Industrial;
     config.behavior.price_response = PerMille::ZERO;
-    config.population.as_mut().unwrap().firms[1].inventories[Good::Grain as usize - 1] = 100;
+    config.population.as_mut().unwrap().firms[1].inventories[Good::Grain] = 100;
     let coverage = u64::from(config.coverage);
     let scenario = Scenario::new(config)?;
     let mill = scenario.index_of(13).unwrap();
@@ -823,14 +818,14 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
     population.households[2].position = population.firms[0].position;
     population.households[0].cash = 0;
     for household in &mut population.households {
-        household.inventories[Good::Bread as usize - 1] = 0;
+        household.inventories[Good::Bread] = 0;
     }
     for firm in &mut population.firms {
         if firm.identity != 14 && firm.identity != 13 {
             firm.cash = 0;
         }
     }
-    population.firms[0].inventories[Good::Flour as usize - 1] = 100;
+    population.firms[0].inventories[Good::Flour] = 100;
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
     let dealer = scenario.index_of(14).unwrap();
@@ -877,7 +872,7 @@ fn grain_distributor_orders_only_what_its_staff_can_handle_on_gpu() -> Result<()
         .take(6)
     {
         household.position.x = 500;
-        household.inventories[Good::Grain as usize - 1] = 100_000;
+        household.inventories[Good::Grain] = 100_000;
     }
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
@@ -933,7 +928,7 @@ fn grain_collection_reaches_small_farms_within_the_dealers_stock_window_on_gpu()
     });
     for household in &mut config.population.as_mut().unwrap().households {
         household.position.x = 500;
-        household.inventories[Good::Grain as usize - 1] = 12;
+        household.inventories[Good::Grain] = 12;
     }
     let scenario = Scenario::new(config)?;
     let dealer = scenario.index_of(14).unwrap();
@@ -1029,7 +1024,7 @@ fn mill_buys_wheat_directly_at_one_hundred_hectares_on_gpu() -> Result<()> {
     let farm = &mut config.population.as_mut().unwrap().firms[1];
     farm.good = Good::Grain;
     farm.position.x = 500;
-    farm.inventories[Good::Grain as usize - 1] = 100;
+    farm.inventories[Good::Grain] = 100;
     let scenario = Scenario::new(config)?;
     let mill = scenario.index_of(13).unwrap();
     let farm = scenario.index_of(14).unwrap();
@@ -1059,15 +1054,15 @@ fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Resul
     shop.good = Good::Bread;
     shop.technique = Technique::new(60, 1, 1)?;
     shop.position.x = 500;
-    shop.inventories = [0; Good::COUNT];
+    shop.inventories = PerGood::default();
     shop.cash = 100_000;
     let customer = &mut config.population.as_mut().unwrap().households[2];
     customer.position.x = 500;
-    customer.inventories[Good::Bread as usize - 1] = 0;
+    customer.inventories[Good::Bread] = 0;
     let dealer = &mut config.population.as_mut().unwrap().firms[1];
     dealer.good = Good::Bread;
     dealer.technique = Technique::new(60, 1, 1)?;
-    dealer.inventories[Good::Bread as usize - 1] = 20;
+    dealer.inventories[Good::Bread] = 20;
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
     let mill = scenario.index_of(13).unwrap();

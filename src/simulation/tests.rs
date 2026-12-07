@@ -200,7 +200,7 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
     initial.set(Field::ParentHousehold, 1, initial.actors.at(0).identity);
     let accounts = initial.actors.len();
     let shipment = initial
-        .shipment_coordinate(Good::Bread, 0, scenario.ring(), 0)
+        .shipment_coordinate(Good::Bread, 0, scenario.layout(), 0)
         .0 as usize;
     let transit = (TRANSIT_FIELDS + Good::Bread as usize - 1) * accounts;
     initial.set(Field::Bread, 0, initial.get(Field::Bread, 0) - 1);
@@ -520,7 +520,7 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
     ];
     let slot = (initial.day % scenario.ring() as u64) as usize;
     let delivery = initial
-        .shipment_coordinate(Good::Bread, slot, scenario.ring(), 0)
+        .shipment_coordinate(Good::Bread, slot, scenario.layout(), 0)
         .0 as usize;
     initial.set(Field::Bread, 0, initial.get(Field::Bread, 0) - 1);
     initial.values[delivery] += 1;
@@ -975,7 +975,7 @@ fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment
             .shipment_coordinate(
                 Good::Grain,
                 initial.day as usize % scenario.ring(),
-                scenario.ring(),
+                scenario.layout(),
                 firm,
             )
             .0 as usize;
@@ -1103,8 +1103,8 @@ fn sparse_market_scenario() -> Result<Scenario> {
             .map(|household| {
                 let actor = initial.actors.at(household);
                 let mut inventories =
-                    Good::ALL.map(|good| initial.get(Field::inventory(good), household));
-                inventories[Good::Bread as usize - 1] = match household % 3 {
+                    PerGood::from_fn(|good| initial.get(Field::inventory(good), household));
+                inventories[Good::Bread] = match household % 3 {
                     0 => 500,
                     _ => 0,
                 };
@@ -1132,7 +1132,7 @@ fn sparse_market_scenario() -> Result<Scenario> {
                         .good()
                         .ok_or_else(|| anyhow::anyhow!("expected a firm"))?,
                     cash: initial.get(Field::Cash, firm),
-                    inventories: Good::ALL.map(|good| initial.get(Field::inventory(good), firm)),
+                    inventories: PerGood::from_fn(|good| initial.get(Field::inventory(good), firm)),
                     capacity: actor.capacity,
                     technique: generated.configured_technique(firm),
                     wage: initial.get(Field::Wage, firm) as u32,
@@ -1300,7 +1300,7 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
                 owner: 1,
                 good: Good::Bread,
                 cash: 5000,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique::new(1, 1, 1).expect("one-minute packet"),
                 wage: 1,
@@ -1547,7 +1547,7 @@ fn acquisition_config(seed: u64) -> Result<ScenarioConfig> {
                     6 => 40,
                     _ => 41,
                 },
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,
@@ -1636,7 +1636,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
         );
         #[cfg(feature = "viewer")]
         {
-            let rows = sim.company_report()?.companies;
+            let rows = crate::viewer::companies::CompanyReport::new(sim.firm_sites()?)?.companies;
             assert_eq!(rows.len(), if sold { 1 } else { 2 });
             let owner = rows
                 .iter()

@@ -73,7 +73,7 @@ fn network() -> Result<ScenarioConfig> {
                     _ => 0,
                 },
                 inventories: match identity {
-                    1 => [0; Good::COUNT],
+                    1 => PerGood::default(),
                     _ => Good::food([0, 0, 100]),
                 },
                 fatigue: 0,
@@ -90,13 +90,13 @@ fn network() -> Result<ScenarioConfig> {
         .into_iter()
         .enumerate()
         .map(|(index, good)| {
-            let mut inventories = [0; Good::COUNT];
+            let mut inventories = PerGood::default();
             match good {
-                Good::Bread => inventories[Good::Bread as usize - 1] = 1000,
+                Good::Bread => inventories[Good::Bread] = 1000,
                 Good::Railway => {
-                    inventories[Good::Coal as usize - 1] = 20;
-                    inventories[Good::Steel as usize - 1] = 20;
-                    inventories[Good::Locomotives as usize - 1] = 20;
+                    inventories[Good::Coal] = 20;
+                    inventories[Good::Steel] = 20;
+                    inventories[Good::Locomotives] = 20;
                 }
                 _ => (),
             }
@@ -135,7 +135,7 @@ fn restocking_network(shops: u32) -> Result<ScenarioConfig> {
     let mut config = network()?;
     let population = config.population.as_mut().unwrap();
     for household in &mut population.households {
-        household.inventories[Good::Bread as usize - 1] = 100;
+        household.inventories[Good::Bread] = 100;
     }
     super::fixtures::add_bread_shops(
         &mut config,
@@ -151,7 +151,7 @@ fn delivered(state: &State, scenario: &Scenario, day: usize) -> u64 {
         .shipment_coordinate(
             Good::Bread,
             day % scenario.ring(),
-            scenario.ring(),
+            scenario.layout(),
             scenario.index_of(20).unwrap(),
         )
         .0 as usize]
@@ -186,9 +186,9 @@ fn connected_railways_charge_freight_and_foreign_track_fees_on_gpu() -> Result<(
             .sum();
         assert_eq!(payroll, 60);
     }
-    assert_eq!(simulation.snapshot.used[Good::Coal as usize - 1], 8);
-    assert_eq!(simulation.snapshot.used[Good::Steel as usize - 1], 12);
-    assert_eq!(simulation.snapshot.used[Good::Locomotives as usize - 1], 4);
+    assert_eq!(simulation.snapshot.used[Good::Coal], 8);
+    assert_eq!(simulation.snapshot.used[Good::Steel], 12);
+    assert_eq!(simulation.snapshot.used[Good::Locomotives], 4);
     let encoded = serde_json::to_vec(&simulation.checkpoint()?)?;
     let mut replay =
         Simulation::from_checkpoint(serde_json::from_slice(&encoded)?, support::device(64)?)?;
@@ -252,9 +252,7 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
         let mut config = restocking_network(1)?;
         match missing {
             None => config.railway.segments[1].from.x = 401,
-            Some(good) => {
-                config.population.as_mut().unwrap().firms[2].inventories[good as usize - 1] = 0
-            }
+            Some(good) => config.population.as_mut().unwrap().firms[2].inventories[good] = 0,
         }
         let scenario = Scenario::new(config)?;
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
@@ -346,7 +344,7 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
         let rail_units = (first_shop..first_shop + shops as usize)
             .map(|buyer| {
                 state.values[state
-                    .shipment_coordinate(Good::Bread, 1, scenario.ring(), buyer)
+                    .shipment_coordinate(Good::Bread, 1, scenario.layout(), buyer)
                     .0 as usize]
             })
             .sum::<u64>();
@@ -368,11 +366,11 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     config.household_production = enterprise::HouseholdProduction::industrial();
     let population = config.population.as_mut().unwrap();
     for household in &mut population.households {
-        household.inventories[Good::Bread as usize - 1] = 1000;
+        household.inventories[Good::Bread] = 1000;
     }
     let farmer = &mut population.households[0];
     farmer.position = Position { x: 0, y: 0 };
-    farmer.inventories[Good::Grain as usize - 1] = 93;
+    farmer.inventories[Good::Grain] = 93;
     let dealer = &mut population.firms[0];
     dealer.good = Good::Grain;
     dealer.technique = Technique::new(5, 0, 24)?;
@@ -402,7 +400,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     assert_eq!(delivered.get(Field::Grain, 0), 92);
     assert_eq!(
         delivered.values[delivered
-            .shipment_coordinate(Good::Grain, 1, scenario.ring(), dealer)
+            .shipment_coordinate(Good::Grain, 1, scenario.layout(), dealer)
             .0 as usize],
         1
     );

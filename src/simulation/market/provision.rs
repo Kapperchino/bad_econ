@@ -321,8 +321,8 @@ impl Simulation {
 mod tests {
     use super::*;
     use crate::domain::{
-        Experiment, Field, FirmSeed, HouseholdSeed, PerMille, Population, Position, RetailAccount,
-        Scenario, ScenarioConfig, State, Technique,
+        Experiment, Field, FirmSeed, HouseholdSeed, PerGood, PerMille, Population, Position,
+        RetailAccount, Scenario, ScenarioConfig, State, Technique,
         commerce::*,
         enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState, MerchantSite},
     };
@@ -357,7 +357,7 @@ mod tests {
                 identity: 1,
                 position: SITE,
                 cash: 1000,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 fatigue: 0,
             }],
             firms: goods
@@ -369,7 +369,7 @@ mod tests {
                     owner: 1,
                     position: at(slot),
                     cash: 10000,
-                    inventories: [0; Good::COUNT],
+                    inventories: PerGood::default(),
                     capacity: 1,
                     technique: Technique::new(60, 1, 10).expect("valid recipe"),
                     wage: 1,
@@ -694,8 +694,8 @@ mod seller_feedback_canary {
     use super::*;
     use crate::{
         domain::{
-            Experiment, Field, FirmSeed, HouseholdSeed, PerMille, Population, Position,
-            RetailAccount, Scenario, ScenarioConfig, State, StateColumn, Technique,
+            Experiment, Field, FirmSeed, HouseholdSeed, LayoutColumn, PerGood, PerMille,
+            Population, Position, RetailAccount, Scenario, ScenarioConfig, State, Technique,
             enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
         },
         simulation::{
@@ -783,7 +783,7 @@ mod seller_feedback_canary {
                         identity: row as u64 + 1,
                         position,
                         cash: if row < self.funded { 100 } else { 0 },
-                        inventories: [0; Good::COUNT],
+                        inventories: PerGood::default(),
                         fatigue: 0,
                     })
                     .collect(),
@@ -898,11 +898,10 @@ mod seller_feedback_canary {
                 .clear(&mut full, trace, &mut PhaseEvidence::default())?;
                 full.fault_check()?;
                 let records = full.download()?;
-                let order_field = StateColumn::Retail {
+                let order_field = full.scenario.layout().column(LayoutColumn::Retail {
                     account: RetailAccount::Orders,
                     good: Good::Bread,
-                    fields: full.scenario.fields(),
-                };
+                });
                 let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
                 let orders = stores.map(|seller| records.get(order_field, seller));
                 let missing =
@@ -958,11 +957,12 @@ mod seller_feedback_canary {
                 initial.set(Field::NutritionNeed, household, 4);
                 initial.set(Field::HouseholdBudget, household, 960);
             }
-            let fields = simulation.scenario.fields();
-            let flour = |account| StateColumn::Retail {
-                account,
-                good: Good::Flour,
-                fields,
+            let layout = simulation.scenario.layout();
+            let flour = |account| {
+                layout.column(LayoutColumn::Retail {
+                    account,
+                    good: Good::Flour,
+                })
             };
             let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
             for ((seller, stock), quote) in stores.into_iter().zip([5, 24, 24]).zip([10, 11, 1001])

@@ -40,7 +40,7 @@ fn diet_config() -> Result<ScenarioConfig> {
                 owner: 1,
                 good,
                 cash: 0,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 20,
@@ -68,7 +68,7 @@ fn salary_scenario() -> Result<Scenario> {
         firm.good = Good::Bread;
         firm.technique = Technique::new(1, 1, 1)?;
         firm.cash = 1_000_000;
-        firm.inventories[Good::Flour as usize - 1] = 100;
+        firm.inventories[Good::Flour] = 100;
         firm.wage = wage;
     }
     Scenario::new(config)
@@ -194,7 +194,7 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
         config.household_production = HouseholdProduction::industrial();
         let population = config.population.as_mut().unwrap();
         for household in &mut population.households {
-            household.inventories = [0; Good::COUNT];
+            household.inventories = PerGood::default();
             household.cash = 50;
         }
         population.households[1].inventories = Good::food([5, 5, 0]);
@@ -258,8 +258,8 @@ fn farms_plant_to_fund_meals_and_reserve_only_seed_on_gpu() -> Result<()> {
     config.household_production = HouseholdProduction::industrial();
     let population = config.population.as_mut().unwrap();
     for (household, grain) in population.households.iter_mut().zip([92, 375]) {
-        household.inventories[Good::Grain as usize - 1] = grain;
-        household.inventories[Good::Tools as usize - 1] = 1;
+        household.inventories[Good::Grain] = grain;
+        household.inventories[Good::Tools] = 1;
     }
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;

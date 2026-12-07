@@ -17,9 +17,9 @@ fn steelworks(coal: u64) -> Result<ScenarioConfig> {
     config.coverage = 30;
     config.resources = ResourceMap::Explicit { regions: vec![] };
     let position = Position { x: 0, y: 0 };
-    let mut inventory = [0; Good::COUNT];
-    inventory[Good::Iron as usize - 1] = 20;
-    inventory[Good::Coal as usize - 1] = coal;
+    let mut inventory = PerGood::default();
+    inventory[Good::Iron] = 20;
+    inventory[Good::Coal] = coal;
     config.population = Some(Population {
         households: Households {
             position,
@@ -41,7 +41,7 @@ fn steelworks(coal: u64) -> Result<ScenarioConfig> {
                 },
                 inventories: match index {
                     0 => inventory,
-                    _ => [0; Good::COUNT],
+                    _ => PerGood::default(),
                 },
                 capacity: 2,
                 technique: Technique::new(60, u32::from(index == 0) * 2, 3).unwrap(),
@@ -89,18 +89,9 @@ fn steel_requires_both_inputs_and_conserves_each_good_on_gpu() -> Result<()> {
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
         simulation.advance()?;
         let packets = (coal / 2).min(2);
-        assert_eq!(
-            simulation.snapshot.produced[Good::Steel as usize - 1],
-            packets * 3
-        );
-        assert_eq!(
-            simulation.snapshot.used[Good::Iron as usize - 1],
-            packets * 2
-        );
-        assert_eq!(
-            simulation.snapshot.used[Good::Coal as usize - 1],
-            packets * 2
-        );
+        assert_eq!(simulation.snapshot.produced[Good::Steel], packets * 3);
+        assert_eq!(simulation.snapshot.used[Good::Iron], packets * 2);
+        assert_eq!(simulation.snapshot.used[Good::Coal], packets * 2);
         let state = simulation.download()?;
         assert_eq!(
             simulation.snapshot,
@@ -115,12 +106,12 @@ fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() ->
     let mut config = steelworks(0)?;
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].good = Good::Tools;
-    firms[0].inventories = [0; Good::COUNT];
-    firms[0].inventories[Good::Wood as usize - 1] = 20;
-    firms[1].inventories[Good::Iron as usize - 1] = 20;
+    firms[0].inventories = PerGood::default();
+    firms[0].inventories[Good::Wood] = 20;
+    firms[1].inventories[Good::Iron] = 20;
     firms[2].good = Good::Steel;
     firms[2].technique = Technique::new(60, 2, 3)?;
-    firms[2].inventories[Good::Steel as usize - 1] = 20;
+    firms[2].inventories[Good::Steel] = 20;
     let mut lab = research_lab();
     lab.methods = vec![ProductionMethod::MachineTools];
     config.research = Some(ResearchConfig {
@@ -141,19 +132,19 @@ fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() ->
     let scenario = Scenario::new(config)?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     simulation.advance()?;
-    assert_eq!(simulation.snapshot.transit[Good::Iron as usize - 1], 20);
+    assert_eq!(simulation.snapshot.transit[Good::Iron], 20);
     let checkpoint = simulation.checkpoint()?;
     simulation.advance()?;
     let state = simulation.download()?;
     assert_eq!(state.get(Field::Iron, 6), 20);
     assert_eq!(state.get(Field::Steel, 6), 0);
-    assert_eq!(simulation.snapshot.transit[Good::Steel as usize - 1], 20);
+    assert_eq!(simulation.snapshot.transit[Good::Steel], 20);
     simulation.advance()?;
     let expected = simulation.download()?;
     assert_eq!(expected.get(Field::Produced, 6), 12);
     assert_eq!(expected.get(Field::Iron, 6), 20);
-    assert_eq!(simulation.snapshot.used[Good::Iron as usize - 1], 0);
-    assert_eq!(simulation.snapshot.used[Good::Steel as usize - 1], 4);
+    assert_eq!(simulation.snapshot.used[Good::Iron], 0);
+    assert_eq!(simulation.snapshot.used[Good::Steel], 4);
     assert_eq!(simulation.snapshot.research.remaining_service, 8);
     let mut restored = Simulation::new(scenario, support::device(64)?)?;
     restored.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
@@ -183,8 +174,8 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     let position = Position { x: 500, y: 500 };
     let capacities = [1, 19, 20, 50, 20, 50, 20];
     let mut inventory = Good::food([200_000, 0, 0]);
-    inventory[Good::Coal as usize - 1] = 100_000;
-    inventory[Good::Tools as usize - 1] = 50;
+    inventory[Good::Coal] = 100_000;
+    inventory[Good::Tools] = 50;
     config.population = Some(Population {
         households: Households {
             position,
@@ -204,7 +195,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
                 inventories: match i {
                     6 => {
                         let mut unfueled = inventory;
-                        unfueled[Good::Coal as usize - 1] = 0;
+                        unfueled[Good::Coal] = 0;
                         unfueled
                     }
                     _ => inventory,
@@ -225,8 +216,8 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
                 good: Good::Coal,
                 cash: 0,
                 inventories: {
-                    let mut stock = [0; Good::COUNT];
-                    stock[Good::Coal as usize - 1] = 100_000;
+                    let mut stock = PerGood::default();
+                    stock[Good::Coal] = 100_000;
                     stock
                 },
                 capacity: 1,

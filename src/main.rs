@@ -180,8 +180,8 @@ enum Determinism {
 }
 
 enum Start {
-    Scenario(Scenario),
-    Checkpoint(Checkpoint),
+    Scenario(Box<Scenario>),
+    Checkpoint(Box<Checkpoint>),
 }
 
 #[derive(Clone, Copy)]
@@ -359,8 +359,8 @@ impl Start {
 
     fn simulation(self, device: Device) -> Result<Simulation> {
         match self {
-            Self::Scenario(scenario) => Simulation::new(scenario, device),
-            Self::Checkpoint(checkpoint) => Simulation::from_checkpoint(checkpoint, device),
+            Self::Scenario(scenario) => Simulation::new(*scenario, device),
+            Self::Checkpoint(checkpoint) => Simulation::from_checkpoint(*checkpoint, device),
         }
     }
 }
@@ -369,9 +369,10 @@ impl Workload<'_> {
     fn start(self, generation: &GenerationArgs) -> Result<Start> {
         match self {
             Self::Restore(path) => Start::restore(path),
-            Self::File(path) => generation.load(path).map(Start::Scenario),
+            Self::File(path) => generation.load(path).map(Box::new).map(Start::Scenario),
             Self::People(people) => generation
                 .generate(PopulationSpec::People(people))
+                .map(Box::new)
                 .map(Start::Scenario),
         }
     }
@@ -391,7 +392,7 @@ impl RunArgs {
     fn start(&self) -> Result<Start> {
         match &self.restore {
             Some(path) => Start::restore(path),
-            None => self.scenario.scenario().map(Start::Scenario),
+            None => self.scenario.scenario().map(Box::new).map(Start::Scenario),
         }
     }
 

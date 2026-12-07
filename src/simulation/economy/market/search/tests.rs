@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     domain::{
-        Experiment, FirmSeed, HouseholdSeed, Phase, Population, Position, Scenario, State,
+        Experiment, FirmSeed, HouseholdSeed, PerGood, Phase, Population, Position, Scenario, State,
         Technique, enterprise::HouseholdProduction,
     },
     simulation::{Market, Simulation, Trace, encode, parallel::ScanMode, tests::device},

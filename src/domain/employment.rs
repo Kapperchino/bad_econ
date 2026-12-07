@@ -5,6 +5,7 @@ use super::{
     calendar::{CalendarDate, DAYS_PER_YEAR, HarvestSeason},
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     prices::StartingPrices,
+    scenario::SourceIndex,
     supply::StartingProduction,
 };
 
@@ -79,8 +80,8 @@ impl InitialSettlement {
         }
     }
 
-    pub fn worker(self, household: usize) -> Option<usize> {
-        (household % self.spacing() + 1 == self.spacing()).then(|| household / self.spacing())
+    pub fn worker(self, household: SourceIndex) -> Option<usize> {
+        (household.0 % self.spacing() + 1 == self.spacing()).then(|| household.0 / self.spacing())
     }
 
     pub fn farmers(self, households: u32) -> u32 {
@@ -100,7 +101,7 @@ pub(super) struct InitialEmployment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EmployerSlots {
-    actor: usize,
+    actor: SourceIndex,
     end: usize,
 }
 
@@ -151,7 +152,10 @@ impl InitialEmployment {
                             .div_ceil(u64::from(output))
                             .max(1)
                             .min(u64::from(capacity)) as usize;
-                        EmployerSlots { actor, end: slots }
+                        EmployerSlots {
+                            actor: SourceIndex(actor),
+                            end: slots,
+                        }
                     })
                     .collect();
                 let settlement = InitialSettlement::new(config);
@@ -168,7 +172,7 @@ impl InitialEmployment {
         }
     }
 
-    pub fn employer(&self, household: usize) -> Option<usize> {
+    pub fn employer(&self, household: SourceIndex) -> Option<SourceIndex> {
         match self.settlement.worker(household) {
             Some(worker) if worker < self.workers => {
                 let slot = worker * self.slots / self.workers;
@@ -183,14 +187,14 @@ impl InitialEmployment {
         }
     }
 
-    pub fn cash(&self, config: &ScenarioConfig, household: usize) -> anyhow::Result<u64> {
+    pub fn cash(&self, config: &ScenarioConfig, household: SourceIndex) -> anyhow::Result<u64> {
         let cash = config.household_liquidity.cash(
             config.household_cash,
             config.seed,
-            household as u64 + 1,
+            household.0 as u64 + 1,
         )?;
         let days = match self.employer(household).map(|firm| {
-            super::scenario::generated_good(config, firm - config.population_size() as usize)
+            super::scenario::generated_good(config, firm.0 - config.population_size() as usize)
         }) {
             Some(good) if good.is_crop() => self.seasonal_days,
             _ => 0,

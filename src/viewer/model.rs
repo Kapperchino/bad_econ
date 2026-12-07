@@ -1,5 +1,10 @@
 use crate::{
-    domain::{Good, ObservationSnapshot, QuoteDistribution, demography::Occupation},
+    domain::{
+        Good, ObservationSnapshot, QuoteDistribution,
+        demography::{DeathCause, Occupation},
+        diagnostics::BusinessType,
+        enterprise::EnterpriseState,
+    },
     runtime::RuntimeState,
 };
 use std::{
@@ -100,6 +105,13 @@ pub enum SeriesSelection {
     Only(usize),
 }
 impl SeriesSelection {
+    pub fn toggled(self, series: usize) -> Self {
+        match self {
+            Self::Only(selected) if selected == series => Self::All,
+            _ => Self::Only(series),
+        }
+    }
+
     pub fn includes(self, series: usize) -> bool {
         match self {
             Self::All => true,
@@ -417,7 +429,7 @@ charts![
             Line::new("Businesses", |r| r
                 .economy
                 .firm_cash
-                .iter()
+                .values()
                 .map(|&cash| cash as f64)
                 .sum()),
             Line::new("Financial institutions", |r| r.financial_cash as f64)
@@ -431,7 +443,7 @@ charts![
         unit: "cash / tick",
         format: ValueFormat::Money,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| quote_mean(r.markets[slot(good)].prices)),
+        lines: Lines::Goods(|r, good| quote_mean(r.markets[good].prices)),
         description: "Mean firm asking prices, not transaction-weighted prices. Missing industries have no observation.",
     },
     ChartSpec {
@@ -441,7 +453,7 @@ charts![
         unit: "ticks / day",
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| r.change(|s| s.produced[slot(good)])),
+        lines: Lines::Goods(|r, good| r.change(|s| s.produced[good])),
         description: "Total new output from businesses and households. Computed from changes in cumulative production; inventories and resold goods are not new production.",
     },
     ChartSpec {
@@ -451,7 +463,7 @@ charts![
         unit: "ticks / day",
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| r.change(|s| s.consumption[slot(good)])),
+        lines: Lines::Goods(|r, good| r.change(|s| s.consumption[good])),
         description: "Goods consumed by households and other final uses, including expiring housing services. Does not include production inputs.",
     },
     ChartSpec {
@@ -461,7 +473,7 @@ charts![
         unit: "ticks / day",
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| r.change(|s| s.used[slot(good)])),
+        lines: Lines::Goods(|r, good| r.change(|s| s.used[good])),
         description: "Goods used by production, maintenance and construction. Research consumption is tracked separately by the simulation.",
     },
     ChartSpec {
@@ -471,7 +483,7 @@ charts![
         unit: "ticks",
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| r.inventories[slot(good)] as f64),
+        lines: Lines::Goods(|r, good| r.inventories[good] as f64),
         description: "Economy-wide stocks held by households and firms; goods in transit are shown in Deliveries.",
     },
     ChartSpec {
@@ -481,7 +493,7 @@ charts![
         unit: "ticks",
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| r.transit[slot(good)] as f64),
+        lines: Lines::Goods(|r, good| r.transit[good] as f64),
         description: "Paid goods still traveling to their buyers. Compare with production and stocks to identify delivery bottlenecks.",
     },
     ChartSpec {
@@ -501,7 +513,7 @@ charts![
         unit: "cash / day",
         format: ValueFormat::Money,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| r.daily(r.economy.accounts[slot(good)].profit() as f64)),
+        lines: Lines::Goods(|r, good| r.daily(r.economy.accounts[good].profit() as f64)),
         description: "Cash receipts minus cash outlays between planning and owner distributions. Includes inventory, rent, wages and construction spending; excludes loan funding, debt service and owner payouts. Not accrual profit or GDP.",
     },
     ChartSpec {
@@ -515,21 +527,21 @@ charts![
             Line::new("Receipts", |r| r.daily(
                 r.economy
                     .accounts
-                    .iter()
+                    .values()
                     .map(|account| account.revenue as f64)
                     .sum()
             )),
             Line::new("Cash outlays", |r| r.daily(
                 r.economy
                     .accounts
-                    .iter()
+                    .values()
                     .map(|account| account.outlays() as f64)
                     .sum()
             )),
             Line::new("Cash profit", |r| r.daily(
                 r.economy
                     .accounts
-                    .iter()
+                    .values()
                     .map(|account| account.profit() as f64)
                     .sum()
             ))
@@ -544,10 +556,20 @@ charts![
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
-            Line::new("Producers", |r| r.economy.business_types[0] as f64),
-            Line::new("Distributors", |r| r.economy.business_types[1] as f64),
-            Line::new("Stores", |r| r.economy.business_types[2] as f64),
-            Line::new("Landlords", |r| r.economy.business_types[3] as f64)
+            Line::new(
+                "Producers",
+                |r| r.economy.business_types[BusinessType::Producer] as f64
+            ),
+            Line::new(
+                "Distributors",
+                |r| r.economy.business_types[BusinessType::Distributor] as f64
+            ),
+            Line::new("Stores", |r| r.economy.business_types[BusinessType::Store]
+                as f64),
+            Line::new(
+                "Landlords",
+                |r| r.economy.business_types[BusinessType::Landlord] as f64
+            )
         ]),
         description: "Mutually exclusive types of non-closed business sites. Producers make goods, distributors supply businesses, stores sell to households, and landlords supply housing.",
     },
@@ -558,7 +580,7 @@ charts![
         unit: "business sites",
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| r.economy.active_by_good[slot(good)] as f64),
+        lines: Lines::Goods(|r, good| r.economy.active_by_good[good] as f64),
         description: "Counts non-closed sites by the good they supply. Multi-site companies contribute one count per site.",
     },
     ChartSpec {
@@ -569,10 +591,22 @@ charts![
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
-            Line::new("Forming", |r| r.economy.business_states[0] as f64),
-            Line::new("Operating", |r| r.economy.business_states[1] as f64),
-            Line::new("Dormant", |r| r.economy.business_states[2] as f64),
-            Line::new("Liquidating", |r| r.economy.business_states[3] as f64)
+            Line::new(
+                "Forming",
+                |r| r.economy.business_states[EnterpriseState::Forming] as f64
+            ),
+            Line::new(
+                "Operating",
+                |r| r.economy.business_states[EnterpriseState::Operating] as f64
+            ),
+            Line::new(
+                "Dormant",
+                |r| r.economy.business_states[EnterpriseState::Dormant] as f64
+            ),
+            Line::new(
+                "Liquidating",
+                |r| r.economy.business_states[EnterpriseState::Liquidating] as f64
+            )
         ]),
         description: "Current business states; closed firms are excluded. Liquidating firms are winding down.",
     },
@@ -596,7 +630,7 @@ charts![
         unit: "cash / minute",
         format: ValueFormat::Money,
         scale: Scale::Observed,
-        lines: Lines::Goods(|r, good| quote_mean(r.markets[slot(good)].wages)),
+        lines: Lines::Goods(|r, good| quote_mean(r.markets[good].wages)),
         description: "Mean posted wage per working minute. Negotiated or realized worker pay can differ.",
     },
     ChartSpec {
@@ -608,9 +642,7 @@ charts![
         scale: Scale::Percent,
         lines: Lines::Occupations(|r, occupation| match r.population.living {
             0 => f64::NAN,
-            living => r.daily(
-                100.0 * r.population.occupations[occupation as usize] as f64 / living as f64
-            ),
+            living => r.daily(100.0 * r.population.occupations[occupation] as f64 / living as f64),
         }),
         description: "Each living person counts once. Working-age managing owners include landlords. Subsistence farmers retain that occupation when they take paid shifts. Wage workers include commercial farm employees.",
     },
@@ -641,10 +673,13 @@ charts![
         lines: Lines::Listed(&[
             Line::new("Births", |r| r.change(|s| s.population.births)),
             Line::new("Background deaths", |r| r
-                .change(|s| s.population.deaths[0])),
-            Line::new("Work deaths", |r| r.change(|s| s.population.deaths[1])),
-            Line::new("Famine deaths", |r| r.change(|s| s.population.deaths[2])),
-            Line::new("Cold deaths", |r| r.change(|s| s.population.deaths[3]))
+                .change(|s| s.population.deaths[DeathCause::Background])),
+            Line::new("Work deaths", |r| r
+                .change(|s| s.population.deaths[DeathCause::Occupational])),
+            Line::new("Famine deaths", |r| r
+                .change(|s| s.population.deaths[DeathCause::Famine])),
+            Line::new("Cold deaths", |r| r
+                .change(|s| s.population.deaths[DeathCause::Cold]))
         ]),
         description: "Daily changes in cumulative births and deaths, separated by cause.",
     },
@@ -656,10 +691,17 @@ charts![
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
-            Line::new("Background", |r| r.population.deaths[0] as f64),
-            Line::new("Occupational", |r| r.population.deaths[1] as f64),
-            Line::new("Starvation", |r| r.population.deaths[2] as f64),
-            Line::new("Cold", |r| r.population.deaths[3] as f64)
+            Line::new(
+                "Background",
+                |r| r.population.deaths[DeathCause::Background] as f64
+            ),
+            Line::new(
+                "Occupational",
+                |r| r.population.deaths[DeathCause::Occupational] as f64
+            ),
+            Line::new("Starvation", |r| r.population.deaths[DeathCause::Famine]
+                as f64),
+            Line::new("Cold", |r| r.population.deaths[DeathCause::Cold] as f64)
         ]),
         description: "Cumulative deaths since the run began, separated into background mortality, occupational hazards, starvation, and cold exposure.",
     },
@@ -760,10 +802,6 @@ impl Chart {
     pub fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
-}
-
-fn slot(good: Good) -> usize {
-    good as usize - 1
 }
 
 fn quote_mean(quotes: QuoteDistribution) -> f64 {
@@ -931,8 +969,8 @@ mod tests {
                     day,
                     ..Default::default()
                 };
-                point.produced[0] = day * 7;
-                point.inventories[0] = match day {
+                point.produced[Good::Grain] = day * 7;
+                point.inventories[Good::Grain] = match day {
                     0 => 1_000_000,
                     _ => 10,
                 };
@@ -980,12 +1018,12 @@ mod tests {
             day: 1,
             ..Default::default()
         };
-        snapshot.economy.accounts[0] = crate::domain::diagnostics::BusinessAccount {
+        snapshot.economy.accounts[Good::Grain] = crate::domain::diagnostics::BusinessAccount {
             opening_cash: 300,
             closing_cash: 100,
             revenue: 50,
         };
-        snapshot.economy.accounts[1] = crate::domain::diagnostics::BusinessAccount {
+        snapshot.economy.accounts[Good::Flour] = crate::domain::diagnostics::BusinessAccount {
             opening_cash: 100,
             closing_cash: 1100,
             revenue: 1000,
@@ -1022,13 +1060,13 @@ mod tests {
             ..Default::default()
         };
         snapshot.population.living = 20;
-        snapshot.population.occupations = [4, 5, 2, 1, 6, 2];
+        snapshot.population.occupations = [4, 5, 2, 1, 6, 2].into();
         assert_eq!(
             values(Chart::Occupations, &snapshot, None),
             vec![20.0, 25.0, 10.0, 5.0, 30.0, 10.0]
         );
         assert!((values(Chart::Unemployment, &snapshot, None)[0] - 100.0 / 6.0).abs() < 0.000_001);
-        snapshot.population.occupations = [0; 6];
+        snapshot.population.occupations = Default::default();
         assert!(values(Chart::Unemployment, &snapshot, None)[0].is_nan());
         snapshot.economy.workforce = 10;
         snapshot.employed = 7;

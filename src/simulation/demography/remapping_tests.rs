@@ -98,8 +98,8 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
             _ => 0,
         };
         assert_eq!(
-            after.occupations[occupation as usize],
-            before.occupations[occupation as usize] + additional
+            after.occupations[occupation],
+            before.occupations[occupation] + additional
         );
     }
     assert_ne!(workers[1], previous.get(Field::Worker, 1));

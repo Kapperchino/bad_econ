@@ -239,7 +239,7 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
                 identity,
                 position: Position { x: 500, y: 500 },
                 cash: 0,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 fatigue: 0,
             })
             .collect(),
@@ -250,7 +250,7 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
                 owner: 1,
                 good: Good::Grain,
                 cash: if identity == 1001 { 1_000_000 } else { 0 },
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 25,
                 technique: Technique {
                     labor_minutes: 60,
@@ -308,7 +308,7 @@ fn billion_people_advance_as_cohorts() -> Result<()> {
     sim.advance()?;
     let population = &sim.snapshot.population;
     assert_eq!(
-        population.living + population.deaths.iter().sum::<u64>(),
+        population.living + population.deaths.total(),
         u64::from(people) + population.births
     );
     assert!(population.work_minutes > u64::from(u32::MAX));

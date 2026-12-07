@@ -67,7 +67,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
                 owner: 1,
                 good: Good::Bread,
                 cash: 0,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,
@@ -135,10 +135,10 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     {
         let display = publisher.data.lock();
         assert_eq!(display.identities, vec![1, 2, 3, 5, 6]);
-        assert!(InspectionRequest::from_registry(4, &display.identities).is_err());
+        assert!(InspectionRequest::find(4, &display.identities).is_none());
         assert!(display.inspection.is_none());
-        assert_eq!(display.snapshot.firms, 2);
-        assert_eq!(display.history.back().unwrap().firms, 2);
+        assert_eq!(display.firms.len(), 2);
+        assert_eq!(display.history.back().unwrap().firms, 3);
         assert_eq!(display.snapshot.firm_closures, 1);
     }
     inspect(&mut simulation, &publisher, request)?;
@@ -153,7 +153,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
         publisher.data.lock().revisions.observation,
         revisions.observation
     );
-    assert_eq!(publisher.data.lock().snapshot.firms, 2);
+    assert_eq!(publisher.data.lock().firms.len(), 2);
 
     let checkpoint = simulation.checkpoint()?;
     simulation.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
@@ -166,7 +166,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     app.update();
     assert_eq!(marker_identities(&mut app), vec![4, 5, 6]);
     assert_eq!(publisher.data.lock().identities, vec![1, 2, 3, 4, 5, 6]);
-    assert_eq!(publisher.data.lock().snapshot.firms, 3);
+    assert_eq!(publisher.data.lock().firms.len(), 3);
     Ok(())
 }
 

@@ -104,7 +104,7 @@ fn research_configuration() -> Result<Scenario> {
     let mut config = configuration()?;
     let firm = &mut config.population.as_mut().unwrap().firms[0];
     firm.good = Good::Flour;
-    firm.inventories[0] = 20;
+    firm.inventories[Good::Grain] = 20;
     firm.cash = 1000;
     firm.technique = Technique {
         labor_minutes: 80,
@@ -127,7 +127,7 @@ fn research_configuration() -> Result<Scenario> {
                 identity: 300,
                 prerequisites: 0,
                 outcomes: 1,
-                inputs: Good::food([1, 0, 0]),
+                inputs: Good::food([1, 0, 0]).into_array(),
                 labor_minutes: 16,
                 minimum_effort: 1,
                 pioneer_effort: 1,
@@ -174,7 +174,7 @@ fn research_configuration() -> Result<Scenario> {
 fn research_adoption_equipment_and_natural_stocks_constrain_real_production() -> Result<()> {
     let mut simulation = Simulation::new(research_configuration()?, support::device(64)?)?;
     simulation.advance()?;
-    assert_eq!(simulation.snapshot.produced[1], 0);
+    assert_eq!(simulation.snapshot.produced[Good::Flour], 0);
     assert_eq!(simulation.snapshot.research.attempts, 1);
     assert_eq!(simulation.snapshot.research.discoveries, 1);
     assert_eq!(simulation.snapshot.research.consumed, Good::food([1, 0, 0]));
@@ -188,7 +188,7 @@ fn research_adoption_equipment_and_natural_stocks_constrain_real_production() ->
     assert_eq!(simulation.checkpoint()?, checkpoint);
     simulation.command(SimulationCommand::Restore(checkpoint.clone().into()))?;
     (0..4).try_for_each(|_| simulation.advance())?;
-    assert_eq!(simulation.snapshot.produced[1], 2);
+    assert_eq!(simulation.snapshot.produced[Good::Flour], 2);
     assert!(simulation.snapshot.research.striking <= 1);
     assert_eq!(simulation.snapshot.research.remaining_service, 0);
     assert_eq!(simulation.snapshot.research.natural_stock, 2);

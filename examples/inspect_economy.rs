@@ -171,7 +171,7 @@ struct PeopleCohort {
     class: HouseholdClass,
     initial_people: u64,
     living_initial_people: u64,
-    deaths: [u64; 4],
+    deaths: demography::DeathCounts,
 }
 
 impl InitialCohorts {
@@ -197,7 +197,7 @@ impl InitialCohorts {
             class,
             initial_people: 0,
             living_initial_people: 0,
-            deaths: [0; 4],
+            deaths: demography::DeathCounts::default(),
         });
         for person in &state.people {
             if let Some(&group) = self.people.get(&person.identity) {
@@ -205,9 +205,7 @@ impl InitialCohorts {
                 cohort.initial_people += 1;
                 match person.state {
                     demography::LivingState::Living => cohort.living_initial_people += 1,
-                    demography::LivingState::Deceased { cause, .. } => {
-                        cohort.deaths[cause as usize - 1] += 1
-                    }
+                    demography::LivingState::Deceased { cause, .. } => cohort.deaths[cause] += 1,
                 }
             }
         }

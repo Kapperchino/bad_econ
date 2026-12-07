@@ -4,7 +4,7 @@ use super::{
     records::PendingRecord,
     request::{RequestKind, RequestWord},
 };
-use crate::domain::{ActorRows, BASE_FIELDS, Good, Scenario, State, enterprise::Ownership};
+use crate::domain::{ActorRows, BASE_FIELDS, Scenario, State, enterprise::Ownership};
 use crate::simulation::{Device, encode, enterprise, storage::layout::NO_ACTOR};
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -106,7 +106,7 @@ impl SettlementBatch {
                 Some(RequestKind::Close | RequestKind::Estate)
             )
         }) {
-            true => BASE_FIELDS + 2 * scenario.ring() * Good::COUNT,
+            true => scenario.layout().ring_end(),
             false => BASE_FIELDS,
         };
         let staged = StagedRows::new(

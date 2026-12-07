@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const FINANCE_SCALE: u32 = 1000;
-pub const BANK_FIELDS: usize = 3;
-pub const LOAN_FIELDS: usize = 7;
+pub const BANK_FIELDS: usize = BankField::ALL.len();
+pub const LOAN_FIELDS: usize = LoanField::ALL.len();
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Consent {
@@ -168,7 +168,7 @@ impl FinanceConfig {
     }
 
     pub fn initial_values(&self) -> Vec<u64> {
-        [BankField::Reserve, BankField::Equity, BankField::RiskAssets]
+        BankField::ALL
             .into_iter()
             .flat_map(|field| {
                 self.banks.iter().map(move |bank| match field {
@@ -219,6 +219,7 @@ impl FinanceLayout {
     }
 }
 
+enumerated! {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BankField {
@@ -226,7 +227,9 @@ pub enum BankField {
     Equity,
     RiskAssets,
 }
+}
 
+enumerated! {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoanField {
@@ -237,6 +240,7 @@ pub enum LoanField {
     Status,
     RiskAssets,
     LastAccrual,
+}
 }
 
 super::codes::word_codes! {

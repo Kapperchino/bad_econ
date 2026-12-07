@@ -1,5 +1,6 @@
 use super::{
-    ActorRows, Economy, Field, Good, PerGood, ScenarioConfig, ScenarioFeature, State, calendar,
+    ActorRows, Economy, Field, Good, PerGood, ScenarioConfig, ScenarioFeature, State, StoreNetwork,
+    calendar,
     enterprise::{HouseholdProduction, MerchantSite},
     food, railway,
     scenario::{generated_firm_identity, generated_good},
@@ -106,8 +107,8 @@ pub(super) struct StartingStock {
 }
 
 impl StartingStock {
-    pub fn add_to(&self, goods: &mut [u64; Good::COUNT]) -> Result<()> {
-        let total = &mut goods[self.good.index()];
+    pub fn add_to(&self, goods: &mut PerGood<u64>) -> Result<()> {
+        let total = &mut goods[self.good];
         *total = add(*total, self.units)?;
         Ok(())
     }
@@ -287,8 +288,10 @@ impl StartingProduction {
             config.separate_stores(),
             self.store_ids.contains(&site.firm),
         ) {
-            (true, true) => self.store_shelves,
-            (true, false) if site.good != Good::Grain || self.general_warehouses == 0 => {
+            (StoreNetwork::Separate, true) => self.store_shelves,
+            (StoreNetwork::Separate, false)
+                if site.good != Good::Grain || self.general_warehouses == 0 =>
+            {
                 self.warehouse_shelves
             }
             _ => PerGood::default(),
