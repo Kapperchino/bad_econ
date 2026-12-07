@@ -271,7 +271,7 @@ pub(in crate::simulation) fn padded_firms(firms: usize) -> usize {
 }
 
 #[cube]
-pub(in crate::simulation) fn firm_word(slot: usize, field: usize) -> usize {
+pub(super) fn firm_word(slot: usize, field: usize) -> usize {
     slot / FIRM_LANES * (FirmRow::WORDS * FIRM_LANES) + field * FIRM_LANES + slot % FIRM_LANES
 }
 
@@ -325,7 +325,7 @@ impl GroupTable {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct PriceTable {
+pub(super) struct PriceTable {
     radius: u32,
     blocks: u32,
     households: u32,
@@ -421,7 +421,7 @@ impl PriceTable {
 }
 
 impl PriceTable {
-    pub(in crate::simulation) fn sized(radius: u32, firms: usize, households: usize) -> Self {
+    pub(super) fn sized(radius: u32, firms: usize, households: usize) -> Self {
         Self {
             radius,
             blocks: firms.div_ceil(FIRM_BLOCK as usize) as u32,
@@ -429,7 +429,7 @@ impl PriceTable {
         }
     }
 
-    pub(in crate::simulation) fn of(config: &configuration::Configuration) -> Self {
+    pub(super) fn of(config: &configuration::Configuration) -> Self {
         Self::sized(
             config.search_radius,
             (config.actors - config.first_firm) as usize,
@@ -437,7 +437,7 @@ impl PriceTable {
         )
     }
 
-    pub(in crate::simulation) fn exchange_words(firms: usize, households: usize) -> usize {
+    pub(super) fn exchange_words(firms: usize, households: usize) -> usize {
         let table = Self::sized(0, firms, households);
         table.end() - table.base()
     }
@@ -454,7 +454,7 @@ impl PriceTable {
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation) struct BrokerTable {
+pub(super) struct BrokerTable {
     map: usize,
     brokers: u32,
     words: u32,
@@ -512,7 +512,7 @@ impl BrokerTable {
 impl BrokerTable {
     const BROKER_WORDS: usize = BrokerRow::WORDS + Good::COUNT * RouteFields::WORDS;
 
-    pub(in crate::simulation) fn sized(firms: usize, brokers: usize) -> Self {
+    pub(super) fn sized(firms: usize, brokers: usize) -> Self {
         Self {
             map: padded_firms(firms),
             brokers: brokers as u32,
@@ -520,18 +520,18 @@ impl BrokerTable {
         }
     }
 
-    pub(in crate::simulation) fn of(config: &configuration::Configuration) -> Self {
+    pub(super) fn of(config: &configuration::Configuration) -> Self {
         Self::sized(
             (config.actors - config.first_firm) as usize,
             config.broker_directory.len(),
         )
     }
 
-    pub(in crate::simulation) fn length(self) -> usize {
+    pub(super) fn length(self) -> usize {
         self.row(0) + self.brokers as usize * Self::BROKER_WORDS
     }
 
-    pub(in crate::simulation) fn route_books(self, good: Good) -> std::ops::Range<usize> {
+    pub(super) fn route_books(self, good: Good) -> std::ops::Range<usize> {
         let start = self.route_book(0, good.word());
         start..start + self.brokers as usize * RouteFields::WORDS
     }
