@@ -1,0 +1,210 @@
+{
+  "comparator": {
+    "Available": {
+      "context": {
+        "classification": "grain and bread",
+        "convention": "external labor weights",
+        "period": "one plan",
+        "population": "teaching example"
+      },
+      "rate": {
+        "Available": {
+          "lower": {
+            "magnitude": 250000,
+            "sign": "NonNegative"
+          },
+          "upper": {
+            "magnitude": 250001,
+            "sign": "NonNegative"
+          }
+        }
+      },
+      "rate_scale": 1000000,
+      "surplus": {
+        "lower": {
+          "magnitude": 3000000,
+          "sign": "NonNegative"
+        },
+        "upper": {
+          "magnitude": 3000000,
+          "sign": "NonNegative"
+        }
+      }
+    }
+  },
+  "context": {
+    "access": 1,
+    "capability_graph": 1,
+    "classification": 1,
+    "numerical_profile": 1,
+    "occupations": 1,
+    "reference_occupation": 1,
+    "reproduction": 1,
+    "research_catalogue": 1,
+    "techniques": 1,
+    "units": 1
+  },
+  "coupled_values": {
+    "Available": {
+      "iterations": 256,
+      "profile": "CubekF32V2",
+      "values": [
+        {
+          "lower": 7999998,
+          "upper": 7999998
+        },
+        {
+          "lower": 11999997,
+          "upper": 11999997
+        },
+        {
+          "lower": 3999999,
+          "upper": 4000000
+        }
+      ],
+      "weighted_error": 0
+    }
+  },
+  "goods_values": {
+    "Available": {
+      "iterations": 256,
+      "profile": "CubekF32V2",
+      "values": [
+        {
+          "lower": 2000000,
+          "upper": 2000000
+        },
+        {
+          "lower": 3000000,
+          "upper": 3000000
+        }
+      ],
+      "weighted_error": 0
+    }
+  },
+  "gross_requirements": {
+    "Available": {
+      "iterations": 256,
+      "profile": "CubekF32V2",
+      "values": [
+        {
+          "lower": 7000000,
+          "upper": 7000000
+        },
+        {
+          "lower": 3000000,
+          "upper": 3000000
+        }
+      ],
+      "weighted_error": 0
+    }
+  },
+  "normalized_coupled": {
+    "Available": [
+      {
+        "lower": 2000000,
+        "upper": 2000000
+      },
+      {
+        "lower": 3000000,
+        "upper": 3000000
+      },
+      {
+        "lower": 1000000,
+        "upper": 1000000
+      }
+    ]
+  },
+  "occupational_hours": {
+    "Available": [
+      {
+        "lower": 12000000,
+        "upper": 12000000
+      }
+    ]
+  },
+  "plan_value": {
+    "Available": [
+      {
+        "lower": 12000000,
+        "upper": 12000000
+      }
+    ]
+  },
+  "profile": "CubekF32V2",
+  "research_values": {
+    "Available": [
+      {
+        "lower": 6000000,
+        "upper": 6000000
+      }
+    ]
+  },
+  "residual_scale": {
+    "Available": [
+      {
+        "lower": 250000,
+        "upper": 250001
+      }
+    ]
+  },
+  "scale": 1000000,
+  "valuations": {
+    "Available": [
+      {
+        "activity": 0,
+        "context": {
+          "access": 1,
+          "capability_graph": 1,
+          "classification": 1,
+          "numerical_profile": 1,
+          "occupations": 1,
+          "reference_occupation": 1,
+          "reproduction": 1,
+          "research_catalogue": 1,
+          "techniques": 1,
+          "units": 1
+        },
+        "occupational_hours": {
+          "Available": [
+            {
+              "lower": 2000000,
+              "upper": 2000000
+            }
+          ]
+        },
+        "scale": 1000000,
+        "supporting_capabilities": {
+          "Available": 1
+        }
+      },
+      {
+        "activity": 1,
+        "context": {
+          "access": 1,
+          "capability_graph": 1,
+          "classification": 1,
+          "numerical_profile": 1,
+          "occupations": 1,
+          "reference_occupation": 1,
+          "reproduction": 1,
+          "research_catalogue": 1,
+          "techniques": 1,
+          "units": 1
+        },
+        "occupational_hours": {
+          "Available": [
+            {
+              "lower": 3000000,
+              "upper": 3000000
+            }
+          ]
+        },
+        "scale": 1000000,
+        "supporting_capabilities": {
+          "Available": 3
+        }
+      }
+    ]
+  }
+}

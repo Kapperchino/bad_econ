@@ -14,6 +14,7 @@ mod finance;
 #[path = "support/fixtures.rs"]
 pub(crate) mod fixtures;
 mod food;
+mod golden;
 mod heating;
 mod households;
 mod industry;
