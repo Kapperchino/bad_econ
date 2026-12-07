@@ -88,8 +88,8 @@ impl LoanAccount {
         self.row.amount(field)
     }
 
-    fn consent(&self) -> Code<ConsentCode> {
-        Code::<ConsentCode>::load(self.number(LoanMeta::CONSENT))
+    fn consent(&self) -> Code<Consent> {
+        Code::<Consent>::load(self.number(LoanMeta::CONSENT))
     }
 
     fn credit_terms(&self, requested: Ticks) -> CreditTerms {
@@ -164,7 +164,7 @@ impl BankLedger {
             status,
             ticks(code_word::<LoanStatus>(LoanStatus::Dormant), 0),
         ) && self.day >= loan.number(LoanMeta::FIRST_DAY)
-            && loan.consent().is(ConsentCode::Granted)
+            && loan.consent().is(Consent::Granted)
             && !equal(requested, zero());
         if eligible {
             decision.set(LoanDecision::Rejected);
@@ -350,7 +350,7 @@ impl BankAudit {
             || lt(ticks(book.day, 0), last_accrual)
             || lt(contracted, principal)
             || (!dormant
-                && (loan.consent().is_not(ConsentCode::Granted) || lt(due, ticks(earliest_due, 0))))
+                && (loan.consent().is_not(Consent::Granted) || lt(due, ticks(earliest_due, 0))))
             || !equal(expected_risk, risk)
             || !lt(remainder, ticks(FINANCE_SCALE, 0))
         {

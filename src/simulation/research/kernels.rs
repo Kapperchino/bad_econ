@@ -1,5 +1,5 @@
 use super::{access::ResearchView, layout::KernelResearchConfig};
-use crate::domain::{codes::word_codes, research::AdoptionPolicy};
+use crate::domain::{codes::word_codes, research::RESEARCH_SCALE};
 use crate::simulation::system::{Kernel, Partitioning};
 use cubecl::prelude::*;
 use cubecl::tile::{Dimension, TileTensor};
@@ -42,25 +42,14 @@ pub enum StrikeParticipation {
 }
 }
 
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdoptionCode {
-    Manual = 0,
-    MasterAndAdopt = 1,
-}
-}
-
-impl From<AdoptionPolicy> for AdoptionCode {
-    fn from(policy: AdoptionPolicy) -> Self {
-        match policy {
-            AdoptionPolicy::Manual => Self::Manual,
-            AdoptionPolicy::MasterAndAdoptPermitted => Self::MasterAndAdopt,
-        }
-    }
-}
-
-pub const STRIKE_SCORE_OFFSET: i32 = 4500;
-pub const STRIKE_SCORE_SPAN: u32 = 9000;
+pub(super) const STRIKE_BIAS: u32 = 1500;
+const STRIKE_PRESSURE_WEIGHT: u32 = 6;
+const STRIKE_DETERRENT_WEIGHT: u32 = 3;
+pub(super) const STRIKE_SCORE_OFFSET: i32 =
+    (STRIKE_DETERRENT_WEIGHT * RESEARCH_SCALE + STRIKE_BIAS) as i32;
+pub(super) const STRIKE_SCORE_SPAN: u32 =
+    STRIKE_SCORE_OFFSET as u32 + STRIKE_PRESSURE_WEIGHT * RESEARCH_SCALE - STRIKE_BIAS;
+const _: () = assert!(STRIKE_SCORE_OFFSET == 4500 && STRIKE_SCORE_SPAN == 9000);
 
 #[derive(CubeType, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StrikeScore {

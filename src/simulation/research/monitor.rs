@@ -6,7 +6,11 @@ use super::{
 };
 use crate::{
     domain::{Good, research::RESEARCH_SCALE},
-    simulation::storage::{codes::code_word, layout::TICK_WORDS, words::*},
+    simulation::storage::{
+        codes::{code_word, good_word_at},
+        layout::TICK_WORDS,
+        words::*,
+    },
 };
 use cubecl::prelude::*;
 
@@ -52,7 +56,7 @@ impl ResearchView {
                     && self
                         .records
                         .number(&machine.definition, MachineLayout::MAINTENANCE_GOOD)
-                        == metric as u32 + 1
+                        == good_word_at(metric)
                 {
                     total = plus(
                         total,

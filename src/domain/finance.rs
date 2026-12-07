@@ -6,10 +6,12 @@ pub const FINANCE_SCALE: u32 = 1000;
 pub const BANK_FIELDS: usize = 3;
 pub const LOAN_FIELDS: usize = 7;
 
+super::codes::word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Consent {
-    Granted,
-    Withheld,
+    Withheld = 0,
+    Granted = 1,
+}
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

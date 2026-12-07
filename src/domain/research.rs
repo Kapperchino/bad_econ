@@ -4,20 +4,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const RESEARCH_SCALE: u32 = 1000;
+pub const HAZARD_LIMIT: u32 = 16 * RESEARCH_SCALE;
 pub const RESEARCH_PROFILE: &str = "ResearchCubekV4";
 pub const MAX_RESEARCH_RECORDS: usize = 200_000;
 
+pub use super::finance::Consent;
+
+super::codes::word_codes! {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AdoptionPolicy {
     #[default]
-    Manual,
-    MasterAndAdoptPermitted,
+    Manual = 0,
+    MasterAndAdoptPermitted = 1,
 }
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum ResearchConsent {
-    Granted,
-    Withheld,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,7 +48,7 @@ pub struct ResearchLab {
     pub mastered: u32,
     pub permitted: u32,
     pub adopted: u32,
-    pub consent: ResearchConsent,
+    pub consent: Consent,
     #[serde(default)]
     pub production_requirements: u32,
     #[serde(default)]
@@ -175,7 +174,7 @@ impl ResearchConfig {
                     && project.relatedness <= RESEARCH_SCALE
                     && (1..=16).contains(&project.shape)
                     && project.exposure <= RESEARCH_SCALE
-                    && project.exposure_signal <= 16 * RESEARCH_SCALE
+                    && project.exposure_signal <= HAZARD_LIMIT
                     && project.inputs.iter().all(|&input| input <= 1_000_000);
                 admitted
                     .then_some(())

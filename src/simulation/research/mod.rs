@@ -15,7 +15,7 @@ use self::{
 use super::{
     Device,
     gpu::control::{ControlBuffer, ControlWords},
-    storage::{codes::ConsentCode, flags::CONTROL_WORDS, layout::WORD_BYTES},
+    storage::{flags::CONTROL_WORDS, layout::WORD_BYTES},
     system::{System, Tiling},
 };
 use crate::arithmetic::hex;
@@ -23,8 +23,8 @@ use crate::domain::{Good, Phase, ProductionMethod, Scenario, State, codes::WordC
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
-use kernels::AdoptionCode;
-pub use kernels::{AttemptOutcome, StrikeParticipation, StrikeScore};
+use kernels::StrikeScore;
+pub use kernels::{AttemptOutcome, StrikeParticipation};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -301,8 +301,8 @@ impl LabTables {
             researcher: actor_index(scenario, lab.researcher)? as u32,
             first_project: self.projects.len() as u32,
             project_count: lab.projects.len() as u32,
-            adoption: AdoptionCode::from(lab.adoption).into(),
-            consent: ConsentCode::from(lab.consent).into(),
+            adoption: lab.adoption.into(),
+            consent: lab.consent.into(),
             production_requirements: lab.production_requirements,
             discovered: lab.discovered,
             mastered: lab.mastered,

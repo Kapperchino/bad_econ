@@ -1,7 +1,6 @@
 use super::layout::NO_ACTOR;
-use crate::domain::codes::{OrderedCode, WordCode, word_codes};
+use crate::domain::codes::{OrderedCode, WordCode};
 use crate::domain::{ActorKind, Field, Good};
-use crate::domain::{finance::Consent, research::ResearchConsent};
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
@@ -13,6 +12,11 @@ pub fn code_word<E: WordCode>(#[comptime] code: E) -> u32 {
 #[cube]
 pub fn good_word(#[comptime] good: Good) -> u32 {
     comptime!(good.word())
+}
+
+#[cube]
+pub fn good_word_at(index: usize) -> u32 {
+    index as u32 + comptime!(Good::ALL[0].word())
 }
 
 #[cube]
@@ -96,32 +100,6 @@ impl Code<ActorKind> {
 
     pub fn produces(&self, #[comptime] good: Good) -> bool {
         self.bits == comptime!(good.word())
-    }
-}
-
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConsentCode {
-    Withheld = 0,
-    Granted = 1,
-}
-}
-
-impl From<Consent> for ConsentCode {
-    fn from(consent: Consent) -> Self {
-        match consent {
-            Consent::Granted => Self::Granted,
-            Consent::Withheld => Self::Withheld,
-        }
-    }
-}
-
-impl From<ResearchConsent> for ConsentCode {
-    fn from(consent: ResearchConsent) -> Self {
-        match consent {
-            ResearchConsent::Granted => Self::Granted,
-            ResearchConsent::Withheld => Self::Withheld,
-        }
     }
 }
 

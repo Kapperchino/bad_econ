@@ -61,8 +61,7 @@ impl Recipient {
             balances.value(self.cash()),
         );
         select(
-            Code::<ConsentCode>::load(self.row.number(SupportMeta::CONSENT))
-                .is(ConsentCode::Granted),
+            Code::<Consent>::load(self.row.number(SupportMeta::CONSENT)).is(Consent::Granted),
             need,
             zero(),
         )

@@ -61,7 +61,7 @@ fn research_lab() -> ResearchLab {
         mastered: 0,
         permitted: Technology::Steelmaking as u32,
         adopted: 0,
-        consent: ResearchConsent::Granted,
+        consent: Consent::Granted,
         production_requirements: 0,
         adoption: AdoptionPolicy::MasterAndAdoptPermitted,
         methods: vec![ProductionMethod::BessemerProcess],
@@ -251,7 +251,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
                 projects: Vec::new(),
                 adoption: AdoptionPolicy::Manual,
                 production_requirements: 0,
-                consent: ResearchConsent::Granted,
+                consent: Consent::Granted,
             })
             .collect(),
         ..Default::default()

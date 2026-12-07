@@ -2,6 +2,7 @@ use super::super::storage::{
     tiles::Words,
     words::{divide, times32},
 };
+use crate::domain::research::HAZARD_LIMIT;
 use cubecl::prelude::*;
 
 pub const PROBABILITY_SCALE: u32 = 1_000_000;
@@ -32,7 +33,7 @@ pub const HAZARD_TABLE: [u32; 257] = [
 
 #[cube]
 pub fn hazard(exposure: u32, table: &Words) -> u32 {
-    let position = min(exposure, 16000) * 16;
+    let position = min(exposure, HAZARD_LIMIT) * 16;
     let index = min(position / 1000, 255);
     let remainder = position - index * 1000;
     let lower = table.get(index);

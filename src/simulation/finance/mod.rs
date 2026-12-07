@@ -9,7 +9,7 @@ use super::storage::rows::word_layout;
 use super::{
     Device,
     storage::{
-        codes::{ConsentCode, code_word},
+        codes::code_word,
         flags::FaultFlags,
         layout::{TICK_WORDS, decode},
         words::*,
@@ -257,7 +257,7 @@ impl FinanceRuntime {
                 advance: loan.advance,
                 collateral: loan.collateral.into(),
                 secured: loan.secured.into(),
-                consent: ConsentCode::from(loan.consent).into(),
+                consent: loan.consent.into(),
             })
             .collect::<Vec<_>>();
         let support = admitted.support.as_ref().map(|support| {
@@ -267,7 +267,7 @@ impl FinanceRuntime {
                 .map(|recipient| SupportMeta {
                     cash: actor_map[&recipient.household],
                     target: recipient.target_cash.into(),
-                    consent: ConsentCode::from(recipient.consent).into(),
+                    consent: recipient.consent.into(),
                 })
                 .collect::<Vec<_>>();
             SupportProgram {

@@ -121,7 +121,7 @@ fn research_configuration() -> Result<Scenario> {
             permitted: 1,
             adopted: 0,
             adoption: AdoptionPolicy::MasterAndAdoptPermitted,
-            consent: ResearchConsent::Granted,
+            consent: Consent::Granted,
             production_requirements: 1,
             projects: vec![ResearchProject {
                 identity: 300,
