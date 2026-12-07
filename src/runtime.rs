@@ -122,16 +122,6 @@ pub fn profiling_day(day: u64) -> bool {
     .contains(&day)
 }
 
-pub fn warehouse_layout() -> crate::domain::wholesale::WarehouseLayout {
-    static LAYOUT: OnceLock<crate::domain::wholesale::WarehouseLayout> = OnceLock::new();
-    *LAYOUT.get_or_init(
-        || match std::env::var("BAD_ECON_WAREHOUSE_LAYOUT").as_deref() {
-            Ok("contiguous") => crate::domain::wholesale::WarehouseLayout::Contiguous,
-            _ => crate::domain::wholesale::WarehouseLayout::Linked,
-        },
-    )
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum Timer<M> {
     Running { started: M },

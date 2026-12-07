@@ -21,8 +21,6 @@ struct RegionDirectory {
     origin_ids: [u32; REGIONS],
     origins: [u32; REGIONS],
     origin_count: u32,
-    csr_counts: [[u32; REGIONS]; Good::COUNT],
-    csr_starts: [[u32; REGIONS]; Good::COUNT],
 }
 
 const fn directory_word(bytes: usize) -> usize {
@@ -40,26 +38,18 @@ pub(crate) const ORIGIN_FLAGS: usize = directory_word(offset_of!(RegionDirectory
 pub(crate) const ORIGIN_IDS: usize = directory_word(offset_of!(RegionDirectory, origin_ids));
 pub(crate) const ORIGINS: usize = directory_word(offset_of!(RegionDirectory, origins));
 pub(crate) const ORIGIN_COUNT: usize = directory_word(offset_of!(RegionDirectory, origin_count));
-pub(crate) const CSR_COUNTS: usize = directory_word(offset_of!(RegionDirectory, csr_counts));
-pub(crate) const CSR_STARTS: usize = directory_word(offset_of!(RegionDirectory, csr_starts));
 pub(crate) const FIRM_REGIONS: usize = directory_word(size_of::<RegionDirectory>());
 pub(crate) const REGIONS_PER_WORD: usize = size_of::<u32>();
 pub(crate) const ROW_HEADER: usize = 3;
 pub(crate) const QUOTE_WORDS: usize = 4;
 pub(crate) const TRIP_FARES: usize = PRICE_TABLE.len();
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum WarehouseLayout {
-    Linked,
-    Contiguous,
-}
-
 pub(crate) fn words(firms: usize) -> usize {
     let regions = firms.min(REGIONS);
     FIRM_REGIONS
         + 3 * firms
         + Good::COUNT * regions * (ROW_HEADER + regions.div_ceil(REGIONS_PER_WORD))
-        + 3 * Good::COUNT * firms
+        + 2 * Good::COUNT * firms
 }
 
 pub(crate) fn fare_words(radius: u32) -> usize {

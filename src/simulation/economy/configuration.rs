@@ -239,8 +239,6 @@ pub struct EconomySettings {
     pub market_table: Box<[u32]>,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
-    #[cube(comptime)]
-    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -322,8 +320,6 @@ pub struct EconomyConfig {
     pub market_table: Words,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
-    #[cube(comptime)]
-    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -407,7 +403,6 @@ impl EconomyConfig {
             home: settings.home,
             market_table,
             commercial_networks: comptime!(settings.commercial_networks),
-            wholesale_layout: comptime!(settings.wholesale_layout),
             work_cap: settings.work_cap,
             reserved_minutes: settings.reserved_minutes,
             forecast_weight: settings.forecast_weight,
@@ -650,7 +645,6 @@ pub struct Configuration {
     market_opening: MarketOpening,
     pub market_table: burn_wgpu::CubeTensor,
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
-    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -1201,7 +1195,6 @@ impl Configuration {
                 config.commercial_networks,
                 state.actors.len() - scenario.population_rows(),
             ),
-            wholesale_layout: crate::runtime::warehouse_layout(),
             market_table: {
                 let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
                 prefix.resize(HARVEST_CALENDAR_START, 0);
@@ -1318,7 +1311,6 @@ impl Configuration {
             economy,
             cohorts,
             commercial_networks,
-            wholesale_layout,
             work_cap,
             reserved_minutes,
             forecast_weight,

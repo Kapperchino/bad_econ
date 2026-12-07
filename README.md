@@ -56,8 +56,6 @@ cargo run --release -- benchmark --sizes 100000,1000000 --days 10
 
 Set `BAD_ECON_PROFILE_PHASE_HASHES=1` and list the days to check in `BAD_ECON_PROFILE_DAY`. The simulation downloads the state after each phase and emits `PHASE_HASH` records after the day commits. Compare those records from independent GPU processes with the same scenario and seed to locate the first differing phase.
 
-Set `BAD_ECON_WAREHOUSE_LAYOUT=contiguous` to benchmark contiguous wholesale listings. The benchmark uses linked listings by default. Both layouts use the same asking-price sort.
-
 Set `BAD_ECON_PROFILE_COMMERCIAL=1` and select simulation days with `BAD_ECON_PROFILE_DAY`. Each input round reports constructed and fulfilled orders. Paid brokerage also reports how many buyer-authorized orders sellers rejected or partially filled, and how many units went unshipped. Shortfall counters distinguish physical inventory, protected stock, handling capacity, capacity used by brokerage, and seller freight funds. One order can encounter several constraints. The report also counts buyers sent to a targeted seller retry and fills on that follow-up.
 
 The staple profiles use the same day selection. Set these variables to `1` to enable the corresponding reports.
