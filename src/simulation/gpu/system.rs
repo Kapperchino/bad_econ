@@ -367,6 +367,11 @@ impl Binder<'_> {
         dimensions: &[Dimension],
         shape: &[usize],
     ) -> Bound {
+        assert!(
+            shape.iter().product::<usize>() * size_of::<E>() <= handle.size_in_used() as usize,
+            "kernel operand shape {shape:?} does not fit its {}-byte buffer",
+            handle.size_in_used()
+        );
         let strides = shape
             .iter()
             .rev()

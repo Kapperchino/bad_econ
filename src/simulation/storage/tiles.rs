@@ -347,4 +347,27 @@ mod tests {
         assert_eq!(words[2 * EXTENT..], [GUARD; 2 * EXTENT]);
         Ok(())
     }
+
+    #[test]
+    fn tile_operands_wider_than_their_buffer_are_rejected_on_gpu() -> anyhow::Result<()> {
+        let device = crate::tests::support::device(64)?;
+        let target = device.tensor(&[GUARD; EXTENT]);
+        let launch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            OverhangingWrites::launch_tiled(
+                &device,
+                Tiling::over(WORD, EXTENT + 1, device.workgroup()),
+                |binder| OverhangInputLaunch {
+                    target: binder.bind(&target, &[WORD], &[EXTENT + 1]),
+                },
+            )
+        }));
+        let message = launch
+            .err()
+            .and_then(|payload| payload.downcast::<String>().ok())
+            .map(|message| *message)
+            .unwrap_or_default();
+        assert!(message.contains("does not fit"), "{message}");
+        assert_eq!(device.read(&target)?, [GUARD; EXTENT]);
+        Ok(())
+    }
 }
