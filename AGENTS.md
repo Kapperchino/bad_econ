@@ -28,5 +28,10 @@ For complex or underspecified problems:
 - Do not use booleans in function parameters, use enums or use two functions, simplify states as much as possible.
 - Do not have multiple if conditions, instead encapsulate them into states, rust has enums for a reason.
 
+## Git
+- DO NOT add your co-sign in the commit message
+- Keep the commit message short and sweet
+- When merging from a branch to main or a worktree to main, squash the commits before doing so
+
 ## Testing
 - Make sure to only test on the gpu, it runs much faster
