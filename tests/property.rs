@@ -41,7 +41,7 @@ fn development() -> Result<ScenarioConfig> {
     config.population = Some(Population {
         households: (1..=8)
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position {
                     x: match identity {
                         7..=8 => 750,
@@ -62,12 +62,12 @@ fn development() -> Result<ScenarioConfig> {
                 inventories[Good::Tools] = 40;
                 inventories[Good::Wood] = 40;
                 FirmSeed {
-                    identity: 101 + index as u64,
+                    identity: Identity(101 + index as u64),
                     position: Position { x: 250, y: 250 },
-                    owner: match index {
+                    owner: Identity(match index {
                         0 => 5,
                         _ => 1,
-                    },
+                    }),
                     good,
                     cash: 100_000,
                     inventories,
@@ -88,7 +88,7 @@ fn development() -> Result<ScenarioConfig> {
         allocations: [2, 3, 4, 7]
             .into_iter()
             .map(|household| LandGrant {
-                household,
+                household: Identity(household),
                 plots: match household {
                     7 => 3,
                     _ => 2,
@@ -137,7 +137,7 @@ fn unused_contractor_capacity_expires_without_using_wood_or_tools_on_gpu() -> Re
     let mut config = development()?;
     config.property.as_mut().unwrap().orders.clear();
     let scenario = Scenario::new(config)?;
-    let contractor = scenario.index_of(101).unwrap();
+    let Row(contractor) = scenario.row_of(Identity(101)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::SafetyProvision, contractor, 750);
     let mut simulation = resume_state(&scenario, &initial)?;

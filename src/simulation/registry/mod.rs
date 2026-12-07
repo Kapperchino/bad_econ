@@ -15,7 +15,7 @@ mod systems;
 mod tests;
 mod transitions;
 mod views;
-use crate::domain::{ActorRows, Economy, Field, Position, Scenario, State};
+use crate::domain::{ActorRows, Economy, Field, Identity, Position, Scenario, State};
 use crate::simulation::{
     Device,
     economy::layout::ActorLayout as A,
@@ -34,7 +34,7 @@ use views::{ActorColumns, StateWords};
 #[derive(Clone, Default)]
 pub(crate) struct MigrationRegistry {
     destinations: BTreeMap<usize, Position>,
-    children: BTreeMap<u64, Vec<usize>>,
+    children: BTreeMap<Identity, Vec<usize>>,
 }
 impl MigrationRegistry {
     pub fn new(state: &State) -> Self {
@@ -55,7 +55,7 @@ impl MigrationRegistry {
                 .filter(|&actor| state.get(Field::ParentHousehold, actor) > 0)
                 .fold(BTreeMap::new(), |mut children, actor| {
                     children
-                        .entry(state.get(Field::ParentHousehold, actor))
+                        .entry(Identity(state.get(Field::ParentHousehold, actor)))
                         .or_default()
                         .push(actor);
                     children
@@ -76,7 +76,7 @@ impl MigrationRegistry {
         }
     }
 
-    pub fn children(&self, household: u64) -> impl Iterator<Item = usize> + '_ {
+    pub fn children(&self, household: Identity) -> impl Iterator<Item = usize> + '_ {
         self.children.get(&household).into_iter().flatten().copied()
     }
 }

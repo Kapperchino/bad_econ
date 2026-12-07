@@ -60,7 +60,7 @@ fn replace_people_preserving_workers(
             state
                 .people
                 .get(state.get(Field::Worker, index) as usize)
-                .filter(|person| person.household == actor.identity)
+                .filter(|person| person.household == actor.identity.0)
                 .map(|person| WorkerReference {
                     actor: index,
                     identity: person.identity,
@@ -86,8 +86,8 @@ fn estate_fixture(scenario: &Scenario, day: u64, deceased: &[usize]) -> Result<S
     state.day = day;
     let mut living = vec![0; scenario.population_rows()];
     for person in &mut state.people {
-        let row = scenario
-            .index_of(person.household)
+        let Row(row) = scenario
+            .row_of(Identity(person.household))
             .context("estate fixture household")?;
         if deceased.contains(&row) {
             person.state = LivingState::Deceased {
@@ -123,7 +123,7 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
     let scenario = Scenario::new(config)?;
     let mut initial = estate_fixture(&scenario, 29, &[0, 1])?;
     initial.set(Field::EstateSettled, 0, EstateStatus::Unclaimed as u64);
-    initial.set(Field::ParentHousehold, 1, initial.actors.at(0).identity);
+    initial.set(Field::ParentHousehold, 1, initial.actors.at(0).identity.0);
     let accounts = initial.actors.len();
     let shipment = initial
         .shipment_coordinate(Good::Bread, 0, scenario.layout(), 0)
@@ -178,10 +178,10 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
     for firm in initial
         .actors
         .firm_indices()
-        .filter(|&row| initial.actors.at(row).owner == 0)
+        .filter(|&row| initial.actors.at(row).owner == Row(0))
     {
         let actor = settled.actors.at(firm);
-        assert_eq!(actor.owner, 2);
+        assert_eq!(actor.owner, Row(2));
         let issued = settled
             .ownership
             .iter()
@@ -216,10 +216,10 @@ fn gpu_estate_settlement_preserves_the_owner_of_the_heirs_migration_destination(
     use crate::domain::enterprise::OwnershipShare;
     let scenario = Scenario::baseline(4, 42, Experiment::Concentrated)?;
     let mut initial = estate_fixture(&scenario, 29, &[0])?;
-    initial.set(Field::ParentHousehold, 1, initial.actors.at(0).identity);
+    initial.set(Field::ParentHousehold, 1, initial.actors.at(0).identity.0);
     let destination = scenario.population_rows();
     let mut firm = initial.actors.at(destination);
-    firm.owner = 3;
+    firm.owner = Row(3);
     let issued = initial
         .ownership
         .iter_mut()
@@ -240,7 +240,7 @@ fn gpu_estate_settlement_preserves_the_owner_of_the_heirs_migration_destination(
     gpu.commit_registry(plan, &pending)?;
     observed(&mut gpu)?;
     let settled = gpu.download()?;
-    assert_eq!(settled.actors.at(destination).owner, 3);
+    assert_eq!(settled.actors.at(destination).owner, Row(3));
     assert!(settled.ownership.contains(&ownership));
     assert!(settled.get(Field::MoveDue, 1) > settled.day);
     Checkpoint::new(&scenario, &settled)?;
@@ -321,7 +321,7 @@ fn gpu_food_migration_pays_living_suppliers_and_skips_estates() -> Result<()> {
             initial.set(Field::Bread, row, 0);
         }
         initial.set(Field::Bread, 0, bread);
-        initial.set(Field::ParentHousehold, 2, initial.actors.at(0).identity);
+        initial.set(Field::ParentHousehold, 2, initial.actors.at(0).identity.0);
         initial.set(Field::LandPlots, 1, 0);
         initial.set(Field::Shortage, 1, 1);
         initial.set(Field::FoodAccess, 1, FoodAccess::MissingSupply as u64);
@@ -387,7 +387,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
     let borrower = &mut config.population.as_mut().context("households")?.households[0];
     borrower.cash = 100;
     let policy = config.finance.as_mut().context("finance policy")?;
-    policy.loans[0].borrower = borrower.identity;
+    policy.loans[0].borrower = borrower.identity.0;
     policy.loans[0].daily_rate = 0;
     let scenario = Scenario::new(config)?;
     let initial = estate_fixture(&scenario, 29, &[0])?;
@@ -464,12 +464,12 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
         initial.set(
             Field::ParentHousehold,
             child,
-            initial.actors.at(parent).identity,
+            initial.actors.at(parent).identity.0,
         );
     }
     for (firm, parent) in [(3000, 0), (3001, 31), (3002, 10)] {
         let mut actor = initial.actors.at(firm);
-        actor.owner = parent as u32;
+        actor.owner = Row(parent);
         let identity = actor.identity;
         initial.actors.set(firm, actor);
         let household = initial.actors.at(parent).identity;
@@ -519,7 +519,7 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
         let mut initial = initial.clone();
         let mut requests = requests.clone();
         if let Some(parent) = formation {
-            let identity = initial.actors.at(parent).identity;
+            let identity = initial.actors.at(parent).identity.0;
             let person = initial
                 .people
                 .iter()
@@ -573,8 +573,8 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
         let mut reference =
             Simulation::from_state(scenario.clone(), expected.clone(), device(64)?)?;
         assert!(gpu.download()? == reference.download()?);
-        assert_eq!(gpu.actors().at(3000).owner, 2);
-        assert_eq!(gpu.actors().at(3001).owner, 32);
+        assert_eq!(gpu.actors().at(3000).owner, Row(2));
+        assert_eq!(gpu.actors().at(3001).owner, Row(32));
         for phase in Phase::ALL {
             gpu.phase(phase, Trace::Discard)?;
             reference.phase(phase, Trace::Discard)?;
@@ -614,7 +614,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     }
     initial.next_identity += 1 << 32;
     for household in 0..scenario.config().households as usize {
-        let identity = initial.actors.at(household).identity;
+        let identity = initial.actors.at(household).identity.0;
         let selected = initial
             .people
             .iter()
@@ -624,7 +624,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     }
     let parents = [0, 31, 299];
     for parent in parents {
-        let identity = initial.actors.at(parent).identity;
+        let identity = initial.actors.at(parent).identity.0;
         let person = initial
             .people
             .iter()
@@ -929,16 +929,16 @@ fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment
             firm: identity,
             shares: match shareholders {
                 1 => vec![OwnershipShare {
-                    household: 1,
+                    household: Identity(1),
                     units: 1_000_000,
                 }],
                 _ => vec![
                     OwnershipShare {
-                        household: 1,
+                        household: Identity(1),
                         units: 333_333,
                     },
                     OwnershipShare {
-                        household: 3,
+                        household: Identity(3),
                         units: 666_667,
                     },
                 ],
@@ -1007,18 +1007,18 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
         .clone();
     config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
     config.companies = vec![Company {
-        identity: 9,
-        sites: vec![9, 10],
+        identity: Identity(9),
+        sites: vec![Identity(9), Identity(10)],
     }];
     config.ownership = vec![Ownership {
-        firm: 9,
+        firm: Identity(9),
         shares: vec![
             OwnershipShare {
-                household: 1,
+                household: Identity(1),
                 units: 500_000,
             },
             OwnershipShare {
-                household: 2,
+                household: Identity(2),
                 units: 500_000,
             },
         ],
@@ -1039,19 +1039,19 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
     let primary = actual
         .ownership
         .iter()
-        .find(|entry| entry.firm == 9)
+        .find(|entry| entry.firm == Identity(9))
         .unwrap();
     let branch = actual
         .ownership
         .iter()
-        .find(|entry| entry.firm == 10)
+        .find(|entry| entry.firm == Identity(10))
         .unwrap();
     assert_eq!(primary.shares, branch.shares);
     assert!(
         primary
             .shares
             .iter()
-            .any(|share| share.household == 3 && share.units > 0)
+            .any(|share| share.household == Identity(3) && share.units > 0)
     );
     assert_eq!(
         actual.get(Field::EnterpriseStatus, 8),

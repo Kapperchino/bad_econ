@@ -101,7 +101,7 @@ impl Simulation {
                     .iter()
                     .enumerate()
                     .map(|(index, actor)| finance::FinancialActor {
-                        identity: actor.identity,
+                        identity: actor.identity.0,
                         cash: initial.coordinate(Field::Cash, index),
                         kind: match actor.kind {
                             crate::domain::ActorKind::Household => {

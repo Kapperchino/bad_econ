@@ -3,6 +3,7 @@ use super::request::{Request, RequestWord};
 use super::settlement::{SettlementBatch, SettlementNeed};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
+use crate::domain::Row;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{
     enterprise,
@@ -201,7 +202,7 @@ impl EntryBatch {
                 .clone_for_growth(compact.actors.len() - selected.len())
         });
         actors.extend(compact.actors.iter_from(selected.len()).map(|mut actor| {
-            actor.owner = global_actor(actor.owner as usize) as u32;
+            actor.owner = Row(global_actor(actor.owner.0));
             actor
         }));
         let grown = State {

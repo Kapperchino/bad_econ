@@ -20,7 +20,8 @@ use super::{
 };
 use crate::arithmetic::hex;
 use crate::domain::{
-    Good, MillModel, Phase, ProductionMethod, Scenario, State, codes::WordCode, research::*,
+    Good, Identity, MillModel, Phase, ProductionMethod, Row, Scenario, State, codes::WordCode,
+    research::*,
 };
 use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
@@ -228,7 +229,8 @@ fn append(words: &mut Vec<u32>, values: &[u32]) -> Result<u32> {
 
 fn actor_index(scenario: &Scenario, identity: u64) -> Result<usize> {
     scenario
-        .index_of(identity)
+        .row_of(Identity(identity))
+        .map(|Row(row)| row)
         .context("unknown research actor")
 }
 
@@ -516,9 +518,7 @@ impl ResearchRuntime {
             .map(|machine| machine.firm)
             .chain(config.natural_stocks.iter().map(|stock| stock.firm))
             .map(|identity| {
-                let actor = scenario
-                    .index_of(identity)
-                    .context("unknown research actor")?;
+                let actor = actor_index(scenario, identity)?;
                 Ok(CapacityLimit {
                     actor,
                     maximum: initial.actors.at(actor).capacity,
@@ -841,7 +841,7 @@ mod tests {
         let firms = initial.actors.firm_indices().take(2).collect::<Vec<_>>();
         let config = ResearchConfig {
             equipment: vec![Equipment {
-                firm: initial.actors.at(firms[0]).identity,
+                firm: initial.actors.at(firms[0]).identity.0,
                 remaining_service: 20,
                 condition: 500,
                 nameplate: 10,
@@ -852,7 +852,7 @@ mod tests {
                 restoration_per_tick: 100,
             }],
             natural_stocks: vec![NaturalStock {
-                firm: initial.actors.at(firms[1]).identity,
+                firm: initial.actors.at(firms[1]).identity.0,
                 stock: 8,
                 capacity: 10,
                 renewal_rate: 1000,
@@ -866,7 +866,7 @@ mod tests {
         let readback = device.readbacks.bytes();
         let mut actors = initial.actors.clone();
         let mut addition = actors.at(firms[0]);
-        addition.identity = actors.identities().iter().max().copied().unwrap_or(0) + 1;
+        addition.identity = Identity(actors.identities().iter().max().copied().unwrap_or(0) + 1);
         actors.extend([addition]);
         let grown = runtime.with_actors(&actors, actors.len() as u32)?;
         assert_eq!(grown.header.actors as usize, actors.len());

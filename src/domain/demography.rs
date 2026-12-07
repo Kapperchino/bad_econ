@@ -231,7 +231,7 @@ impl DemographicPolicy {
                 .actors
                 .iter()
                 .filter(|actor| actor.kind.is_household())
-                .map(|actor| actor.identity)
+                .map(|actor| actor.identity.0)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .enumerate()
@@ -264,7 +264,7 @@ impl DemographicPolicy {
             .filter(|(_, actor)| actor.kind.is_household())
             .map(|(index, actor)| {
                 (
-                    actor.identity,
+                    actor.identity.0,
                     state.get(super::Field::Fatigue, index) as u32,
                 )
             })
@@ -276,7 +276,7 @@ impl DemographicPolicy {
         let actors = state
             .actors
             .iter()
-            .map(|actor| actor.identity)
+            .map(|actor| actor.identity.0)
             .collect::<BTreeSet<_>>();
         let valid = seeds.iter().all(|person| {
             households.contains_key(&person.household)
@@ -371,7 +371,7 @@ impl PopulationObservation {
             .actors
             .iter()
             .enumerate()
-            .map(|(index, actor)| (actor.identity, index))
+            .map(|(index, actor)| (actor.identity.0, index))
             .collect::<std::collections::HashMap<_, _>>();
         state.people.iter().enumerate().fold(
             Self {
@@ -430,7 +430,7 @@ impl<'a> PersonRegistry<'a> {
         let actors = state
             .actors
             .iter()
-            .map(|actor| (actor.identity, actor.kind))
+            .map(|actor| (actor.identity.0, actor.kind))
             .collect::<std::collections::HashMap<_, _>>();
         let mut identities = actors
             .keys()

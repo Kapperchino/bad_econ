@@ -39,7 +39,7 @@ fn fixture() -> Result<Simulation> {
 
 fn worker_identity(state: &State, household: usize) -> u64 {
     let person = &state.people[state.get(Field::Worker, household) as usize];
-    assert_eq!(person.household, state.actors.at(household).identity);
+    assert_eq!(person.household, state.actors.at(household).identity.0);
     person.identity
 }
 
@@ -131,7 +131,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
         let selected = original
             .people
             .iter()
-            .rposition(|person| person.household == original.actors.at(parent).identity)
+            .rposition(|person| person.household == original.actors.at(parent).identity.0)
             .expect("selected departing adult");
         original.set(Field::Worker, parent, selected as u64);
         simulation.device.write(
@@ -154,7 +154,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
                 )?;
                 expected.people.push(Person {
                     identity: expected.next_identity,
-                    household: expected.actors.at(0).identity,
+                    household: expected.actors.at(0).identity.0,
                     age_days: 0,
                     sex: Sex::Female,
                     state: LivingState::Living,

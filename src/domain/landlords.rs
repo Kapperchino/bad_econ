@@ -1,5 +1,6 @@
 use super::{
-    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, Position, Scenario, State, Technique,
+    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, Identity, Position, Row, Scenario,
+    State, Technique,
     actors::Axis,
     enterprise::{EnterpriseState, Ownership, OwnershipShare},
     property::PropertyUse,
@@ -77,7 +78,7 @@ impl RentalTenant {
             position: actor.position,
             household: match actor.kind {
                 ActorKind::Household => index,
-                ActorKind::Firm(_) => actor.owner as usize,
+                ActorKind::Firm(_) => actor.owner.0,
             },
             kind: actor.kind,
         }
@@ -483,18 +484,15 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                 let owner = match &scenario.config().property {
                     Some(property) => state
                         .actors
-                        .iter()
-                        .position(|actor| {
-                            actor.identity == property.regions[region_index].landowner
-                        })
+                        .row_of(Identity(property.regions[region_index].landowner))
                         .context("missing landowner")?,
-                    None => site,
+                    None => Row(site),
                 };
                 additions.push(Actor {
-                    identity: state.next_identity,
+                    identity: Identity(state.next_identity),
                     position: state.actors.at(site).position,
                     kind: ActorKind::Firm(Good::Housing),
-                    owner: owner as u32,
+                    owner,
                     capacity: 0,
                 });
                 state.next_identity = state
@@ -556,18 +554,18 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             Good::Construction.initial_price().into(),
         );
         if scenario.config().people.is_some()
-            && state.get(Field::InvestmentFirm, actor.owner as usize) == 0
+            && state.get(Field::InvestmentFirm, actor.owner.0) == 0
         {
             state.set(
                 Field::InvestmentFirm,
-                actor.owner as usize,
+                actor.owner.0,
                 AssignedRow::from(Some(index)).word(),
             );
         }
         state.ownership.push(Ownership {
             firm: actor.identity,
             shares: vec![OwnershipShare {
-                household: state.actors.at(actor.owner as usize).identity,
+                household: state.actors.at(actor.owner.0).identity,
                 units: 1_000_000,
             }],
         });
@@ -654,7 +652,7 @@ mod tests {
                     .find(|&index| state.actors.kind(index) == ActorKind::Firm(Good::Bread));
                 if let Some(firm) = bread {
                     let mut actor = state.actors.at(firm);
-                    actor.owner = 2 + step;
+                    actor.owner = Row(2 + step as usize);
                     state.actors.set(firm, actor);
                     changes.push(firm);
                 }
@@ -677,13 +675,13 @@ mod tests {
                         _ => ActorKind::Firm(Good::Bread),
                     };
                     state.actors.extend([Actor {
-                        identity: state.next_identity,
+                        identity: Identity(state.next_identity),
                         position: Position {
                             x: 50 + offset * 71,
                             y: 100 + step * 97,
                         },
                         kind,
-                        owner: 2 + offset,
+                        owner: Row(2 + offset as usize),
                         capacity: 1,
                     }]);
                     state.next_identity += 1;

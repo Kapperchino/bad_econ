@@ -262,7 +262,7 @@ impl Simulation {
                 .context("identity capacity exhausted")?;
             state.people.push(crate::domain::demography::Person {
                 identity,
-                household: state.actors.at(record.actor as usize).identity,
+                household: state.actors.at(record.actor as usize).identity.0,
                 age_days: 0,
                 sex,
                 state: crate::domain::demography::LivingState::Living,

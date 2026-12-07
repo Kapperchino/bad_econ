@@ -1,14 +1,14 @@
-use crate::domain::enterprise::OwnershipShare;
+use crate::domain::{Identity, enterprise::OwnershipShare};
 
 pub(super) const SHARE_UNITS: u32 = 1_000_000;
 
 pub(super) struct SharePayment {
-    pub household: u64,
+    pub household: Identity,
     pub amount: u64,
 }
 
 pub(super) struct RemainingShare {
-    pub household: u64,
+    pub household: Identity,
     units: u32,
     remaining: u64,
 }

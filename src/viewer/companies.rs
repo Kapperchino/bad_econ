@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     domain::{
-        Actor,
+        Actor, Identity,
         company::{AcquisitionScope, BusinessLine, CompanySize},
         enterprise::EnterpriseState,
     },
@@ -16,15 +16,15 @@ use bevy::prelude::*;
 use std::{cmp::Ordering, collections::BTreeMap};
 
 pub(crate) struct Business {
-    pub identity: u64,
-    pub open_site: u64,
+    pub identity: Identity,
+    pub open_site: Identity,
     pub line: Option<BusinessLine>,
     pub size: CompanySize,
     pub profit: i128,
 }
 
 impl Business {
-    fn founded(identity: u64, site: u64) -> Self {
+    fn founded(identity: Identity, site: Identity) -> Self {
         Self {
             identity,
             open_site: site,

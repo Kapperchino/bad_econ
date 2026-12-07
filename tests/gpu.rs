@@ -212,7 +212,7 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
         total_plots: 1000,
         allocations: (1..=1000)
             .map(|household| enterprise::LandGrant {
-                household,
+                household: Identity(household),
                 plots: 1,
             })
             .collect(),
@@ -234,7 +234,7 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
     config.population = Some(Population {
         households: (1..=1000)
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 500, y: 500 },
                 cash: 0,
                 inventories: PerGood::default(),
@@ -243,9 +243,9 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
             .collect(),
         firms: (1001..=1003)
             .map(|identity| FirmSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 500, y: 500 },
-                owner: 1,
+                owner: Identity(1),
                 good: Good::Grain,
                 cash: if identity == 1001 { 1_000_000 } else { 0 },
                 inventories: PerGood::default(),

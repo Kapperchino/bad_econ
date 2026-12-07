@@ -3,7 +3,7 @@ use crate::simulation::registry::request::{Request, RequestWord};
 use crate::{
     arithmetic::add,
     domain::{
-        AssignedRow, Field, Scenario, State,
+        AssignedRow, Field, Identity, Row, Scenario, State,
         company::{AcquisitionScope, BusinessLine, Company, CompanySize, OwnerStubbornness},
         enterprise::{EnterpriseState, Ownership},
     },
@@ -11,16 +11,16 @@ use crate::{
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) struct CompanyFounders(BTreeMap<u64, u64>);
+pub(crate) struct CompanyFounders(BTreeMap<Identity, Identity>);
 
 impl CompanyFounders {
-    pub fn company(&self, site: u64) -> u64 {
+    pub fn company(&self, site: Identity) -> Identity {
         self.0.get(&site).copied().unwrap_or(site)
     }
 }
 
-impl From<BTreeMap<u64, u64>> for CompanyFounders {
-    fn from(founders: BTreeMap<u64, u64>) -> Self {
+impl From<BTreeMap<Identity, Identity>> for CompanyFounders {
+    fn from(founders: BTreeMap<Identity, Identity>) -> Self {
         Self(founders)
     }
 }
@@ -94,10 +94,10 @@ impl Holdings {
 }
 
 struct CompanyIndex {
-    actors: BTreeMap<u64, usize>,
-    ownership: BTreeMap<u64, usize>,
+    actors: BTreeMap<Identity, usize>,
+    ownership: BTreeMap<Identity, usize>,
     founders: CompanyFounders,
-    holdings: BTreeMap<u64, Holdings>,
+    holdings: BTreeMap<Identity, Holdings>,
 }
 
 impl CompanyIndex {
@@ -131,20 +131,20 @@ impl CompanyIndex {
         }
     }
 
-    fn founder(&self, state: &State, site: usize) -> u64 {
+    fn founder(&self, state: &State, site: usize) -> Identity {
         self.founders.company(state.actors.at(site).identity)
     }
 
-    fn issued<'a>(&self, state: &'a State, company: u64) -> &'a Ownership {
+    fn issued<'a>(&self, state: &'a State, company: Identity) -> &'a Ownership {
         &state.ownership[self.ownership[&company]]
     }
 }
 
 struct Purchase {
-    buyer: u64,
-    seller: u64,
+    buyer: Identity,
+    seller: Identity,
     bidder: usize,
-    manager: u32,
+    manager: Row,
     price: u64,
 }
 
@@ -153,7 +153,7 @@ impl Purchase {
         state: &State,
         scenario: &Scenario,
         index: &CompanyIndex,
-        traded: &BTreeSet<u64>,
+        traded: &BTreeSet<Identity>,
         bidder: usize,
         target: usize,
     ) -> Option<Self> {
@@ -171,7 +171,7 @@ impl Purchase {
                 status,
                 EnterpriseState::Operating | EnterpriseState::Dormant
             )
-            && state.get(Field::LivingMembers, manager as usize) > 0
+            && state.get(Field::LivingMembers, manager.0) > 0
             && state.actors.at(index.actors[&seller]).owner != manager
             && owners
                 .iter()
@@ -226,7 +226,7 @@ impl Purchase {
         let shares = index.issued(state, self.buyer).shares.clone();
         for &site in &index.holdings[&self.seller].sites {
             let mut actor = state.actors.at(site);
-            let former = actor.owner as usize;
+            let Row(former) = actor.owner;
             if state.assigned(Field::InvestmentFirm, former).row() == Some(global_row(site)) {
                 state.set(Field::InvestmentFirm, former, AssignedRow::NONE.word());
             }

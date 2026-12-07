@@ -1,33 +1,33 @@
 use super::codes::WordCode;
 use super::{
-    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, MillModel, PerGood,
-    ProductionMethod, Scenario, State, calendar, diagnostics, enterprise, industry, landlords,
-    property, railway,
+    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, Identity, MillModel,
+    PerGood, ProductionMethod, Row, Scenario, State, calendar, diagnostics, enterprise, industry,
+    landlords, property, railway,
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
 
 #[derive(Clone, Debug)]
 pub struct InspectionRequest {
-    identity: u64,
+    identity: Identity,
 }
 impl InspectionRequest {
-    pub fn find(identity: u64, identities: &[u64]) -> Option<Self> {
+    pub fn find(identity: Identity, identities: &[Identity]) -> Option<Self> {
         identities.contains(&identity).then_some(Self { identity })
     }
-    pub fn new(identity: u64, scenario: &Scenario) -> Result<Self> {
+    pub fn new(identity: Identity, scenario: &Scenario) -> Result<Self> {
         scenario
-            .index_of(identity)
+            .row_of(identity)
             .map(|_| Self { identity })
             .context("unknown actor identity")
     }
-    pub(crate) fn row(&self, actors: &ActorRows) -> Result<usize> {
+    pub(crate) fn row(&self, actors: &ActorRows) -> Result<Row> {
         actors
-            .index_of(self.identity)
+            .row_of(self.identity)
             .context("unknown actor identity")
     }
 
-    pub fn identity(&self) -> u64 {
+    pub fn identity(&self) -> Identity {
         self.identity
     }
 }
@@ -50,19 +50,19 @@ pub struct Inspection {
     pub employee_charges: u64,
     pub rent_collected: u64,
     pub rent_arrears: u64,
-    pub landlord_identity: Option<u64>,
+    pub landlord_identity: Option<Identity>,
     pub rental_business: Option<landlords::RentalBusiness>,
     pub housing_state: Option<HousingState>,
     pub rent_overdue_days: u64,
     pub inventory: PerGood<u64>,
     pub transit: u64,
     pub fatigue: u64,
-    pub employer: u64,
-    pub contract_employer: Option<u64>,
+    pub employer: Identity,
+    pub contract_employer: Option<Identity>,
     pub job_days_remaining: u64,
-    pub owner_identity: u64,
-    pub company_identity: u64,
-    pub company_sites: Vec<u64>,
+    pub owner_identity: Identity,
+    pub company_identity: Identity,
+    pub company_sites: Vec<Identity>,
     pub workers_per_plot: u64,
     pub scale_bonus_per_mille: u32,
     pub available_minutes: u64,
@@ -94,7 +94,7 @@ impl Inspection {
         state: &State,
         request: &InspectionRequest,
     ) -> Result<Self> {
-        let index = request.row(&state.actors)?;
+        let Row(index) = request.row(&state.actors)?;
         Self::from_fields(
             scenario,
             state,
@@ -176,8 +176,8 @@ impl Inspection {
                 .actors
                 .assigned_identity(assigned(Field::Employer))
                 .or(contract_employer)
-                .unwrap_or(0),
-            owner_identity: state.actors.at(actor.owner as usize).identity,
+                .unwrap_or_default(),
+            owner_identity: state.actors.at(actor.owner.0).identity,
             available_minutes: value(Field::Time),
             living_members: value(Field::LivingMembers),
             heating_need: value(Field::HeatingNeed),
@@ -199,7 +199,7 @@ impl Inspection {
                 ))?),
             },
             company_identity: match actor.kind {
-                ActorKind::Household => 0,
+                ActorKind::Household => Identity::default(),
                 ActorKind::Firm(_) => state.company_identity(actor.identity),
             },
             company_sites: match actor.kind {

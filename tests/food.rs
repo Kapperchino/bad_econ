@@ -35,9 +35,9 @@ fn diet_config() -> Result<ScenarioConfig> {
             .into_iter()
             .enumerate()
             .map(|(index, good)| FirmSeed {
-                identity: 4 + index as u64,
+                identity: Identity(4 + index as u64),
                 position: Position { x: 500, y: 500 },
-                owner: 1,
+                owner: Identity(1),
                 good,
                 cash: 0,
                 inventories: PerGood::default(),
@@ -143,8 +143,8 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         mill.price = 2;
         let scenario = Scenario::new(config)?;
         let mut initial = scenario.initial()?;
-        let mill = scenario.index_of(5).unwrap();
-        let store = scenario.index_of(6).unwrap();
+        let Row(mill) = scenario.row_of(Identity(5)).unwrap();
+        let Row(store) = scenario.row_of(Identity(6)).unwrap();
         initial.set(Field::LandPlots, 0, 1);
         initial.set(Field::MillingRemainder, 0, 4);
         initial.set(Field::Demand, mill, 4);
@@ -211,7 +211,7 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
             .push(super::fixtures::merchant_site(6, Good::Bread));
         let scenario = Scenario::new(config)?;
         let mut initial = scenario.initial()?;
-        let store = scenario.index_of(6).unwrap();
+        let Row(store) = scenario.row_of(Identity(6)).unwrap();
         initial.set(Field::Job, 2, store as u64 + 1);
         initial.set(Field::JobDaysRemaining, 2, 5);
         let mut simulation = resume_state(&scenario, &initial)?;

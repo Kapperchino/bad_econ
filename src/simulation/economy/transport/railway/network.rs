@@ -1,6 +1,7 @@
 mod topology;
 
 use super::*;
+use crate::domain::{Identity, Row};
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::system::AsBufferArg;
 use std::cell::OnceCell;
@@ -94,7 +95,7 @@ pub(super) struct CompanyBuffers {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CompanyRecords {
     companies: Vec<CompanyRecord>,
-    identities: Vec<u64>,
+    identities: Vec<Identity>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,17 +113,17 @@ impl CompanyRecords {
             .iter()
             .map(|company| {
                 company_identities
-                    .get(&company.firm)
+                    .get(&Identity(company.firm))
                     .copied()
-                    .unwrap_or(company.firm)
+                    .unwrap_or(Identity(company.firm))
             })
             .collect::<Vec<_>>();
         let fallback = OnceCell::new();
-        let site = |identity| {
+        let site = |identity: Identity| {
             scenario
-                .index_of(identity)
-                .filter(|&row| state.actors.identities().get(row) == Some(&identity))
-                .map(|row| row as u32)
+                .row_of(identity)
+                .filter(|&Row(row)| state.actors.identities().get(row) == Some(&identity.0))
+                .map(Row::word)
                 .unwrap_or_else(|| {
                     fallback.get_or_init(|| {
                         state
@@ -138,7 +139,7 @@ impl CompanyRecords {
             .iter()
             .zip(&identities)
             .map(|(company, identity)| CompanyRecord {
-                firm: site(company.firm),
+                firm: site(Identity(company.firm)),
                 freight_rate: company.freight_rate,
                 access_fee: company.access_fee,
                 founder: site(*identity),

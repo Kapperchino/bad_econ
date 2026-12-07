@@ -20,9 +20,10 @@ impl Simulation {
     }
 
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
-        let index = request.row(&self.metadata.actors)?;
+        let row = request.row(&self.metadata.actors)?;
+        let index = row.0;
         let parameters = EconomyParameters {
-            offset: index as u32,
+            offset: row.word(),
             ..self.phase_parameters(Phase::Audit, Market::Labor, 1)?
         };
         self.run_stage(

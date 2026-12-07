@@ -133,7 +133,7 @@ fn farm_service_day_labour_and_colliery_hires_use_different_terms_on_gpu() -> Re
     config.land_access = Some(LandAccess {
         total_plots: 1,
         allocations: vec![LandGrant {
-            household: 2,
+            household: Identity(2),
             plots: 1,
         }],
     });
@@ -173,7 +173,7 @@ fn farm_service_day_labour_and_colliery_hires_use_different_terms_on_gpu() -> Re
     for (row, remaining) in [364, 0, 29].into_iter().enumerate() {
         assert_eq!(first.get(Field::Employer, row), row as u64 + 4);
         assert_eq!(first.get(Field::JobDaysRemaining, row), remaining);
-        let request = InspectionRequest::new(row as u64 + 1, &scenario)?;
+        let request = InspectionRequest::new(Identity(row as u64 + 1), &scenario)?;
         assert_eq!(simulation.inspect(request)?.job_days_remaining, remaining);
     }
     assert_eq!(first.get(Field::Job, 1), 0);

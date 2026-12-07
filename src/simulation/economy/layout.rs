@@ -4,7 +4,7 @@ use crate::simulation::storage::rows::{row_layout, tick_layout, word_layout};
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::storage::words::{Ticks, ticks};
 use crate::{
-    domain::{Actor, ActorRows, Good, Scenario},
+    domain::{Actor, ActorRows, Good, Identity, Scenario},
     ledger::{LEG_WORDS, MAX_LEGS, TickLayout},
 };
 use anyhow::{Context, Result};
@@ -39,12 +39,12 @@ impl ActorLayout {
             x: actor.position.x,
             y: actor.position.y,
             kind: actor.kind.into(),
-            owner: actor.owner,
+            owner: actor.owner.word(),
             capacity: actor.capacity,
             geographic_capacity: scenario.geographic_capacity(actor),
             expansion_draw: crate::domain::enterprise::ExpansionPolicy::draw(
                 scenario.config().seed,
-                u64::from(actor.owner),
+                Identity(actor.owner.0 as u64),
             ),
             entrepreneurial_interest: scenario
                 .config()

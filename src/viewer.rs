@@ -46,7 +46,7 @@ pub enum ViewMode {
 struct Dashboard {
     sender: Sender<Control>,
     data: SharedDisplay,
-    selected: u64,
+    selected: Identity,
     chart: Chart,
     page: DashboardPage,
     period: Period,
@@ -77,7 +77,7 @@ struct Display {
     inspection: Option<Inspection>,
     firms: Vec<Actor>,
     companies: Vec<companies::Business>,
-    identities: Vec<u64>,
+    identities: Vec<Identity>,
     status: DisplayState,
     error: Option<String>,
     seed: u64,
@@ -247,7 +247,7 @@ fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopP
     commands.insert_resource(Dashboard {
         sender,
         data: data.clone(),
-        selected: launch.scenario.identity(0).expect("first household"),
+        selected: launch.scenario.identity(Row(0)).expect("first household"),
         chart: Chart::Employment,
         page: DashboardPage::Metrics,
         period: Period::default(),
@@ -412,7 +412,7 @@ impl Dashboard {
 }
 
 impl Display {
-    fn select(&self, selection: ActorSelection, current: u64) -> Option<u64> {
+    fn select(&self, selection: ActorSelection, current: Identity) -> Option<Identity> {
         match selection {
             ActorSelection::Household => self.identities.first().copied(),
             ActorSelection::Firm => self.firms.first().map(|actor| actor.identity),
@@ -422,7 +422,7 @@ impl Display {
         }
     }
 
-    fn neighbour(&self, current: u64, step: usize) -> Option<u64> {
+    fn neighbour(&self, current: Identity, step: usize) -> Option<Identity> {
         let index = self
             .identities
             .iter()

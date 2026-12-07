@@ -1,3 +1,4 @@
+use crate::domain::{Identity, Row};
 use anyhow::{Context, Result};
 
 use crate::{
@@ -28,7 +29,8 @@ impl FlourShelf {
         Ok(Self {
             layout: scenario.layout(),
             actor: scenario
-                .index_of(identity)
+                .row_of(Identity(identity))
+                .map(|Row(row)| row)
                 .context("missing flour account")?,
         })
     }
@@ -71,12 +73,12 @@ fn clearance_market(inventory: WarehouseInventory) -> Result<Scenario> {
     let extraction = Technique::new(1, 0, 1)?;
     let baking = Technique::new(1, 1, 1)?;
     let firm = |identity, good, position, inventories, technique| FirmSeed {
-        identity,
+        identity: Identity(identity),
         good,
         position,
         inventories,
         technique,
-        owner: 1,
+        owner: Identity(1),
         cash: 5_000,
         capacity: 1,
         wage: 1,
@@ -84,7 +86,7 @@ fn clearance_market(inventory: WarehouseInventory) -> Result<Scenario> {
     };
     config.population = Some(Population {
         households: vec![HouseholdSeed {
-            identity: 1,
+            identity: Identity(1),
             position: site,
             cash: 5_000,
             inventories: food,
@@ -126,7 +128,7 @@ fn wholesale_flour_clearance_survives_open_and_clears_above_delivery_cost_on_gpu
     })?;
     let warehouse = FlourShelf::new(&scenario, WAREHOUSE)?;
     let customer = FlourShelf::new(&scenario, CUSTOMER)?;
-    let worker = scenario.index_of(1).context("missing worker")?;
+    let Row(worker) = scenario.row_of(Identity(1)).context("missing worker")?;
     let mut initial = scenario.initial()?;
     initial.set(Field::Job, worker, warehouse.actor as u64 + 1);
     initial.set(Field::JobDaysRemaining, worker, 14);

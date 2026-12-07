@@ -66,7 +66,7 @@ fn network() -> Result<ScenarioConfig> {
     config.population = Some(Population {
         households: (1..=4)
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 900, y: 0 },
                 cash: match identity {
                     1 => 1000,
@@ -101,9 +101,9 @@ fn network() -> Result<ScenarioConfig> {
                 _ => (),
             }
             FirmSeed {
-                identity: 10 + index as u64,
+                identity: Identity(10 + index as u64),
                 position: Position { x: 0, y: 0 },
-                owner: (index % 4 + 1) as u64,
+                owner: Identity((index % 4 + 1) as u64),
                 good,
                 cash: match good {
                     Good::Bread => 10_000,
@@ -152,7 +152,7 @@ fn delivered(state: &State, scenario: &Scenario, day: usize) -> u64 {
             Good::Bread,
             day % scenario.ring(),
             scenario.layout(),
-            scenario.index_of(20).unwrap(),
+            scenario.row_of(Identity(20)).unwrap().0,
         )
         .0 as usize]
 }
@@ -163,7 +163,7 @@ fn connected_railways_charge_freight_and_foreign_track_fees_on_gpu() -> Result<(
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     simulation.advance()?;
     let state = simulation.download()?;
-    let shop = scenario.index_of(20).unwrap();
+    let Row(shop) = scenario.row_of(Identity(20)).unwrap();
     let quantity = state.get(Field::Purchased, shop);
     assert!(quantity > 0);
     assert_eq!(delivered(&state, &scenario, 1), quantity);
@@ -217,13 +217,13 @@ fn merchant_ranks_suppliers_by_the_quoted_rail_fee_on_gpu() -> Result<()> {
     let mut config = restocking_network(1)?;
     let firms = &mut config.population.as_mut().unwrap().firms;
     let mut alternate = firms[0].clone();
-    alternate.identity = 30;
+    alternate.identity = Identity(30);
     alternate.position = Position { x: 400, y: 0 };
     alternate.price = 17;
     firms.push(alternate);
     firms
         .iter_mut()
-        .find(|firm| firm.identity == 20)
+        .find(|firm| firm.identity == Identity(20))
         .unwrap()
         .cash = 1_000;
     config.firms = firms.len() as u32;
@@ -231,9 +231,9 @@ fn merchant_ranks_suppliers_by_the_quoted_rail_fee_on_gpu() -> Result<()> {
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     simulation.advance()?;
     let state = simulation.download()?;
-    let supplier = scenario.index_of(10).unwrap();
-    let alternate = scenario.index_of(30).unwrap();
-    let shop = scenario.index_of(20).unwrap();
+    let Row(supplier) = scenario.row_of(Identity(10)).unwrap();
+    let Row(alternate) = scenario.row_of(Identity(30)).unwrap();
+    let Row(shop) = scenario.row_of(Identity(20)).unwrap();
     assert!(state.get(Field::Sales, supplier) > 0);
     assert_eq!(state.get(Field::Sales, alternate), 0);
     assert_eq!(state.get(Field::ReplacementCost, shop), 10 + 2 * 2 + 5);
@@ -261,7 +261,7 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
         simulation.advance()?;
         let state = simulation.download()?;
-        let shop = scenario.index_of(20).unwrap();
+        let Row(shop) = scenario.row_of(Identity(20)).unwrap();
         let quantity = state.get(Field::Purchased, shop);
         assert!(quantity > 0);
         assert_eq!(delivered(&state, &scenario, 9), quantity);
@@ -317,7 +317,7 @@ fn private_tracks_require_a_directional_sharing_agreement_on_gpu() -> Result<()>
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
         simulation.advance()?;
         let state = simulation.download()?;
-        let shop = scenario.index_of(20).unwrap();
+        let Row(shop) = scenario.row_of(Identity(20)).unwrap();
         let quantity = state.get(Field::Purchased, shop);
         assert!(quantity > 0);
         assert_eq!(
@@ -343,7 +343,7 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
         simulation.advance()?;
         let state = simulation.download()?;
-        let first_shop = scenario.index_of(20).unwrap();
+        let Row(first_shop) = scenario.row_of(Identity(20)).unwrap();
         let rail_units = (first_shop..first_shop + shops as usize)
             .map(|buyer| {
                 state.values[state
@@ -382,7 +382,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     dealer.wage = 1;
     dealer.position = Position { x: 900, y: 0 };
     config.distributors.push(enterprise::Distributor {
-        firm: dealer.identity,
+        firm: dealer.identity.0,
         good: Good::Grain,
         handling_minutes: 5,
         units_per_shift: 24,
@@ -391,7 +391,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     });
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
-    let dealer = scenario.index_of(10).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(10)).unwrap();
     state.set(Field::LandPlots, 0, 1);
     state.set(Field::Demand, dealer, 100);
     let mut simulation = resume_state(&scenario, &state)?;
@@ -435,7 +435,7 @@ fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     simulation.advance()?;
     let state = simulation.download()?;
-    let shop = scenario.index_of(20).unwrap();
+    let Row(shop) = scenario.row_of(Identity(20)).unwrap();
     let quantity = state.get(Field::Purchased, shop);
     assert!(quantity > 0);
     assert_eq!(state.get(Field::DeliveryEscrow, shop), quantity * 27);

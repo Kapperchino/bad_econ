@@ -31,7 +31,7 @@ fn scenario() -> Result<Scenario> {
         households: [901, 101, 303]
             .into_iter()
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 0, y: 0 },
                 cash: 1000,
                 inventories: Good::food([0, 0, 10]),
@@ -40,8 +40,8 @@ fn scenario() -> Result<Scenario> {
             .collect(),
         firms: vec![
             FirmSeed {
-                identity: 8000,
-                owner: 303,
+                identity: Identity(8000),
+                owner: Identity(303),
                 good: Good::Bread,
                 cash: 10_000,
                 position: Position { x: 0, y: 0 },
@@ -52,8 +52,8 @@ fn scenario() -> Result<Scenario> {
                 price: 30,
             },
             FirmSeed {
-                identity: 2000,
-                owner: 901,
+                identity: Identity(2000),
+                owner: Identity(901),
                 good: Good::Grain,
                 cash: 10_000,
                 position: Position { x: 0, y: 0 },
@@ -64,8 +64,8 @@ fn scenario() -> Result<Scenario> {
                 price: 10,
             },
             FirmSeed {
-                identity: 5000,
-                owner: 101,
+                identity: Identity(5000),
+                owner: Identity(101),
                 good: Good::Flour,
                 cash: 10_000,
                 position: Position { x: 0, y: 0 },
@@ -144,10 +144,10 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
         ActorKind::Firm(Good::Tools),
     ] {
         let actor = Actor {
-            identity: 10_000 + rows.len() as u64,
+            identity: Identity(10_000 + rows.len() as u64),
             position: Position { x: 1, y: 2 },
             kind,
-            owner: 0,
+            owner: Row(0),
             capacity: 1,
         };
         rows = rows.iter().chain(std::iter::once(actor)).collect();
@@ -216,10 +216,10 @@ fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()>
         [1, 1, 1, 10, 10, 6]
     );
     for firm in initial.actors.iter().filter(|actor| actor.kind.is_firm()) {
-        assert_eq!(initial.actors.at(firm.owner as usize).capacity, 1);
+        assert_eq!(initial.actors.at(firm.owner.0).capacity, 1);
         assert_eq!(
-            scenario.index_of(firm.identity),
-            Some(firm.identity as usize - 30 + 6)
+            scenario.row_of(firm.identity),
+            Some(Row(firm.identity.0 as usize - 30 + 6))
         );
     }
     let encoded = serde_json::to_value(scenario.config())?;
@@ -380,7 +380,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
             let mut inventories = Good::food([0, 0, 1000]);
             inventories[Good::Wood] = 100;
             HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position,
                 cash: 1_000_000,
                 inventories,
@@ -395,8 +395,8 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
             let mut stock = Good::food([1000, 1000, 1000]);
             stock[good] = 1000;
             Ok(FirmSeed {
-                identity: 100 + index as u64,
-                owner: 11,
+                identity: Identity(100 + index as u64),
+                owner: Identity(11),
                 position,
                 good,
                 cash: 100_000,
@@ -443,7 +443,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
         state
             .actors
             .iter()
-            .any(|firm| firm.kind.is_firm() && firm.owner as usize == founder)
+            .any(|firm| firm.kind.is_firm() && firm.owner == Row(founder))
     );
     assert_eq!(state.get(Field::InvestmentFirm, 0), 0);
     assert!(state.get(Field::InvestmentFirm, founder) > 0);

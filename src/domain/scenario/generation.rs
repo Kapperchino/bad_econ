@@ -3,7 +3,7 @@ use crate::{
     arithmetic::add,
     domain::{
         ActorKind, CohortSizes, Economy, Field, Good, HouseholdLiquidity, PerMille,
-        ProductionMethod, RentPolicy, State, Technology, employment, enterprise, food, prices,
+        ProductionMethod, RentPolicy, Row, State, Technology, employment, enterprise, food, prices,
         railway, research, supply,
     },
 };
@@ -188,16 +188,16 @@ impl Scenario {
                     None => self
                         .basis
                         .initial_employment
-                        .cash(config, self.source(actor))?,
+                        .cash(config, self.source(Row(actor)))?,
                 },
                 ActorKind::Firm(_) => self.basis.production.working_cash(config, merchant)?,
             };
             state.set(Field::Cash, actor, cash);
             let farmers = match (kind, &self.cohorts) {
                 (ActorKind::Household, Some(layout)) => Some(layout.rows[actor].farmers),
-                (ActorKind::Household, None) => {
-                    Some(u32::from(settlement.worker(self.source(actor)).is_none()))
-                }
+                (ActorKind::Household, None) => Some(u32::from(
+                    settlement.worker(self.source(Row(actor))).is_none(),
+                )),
                 _ => None,
             };
             if let Some(farm) =

@@ -1,6 +1,6 @@
 use super::{
-    ActorKind, ActorRows, Field, Good, LayoutColumn, Position, Scenario, State, actors::Axis,
-    property::PropertyConfig,
+    ActorKind, ActorRows, Field, Good, Identity, LayoutColumn, Position, Row, Scenario, State,
+    actors::Axis, property::PropertyConfig,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -127,7 +127,7 @@ impl RailwayConfig {
         config.companies = firms
             .iter()
             .map(|firm| RailwayCompany {
-                firm: firm.identity,
+                firm: firm.identity.0,
                 freight_rate: 1,
                 access_fee: 1,
                 sharing: RailSharing::Shared,
@@ -151,7 +151,7 @@ impl RailwayConfig {
             config
                 .segments
                 .extend(destinations.into_iter().map(|to| RailSegment {
-                    company: firm.identity,
+                    company: firm.identity.0,
                     from: origin,
                     to,
                 }));
@@ -172,7 +172,7 @@ impl RailwayConfig {
                             .iter()
                             .find(|segment| segment.from == *station || segment.to == *station)
                             .map(|segment| RailConnection {
-                                firm: firm.identity,
+                                firm: firm.identity.0,
                                 company: segment.company,
                                 station: *station,
                             })
@@ -193,7 +193,7 @@ impl RailwayConfig {
         for connection in &config.connections {
             let firm = actors
                 .firm_actors()
-                .find(|actor| actor.identity == connection.firm)
+                .find(|actor| actor.identity == Identity(connection.firm))
                 .ok_or_else(|| anyhow!("rail connection requires an existing firm"))?;
             (identities.contains(&connection.company)
                 && stations.contains(&connection.station)
@@ -226,7 +226,8 @@ impl RailwayConfig {
             (1..=1000).contains(&company.freight_rate)
                 && (1..=1000).contains(&company.access_fee)
                 && actors.firm_actors().any(|actor| {
-                    actor.identity == company.firm && actor.kind == ActorKind::Firm(Good::Railway)
+                    actor.identity == Identity(company.firm)
+                        && actor.kind == ActorKind::Firm(Good::Railway)
                 })
         });
         let mut edges = BTreeSet::new();
@@ -309,7 +310,7 @@ impl RailwayConfig {
             *counts.entry(segment.company).or_default() += 1;
         }
         for (index, actor) in state.actors.iter().enumerate() {
-            let segments = counts.get(&actor.identity).copied().unwrap_or(0);
+            let segments = counts.get(&actor.identity.0).copied().unwrap_or(0);
             let built = state.get(Field::RailBuilt, index);
             let operating = state.get(Field::RailOperating, index);
             (built <= segments
@@ -480,9 +481,9 @@ impl RailGeography {
             stocks[record.company] += stock;
         }
         for (company, stock) in scenario.config().railway.companies.iter().zip(stocks) {
-            let firm = state
+            let Row(firm) = state
                 .actors
-                .index_of(company.firm)
+                .row_of(Identity(company.firm))
                 .ok_or_else(|| anyhow!("unknown railway operator"))?;
             (state.get(Field::Railway, firm) == stock)
                 .then_some(())

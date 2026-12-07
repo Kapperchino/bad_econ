@@ -554,7 +554,7 @@ fn migrate_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Experiment;
+    use crate::domain::{Experiment, Identity};
     use crate::simulation::economy::layout::ActorMetadataRows;
 
     #[test]
@@ -586,7 +586,7 @@ mod tests {
             };
             current.extend((0..additions).map(|offset| {
                 let mut actor = previous.at(previous.len() - 1);
-                actor.identity += 10_000 + generation * 10 + offset;
+                actor.identity = Identity(actor.identity.0 + 10_000 + generation * 10 + offset);
                 actor.position = Position {
                     x: offset as u32 * 300,
                     y: generation as u32 * 200,

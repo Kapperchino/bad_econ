@@ -1,12 +1,13 @@
 use super::{
-    Scenario, ScenarioConfig, ScenarioFeature, SourceIndex, generated_firm_identity, generated_good,
+    Scenario, ScenarioConfig, ScenarioFeature, SourceActor, SourceIndex, generated_firm_identity,
+    generated_good,
 };
 use crate::{
     arithmetic::{DrawKey, DrawPurpose, add},
     domain::{
-        Actor, ActorKind, ActorRows, Economy, Experiment, Good, InitialTotals, PerGood, Position,
-        StateLayout, cohorts, employment, enterprise, finance, prices, railway, research,
-        resources, supply,
+        Actor, ActorKind, ActorRows, Economy, Experiment, Good, Identity, InitialTotals, PerGood,
+        Position, Row, StateLayout, cohorts, employment, enterprise, finance, prices, railway,
+        research, resources, supply,
     },
 };
 use anyhow::{Context, Result};
@@ -142,26 +143,27 @@ impl ScenarioBasis {
         })
     }
 
-    pub fn generated_actor(&self, cohorts: Option<&cohorts::CohortLayout>, row: usize) -> Actor {
+    pub fn generated_actor(&self, cohorts: Option<&cohorts::CohortLayout>, row: Row) -> Actor {
         let actor = self.source_actor(source_of(cohorts, row));
         Actor {
-            owner: row_of(cohorts, SourceIndex(actor.owner as usize)).expect("registered source")
-                as u32,
+            identity: actor.identity,
+            position: actor.position,
+            kind: actor.kind,
+            owner: row_of(cohorts, actor.owner).expect("registered source"),
             capacity: cohorts
-                .and_then(|layout| layout.rows.get(row))
+                .and_then(|layout| layout.rows.get(row.0))
                 .map_or(actor.capacity, |cohort| cohort.count),
-            ..actor
         }
     }
 
-    pub fn source_actor(&self, source: SourceIndex) -> Actor {
+    pub fn source_actor(&self, source: SourceIndex) -> SourceActor {
         match &self.config.population {
             Some(population) => population.actor(source),
             None => self.generated_source_actor(source),
         }
     }
 
-    fn generated_source_actor(&self, source: SourceIndex) -> Actor {
+    fn generated_source_actor(&self, source: SourceIndex) -> SourceActor {
         let config = &self.config;
         let index = source.0;
         let identity = index as u64 + 1;
@@ -227,11 +229,11 @@ impl ScenarioBasis {
                 self.resources.place(good, identity, config, position)
             }
         };
-        Actor {
-            identity,
+        SourceActor {
+            identity: Identity(identity),
             position,
             kind,
-            owner: index as u32 % config.population_size(),
+            owner: SourceIndex(index % config.population_size() as usize),
             capacity: match (kind, merchant) {
                 (ActorKind::Household, _) => 1,
                 (ActorKind::Firm(_), Some(store)) => {
@@ -243,15 +245,12 @@ impl ScenarioBasis {
     }
 }
 
-pub(super) fn source_of(cohorts: Option<&cohorts::CohortLayout>, row: usize) -> SourceIndex {
-    cohorts.map_or(SourceIndex(row), |layout| layout.source(row))
+pub(super) fn source_of(cohorts: Option<&cohorts::CohortLayout>, row: Row) -> SourceIndex {
+    cohorts.map_or(SourceIndex(row.0), |layout| layout.source(row))
 }
 
-pub(super) fn row_of(
-    cohorts: Option<&cohorts::CohortLayout>,
-    source: SourceIndex,
-) -> Option<usize> {
-    cohorts.map_or(Some(source.0), |layout| layout.row(source))
+pub(super) fn row_of(cohorts: Option<&cohorts::CohortLayout>, source: SourceIndex) -> Option<Row> {
+    cohorts.map_or(Some(Row(source.0)), |layout| layout.row(source))
 }
 
 struct RailNetwork {
@@ -296,7 +295,7 @@ impl Scenario {
                 layout.rows.len()
             });
         let initial_actors = (0..population_rows + basis.config.firms as usize)
-            .map(|row| basis.generated_actor(cohorts.as_deref(), row))
+            .map(|row| basis.generated_actor(cohorts.as_deref(), Row(row)))
             .collect::<ActorRows>();
         let research = basis
             .config

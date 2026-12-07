@@ -114,6 +114,30 @@ impl From<AssignedRow> for u64 {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct Identity(pub u64);
+
+impl std::fmt::Display for Identity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct Row(pub usize);
+
+impl Row {
+    pub fn word(self) -> u32 {
+        self.0 as u32
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     pub x: u32,
@@ -169,10 +193,10 @@ impl Axis {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Actor {
-    pub identity: u64,
+    pub identity: Identity,
     pub position: Position,
     pub kind: ActorKind,
-    pub owner: u32,
+    pub owner: Row,
     pub capacity: u32,
 }
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
@@ -199,11 +223,14 @@ impl ActorRows {
     pub(crate) fn identities(&self) -> &[u64] {
         &self.identity
     }
-    pub(crate) fn index_of(&self, identity: u64) -> Option<usize> {
-        self.identity.iter().position(|&id| id == identity)
+    pub(crate) fn row_of(&self, identity: Identity) -> Option<Row> {
+        self.identity
+            .iter()
+            .position(|&id| id == identity.0)
+            .map(Row)
     }
-    pub(crate) fn assigned_identity(&self, assignment: AssignedRow) -> Option<u64> {
-        self.identity.get(assignment.row()?).copied()
+    pub(crate) fn assigned_identity(&self, assignment: AssignedRow) -> Option<Identity> {
+        self.identity.get(assignment.row()?).copied().map(Identity)
     }
     #[inline]
     pub fn kind(&self, index: usize) -> ActorKind {
@@ -277,13 +304,13 @@ impl ActorRows {
     #[inline]
     pub fn at(&self, index: usize) -> Actor {
         Actor {
-            identity: self.identity[index],
+            identity: Identity(self.identity[index]),
             position: Position {
                 x: self.x[index],
                 y: self.y[index],
             },
             kind: self.kind[index],
-            owner: self.owner[index],
+            owner: Row(self.owner[index] as usize),
             capacity: self.capacity[index],
         }
     }
@@ -293,11 +320,11 @@ impl ActorRows {
     pub fn set(&mut self, index: usize, actor: Actor) {
         self.firms -= usize::from(self.kind[index].is_firm());
         self.firms += usize::from(actor.kind.is_firm());
-        self.identity[index] = actor.identity;
+        self.identity[index] = actor.identity.0;
         self.x[index] = actor.position.x;
         self.y[index] = actor.position.y;
         self.kind[index] = actor.kind;
-        self.owner[index] = actor.owner;
+        self.owner[index] = actor.owner.word();
         self.capacity[index] = actor.capacity;
         self.first_firm = match (actor.kind, index.cmp(&self.first_firm)) {
             (ActorKind::Household, std::cmp::Ordering::Equal) => self.kind[index + 1..]
@@ -320,11 +347,11 @@ impl ActorRows {
         self.capacity.reserve(additional);
         for actor in actors {
             self.firms += usize::from(actor.kind.is_firm());
-            self.identity.push(actor.identity);
+            self.identity.push(actor.identity.0);
             self.x.push(actor.position.x);
             self.y.push(actor.position.y);
             self.kind.push(actor.kind);
-            self.owner.push(actor.owner);
+            self.owner.push(actor.owner.word());
             self.capacity.push(actor.capacity);
         }
         self.first_firm = if self.first_firm < start {
@@ -344,13 +371,15 @@ impl ActorRows {
     pub(crate) fn iter_from(&self, start: usize) -> impl ExactSizeIterator<Item = Actor> + '_ {
         (start..self.len()).map(|index| self.at(index))
     }
-    pub(crate) fn transfer_firm_ownership(&mut self, previous: u32, successor: u32) {
+    pub(crate) fn transfer_firm_ownership(&mut self, previous: Row, successor: Row) {
         for (owner, &kind) in self.owner[self.first_firm..]
             .iter_mut()
             .zip(&self.kind[self.first_firm..])
         {
             match (kind, *owner) {
-                (ActorKind::Firm(_), current) if current == previous => *owner = successor,
+                (ActorKind::Firm(_), current) if current == previous.word() => {
+                    *owner = successor.word()
+                }
                 _ => (),
             }
         }

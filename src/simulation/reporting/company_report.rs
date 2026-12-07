@@ -1,4 +1,4 @@
-use crate::domain::{Actor, ColumnIndex, Field, enterprise::EnterpriseState};
+use crate::domain::{Actor, ColumnIndex, Field, Identity, enterprise::EnterpriseState};
 use crate::simulation::{
     Simulation,
     enterprise::acquisitions::CompanyFounders,
@@ -10,7 +10,7 @@ use std::ops::Range;
 
 pub(crate) struct FirmSite {
     pub actor: Actor,
-    pub company: u64,
+    pub company: Identity,
     pub state: EnterpriseState,
     pub model: u64,
     pub profit: i128,

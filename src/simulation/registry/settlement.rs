@@ -4,7 +4,9 @@ use super::{
     records::PendingRecord,
     request::{Request, RequestWord},
 };
-use crate::domain::{ActorRows, BASE_FIELDS, Scenario, State, enterprise::Ownership};
+use crate::domain::{
+    ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, enterprise::Ownership,
+};
 use crate::simulation::{
     Device, enterprise,
     storage::layout::{NO_ACTOR, encode},
@@ -37,7 +39,7 @@ pub(crate) struct SettlementBatch {
 
 pub(crate) struct OwnerChange {
     pub firm: usize,
-    owner: u32,
+    owner: Row,
 }
 
 impl SettlementBatch {
@@ -150,8 +152,8 @@ impl SettlementBatch {
                     .map(|&index| {
                         let mut actor = metadata.actors.at(index);
                         actor.owner = selected
-                            .binary_search(&(actor.owner as usize))
-                            .map_or(NO_ACTOR, |row| row as u32);
+                            .binary_search(&actor.owner.0)
+                            .map_or(Row(NO_ACTOR as usize), Row);
                         actor
                     })
                     .collect(),
@@ -188,7 +190,7 @@ impl SettlementBatch {
             .filter(|(index, actor)| actor.owner != previous_owners[*index])
             .map(|(index, actor)| OwnerChange {
                 firm: selected[index],
-                owner: selected[actor.owner as usize] as u32,
+                owner: Row(selected[actor.owner.0]),
             })
             .collect();
         let changed = compact
@@ -266,7 +268,7 @@ struct SettlementContext<'a> {
 }
 
 impl SettlementContext<'_> {
-    fn successor(&self, identity: u64, estate: usize) -> Result<Option<usize>> {
+    fn successor(&self, identity: Identity, estate: usize) -> Result<Option<usize>> {
         match self
             .migrations
             .children(identity)
@@ -287,7 +289,7 @@ impl SettlementContext<'_> {
 struct SettlementSelection {
     selected: BTreeSet<usize>,
     firms: BTreeSet<usize>,
-    estates: BTreeSet<u64>,
+    estates: BTreeSet<Identity>,
 }
 
 impl SettlementSelection {
@@ -380,13 +382,13 @@ impl SettlementSelection {
 struct IssuedShares {
     ownership: Vec<Ownership>,
     founders: BTreeSet<usize>,
-    shareholders: BTreeSet<u64>,
+    shareholders: BTreeSet<Identity>,
 }
 
 impl IssuedShares {
     fn new(
         metadata: &State,
-        owned: &BTreeMap<u64, &Ownership>,
+        owned: &BTreeMap<Identity, &Ownership>,
         firms: &BTreeSet<usize>,
     ) -> Result<Self> {
         let empty = Self {
@@ -402,11 +404,11 @@ impl IssuedShares {
     fn issue(
         mut self,
         metadata: &State,
-        owned: &BTreeMap<u64, &Ownership>,
+        owned: &BTreeMap<Identity, &Ownership>,
         firm: usize,
     ) -> Result<Self> {
         let actor = metadata.actors.at(firm);
-        let founder = actor.owner as usize;
+        let Row(founder) = actor.owner;
         let founder_identity = metadata.actors.at(founder).identity;
         self.founders.insert(founder);
         let issued = owned
@@ -427,17 +429,17 @@ impl IssuedShares {
 fn shareholder_rows(
     scenario: &Scenario,
     metadata: &State,
-    shareholders: BTreeSet<u64>,
+    shareholders: BTreeSet<Identity>,
 ) -> Result<BTreeSet<usize>> {
     let identities = metadata.actors.identities();
     let (indexed, unindexed) = shareholders.into_iter().fold(
         (BTreeSet::new(), BTreeSet::new()),
         |(mut indexed, mut unindexed), identity| {
             match scenario
-                .index_of(identity)
-                .filter(|&row| identities.get(row) == Some(&identity))
+                .row_of(identity)
+                .filter(|&Row(row)| identities.get(row) == Some(&identity.0))
             {
-                Some(row) => indexed.insert(row),
+                Some(Row(row)) => indexed.insert(row),
                 None => unindexed.insert(identity),
             };
             (indexed, unindexed)
@@ -448,7 +450,7 @@ fn shareholder_rows(
         false => identities.iter().enumerate().fold(
             (BTreeSet::new(), unindexed),
             |(mut scanned, mut missing), (index, identity)| {
-                if missing.remove(identity) {
+                if missing.remove(&Identity(*identity)) {
                     scanned.insert(index);
                 }
                 (scanned, missing)

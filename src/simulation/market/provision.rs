@@ -288,6 +288,7 @@ mod tests {
         commerce::*,
         enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState, MerchantSite},
     };
+    use crate::domain::{Identity, Row};
     use crate::simulation::{
         gpu::tensor::state_values,
         runtime::checkpoint::CopyDirection,
@@ -318,7 +319,7 @@ mod tests {
         config.commercial_networks = CommercialNetworks::Enabled;
         config.population = Some(Population {
             households: vec![HouseholdSeed {
-                identity: 1,
+                identity: Identity(1),
                 position: SITE,
                 cash: 1000,
                 inventories: PerGood::default(),
@@ -328,9 +329,9 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(slot, &good)| FirmSeed {
-                    identity: slot as u64 + 2,
+                    identity: Identity(slot as u64 + 2),
                     good,
-                    owner: 1,
+                    owner: Identity(1),
                     position: at(slot),
                     cash: 10000,
                     inventories: PerGood::default(),
@@ -396,9 +397,9 @@ mod tests {
     fn brokered_input_pays_commission_and_records_the_direct_trade_on_gpu() -> Result<()> {
         let goods = [Good::Tools, Good::Tools, Good::Cloth];
         let scenario = Scenario::new(brokered_config(&goods, |_| SITE, &[3])?)?;
-        let seller = scenario.index_of(2).unwrap();
-        let broker = scenario.index_of(3).unwrap();
-        let buyer = scenario.index_of(4).unwrap();
+        let Row(seller) = scenario.row_of(Identity(2)).unwrap();
+        let Row(broker) = scenario.row_of(Identity(3)).unwrap();
+        let Row(buyer) = scenario.row_of(Identity(4)).unwrap();
         let mut initial = scenario.initial()?;
         let count = initial.actors.len();
         for firm in [seller, broker, buyer] {
@@ -458,11 +459,14 @@ mod tests {
         config.firms = 6;
         config.wage = 1;
         let scenario = Scenario::new(config)?;
-        let seller = scenario.index_of(2).unwrap();
-        let broker = scenario.index_of(3).unwrap();
-        let relay = scenario.index_of(5).unwrap();
-        let parent = scenario.index_of(7).unwrap();
-        let buyers = [scenario.index_of(4).unwrap(), scenario.index_of(6).unwrap()];
+        let Row(seller) = scenario.row_of(Identity(2)).unwrap();
+        let Row(broker) = scenario.row_of(Identity(3)).unwrap();
+        let Row(relay) = scenario.row_of(Identity(5)).unwrap();
+        let Row(parent) = scenario.row_of(Identity(7)).unwrap();
+        let buyers = [
+            scenario.row_of(Identity(4)).unwrap().0,
+            scenario.row_of(Identity(6)).unwrap().0,
+        ];
         let mut initial = scenario.initial()?;
         let actors = initial.actors.len();
         for firm in scenario.population_rows()..actors {
@@ -698,7 +702,7 @@ mod seller_feedback_canary {
     use super::*;
     use crate::{
         domain::{
-            Experiment, Field, FirmSeed, HouseholdSeed, LayoutColumn, PerGood, PerMille,
+            Experiment, Field, FirmSeed, HouseholdSeed, Identity, LayoutColumn, PerGood, PerMille,
             Population, Position, RetailAccount, Scenario, ScenarioConfig, State, Technique,
             enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
         },
@@ -783,7 +787,7 @@ mod seller_feedback_canary {
             config.population = Some(Population {
                 households: (0..HOUSEHOLDS)
                     .map(|row| HouseholdSeed {
-                        identity: row as u64 + 1,
+                        identity: Identity(row as u64 + 1),
                         position,
                         cash: if row < self.funded { 100 } else { 0 },
                         inventories: PerGood::default(),
@@ -795,8 +799,8 @@ mod seller_feedback_canary {
                     .into_iter()
                     .enumerate()
                     .map(|(index, shelf)| FirmSeed {
-                        identity: (FIRST_STORE + index + 1) as u64,
-                        owner: 1,
+                        identity: Identity((FIRST_STORE + index + 1) as u64),
+                        owner: Identity(1),
                         position,
                         good: Good::Bread,
                         cash: 1000,

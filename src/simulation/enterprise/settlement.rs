@@ -6,7 +6,8 @@ use crate::simulation::registry::request::{RequestKind, RequestWord};
 use crate::{
     arithmetic::{add, mul},
     domain::{
-        ActorKind, ActorRows, ColumnIndex, Field, Good, LayoutColumn, Scenario, State, StateColumn,
+        ActorKind, ActorRows, ColumnIndex, Field, Good, Identity, LayoutColumn, Row, Scenario,
+        State, StateColumn,
         enterprise::{EnterpriseState, EstateStatus, Ownership, OwnershipShare},
         finance::{LoanField, LoanStatus},
         property::PropertyConfig,
@@ -41,7 +42,7 @@ impl Claims {
                     .loans
                     .iter()
                     .enumerate()
-                    .filter(|(_, loan)| loan.borrower == identity)
+                    .filter(|(_, loan)| Identity(loan.borrower) == identity)
                     .all(|(index, _)| {
                         state.values[layout.loan(LoanField::Status, index)]
                             == LoanStatus::Repaid as u64
@@ -83,7 +84,7 @@ pub(crate) fn nearest_living_household(
     }))
 }
 
-fn heirs(state: &State) -> HashMap<u64, usize> {
+fn heirs(state: &State) -> HashMap<Identity, usize> {
     (0..state.actors.len())
         .filter_map(|actor| {
             match (
@@ -91,7 +92,7 @@ fn heirs(state: &State) -> HashMap<u64, usize> {
                 state.get(Field::ParentHousehold, actor),
                 state.get(Field::LivingMembers, actor),
             ) {
-                (ActorKind::Household, parent @ 1.., 1..) => Some((parent, actor)),
+                (ActorKind::Household, parent @ 1.., 1..) => Some((Identity(parent), actor)),
                 _ => None,
             }
         })
@@ -104,7 +105,7 @@ fn heirs(state: &State) -> HashMap<u64, usize> {
 fn successor(
     scenario: &Scenario,
     state: &State,
-    heirs: &HashMap<u64, usize>,
+    heirs: &HashMap<Identity, usize>,
     estate: usize,
 ) -> Result<Option<usize>> {
     match heirs.get(&state.actors.at(estate).identity) {
@@ -168,7 +169,7 @@ impl<'a> Settlement<'a> {
         &self,
         state: &mut State,
         actor: usize,
-        identity: u64,
+        identity: Identity,
         heir: Option<usize>,
     ) -> Result<()> {
         let status = match heir {
@@ -192,7 +193,7 @@ impl<'a> Settlement<'a> {
                     .for_each(|ownership| bequeath(&mut ownership.shares, identity, successor));
                 state
                     .actors
-                    .transfer_firm_ownership(actor as u32, receiver as u32);
+                    .transfer_firm_ownership(Row(actor), Row(receiver));
                 Ok(())
             }
             _ => Ok(()),
@@ -205,7 +206,7 @@ impl<'a> Settlement<'a> {
     }
 }
 
-fn bequeath(shares: &mut Vec<OwnershipShare>, from: u64, to: u64) {
+fn bequeath(shares: &mut Vec<OwnershipShare>, from: Identity, to: Identity) {
     if let Some(share) = shares.iter_mut().find(|share| share.household == from) {
         share.household = to;
     }
@@ -263,9 +264,9 @@ fn transfer_estate(state: &mut State, scenario: &Scenario, from: usize, to: usiz
 }
 
 struct SettlementSites {
-    rows: HashMap<u64, usize>,
-    issued: HashMap<u64, usize>,
-    companies: HashMap<u64, usize>,
+    rows: HashMap<Identity, usize>,
+    issued: HashMap<Identity, usize>,
+    companies: HashMap<Identity, usize>,
 }
 
 impl SettlementSites {
@@ -276,7 +277,7 @@ impl SettlementSites {
                 .identities()
                 .iter()
                 .enumerate()
-                .map(|(row, &id)| (id, row))
+                .map(|(row, &id)| (Identity(id), row))
                 .collect(),
             issued: state
                 .ownership
@@ -450,13 +451,10 @@ fn invest(state: &mut State, index: &SettlementSites, investor: usize, firm: usi
             (share.household, retained)
         })
         .filter(|&(_, retained)| retained > 0)
-        .collect::<BTreeMap<u64, u32>>();
+        .collect::<BTreeMap<Identity, u32>>();
     *combined.entry(owner).or_default() += units;
     let allocated = combined.values().sum::<u32>();
-    let founder = state
-        .actors
-        .at(state.actors.at(firm).owner as usize)
-        .identity;
+    let founder = state.actors.at(state.actors.at(firm).owner.0).identity;
     *combined.entry(founder).or_default() += SHARE_UNITS - allocated;
     if combined.get(&founder).copied().unwrap_or(0) == 0 {
         combined.insert(founder, 1);

@@ -50,7 +50,7 @@ fn checkpoint_rejects_tampering_and_keeps_last_audited_boundary() -> Result<()> 
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
     let state = simulation.download()?;
     for identity in [1, 31] {
-        let request = InspectionRequest::new(identity, &scenario)?;
+        let request = InspectionRequest::new(Identity(identity), &scenario)?;
         let expected = Inspection::from_state(&scenario, &state, &request)?;
         assert_eq!(simulation.inspect(request)?, expected);
     }

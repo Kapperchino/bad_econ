@@ -1,7 +1,7 @@
 use anyhow::Context;
 
 use super::{
-    Economy, Good, ScenarioConfig, State,
+    Economy, Good, Identity, ScenarioConfig, State,
     calendar::{CalendarDate, DAYS_PER_YEAR, HarvestSeason},
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     prices::StartingPrices,
@@ -35,10 +35,10 @@ impl HiringTerm {
         )
     }
 
-    pub(super) fn opening_days(self, seed: u64, employer: u64) -> u64 {
+    pub(super) fn opening_days(self, seed: u64, employer: Identity) -> u64 {
         let draw = crate::arithmetic::DrawKey::opening(
             seed,
-            employer,
+            employer.0,
             crate::arithmetic::DrawPurpose::HiringTerm,
         )
         .draw();

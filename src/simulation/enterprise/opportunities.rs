@@ -1,6 +1,6 @@
 use super::ENTRY_CAPITAL;
 use crate::domain::{
-    Field, Good, MillModel, Scenario, State, StoreNetwork, Technique,
+    Field, Good, Identity, MillModel, Scenario, State, StoreNetwork, Technique,
     enterprise::{EnterpriseModel, EnterpriseState},
     food::FlourMill,
     industry::Recipe,
@@ -165,7 +165,7 @@ impl EntryPlan {
     fn landowner_site(&self, state: &State, scenario: &Scenario) -> bool {
         scenario.config().property.as_ref().is_none_or(|property| {
             property.region(self.position).is_ok_and(|region| {
-                property.regions[region].landowner == state.actors.at(self.owner).identity
+                Identity(property.regions[region].landowner) == state.actors.at(self.owner).identity
             })
         })
     }

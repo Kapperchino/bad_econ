@@ -10,7 +10,7 @@ mod policy;
 mod scenario;
 mod state;
 
-pub use actors::{Actor, ActorKind, ActorRows, AssignedRow, Position};
+pub use actors::{Actor, ActorKind, ActorRows, AssignedRow, Identity, Position, Row};
 pub(crate) use audit::StateAudit;
 pub use checkpoint::{Checkpoint, Restored};
 pub use goods::{Good, GoodKind, PerGood};

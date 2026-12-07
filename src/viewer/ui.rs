@@ -54,7 +54,7 @@ pub(super) enum ActorSelection {
     Firm,
     Next,
     Previous,
-    Identity(u64),
+    Identity(crate::domain::Identity),
 }
 
 #[derive(Component, Message, Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,7 +214,7 @@ pub(super) struct Legend;
 pub(super) struct MapMarkers;
 #[derive(Component)]
 pub(super) struct FirmMarker {
-    pub identity: u64,
+    pub identity: crate::domain::Identity,
 }
 #[derive(Component)]
 pub(super) struct ChartTab(pub Chart);
@@ -1184,7 +1184,7 @@ fn style_markers(
 fn reset_inspector_scroll(
     dashboard: Option<Res<Dashboard>>,
     mut panels: Query<&mut ScrollPosition, With<InspectorDetails>>,
-    mut previous: Local<Watch<Option<u64>>>,
+    mut previous: Local<Watch<Option<crate::domain::Identity>>>,
 ) {
     let current = dashboard.and_then(|dashboard| {
         dashboard

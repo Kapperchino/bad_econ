@@ -167,7 +167,7 @@ fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
                 inventories[Good::Wood] = 100_000;
                 inventories[Good::Tools] = 1;
                 HouseholdSeed {
-                    identity,
+                    identity: Identity(identity),
                     position: Position { x: 500, y: 500 },
                     cash: 10_000,
                     inventories,
@@ -180,9 +180,9 @@ fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
             .chain([Good::Wood])
             .enumerate()
             .map(|(index, good)| FirmSeed {
-                identity: 13 + index as u64,
+                identity: Identity(13 + index as u64),
                 position: Position { x: 500, y: 500 },
-                owner: 1,
+                owner: Identity(1),
                 good,
                 cash: 1_000_000,
                 inventories: PerGood::default(),
@@ -213,8 +213,8 @@ fn a_farm_servant_can_work_elsewhere_until_planting_resumes_on_gpu() -> Result<(
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     initial.day = 58;
-    let farm = scenario.index_of(13).unwrap();
-    let timber = scenario.index_of(17).unwrap();
+    let Row(farm) = scenario.row_of(Identity(13)).unwrap();
+    let Row(timber) = scenario.row_of(Identity(17)).unwrap();
     initial.set(Field::Job, 0, farm as u64 + 1);
     initial.set(Field::JobDaysRemaining, 0, 180);
     initial.set(Field::Demand, farm, 100);
@@ -228,11 +228,11 @@ fn a_farm_servant_can_work_elsewhere_until_planting_resumes_on_gpu() -> Result<(
     assert!(idle.get(Field::GrossIncome, 0) > 0);
     assert_eq!(idle.get(Field::Job, 0), farm as u64 + 1);
     assert_eq!(idle.get(Field::JobDaysRemaining, 0), 179);
-    let request = InspectionRequest::new(1, &scenario)?;
+    let request = InspectionRequest::new(Identity(1), &scenario)?;
     let worker = simulation.inspect(request.clone())?;
     assert_eq!(worker, Inspection::from_state(&scenario, &idle, &request)?);
-    assert_eq!(worker.employer, 17);
-    assert_eq!(worker.contract_employer, Some(13));
+    assert_eq!(worker.employer, Identity(17));
+    assert_eq!(worker.contract_employer, Some(Identity(13)));
     let mut restored = Simulation::from_checkpoint(simulation.checkpoint()?, device)?;
     restored.advance()?;
     let planting = restored.download()?;
@@ -514,7 +514,7 @@ fn grain_dealer_scenario(grain: u64, bread: u64) -> Result<Scenario> {
     dealer.price = 200;
     population.households[1].position.x = 500;
     config.distributors.push(enterprise::Distributor {
-        firm: dealer.identity,
+        firm: dealer.identity.0,
         good: Good::Grain,
         handling_minutes: 5,
         units_per_shift: 24,
@@ -550,7 +550,7 @@ fn grain_dealer_orders_against_the_harvest_at_delivery_on_gpu() -> Result<()> {
             let mut state = scenario.initial()?;
             state.day = day;
             state.set(Field::LandPlots, 0, 1);
-            state.set(Field::Demand, scenario.index_of(14).unwrap(), 1);
+            state.set(Field::Demand, scenario.row_of(Identity(14)).unwrap().0, 1);
             let mut simulation = resume_state(&scenario, &state)?;
             simulation.advance()?;
             assert_eq!(
@@ -575,7 +575,7 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
     let warehouse = &mut firms[0];
     warehouse.good = Good::Cotton;
     config.distributors.push(enterprise::Distributor {
-        firm: warehouse.identity,
+        firm: warehouse.identity.0,
         good: Good::Cotton,
         handling_minutes: 5,
         units_per_shift: 1,
@@ -589,7 +589,7 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
         producer.inventories[producer.good] = 100;
     }
     let scenario = Scenario::new(config)?;
-    let dealer = scenario.index_of(13).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(13)).unwrap();
     let mut state = scenario.initial()?;
     state.day = 269;
     state.set(Field::Demand, dealer, 1);
@@ -620,7 +620,7 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
     let population = config.population.as_mut().unwrap();
     population.firms[1].position.x = 550;
     population.firms[2].good = Good::Grain;
-    let nearer = population.firms[2].identity;
+    let nearer = population.firms[2].identity.0;
     config.distributors.push(enterprise::Distributor {
         firm: nearer,
         ..original
@@ -628,7 +628,7 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
     population.firms[2].position.y = 512;
     for identity in 18..36 {
         let mut dealer = population.firms[1].clone();
-        dealer.identity = identity;
+        dealer.identity = Identity(identity);
         dealer.position = Position { x: 650, y: 500 };
         population.firms.push(dealer);
         config.distributors.push(enterprise::Distributor {
@@ -659,7 +659,7 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
             u64::from(buyer.is_some())
         );
         for dealer in [original.firm, nearer] {
-            let row = scenario.index_of(dealer).unwrap();
+            let Row(row) = scenario.row_of(Identity(dealer)).unwrap();
             assert_eq!(
                 settled.values[TRANSIT_FIELDS * settled.actors.len() + row],
                 u64::from(buyer == Some(dealer))
@@ -680,7 +680,7 @@ fn farmers_short_of_food_money_can_sell_when_distributor_orders_are_scarce_on_gp
         household.inventories[Good::Bread] = 0;
     }
     for producer in &mut population.firms {
-        if producer.identity != 14 {
+        if producer.identity != Identity(14) {
             producer.cash = 0;
         }
     }
@@ -710,8 +710,8 @@ fn grain_distributor_buys_household_surplus_and_resells_it_to_a_mill_on_gpu() ->
     for bread in [100_000, 0] {
         let scenario = grain_dealer_scenario(11, bread)?;
         let mut state = scenario.initial()?;
-        let mill = scenario.index_of(13).unwrap();
-        let dealer = scenario.index_of(14).unwrap();
+        let Row(mill) = scenario.row_of(Identity(13)).unwrap();
+        let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
         state.set(Field::IdleDays, dealer, 29);
         state.set(Field::Job, 1, dealer as u64 + 1);
         state.set(Field::JobDaysRemaining, 1, 5);
@@ -772,8 +772,8 @@ fn a_mill_rebuilds_its_grain_buffer_and_reserves_for_installed_capacity_on_gpu()
     config.population.as_mut().unwrap().firms[1].inventories[Good::Grain] = 100;
     let coverage = u64::from(config.coverage);
     let scenario = Scenario::new(config)?;
-    let mill = scenario.index_of(13).unwrap();
-    let dealer = scenario.index_of(14).unwrap();
+    let Row(mill) = scenario.row_of(Identity(13)).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Job, 1, dealer as u64 + 1);
     initial.set(Field::JobDaysRemaining, 1, 5);
@@ -803,7 +803,7 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
     config.land_access = Some(LandAccess {
         total_plots: 1,
         allocations: vec![enterprise::LandGrant {
-            household: 1,
+            household: Identity(1),
             plots: 1,
         }],
     });
@@ -821,15 +821,15 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
         household.inventories[Good::Bread] = 0;
     }
     for firm in &mut population.firms {
-        if firm.identity != 14 && firm.identity != 13 {
+        if firm.identity != Identity(14) && firm.identity != Identity(13) {
             firm.cash = 0;
         }
     }
     population.firms[0].inventories[Good::Flour] = 100;
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
-    let dealer = scenario.index_of(14).unwrap();
-    let store = scenario.index_of(13).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
+    let Row(store) = scenario.row_of(Identity(13)).unwrap();
     state.set(Field::Job, 2, store as u64 + 1);
     state.set(Field::JobDaysRemaining, 2, 7);
     state.set(Field::Job, 1, dealer as u64 + 1);
@@ -879,7 +879,7 @@ fn grain_distributor_orders_only_what_its_staff_can_handle_on_gpu() -> Result<()
     for farmer in 0..6 {
         state.set(Field::LandPlots, farmer, 1);
     }
-    let dealer = scenario.index_of(14).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
     state.set(Field::Demand, dealer, 100_000);
     let daily = u64::from(state.actors.at(dealer).capacity) * state.get(Field::OutputTicks, dealer);
     let mut simulation = resume_state(&scenario, &state)?;
@@ -921,7 +921,7 @@ fn grain_collection_reaches_small_farms_within_the_dealers_stock_window_on_gpu()
         total_plots: 12,
         allocations: (1..=12)
             .map(|household| enterprise::LandGrant {
-                household,
+                household: Identity(household),
                 plots: 1,
             })
             .collect(),
@@ -931,7 +931,7 @@ fn grain_collection_reaches_small_farms_within_the_dealers_stock_window_on_gpu()
         household.inventories[Good::Grain] = 12;
     }
     let scenario = Scenario::new(config)?;
-    let dealer = scenario.index_of(14).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
     let mut state = scenario.initial()?;
     state.set(Field::Demand, dealer, 24);
     let mut simulation = resume_state(&scenario, &state)?;
@@ -954,7 +954,7 @@ fn grain_distributor_keeps_enough_cash_to_handle_its_stock_on_gpu() -> Result<()
     dealer.cash = 500;
     dealer.wage = 10;
     let scenario = Scenario::new(config)?;
-    let dealer = scenario.index_of(14).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
     let mut state = scenario.initial()?;
     state.set(Field::LandPlots, 0, 1);
     state.set(Field::Demand, dealer, 24);
@@ -973,7 +973,7 @@ fn grain_distributor_keeps_enough_cash_to_handle_its_stock_on_gpu() -> Result<()
 fn a_mill_cannot_buy_household_grain_without_a_distributor_on_gpu() -> Result<()> {
     let scenario = household_wheat_market(1000, 100_000, 1)?;
     let mut state = scenario.initial()?;
-    let mill = scenario.index_of(13).unwrap();
+    let Row(mill) = scenario.row_of(Identity(13)).unwrap();
     state.set(Field::LandPlots, 0, 1);
     state.set(Field::Demand, mill, 100);
     let mut simulation = resume_state(&scenario, &state)?;
@@ -996,7 +996,7 @@ fn planted_wheat_responds_to_carryover_sales_and_paid_work_on_gpu() -> Result<()
         let scenario = household_wheat_market(stock, 100_000, wage)?;
         let mut state = scenario.initial()?;
         state.day = 100;
-        let timber = scenario.index_of(17).unwrap();
+        let Row(timber) = scenario.row_of(Identity(17)).unwrap();
         state.set(Field::Job, 0, timber as u64 + 1);
         state.set(Field::JobDaysRemaining, 0, 10);
         state.set(Field::LandPlots, 0, 1);
@@ -1026,8 +1026,8 @@ fn mill_buys_wheat_directly_at_one_hundred_hectares_on_gpu() -> Result<()> {
     farm.position.x = 500;
     farm.inventories[Good::Grain] = 100;
     let scenario = Scenario::new(config)?;
-    let mill = scenario.index_of(13).unwrap();
-    let farm = scenario.index_of(14).unwrap();
+    let Row(mill) = scenario.row_of(Identity(13)).unwrap();
+    let Row(farm) = scenario.row_of(Identity(14)).unwrap();
     for (owned, leased, direct) in [(99, 0, false), (99, 1, true), (100, 0, true)] {
         let mut state = scenario.initial()?;
         state.set(Field::FarmHectares, farm, owned);
@@ -1065,8 +1065,8 @@ fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Resul
     dealer.inventories[Good::Bread] = 20;
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
-    let mill = scenario.index_of(13).unwrap();
-    let dealer = scenario.index_of(14).unwrap();
+    let Row(mill) = scenario.row_of(Identity(13)).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
     state.set(Field::Job, 1, dealer as u64 + 1);
     state.set(Field::JobDaysRemaining, 1, 10);
     state.set(Field::LandPlots, 0, 1);
@@ -1110,7 +1110,7 @@ fn household_grain_markdowns_use_paid_work_and_sales_over_the_review_period_on_g
         (0, 100, 0, 1, 20),
     ] {
         let scenario = grain_review_market(wage)?;
-        let timber = scenario.index_of(17).unwrap();
+        let Row(timber) = scenario.row_of(Identity(17)).unwrap();
         let mut state = scenario.initial()?;
         state.day = 29;
         state.set(Field::GrainQuote, 0, 20);
@@ -1142,7 +1142,7 @@ fn household_grain_markdowns_use_paid_work_and_sales_over_the_review_period_on_g
 #[test]
 fn a_household_carries_actual_paid_work_into_its_next_grain_review_on_gpu() -> Result<()> {
     let scenario = grain_review_market(2)?;
-    let timber = scenario.index_of(17).unwrap();
+    let Row(timber) = scenario.row_of(Identity(17)).unwrap();
     let mut initial = scenario.initial()?;
     initial.day = 28;
     for (field, value) in [

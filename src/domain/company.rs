@@ -1,4 +1,4 @@
-use super::{ActorKind, Good, State, enterprise::EnterpriseModel};
+use super::{ActorKind, Good, Identity, State, enterprise::EnterpriseModel};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,16 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Company {
-    pub identity: u64,
-    pub sites: Vec<u64>,
+    pub identity: Identity,
+    pub sites: Vec<Identity>,
 }
 
 impl Company {
     pub fn new(company: Self) -> Result<Self> {
         let sites = company.sites.iter().copied().collect::<BTreeSet<_>>();
-        (company.identity > 0
+        (company.identity.0 > 0
             && sites.contains(&company.identity)
-            && !sites.contains(&0)
+            && !sites.contains(&Identity(0))
             && sites.len() == company.sites.len())
         .then_some(company)
         .context("a company requires unique sites including its founding site")
@@ -98,11 +98,11 @@ impl CompanySize {
 pub struct OwnerStubbornness(u64);
 
 impl OwnerStubbornness {
-    pub fn from_seed(seed: u64, household: u64) -> Self {
+    pub fn from_seed(seed: u64, household: Identity) -> Self {
         Self(
             crate::arithmetic::DrawKey::opening(
                 seed,
-                household,
+                household.0,
                 crate::arithmetic::DrawPurpose::OwnerStubbornness,
             )
             .draw()
@@ -151,7 +151,7 @@ impl<'a> CompanyRegistry<'a> {
                         .context("company references a missing facility")?;
                     let owner = state
                         .actors
-                        .get(actor.owner as usize)
+                        .get(actor.owner.0)
                         .context("facility has no owner")?;
                     let admitted = actor.kind.is_firm()
                         && assigned.insert(*site)
@@ -175,24 +175,24 @@ impl<'a> CompanyRegistry<'a> {
 }
 
 impl State {
-    pub(crate) fn company_founders(&self) -> BTreeMap<u64, u64> {
+    pub(crate) fn company_founders(&self) -> BTreeMap<Identity, Identity> {
         self.companies
             .iter()
             .flat_map(|company| company.sites.iter().map(|&id| (id, company.identity)))
             .collect()
     }
 
-    pub fn company(&self, site: u64) -> Option<&Company> {
+    pub fn company(&self, site: Identity) -> Option<&Company> {
         self.companies
             .iter()
             .find(|company| company.sites.contains(&site))
     }
 
-    pub fn company_identity(&self, site: u64) -> u64 {
+    pub fn company_identity(&self, site: Identity) -> Identity {
         self.company(site).map_or(site, |company| company.identity)
     }
 
-    pub fn company_sites(&self, site: u64) -> Vec<u64> {
+    pub fn company_sites(&self, site: Identity) -> Vec<Identity> {
         self.company(site)
             .map_or_else(|| vec![site], |company| company.sites.clone())
     }

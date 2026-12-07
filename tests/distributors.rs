@@ -31,9 +31,9 @@ fn economy() -> Result<Scenario> {
         .seeds(1..=3),
         firms: vec![
             FirmSeed {
-                identity: 4,
+                identity: Identity(4),
                 position: Position { x: 0, y: 0 },
-                owner: 1,
+                owner: Identity(1),
                 good: Good::Bread,
                 cash: 10_000,
                 inventories: Good::food([0, 200, 200]),
@@ -43,9 +43,9 @@ fn economy() -> Result<Scenario> {
                 price: 10,
             },
             FirmSeed {
-                identity: 5,
+                identity: Identity(5),
                 position: Position { x: 500, y: 0 },
-                owner: 2,
+                owner: Identity(2),
                 good: Good::Bread,
                 cash: 10_000,
                 inventories: PerGood::default(),
@@ -55,9 +55,9 @@ fn economy() -> Result<Scenario> {
                 price: 15,
             },
             FirmSeed {
-                identity: 6,
+                identity: Identity(6),
                 position: Position { x: 0, y: 0 },
-                owner: 3,
+                owner: Identity(3),
                 good: Good::Grain,
                 cash: 0,
                 inventories: PerGood::default(),
@@ -84,8 +84,8 @@ fn producers_and_distributors_reserve_for_at_most_installed_capacity_on_gpu() ->
     let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
     config.household_production = HouseholdProduction::industrial();
     let scenario = Scenario::new(config)?;
-    let bakery = scenario.index_of(4).unwrap();
-    let dealer = scenario.index_of(5).unwrap();
+    let Row(bakery) = scenario.row_of(Identity(4)).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 240);
     initial.set(Field::Demand, dealer, 240);
@@ -127,7 +127,7 @@ fn distributor_staff_work_repeat_batches_before_expanding_on_gpu() -> Result<()>
     shop.cash = 100_000;
     shop.inventories = Good::food([100, 100, 0]);
     let scenario = Scenario::new(config)?;
-    let dealer = scenario.index_of(5).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
     let demand_field =
         scenario.fields() - RetailAccount::FIELDS + RetailAccount::Demand as usize * Good::COUNT;
     let forecast = |good: Good| (demand_field + good as usize - 1) * scenario.actors() + dealer;
@@ -172,7 +172,7 @@ fn buying_tools_preserves_the_delivered_cost_of_resale_stock_on_gpu() -> Result<
     firms[2].position = firms[1].position;
     firms[2].inventories[Good::Tools] = 100;
     let scenario = Scenario::new(config)?;
-    let dealer = scenario.index_of(5).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
     let device = support::device(64)?;
     for trace in [Trace::Discard, Trace::Record] {
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
@@ -242,14 +242,14 @@ fn pooled_bread_orders_sell_through_in_seeded_family_order_on_gpu() -> Result<()
     let bakery = population.firms[0].clone();
     population.households = (1..=u64::from(config.households))
         .map(|identity| HouseholdSeed {
-            identity,
+            identity: Identity(identity),
             cash: 40,
             ..household.clone()
         })
         .collect();
     population.firms = (0..config.firms)
         .map(|shop| FirmSeed {
-            identity: u64::from(config.households + shop + 1),
+            identity: Identity(u64::from(config.households + shop + 1)),
             position: household.position,
             cash: 0,
             price: 15 + shop,
@@ -283,7 +283,7 @@ fn pooled_bread_orders_sell_through_in_seeded_family_order_on_gpu() -> Result<()
                 assert!(matches!(bread, 0 | 2));
                 paid += balance - cash;
                 if bread == 2 {
-                    winners.push(after.actors.at(actor).identity);
+                    winners.push(after.actors.at(actor).identity.0);
                 }
             } else {
                 assert_eq!(bread, 0);
@@ -313,7 +313,7 @@ fn grocery_counts_unfilled_bread_once_after_households_finish_shopping_on_gpu() 
         firm.inventories = PerGood::default();
     }
     let scenario = Scenario::new(config)?;
-    let shop = scenario.index_of(5).unwrap();
+    let Row(shop) = scenario.row_of(Identity(5)).unwrap();
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     for phase in Phase::ALL
         .into_iter()
@@ -350,7 +350,7 @@ fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result
         .stores
         .push(super::fixtures::merchant_site(4, Good::Bread));
     let scenario = Scenario::new(config)?;
-    let dealer = scenario.index_of(5).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
     let secondary = |account: RetailAccount| {
         (scenario.fields() - RetailAccount::FIELDS
             + account as usize * Good::COUNT
@@ -390,7 +390,7 @@ fn a_dealer_carries_a_secondary_quote_forward_while_its_primary_good_sells_on_gp
     dealer_seed.inventories[Good::Steel] = 5;
     dealer_seed.inventories[Good::Bread] = 50;
     let scenario = Scenario::new(config)?;
-    let dealer = scenario.index_of(5).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
     let row = scenario.fields() - RetailAccount::FIELDS + Good::Steel as usize - 1;
     let mut initial = scenario.initial()?;
     let quote = row * initial.actors.len() + dealer;
@@ -420,7 +420,7 @@ fn orders_restore_a_discounted_secondary_shelf_to_its_delivered_cost_on_gpu() ->
     firms[1].inventories[Good::Steel] = 1000;
     firms[1].inventories[Good::Bread] = 4;
     let scenario = Scenario::new(config)?;
-    let dealer = scenario.index_of(5).unwrap();
+    let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
     let mut initial = scenario.initial()?;
     let account = |good: Good, account: RetailAccount| {
         (scenario.fields() - RetailAccount::FIELDS
@@ -481,8 +481,8 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
         warehouse.cash = 50_000;
         warehouse.price = 60;
         let scenario = Scenario::new(config)?;
-        let shop = scenario.index_of(5).unwrap();
-        let warehouse = scenario.index_of(6).unwrap();
+        let Row(shop) = scenario.row_of(Identity(5)).unwrap();
+        let Row(warehouse) = scenario.row_of(Identity(6)).unwrap();
         let mut sim = Simulation::new(scenario.clone(), device.clone())?;
         sim.advance()?;
         let after = sim.download()?;
@@ -599,8 +599,8 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
     population.households[1].position = population.firms[1].position;
     population.firms[0].inventories[Good::Steel] = 200;
     let scenario = Scenario::new(config)?;
-    let source = scenario.index_of(4).unwrap();
-    let buyer = scenario.index_of(5).unwrap();
+    let Row(source) = scenario.row_of(Identity(4)).unwrap();
+    let Row(buyer) = scenario.row_of(Identity(5)).unwrap();
     let steel = Good::Steel as usize - 1;
     let account = |account: RetailAccount, firm| {
         (scenario.fields() - RetailAccount::FIELDS + account as usize * Good::COUNT + steel)

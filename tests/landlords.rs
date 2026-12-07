@@ -37,7 +37,7 @@ fn rentals() -> Result<ScenarioConfig> {
     config.population = Some(Population {
         households: (1..=8)
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 250, y: 250 },
                 cash: match identity {
                     1 => 3000,
@@ -49,9 +49,9 @@ fn rentals() -> Result<ScenarioConfig> {
             .collect(),
         firms: vec![
             FirmSeed {
-                identity: 101,
+                identity: Identity(101),
                 position: Position { x: 250, y: 250 },
-                owner: 2,
+                owner: Identity(2),
                 good: Good::Construction,
                 cash: 1000,
                 inventories: materials,
@@ -61,9 +61,9 @@ fn rentals() -> Result<ScenarioConfig> {
                 price: Good::Construction.initial_price(),
             },
             FirmSeed {
-                identity: 102,
+                identity: Identity(102),
                 position: Position { x: 250, y: 250 },
-                owner: 2,
+                owner: Identity(2),
                 good: Good::Grain,
                 cash: 1000,
                 inventories: PerGood::default(),
@@ -73,9 +73,9 @@ fn rentals() -> Result<ScenarioConfig> {
                 price: 1,
             },
             FirmSeed {
-                identity: 103,
+                identity: Identity(103),
                 position: Position { x: 250, y: 250 },
-                owner: 1,
+                owner: Identity(1),
                 good: Good::Housing,
                 cash: 30_000,
                 inventories: PerGood::default(),
@@ -123,8 +123,8 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
         household.inventories[Good::Bread] = 500;
     }
     let scenario = Scenario::new(config)?;
-    let landlord = scenario.index_of(103).unwrap();
-    let contractor = scenario.index_of(101).unwrap();
+    let Row(landlord) = scenario.row_of(Identity(103)).unwrap();
+    let Row(contractor) = scenario.row_of(Identity(101)).unwrap();
     let good = Good::Construction;
     for starting_days in [0, u64::from(landlords::MAINTENANCE_DAYS)] {
         let mut initial = scenario.initial()?;
@@ -175,7 +175,7 @@ fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> 
     firms[0].technique = Technique::new(60, 1, 1)?;
     firms[2].technique = Technique::housing(2)?;
     let scenario = Scenario::new(config)?;
-    let landlord = scenario.index_of(103).unwrap();
+    let Row(landlord) = scenario.row_of(Identity(103)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::OccupiedPlots, landlord, 3);
     initial.set(Field::MaintenanceDays, landlord, 0);
@@ -207,7 +207,7 @@ fn indexed_rentals_preserve_nearest_buildings_and_cyclic_ties_on_gpu() -> Result
     let population = config.population.as_mut().unwrap();
     let building = population.firms.pop().unwrap();
     population.firms.extend((0..17).map(|index| FirmSeed {
-        identity: 103 + index,
+        identity: Identity(103 + index),
         position: match index % 4 {
             0 => Position { x: 200, y: 250 },
             1 => Position { x: 300, y: 250 },
@@ -218,8 +218,8 @@ fn indexed_rentals_preserve_nearest_buildings_and_cyclic_ties_on_gpu() -> Result
     }));
     for household in population.households.iter_mut().skip(4) {
         household.position = Position {
-            x: household.identity as u32 * 71,
-            y: 150 + household.identity as u32 * 21,
+            x: household.identity.0 as u32 * 71,
+            y: 150 + household.identity.0 as u32 * 21,
         };
     }
     config.firms = population.firms.len() as u32;
@@ -243,7 +243,7 @@ fn indexed_rentals_preserve_nearest_buildings_and_cyclic_ties_on_gpu() -> Result
     {
         let household = match actor.kind {
             ActorKind::Household => index,
-            ActorKind::Firm(_) => actor.owner as usize,
+            ActorKind::Firm(_) => actor.owner.0,
         };
         let expected = buildings
             .iter()
@@ -343,7 +343,7 @@ fn rental_income_funds_paid_housing_and_replays_on_gpu() -> Result<()> {
             simulation.snapshot,
             ObservationSnapshot::from_state(&scenario, &completed)?
         );
-        let inspection = InspectionRequest::new(103, &scenario)?;
+        let inspection = InspectionRequest::new(Identity(103), &scenario)?;
         let inspected = simulation.inspect(inspection.clone())?;
         assert_eq!(
             inspected,

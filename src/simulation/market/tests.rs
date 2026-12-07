@@ -123,7 +123,7 @@ fn sparse_market_scenario() -> Result<Scenario> {
                 Ok(FirmSeed {
                     identity: actor.identity,
                     position: actor.position,
-                    owner: initial.actors.at(actor.owner as usize).identity,
+                    owner: initial.actors.at(actor.owner.0).identity,
                     good: actor
                         .kind
                         .good()
@@ -229,7 +229,7 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
     config.household_production = crate::domain::enterprise::HouseholdProduction::industrial();
     config.population = Some(Population {
         households: vec![HouseholdSeed {
-            identity: 1,
+            identity: Identity(1),
             position: Position { x: 500, y: 500 },
             cash: 5000,
             inventories: Good::food([0, 0, 100]),
@@ -237,9 +237,9 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
         }],
         firms: (2..=10)
             .map(|identity| FirmSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 500, y: 500 },
-                owner: 1,
+                owner: Identity(1),
                 good: Good::Bread,
                 cash: 5000,
                 inventories: PerGood::default(),
