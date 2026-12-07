@@ -1,11 +1,20 @@
 use super::{access::ResearchView, layout::KernelResearchConfig};
 use crate::domain::{codes::word_codes, research::RESEARCH_SCALE};
-use crate::simulation::system::{Kernel, Partitioning};
+use crate::simulation::{
+    gpu::random::Stream,
+    system::{Kernel, Partitioning},
+};
 use cubecl::prelude::*;
 use cubecl::tile::{Dimension, TileTensor};
 
 pub(super) const WORK: Dimension = Dimension(2);
 pub(super) const WORD: Dimension = Dimension(3);
+
+#[derive(Clone, Copy)]
+pub(super) enum StageOutput {
+    Shards,
+    Summary,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResearchStage {
@@ -20,6 +29,23 @@ pub enum ResearchStage {
     StockClose,
     Summary,
     Audit,
+}
+
+impl ResearchStage {
+    pub(super) fn stream(self) -> Option<Stream> {
+        match self {
+            Self::Strike => Some(Stream::Strikes),
+            Self::Attempt => Some(Stream::Research),
+            _ => None,
+        }
+    }
+
+    pub(super) fn output(self) -> StageOutput {
+        match self {
+            Self::Summary => StageOutput::Shards,
+            _ => StageOutput::Summary,
+        }
+    }
 }
 
 word_codes! {

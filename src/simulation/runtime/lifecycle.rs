@@ -8,6 +8,7 @@ use crate::simulation::{
     },
     finance,
     market::FreightExecution,
+    research::PhaseSlot,
     settlement,
     storage::{
         flags::{self, CONTROL_WORDS, FaultFlags},
@@ -227,11 +228,12 @@ impl Simulation {
             self.clear_control();
         }
         if let Some(research) = &self.runtimes.research {
-            research.enqueue_before_phase(
+            research.enqueue_phase(
                 &self.device,
                 &self.economy.state,
                 &self.economy.control,
                 phase,
+                PhaseSlot::Before,
                 self.clock.day,
             )?;
         }
@@ -283,6 +285,7 @@ impl Simulation {
                     &self.economy.state,
                     &self.economy.control,
                     phase,
+                    PhaseSlot::After,
                     self.clock.day,
                 )?;
             }
@@ -341,6 +344,7 @@ impl Simulation {
                 &self.economy.state,
                 &self.economy.control,
                 Phase::Audit,
+                PhaseSlot::After,
                 self.clock.day,
             )?;
         }

@@ -9,13 +9,16 @@ mod nonlinear;
 mod projects;
 
 use self::{
-    kernels::{ResearchInputLaunch, ResearchStage, ResearchSystem, WORD, WORK},
+    kernels::{ResearchInputLaunch, ResearchStage, ResearchSystem, StageOutput, WORD, WORK},
     layout::*,
 };
 use super::{
     Device,
     gpu::control::{ControlBuffer, ControlWords},
-    storage::{flags::CONTROL_WORDS, layout::WORD_BYTES},
+    storage::{
+        flags::CONTROL_WORDS,
+        layout::{TICK_WORDS, WORD_BYTES},
+    },
     system::{System, Tiling},
 };
 use crate::arithmetic::hex;
@@ -194,6 +197,12 @@ impl ResearchSnapshot {
             maintenance_consumed: state.consumed.into(),
         })
     }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::simulation) enum PhaseSlot {
+    Before,
+    After,
 }
 
 struct EncodedResearch {
@@ -483,7 +492,6 @@ pub struct ResearchRuntime {
     state: CubeTensor,
     audited: CubeTensor,
     table: CubeTensor,
-    seed: u64,
     summary: CubeTensor,
     summary_shards: CubeTensor,
     control: ControlBuffer,
@@ -530,7 +538,6 @@ impl ResearchRuntime {
             state: device.tensor(&encoded.state),
             audited: device.empty(encoded.state.len()),
             table: device.tensor(&nonlinear::HAZARD_TABLE),
-            seed: u64::from(encoded.header.seed),
             summary: device.empty(SummaryLayout::WORDS),
             summary_shards: device
                 .empty(SummaryLayout::WORDS * encoded.work_items.div_ceil(128).clamp(1, 256)),
@@ -609,30 +616,23 @@ impl ResearchRuntime {
     }
 
     fn dispatch(&self, device: &Device, launch: ResearchLaunch<'_>) -> Result<()> {
-        let samples = match launch.stage {
-            ResearchStage::Strike => super::gpu::random::samples(
+        let samples = match launch.stage.stream() {
+            Some(stream) => super::gpu::random::samples(
                 device,
-                self.seed,
+                u64::from(self.header.seed),
                 u64::from(launch.day),
-                super::gpu::random::Stream::Strikes,
+                stream,
                 [self.work_items],
             )?,
-            ResearchStage::Attempt => super::gpu::random::samples(
-                device,
-                self.seed,
-                u64::from(launch.day),
-                super::gpu::random::Stream::Research,
-                [self.work_items],
-            )?,
-            _ => super::gpu::tensor::empty(device, [0]),
+            None => super::gpu::tensor::empty(device, [0]),
         };
-        let count = match launch.stage {
-            ResearchStage::Summary => self.summary_shards.meta.shape()[0] / 2,
-            _ => self.work_items,
+        let output = match launch.stage.output() {
+            StageOutput::Shards => &self.summary_shards,
+            StageOutput::Summary => &self.summary,
         };
-        let output = match launch.stage {
-            ResearchStage::Summary => &self.summary_shards,
-            _ => &self.summary,
+        let count = match launch.stage.output() {
+            StageOutput::Shards => word_count(output) / TICK_WORDS,
+            StageOutput::Summary => self.work_items,
         };
         let operands = [
             launch.main,
@@ -669,26 +669,31 @@ impl ResearchRuntime {
                 stage: launch.stage,
             },
         );
-        if let ResearchStage::Summary = launch.stage {
-            let shards = self.summary_shards.meta.shape()[0] / SummaryLayout::WORDS;
-            let input = cubecl::std::tensor::TensorHandle::new_contiguous(
-                [shards, SummaryLayout::WORDS / 2],
-                self.summary_shards.handle.clone(),
-                <u64 as cubecl::prelude::Scalar>::elem_type_native(),
-            );
-            let totals = super::reduction::sum_ticks(device, &input, 0, launch.control)?;
-            let output = cubecl::std::tensor::TensorHandle::new_contiguous(
-                [1, SummaryLayout::WORDS / 2],
-                self.summary.handle.clone(),
-                <u64 as cubecl::prelude::Scalar>::elem_type_native(),
-            );
-            cubecl::std::tensor::copy_into(
-                &device.client,
-                totals.binding(),
-                output.binding(),
-                <u64 as cubecl::prelude::Scalar>::elem_type_native(),
-            );
+        match launch.stage.output() {
+            StageOutput::Shards => self.reduce_shards(device, launch.control),
+            StageOutput::Summary => Ok(()),
         }
+    }
+
+    fn reduce_shards(&self, device: &Device, control: &CubeTensor) -> Result<()> {
+        let shards = self.summary_shards.meta.shape()[0] / SummaryLayout::WORDS;
+        let input = cubecl::std::tensor::TensorHandle::new_contiguous(
+            [shards, SummaryLayout::WORDS / TICK_WORDS],
+            self.summary_shards.handle.clone(),
+            <u64 as cubecl::prelude::Scalar>::elem_type_native(),
+        );
+        let totals = super::reduction::sum_ticks(device, &input, 0, control)?;
+        let output = cubecl::std::tensor::TensorHandle::new_contiguous(
+            [1, SummaryLayout::WORDS / TICK_WORDS],
+            self.summary.handle.clone(),
+            <u64 as cubecl::prelude::Scalar>::elem_type_native(),
+        );
+        cubecl::std::tensor::copy_into(
+            &device.client,
+            totals.binding(),
+            output.binding(),
+            <u64 as cubecl::prelude::Scalar>::elem_type_native(),
+        );
         Ok(())
     }
 
@@ -714,43 +719,24 @@ impl ResearchRuntime {
         })
     }
 
-    fn before_stages(phase: Phase) -> &'static [ResearchStage] {
-        match phase {
-            Phase::PhysicalClose => &[ResearchStage::Maintenance, ResearchStage::Attempt],
-            _ => &[],
-        }
-    }
-
-    fn phase_stages(phase: Phase) -> &'static [ResearchStage] {
-        match phase {
-            Phase::Opening => &[ResearchStage::Opening],
-            Phase::Observation => &[ResearchStage::Strike],
-            Phase::Proposal => &[
+    fn stages(phase: Phase, slot: PhaseSlot) -> &'static [ResearchStage] {
+        match (slot, phase) {
+            (PhaseSlot::Before, Phase::PhysicalClose) => {
+                &[ResearchStage::Maintenance, ResearchStage::Attempt]
+            }
+            (PhaseSlot::After, Phase::Opening) => &[ResearchStage::Opening],
+            (PhaseSlot::After, Phase::Observation) => &[ResearchStage::Strike],
+            (PhaseSlot::After, Phase::Proposal) => &[
                 ResearchStage::ProductionReadiness,
                 ResearchStage::MachineCapacity,
                 ResearchStage::StockCapacity,
             ],
-            Phase::PhysicalClose => &[ResearchStage::MachineClose, ResearchStage::StockClose],
-            Phase::Audit => &[ResearchStage::Audit],
+            (PhaseSlot::After, Phase::PhysicalClose) => {
+                &[ResearchStage::MachineClose, ResearchStage::StockClose]
+            }
+            (PhaseSlot::After, Phase::Audit) => &[ResearchStage::Audit],
             _ => &[],
         }
-    }
-
-    pub(super) fn enqueue_before_phase(
-        &self,
-        device: &Device,
-        main: &CubeTensor,
-        control: &CubeTensor,
-        phase: Phase,
-        day: u64,
-    ) -> Result<()> {
-        self.enqueue(
-            device,
-            main,
-            control,
-            Self::before_stages(phase),
-            u32::try_from(day)?,
-        )
     }
 
     pub(super) fn enqueue_phase(
@@ -759,13 +745,14 @@ impl ResearchRuntime {
         main: &CubeTensor,
         control: &CubeTensor,
         phase: Phase,
+        slot: PhaseSlot,
         day: u64,
     ) -> Result<()> {
         self.enqueue(
             device,
             main,
             control,
-            Self::phase_stages(phase),
+            Self::stages(phase, slot),
             u32::try_from(day)?,
         )
     }
