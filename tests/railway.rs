@@ -168,11 +168,14 @@ fn connected_railways_charge_freight_and_foreign_track_fees_on_gpu() -> Result<(
     assert!(quantity > 0);
     assert_eq!(delivered(&state, &scenario, 1), quantity);
 
-    assert_eq!(state.get(Field::Cash, shop), 60 - quantity * 17);
+    assert_eq!(
+        state.get(Field::Cash, shop),
+        60 - quantity * (10 + 2 * 2 + 5)
+    );
     assert_eq!(state.get(Field::Cash, 4), 10_000 + quantity * 10);
-    assert_eq!(state.get(Field::Cash, 5), quantity * 2);
+    assert_eq!(state.get(Field::Cash, 5), quantity * 2 * 2);
     assert_eq!(state.get(Field::Cash, 6), quantity * 5);
-    assert_eq!(state.get(Field::BusinessRevenue, 5), quantity * 2);
+    assert_eq!(state.get(Field::BusinessRevenue, 5), quantity * 2 * 2);
     assert_eq!(state.get(Field::BusinessRevenue, 6), quantity * 5);
     assert_eq!(state.get(Field::DeliveryEscrow, shop), 0);
     for firm in [5, 6] {
@@ -216,7 +219,7 @@ fn merchant_ranks_suppliers_by_the_quoted_rail_fee_on_gpu() -> Result<()> {
     let mut alternate = firms[0].clone();
     alternate.identity = 30;
     alternate.position = Position { x: 400, y: 0 };
-    alternate.price = 16;
+    alternate.price = 17;
     firms.push(alternate);
     firms
         .iter_mut()
@@ -233,10 +236,10 @@ fn merchant_ranks_suppliers_by_the_quoted_rail_fee_on_gpu() -> Result<()> {
     let shop = scenario.index_of(20).unwrap();
     assert!(state.get(Field::Sales, supplier) > 0);
     assert_eq!(state.get(Field::Sales, alternate), 0);
-    assert_eq!(state.get(Field::ReplacementCost, shop), 17);
+    assert_eq!(state.get(Field::ReplacementCost, shop), 10 + 2 * 2 + 5);
     assert_eq!(
         state.get(Field::Cash, shop),
-        1_000 - state.get(Field::Purchased, shop) * 17
+        1_000 - state.get(Field::Purchased, shop) * (10 + 2 * 2 + 5)
     );
     Ok(())
 }
@@ -349,12 +352,14 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
             })
             .sum::<u64>();
         assert_eq!(rail_units, u64::from(capacity.min(shops)));
-        assert_eq!(state.get(Field::RailRevenue, 5), rail_units * 2);
+        assert_eq!(state.get(Field::RailRevenue, 5), rail_units * 2 * 2);
         assert_eq!(state.get(Field::RailRevenue, 6), rail_units * 5);
-        assert_eq!(
-            state.get(Field::Railway, 6),
-            u64::from(capacity) - rail_units
-        );
+        for company in [5, 6] {
+            assert_eq!(
+                state.get(Field::Railway, company),
+                u64::from(capacity) - rail_units
+            );
+        }
         simulation.checkpoint()?.restore()?;
     }
     Ok(())
@@ -395,7 +400,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     assert_eq!(delivered.get(Field::GrainSales, 0), 1);
     assert_eq!(
         delivered.get(Field::ReplacementCost, dealer),
-        u64::from(scenario.config().prices[0]) + 7
+        u64::from(scenario.config().prices[0]) + 2 * 2 + 5
     );
     assert_eq!(delivered.get(Field::Grain, 0), 92);
     assert_eq!(
@@ -408,7 +413,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
         delivered.get(Field::Cash, 0),
         1000 + delivered.get(Field::GrossIncome, 0) + u64::from(scenario.config().prices[0])
     );
-    assert_eq!(delivered.get(Field::RailRevenue, 5), 2);
+    assert_eq!(delivered.get(Field::RailRevenue, 5), 2 * 2);
     assert_eq!(delivered.get(Field::RailRevenue, 6), 5);
     simulation.checkpoint()?.restore()?;
     Ok(())

@@ -228,13 +228,17 @@ impl Kernel for CandidateWalk {
                     let mut walk = RouteWalk::new(&path);
                     let mut record = walk.next_region(&freight.config.railway);
                     let mut count = 0u32;
+                    let mut owners = 0u32;
                     while record < freight.config.railway.region_count {
                         count += 1;
+                        owners |=
+                            1u32 << freight.config.railway.region(record, RegionRecord::COMPANY);
                         record = walk.next_region(&freight.config.railway);
                     }
                     freight.bookings.set(0, path.carrier);
                     freight.bookings.set(1, count);
                     freight.bookings.set(2, path.fee);
+                    freight.bookings.set(3, owners);
                 }
             }
         }
@@ -534,7 +538,7 @@ impl FitFixture {
                 company,
             }
         });
-        device.read_range(&self.output, 0, 3)
+        device.read_range(&self.output, 0, 4)
     }
 }
 
@@ -622,15 +626,12 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
                     FitRoute::Long => assert!(values[1] > 16),
                     FitRoute::Repeated | FitRoute::ManyNodes => assert_eq!(values[1], 9),
                     FitRoute::Property => assert_eq!(values[1], 5),
-                    FitRoute::Boundary => assert_eq!(values[1], 2),
-                    FitRoute::Short => assert_eq!(values[1], 1),
+                    FitRoute::Boundary => assert_eq!(values[1], 3),
+                    FitRoute::Short => assert_eq!(values[1], 2),
                 }
                 assert!(values[2] >= values[3]);
                 assert!(values[2] <= values[1].max(1));
-                match route {
-                    FitRoute::Short => assert_eq!(values[2], 1),
-                    _ => assert_eq!(values[2], 2),
-                }
+                assert_eq!(values[2], 2);
                 values.push(
                     FaultFlags::read(&device.read(&fixture.simulation.economy.control)?)?.bits(),
                 );
@@ -689,17 +690,27 @@ fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> 
 #[test]
 fn road_candidates_between_stations_walk_no_rail_regions_on_gpu() -> Result<()> {
     let fixture = FitFixture::new(FitRoute::Short, 64, 1)?;
-    assert_eq!(fixture.walk_candidate(0)?, [0, 1, 7]);
-    assert_eq!(fixture.walk_candidate(1)?, [u32::MAX, 0, 0]);
+    assert_eq!(fixture.walk_candidate(0)?, [0, 2, 2 * 2 + 5, 0b11]);
+    assert_eq!(fixture.walk_candidate(1)?, [u32::MAX, 0, 0, 0]);
     Ok(())
 }
 
 #[test]
 fn rail_routes_charge_every_region_they_occupy_on_gpu() -> Result<()> {
     let within = FitFixture::new(FitRoute::Short, 64, 1)?;
-    assert_eq!(within.walk_candidate(0)?, [0, 1, 2 + 5]);
+    assert_eq!(within.walk_candidate(0)?, [0, 2, 2 * 2 + 5, 0b11]);
     let across = FitFixture::new(FitRoute::Boundary, 64, 1)?;
-    assert_eq!(across.walk_candidate(0)?, [0, 2, 2 * 2 + 2 * 5]);
+    assert_eq!(across.walk_candidate(0)?, [0, 3, 3 * 2 + 2 * 5, 0b11]);
+    Ok(())
+}
+
+#[test]
+fn rail_routes_charge_both_owners_where_track_changes_hands_inside_a_region_on_gpu() -> Result<()> {
+    let walk = FitFixture::new(FitRoute::Short, 64, 1)?.walk_candidate(0)?;
+    assert_eq!(walk[0], 0);
+    assert_eq!(walk[3], 0b11);
+    assert_eq!(walk[1], 2);
+    assert_eq!(walk[2], walk[1] * 2 + 5);
     Ok(())
 }
 
@@ -818,6 +829,9 @@ enum FreightLoad {
     Empty,
 }
 
+const ROUTE_RECORDS: u64 = 2;
+const ROUTE_FEE: u64 = ROUTE_RECORDS * 2 + 5;
+
 impl FreightLoad {
     fn accepts(self, buyer: usize) -> bool {
         match self {
@@ -842,8 +856,8 @@ impl FreightLoad {
 
     fn budget(self) -> u64 {
         match self {
-            Self::CashConstrained => 49,
-            Self::Cascading => 7,
+            Self::CashConstrained => 7 * ROUTE_FEE,
+            Self::Cascading => ROUTE_FEE,
             _ => 10_000,
         }
     }
@@ -979,7 +993,7 @@ impl FreightFixture {
             _ => accepted
                 .iter()
                 .copied()
-                .take((load.capacity() as usize).min(load.budget() as usize / 7))
+                .take((load.capacity() as usize).min((load.budget() / ROUTE_FEE) as usize))
                 .collect(),
         };
         for buyer in 0..shipments {
@@ -1261,20 +1275,22 @@ fn freight_execution(
                 .iter()
                 .filter(|&&buyer| load.sender(buyer, seller) == seller)
                 .count() as u64
-                * 7
+                * ROUTE_FEE
     );
     assert_eq!(
         actual.get(Field::RailRevenue, buyers + 1),
-        delivered as u64 * 2
+        delivered as u64 * ROUTE_RECORDS * 2
     );
     assert_eq!(
         actual.get(Field::RailRevenue, buyers + 2),
         delivered as u64 * 5
     );
-    assert_eq!(
-        actual.get(Field::Railway, buyers + 2),
-        load.capacity() - delivered as u64
-    );
+    for firm in [buyers + 1, buyers + 2] {
+        assert_eq!(
+            actual.get(Field::Railway, firm),
+            load.capacity() - delivered as u64
+        );
+    }
     for buyer in 0..shipments {
         let delivery = actual.shipment_coordinate(
             good,
@@ -1317,7 +1333,7 @@ fn carrier_revenue_overflow_disables_the_retry_wave_on_gpu() -> Result<()> {
         .iter()
         .chain(ClaimStorage::Allocated.stages(fusion))
         .for_each(|&stage| fixture.advance(stage, initial));
-    assert_eq!(device.read(&progress)?, [389, 0, 389, 0, 389]);
+    assert_eq!(device.read(&progress)?, [389, 0, 2 * 389, 0, 2 * 389]);
     let mut words = device.read(&accounts)?;
     for firm in [fixture.buyers + 1, fixture.buyers + 2] {
         let revenue = firm * ACCOUNT_WORDS + AccountWords::REVENUE;
@@ -1340,7 +1356,7 @@ fn carrier_revenue_overflow_disables_the_retry_wave_on_gpu() -> Result<()> {
             ..=crate::simulation::economy::flags::CLAIM_CAPACITY_HIGH_WORD],
         [0, 0]
     );
-    assert_eq!(device.read(&progress)?, [389, 382, 389, 0, 389]);
+    assert_eq!(device.read(&progress)?, [389, 382, 2 * 389, 0, 2 * 389]);
     assert_eq!(
         device.read(&dispatches)?[..DispatchSlot::ClaimTotal.word()],
         [
