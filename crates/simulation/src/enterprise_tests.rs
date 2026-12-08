@@ -61,7 +61,7 @@ pub(crate) mod tests {
         RecordBuffers {
             requests: &simulation.enterprise_requests,
             births: simulation.subsystems.demography.birth_buffer(),
-            scratch: &simulation.world.market.work.scratch,
+            scratch: &simulation.subsystems.economy.market.work.scratch,
         }
     }
 

@@ -2,12 +2,11 @@ use bad_econ_compute::system::Kernel;
 use bad_econ_domain::railway::RailCapacityField;
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::prelude::*;
+use bad_econ_economy::transport::railway::CompanyRecord;
 use bad_econ_economy::transport::railway::freight::capacity::CapacityRequest;
-use bad_econ_economy::transport::railway::freight::dispatch::FreightLaunch;
 use bad_econ_economy::transport::railway::freight::dispatch::ResourceSelection;
 use bad_econ_economy::transport::railway::freight::dispatch::launch;
 use bad_econ_economy::transport::railway::freight::dispatch::launch_buffered;
-use bad_econ_economy::transport::railway::freight::storage::Buffers;
 use bad_econ_economy::transport::railway::freight::storage::ClaimAllocation;
 use bad_econ_economy::transport::railway::freight::storage::ClaimStorage;
 use bad_econ_economy::transport::railway::freight::storage::ClaimWork;
@@ -15,7 +14,7 @@ use bad_econ_economy::transport::railway::freight::storage::claim_work;
 use bad_econ_economy::transport::railway::freight::storage::prepare_market_claims;
 use bad_econ_economy::transport::railway::freight::storage::reserve_claims_for_replay;
 use bad_econ_economy::transport::railway::freight::*;
-use bad_econ_economy::transport::railway::layout::CompanyRecord;
+use bad_econ_economy::transport::railway::freight::{admission_terms, claim_tensors, share_start};
 use bad_econ_economy::transport::railway::layout::RegionRecord;
 use bad_econ_economy::transport::railway::layout::RouteCell;
 use bad_econ_economy::transport::railway::layout::*;
@@ -43,14 +42,14 @@ pub(crate) mod tests {
         let actors = 17;
         let regions = 3;
         let companies = 2;
-        let mut buffers = Buffers::new(&device, actors, regions, companies);
+        let mut buffers = freight_buffers(&device, actors, regions, companies);
         let capacity = buffers.accounts.meta.num_elements() / ACCOUNT_WORDS;
         assert_eq!(buffers.claim_capacity, 0);
         assert_eq!(buffers.claims.meta.num_elements(), capacity + regions + 1);
         buffers.claim_capacity = capacity * 16;
         let claim_words = buffers.claim_capacity * (FREIGHT_CLAIM_WORDS + FREIGHT_CLAIM_SORT_WORDS);
         buffers.claims = device.empty(claim_words + actors + regions + 1);
-        let updated = buffers.updated(&device, actors + 1, regions, companies);
+        let updated = updated_buffers(&buffers, &device, actors + 1, regions, companies);
         assert!(bad_econ_compute::gpu::tensor::same_buffer(
             &buffers.resources,
             &updated.resources
@@ -64,12 +63,12 @@ pub(crate) mod tests {
             &updated.claims
         ));
         assert!(updated.claims.meta.num_elements() > claim_words + capacity + regions);
-        let retained = updated.updated(&device, capacity, regions, companies);
+        let retained = updated_buffers(&updated, &device, capacity, regions, companies);
         assert!(bad_econ_compute::gpu::tensor::same_buffer(
             &updated.claims,
             &retained.claims
         ));
-        let grown = retained.updated(&device, capacity + 1, regions, companies);
+        let grown = updated_buffers(&retained, &device, capacity + 1, regions, companies);
         assert!(!bad_econ_compute::gpu::tensor::same_buffer(
             &retained.accounts,
             &grown.accounts
@@ -115,19 +114,12 @@ pub(crate) mod tests {
             &pending,
         )?
         .expect("firm entry");
-        let buffers = reused
-            .world
-            .economy
-            .config
-            .railway
-            .freight
-            .buffers()
-            .map(Clone::clone);
+        let buffers =
+            claim_tensors(&reused.world.economy.config.transport.rail.freight).map(Clone::clone);
         reused.entries().commit_entries(growth, &pending)?;
-        for (before, after) in buffers
-            .iter()
-            .zip(reused.world.economy.config.railway.freight.buffers())
-        {
+        for (before, after) in buffers.iter().zip(claim_tensors(
+            &reused.world.economy.config.transport.rail.freight,
+        )) {
             assert!(bad_econ_compute::gpu::tensor::same_buffer(before, after));
         }
         reused
@@ -213,21 +205,23 @@ pub(crate) mod tests {
                         };
                         freight.bookings.set(4 * worker, u32::cast_from(allowed));
                         let mut walk = RouteWalk::new(&path);
-                        let mut record = walk.next_region(&freight.config.railway);
+                        let mut record = walk.next_region(&freight.config.transport.rail);
                         let mut count = 0u32;
                         let mut multiplicity = 0u32;
-                        while record < freight.config.railway.region_count {
+                        while record < freight.config.transport.rail.region_count {
                             count += 1;
-                            multiplicity =
-                                max(multiplicity, path.visits(&freight.config.railway, record));
-                            record = walk.next_region(&freight.config.railway);
+                            multiplicity = max(
+                                multiplicity,
+                                path.visits(&freight.config.transport.rail, record),
+                            );
+                            record = walk.next_region(&freight.config.transport.rail);
                         }
                         freight.bookings.set(4 * worker + 1, count);
-                        let nodes = freight.config.railway.nodes;
+                        let nodes = freight.config.transport.rail.nodes;
                         let base = ((path.carrier * nodes + path.origin) * nodes
                             + path.destination)
                             * RouteCell::WORDS as u32;
-                        let visits = freight.config.railway.routes.get(base + 4);
+                        let visits = freight.config.transport.rail.routes.get(base + 4);
                         freight.bookings.set(4 * worker + 2, visits);
                         freight.bookings.set(4 * worker + 3, multiplicity);
                     }
@@ -257,14 +251,18 @@ pub(crate) mod tests {
                         let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
                             .candidate(&freight.config, input.company);
                         let mut walk = RouteWalk::new(&path);
-                        let mut record = walk.next_region(&freight.config.railway);
+                        let mut record = walk.next_region(&freight.config.transport.rail);
                         let mut count = 0u32;
                         let mut owners = 0u32;
-                        while record < freight.config.railway.region_count {
+                        while record < freight.config.transport.rail.region_count {
                             count += 1;
                             owners |= 1u32
-                                << freight.config.railway.region(record, RegionRecord::COMPANY);
-                            record = walk.next_region(&freight.config.railway);
+                                << rail_network::region(
+                                    &freight.config.transport.rail,
+                                    record,
+                                    RegionRecord::COMPANY,
+                                );
+                            record = walk.next_region(&freight.config.transport.rail);
                         }
                         freight.bookings.set(0, path.carrier);
                         freight.bookings.set(1, count);
@@ -387,16 +385,17 @@ pub(crate) mod tests {
                     let config = &input.config;
                     match comptime!(input.check) {
                         GeometryCheck::Segments => {
-                            if index < config.railway.segment_count {
+                            if index < config.transport.rail.segment_count {
                                 let base = index * SegmentRecord::WORDS as u32;
-                                let owner = config.railway.segments.get(base + 2);
-                                let start = config.railway.segments.get(base + 5);
-                                let count = config.railway.segments.get(base + 6);
+                                let owner = config.transport.rail.segments.get(base + 2);
+                                let start = config.transport.rail.segments.get(base + 5);
+                                let count = config.transport.rail.segments.get(base + 6);
                                 for position in 0..count {
                                     let record =
-                                        config.railway.segment_regions.get(start + position);
+                                        config.transport.rail.segment_regions.get(start + position);
                                     if config
-                                        .railway
+                                        .transport
+                                        .rail
                                         .regions
                                         .get(record * RegionRecord::WORDS as u32)
                                         != owner
@@ -404,7 +403,11 @@ pub(crate) mod tests {
                                         input.failures.set(0, 1);
                                     }
                                     for earlier in 0..position {
-                                        if config.railway.segment_regions.get(start + earlier)
+                                        if config
+                                            .transport
+                                            .rail
+                                            .segment_regions
+                                            .get(start + earlier)
                                             == record
                                         {
                                             input.failures.set(0, 1);
@@ -414,32 +417,38 @@ pub(crate) mod tests {
                             }
                         }
                         GeometryCheck::Routes => {
-                            let nodes = config.railway.nodes;
-                            if index < config.railway.company_count * nodes * nodes {
+                            let nodes = config.transport.rail.nodes;
+                            if index < config.transport.rail.company_count * nodes * nodes {
                                 let base = index * RouteCell::WORDS as u32;
-                                if config.railway.routes.get(base + 2)
-                                    < config.railway.company_count
+                                if config.transport.rail.routes.get(base + 2)
+                                    < config.transport.rail.company_count
                                 {
                                     let path = FreightRoute {
                                         days: 0,
-                                        fee: config.railway.routes.get(base + 3),
+                                        fee: config.transport.rail.routes.get(base + 3),
                                         origin: index / nodes % nodes,
                                         destination: index % nodes,
                                         carrier: index / (nodes * nodes),
-                                        foreign_distance: config.railway.routes.get(base + 5),
+                                        foreign_distance: config
+                                            .transport
+                                            .rail
+                                            .routes
+                                            .get(base + 5),
                                     };
                                     let mut walk = RouteWalk::new(&path);
-                                    let mut record = walk.next_region(&config.railway);
+                                    let mut record = walk.next_region(&config.transport.rail);
                                     let mut count = 0u32;
                                     let mut multiplicity = 0u32;
-                                    while record < config.railway.region_count {
+                                    while record < config.transport.rail.region_count {
                                         count += 1;
-                                        multiplicity =
-                                            max(multiplicity, path.visits(&config.railway, record));
-                                        record = walk.next_region(&config.railway);
+                                        multiplicity = max(
+                                            multiplicity,
+                                            path.visits(&config.transport.rail, record),
+                                        );
+                                        record = walk.next_region(&config.transport.rail);
                                     }
-                                    let bound = config.railway.routes.get(base + 4);
-                                    let traversal = path.traverse(&config.railway);
+                                    let bound = config.transport.rail.routes.get(base + 4);
+                                    let traversal = path.traverse(&config.transport.rail);
                                     if bound == 0
                                         || bound < multiplicity
                                         || bound > max(count, 1)
@@ -485,9 +494,9 @@ pub(crate) mod tests {
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                simulation.world.railways(stage);
+                bad_econ_economy::transport::railway::run(&simulation.world, stage);
             }
-            let parameters = simulation.world.markets().first_round_parameters(
+            let parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Input(Good::Bread),
                 state.actors.len(),
@@ -503,7 +512,7 @@ pub(crate) mod tests {
         fn budgets(&self, case: FitBudget) {
             let simulation = &self.simulation;
             let device = &simulation.world.device;
-            let buffers = &simulation.world.economy.config.railway.freight;
+            let buffers = &simulation.world.economy.config.transport.rail.freight;
             let mut resources = vec![0; buffers.resources.meta.num_elements()];
             for resource in resources.chunks_exact_mut(RESOURCE_WORDS) {
                 resource[0] = case.regional_budget as u32;
@@ -522,14 +531,26 @@ pub(crate) mod tests {
         fn freight(&self) -> FreightSettlementInputLaunch {
             let simulation = &self.simulation;
             let device = &simulation.world.device;
-            let buffers = &simulation.world.economy.config.railway.freight;
+            let buffers = &simulation.world.economy.config.transport.rail.freight;
             FreightSettlementInputLaunch {
                 state: simulation.world.economy.state.buffer_arg(),
                 actors: simulation.world.economy.actors.buffer_arg(),
                 spatial: simulation.world.economy.spatial.buffer_arg(),
                 config: simulation.world.economy.config.launch(),
-                proposals: simulation.world.market.work.proposals.buffer_arg(),
-                scratch: simulation.world.market.work.scratch.buffer_arg(),
+                proposals: simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .work
+                    .proposals
+                    .buffer_arg(),
+                scratch: simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .work
+                    .scratch
+                    .buffer_arg(),
                 control: simulation.world.economy.control.buffer_arg(),
                 resources: buffers.resources.buffer_arg(),
                 accounts: buffers.accounts.buffer_arg(),
@@ -539,9 +560,9 @@ pub(crate) mod tests {
                 claim_source: claims::settlement_source(buffers),
                 claim_capacity: buffers.claim_capacity as u32,
                 progress: buffers.progress.buffer_arg(),
-                share_start: buffers.share_start() as u32,
+                share_start: share_start(buffers) as u32,
                 share_chunks: buffers.share_chunks as u32,
-                terms: buffers.admission_terms(device),
+                terms: admission_terms(buffers, device),
                 parameters: (&self.parameters).into(),
                 stage: KernelStage::Propose,
                 fusion: DispatchFusion::Deferred,
@@ -709,7 +730,8 @@ pub(crate) mod tests {
                             .world
                             .economy
                             .config
-                            .railway
+                            .transport
+                            .rail
                             .topology
                             .segment_count
                     }
@@ -718,14 +740,16 @@ pub(crate) mod tests {
                             .world
                             .economy
                             .config
-                            .railway
+                            .transport
+                            .rail
                             .topology
                             .company_count
                             * simulation
                                 .world
                                 .economy
                                 .config
-                                .railway
+                                .transport
+                                .rail
                                 .topology
                                 .nodes
                                 .pow(2)
@@ -794,23 +818,56 @@ pub(crate) mod tests {
         let mut fixture = FitFixture::new(FitRoute::Repeated, 64, 1)?;
         let simulation = &fixture.simulation;
         let device = &simulation.world.device;
-        let access = device.read(&simulation.world.economy.config.railway.access)?;
+        let access = device.read(&simulation.world.economy.config.transport.rail.access)?;
         let seller = simulation.world.economy.config.actors as usize - 9;
-        let nodes = simulation.world.economy.config.railway.topology.nodes as usize;
+        let nodes = simulation
+            .world
+            .economy
+            .config
+            .transport
+            .rail
+            .topology
+            .nodes as usize;
         let origin = access[2 * seller] as usize;
         let destination = access[0] as usize;
         let base = (origin * nodes + destination) * RouteCell::WORDS;
-        let original = device.read(&simulation.world.economy.config.railway.topology.routes)?;
+        let original = device.read(
+            &simulation
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .topology
+                .routes,
+        )?;
         assert_eq!(original[base + 4], 2);
         for _ in 0..2 {
-            simulation.world.railways(RailStage::Routes);
+            bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Routes);
             assert_eq!(
-                device.read(&simulation.world.economy.config.railway.topology.routes)?,
+                device.read(
+                    &simulation
+                        .world
+                        .economy
+                        .config
+                        .transport
+                        .rail
+                        .topology
+                        .routes
+                )?,
                 original
             );
         }
-        let companies =
-            device.read(&simulation.world.economy.config.railway.companies.companies)?;
+        let companies = device.read(
+            &simulation
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .companies
+                .companies,
+        )?;
         let operator = companies[0] as usize;
         let operating = (Field::RailOperating as usize
             * simulation.world.economy.config.state_stride as usize
@@ -821,15 +878,33 @@ pub(crate) mod tests {
         suspended[operating] = 0;
         suspended[operating + 1] = 0;
         device.write(&simulation.world.economy.state, &suspended);
-        simulation.world.railways(RailStage::Routes);
-        let stopped = device.read(&simulation.world.economy.config.railway.topology.routes)?;
+        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Routes);
+        let stopped = device.read(
+            &simulation
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .topology
+                .routes,
+        )?;
         assert_eq!(stopped[base + 2], u32::MAX);
         assert_eq!(stopped[base + 4], 0);
         device.write(&simulation.world.economy.state, &state);
-        simulation.world.railways(RailStage::Routes);
-        simulation.world.railways(RailStage::Quotes);
+        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Quotes);
         assert_eq!(
-            device.read(&simulation.world.economy.config.railway.topology.routes)?,
+            device.read(
+                &simulation
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .topology
+                    .routes
+            )?,
             original
         );
         fixture
@@ -837,29 +912,55 @@ pub(crate) mod tests {
             .world
             .economy
             .config
-            .railway
+            .transport
+            .rail
             .topology
             .region_count = 0;
         let simulation = &fixture.simulation;
         let device = &simulation.world.device;
-        let mut companies =
-            device.read(&simulation.world.economy.config.railway.companies.companies)?;
+        let mut companies = device.read(
+            &simulation
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .companies
+                .companies,
+        )?;
         companies[simulation
             .world
             .economy
             .config
-            .railway
+            .transport
+            .rail
             .topology
             .company_count as usize
             * CompanyRecord::WORDS] = u32::from(RouteCacheState::Unknown);
         device.write(
-            &simulation.world.economy.config.railway.companies.companies,
+            &simulation
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .companies
+                .companies,
             &companies,
         );
-        simulation.world.railways(RailStage::Routes);
-        simulation.world.railways(RailStage::Quotes);
+        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Quotes);
         assert_eq!(
-            device.read(&simulation.world.economy.config.railway.topology.routes)?[base + 4],
+            device.read(
+                &simulation
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .topology
+                    .routes
+            )?[base + 4],
             1
         );
         for quantity in [0, 1, u64::from(u32::MAX), 1u64 << 32, u64::MAX] {
@@ -1011,7 +1112,8 @@ pub(crate) mod tests {
                 .world
                 .economy
                 .config
-                .railway
+                .transport
+                .rail
                 .freight
                 .accounts
                 .meta
@@ -1049,7 +1151,7 @@ pub(crate) mod tests {
                     state.values[coordinate] = amount;
                 }
             }
-            let mut parameters = simulation.world.markets().first_round_parameters(
+            let mut parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Input(good),
                 count,
@@ -1091,21 +1193,32 @@ pub(crate) mod tests {
                 &simulation.world.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
-            device.write(&simulation.world.market.work.proposals, &proposals);
-            device.write(&simulation.world.market.work.scratch, &scratch);
+            device.write(
+                &simulation.subsystems.economy.market.work.proposals,
+                &proposals,
+            );
+            device.write(&simulation.subsystems.economy.market.work.scratch, &scratch);
             device.write(&simulation.world.economy.control, &control);
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                simulation.world.railways(stage);
+                bad_econ_economy::transport::railway::run(&simulation.world, stage);
             }
             device.write(
-                &simulation.world.economy.config.railway.freight.resources,
+                &simulation
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .freight
+                    .resources,
                 &vec![
                     0;
                     simulation
                         .world
                         .economy
                         .config
-                        .railway
+                        .transport
+                        .rail
                         .freight
                         .resources
                         .meta
@@ -1134,7 +1247,9 @@ pub(crate) mod tests {
                     device: &self.device,
                     ..self.simulation.world.gpu()
                 },
-                FreightLaunch::of(&self.simulation.world, &self.parameters),
+                self.simulation
+                    .markets_ref()
+                    .freight_launch(&self.parameters),
                 stage,
                 execution,
                 ResourceSelection::AllFirms,
@@ -1172,7 +1287,7 @@ pub(crate) mod tests {
                     device: &device,
                     ..simulation.world.gpu()
                 },
-                FreightLaunch::of(&simulation.world, &parameters),
+                simulation.markets_ref().freight_launch(&parameters),
                 stage,
                 wave.get(),
                 ResourceSelection::AllFirms,
@@ -1180,7 +1295,7 @@ pub(crate) mod tests {
         };
         advance(Stage::Snapshot);
         advance(Stage::Initialize);
-        let buffers = &simulation.world.economy.config.railway.freight;
+        let buffers = &simulation.world.economy.config.transport.rail.freight;
         assert_eq!(
             device.read(&buffers.counters)?[Wave::Initial as usize] as usize,
             accepted.len()
@@ -1226,7 +1341,7 @@ pub(crate) mod tests {
                     device.read_range(&buffers.counters, Wave::Initial as usize, 1)?[0] as usize;
                 let queued = device.read_range(&buffers.queue, 0, active)?;
                 let buyers = device.read_range(
-                    &simulation.world.market.work.scratch,
+                    &simulation.subsystems.economy.market.work.scratch,
                     parameters.sort_source as usize + count,
                     count,
                 )?;
@@ -1397,7 +1512,14 @@ pub(crate) mod tests {
         let fixture =
             FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Constrained, 389, 64)?;
         let device = fixture.device.clone();
-        let freight = &fixture.simulation.world.economy.config.railway.freight;
+        let freight = &fixture
+            .simulation
+            .world
+            .economy
+            .config
+            .transport
+            .rail
+            .freight;
         let [progress, dispatches, accounts] = [
             freight.counters.clone(),
             freight.dispatches.clone(),
@@ -1534,7 +1656,14 @@ pub(crate) mod tests {
         assert!(matches!(preparation.claims, ClaimWork::Empty));
         assert_eq!(preparation.searches, 17);
         device.write(
-            &simulation.world.economy.config.railway.freight.counters,
+            &simulation
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .freight
+                .counters,
             &[0, 0, 1, 0, 0],
         );
         control[flags::SEARCHES_WORD] = 0;
@@ -1580,9 +1709,9 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
         claim_work(&device, &mut simulation.world.economy.config, 17)?;
-        let buffers = &simulation.world.economy.config.railway.freight;
+        let buffers = &simulation.world.economy.config.transport.rail.freight;
         let capacity = buffers.claim_capacity as u64;
-        let parameters = simulation.world.markets().first_round_parameters(
+        let parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Bread),
             simulation.world.economy.config.actors as usize,
@@ -1634,7 +1763,7 @@ pub(crate) mod tests {
                     device: &device,
                     ..simulation.world.gpu()
                 },
-                FreightLaunch::of(&simulation.world, &parameters),
+                simulation.markets_ref().freight_launch(&parameters),
                 Stage::AdmitClaims,
                 Execution::Buffered(Wave::Initial),
                 ResourceSelection::AllFirms,
@@ -1702,9 +1831,9 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
         claim_work(&device, &mut simulation.world.economy.config, 17)?;
-        let buffers = &simulation.world.economy.config.railway.freight;
+        let buffers = &simulation.world.economy.config.transport.rail.freight;
         device.write(&buffers.dispatches, &[0; DISPATCH_WORDS]);
-        let parameters = simulation.world.markets().first_round_parameters(
+        let parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Bread),
             simulation.world.economy.config.actors as usize,
@@ -1714,14 +1843,14 @@ pub(crate) mod tests {
                 device: &device,
                 ..simulation.world.gpu()
             },
-            FreightLaunch::of(&simulation.world, &parameters),
+            simulation.markets_ref().freight_launch(&parameters),
             Stage::Snapshot,
         );
         let initial_dispatches = device.read(&buffers.dispatches)?;
         let tensors = [
             simulation.world.economy.state.clone(),
-            simulation.world.market.work.scratch.clone(),
-            simulation.world.market.work.proposals.clone(),
+            simulation.subsystems.economy.market.work.scratch.clone(),
+            simulation.subsystems.economy.market.work.proposals.clone(),
             buffers.resources.clone(),
             buffers.accounts.clone(),
             buffers.bookings.clone(),
@@ -1766,7 +1895,7 @@ pub(crate) mod tests {
                         device: &device,
                         ..simulation.world.gpu()
                     },
-                    FreightLaunch::of(&simulation.world, &parameters),
+                    simulation.markets_ref().freight_launch(&parameters),
                     stage,
                     Execution::Buffered(Wave::Retry),
                     ResourceSelection::AllFirms,
@@ -1815,7 +1944,7 @@ pub(crate) mod tests {
                 device: &device,
                 ..simulation.world.gpu()
             },
-            FreightLaunch::of(&simulation.world, &parameters),
+            simulation.markets_ref().freight_launch(&parameters),
             Stage::Queue,
             Execution::Buffered(Wave::Retry),
             ResourceSelection::AllFirms,
@@ -1838,7 +1967,7 @@ pub(crate) mod tests {
             device.write(&buffers.counters, &[7, 3]);
             launch_buffered(
                 simulation.world.gpu(),
-                FreightLaunch::of(&simulation.world, &parameters),
+                simulation.markets_ref().freight_launch(&parameters),
                 Stage::Snapshot,
                 Execution::Buffered(Wave::Initial),
                 ResourceSelection::RoutedInputs,
@@ -1951,7 +2080,14 @@ pub(crate) mod tests {
             initial_capacity as u64,
         )?;
         assert_eq!(
-            buffered.world.economy.config.railway.freight.claim_capacity,
+            buffered
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .freight
+                .claim_capacity,
             initial_capacity
         );
         buffered.advance()?;
@@ -1960,7 +2096,14 @@ pub(crate) mod tests {
         }
         assert_eq!(buffered.download()?, synchronous.download()?);
         assert_eq!(buffered.snapshot, synchronous.snapshot);
-        let grown_capacity = buffered.world.economy.config.railway.freight.claim_capacity;
+        let grown_capacity = buffered
+            .world
+            .economy
+            .config
+            .transport
+            .rail
+            .freight
+            .claim_capacity;
         let recovered = buffered.download()?;
         match contention {
             ClaimContention::Absent => {
@@ -1974,14 +2117,15 @@ pub(crate) mod tests {
                             .world
                             .economy
                             .config
-                            .railway
+                            .transport
+                            .rail
                             .freight
                             .sorting
                             .tile()
                             .max(2),
                     "claim capacity {grown_capacity}, day {}, activity {:?}, purchased {}, rail used {}, rail operating {:?}, rail stocks {:?}",
                     recovered.day,
-                    buffered.world.modes.freight_activity,
+                    buffered.subsystems.economy.modes.freight_activity,
                     (0..seller)
                         .map(|actor| recovered.get(Field::Purchased, actor))
                         .sum::<u64>(),
@@ -1999,7 +2143,17 @@ pub(crate) mod tests {
         }
         enter_bakery(&mut buffered)?;
         enter_bakery(&mut synchronous)?;
-        assert!(buffered.world.economy.config.railway.freight.claim_capacity >= grown_capacity);
+        assert!(
+            buffered
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .freight
+                .claim_capacity
+                >= grown_capacity
+        );
         assert_eq!(buffered.download()?, synchronous.download()?);
         for _ in 0..2 {
             buffered.advance()?;
@@ -2008,7 +2162,17 @@ pub(crate) mod tests {
             }
             assert_eq!(buffered.download()?, synchronous.download()?);
             assert_eq!(buffered.snapshot, synchronous.snapshot);
-            assert!(buffered.world.economy.config.railway.freight.claim_capacity >= grown_capacity);
+            assert!(
+                buffered
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .freight
+                    .claim_capacity
+                    >= grown_capacity
+            );
         }
         assert_eq!(buffered.checkpoint()?, synchronous.checkpoint()?);
         Ok(())

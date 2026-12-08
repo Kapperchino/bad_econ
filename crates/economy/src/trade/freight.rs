@@ -1,4 +1,5 @@
 use super::{InputOrders, MarketFreight, MarketRound, MatchingState};
+use super::{Markets, MarketsRef};
 use crate::{
     subsystem::Trace,
     transport::railway::{
@@ -8,7 +9,6 @@ use crate::{
             ResourceSelection, Stage, Wave,
         },
     },
-    world::World,
 };
 use anyhow::Result;
 
@@ -19,17 +19,16 @@ pub enum FreightActivity {
 }
 
 impl FreightActivity {
-    pub(super) fn measure(world: &World) -> Result<Self> {
-        Ok(match world.scenario.config().railway.companies.len() {
-            0 => Self::Dormant,
-            _ => Self::observed(
-                world
-                    .economy
-                    .config
-                    .railway
-                    .operating_counts(&world.device)?,
-            ),
-        })
+    pub(super) fn measure(markets: MarketsRef<'_>) -> Result<Self> {
+        Ok(
+            match markets.world.scenario.config().railway.companies.len() {
+                0 => Self::Dormant,
+                _ => Self::observed(crate::transport::railway::operating_counts(
+                    &markets.world.economy.config.transport.rail,
+                    &markets.world.device,
+                )?),
+            },
+        )
     }
 
     fn observed(counts: Vec<u32>) -> Self {
@@ -62,14 +61,14 @@ pub(super) struct FreightBooking {
 impl FreightBooking {
     pub(super) fn freight_settlement(
         &self,
-        world: &World,
+        markets: MarketsRef<'_>,
         observed: Option<&InputOrders>,
     ) -> Option<Execution> {
         match (
             self.round.freight,
             observed.map(|orders| orders.routing),
-            world.modes.freight_activity,
-            world.modes.freight_execution,
+            markets.runtime.modes.freight_activity,
+            markets.runtime.modes.freight_execution,
             self.round.trace,
         ) {
             (MarketFreight::Unrailed, _, _, _, _)
@@ -79,14 +78,19 @@ impl FreightBooking {
         }
     }
 
-    pub(super) fn launch_freight(&self, world: &World, stage: Stage, execution: Execution) {
+    pub(super) fn launch_freight(
+        &self,
+        markets: MarketsRef<'_>,
+        stage: Stage,
+        execution: Execution,
+    ) {
         freight::launch_buffered(
-            world.gpu(),
+            markets.world.gpu(),
             freight::FreightLaunch {
-                spatial: &world.economy.spatial,
-                proposals: &world.market.work.proposals,
-                scratch: &world.market.work.scratch,
-                control: &world.economy.control,
+                spatial: &markets.world.economy.spatial,
+                proposals: &markets.runtime.market.work.proposals,
+                scratch: &markets.runtime.market.work.scratch,
+                control: &markets.world.economy.control,
                 parameters: &self.round.parameters,
             },
             stage,
@@ -98,75 +102,84 @@ impl FreightBooking {
         );
     }
 
-    pub(super) fn book_freight(&self, world: &mut World, execution: Execution) -> Result<()> {
-        let fusion = DispatchFusion::of(execution, ClaimStorage::new(&world.economy.config));
+    pub(super) fn book_freight(
+        &self,
+        markets: &mut Markets<'_>,
+        execution: Execution,
+    ) -> Result<()> {
+        let fusion =
+            DispatchFusion::of(execution, ClaimStorage::new(&markets.world.economy.config));
         for &stage in ClaimStorage::booking_stages(fusion) {
-            self.launch_freight(world, stage, execution);
+            self.launch_freight(markets.shared(), stage, execution);
         }
         if let Execution::Buffered(_) = execution {
-            self.finish_freight(world)?;
+            self.finish_freight(markets)?;
         }
         Ok(())
     }
 
-    pub(super) fn finish_freight(&self, world: &mut World) -> Result<MatchingState> {
+    pub(super) fn finish_freight(&self, markets: &mut Markets<'_>) -> Result<MatchingState> {
         let matching = match (
             self.round.trace,
-            world.modes.freight_activity,
-            world.modes.freight_execution,
+            markets.runtime.modes.freight_activity,
+            markets.runtime.modes.freight_execution,
         ) {
             (Trace::Discard, FreightActivity::Dormant, _) => {
-                self.commit_freight(world, Execution::Immediate(Wave::Initial));
+                self.commit_freight(markets.shared(), Execution::Immediate(Wave::Initial));
                 MatchingState::Searching
             }
             (Trace::Discard, _, FreightExecution::Buffered) => {
-                self.finish_buffered_freight(world)?;
+                self.finish_buffered_freight(markets)?;
                 MatchingState::Searching
             }
-            _ => self.finish_immediate_freight(world)?,
+            _ => self.finish_immediate_freight(markets)?,
         };
         self.launch_freight(
-            world,
+            markets.shared(),
             Stage::Accounts,
-            world.modes.freight_execution.initial(self.round.trace),
+            markets
+                .runtime
+                .modes
+                .freight_execution
+                .initial(self.round.trace),
         );
         Ok(matching)
     }
 
-    fn finish_buffered_freight(&self, world: &mut World) -> Result<()> {
-        let counted = ClaimStorage::new(&world.economy.config);
+    fn finish_buffered_freight(&self, markets: &mut Markets<'_>) -> Result<()> {
+        let counted = ClaimStorage::new(&markets.world.economy.config);
         if let ClaimStorage::Unallocated = counted {
             freight::reserve_market_claims(
-                &world.device,
-                &mut world.economy.config,
-                &world.economy.control,
+                &markets.world.device,
+                &mut markets.world.economy.config,
+                &markets.world.economy.control,
             )?;
         }
-        let storage = ClaimStorage::new(&world.economy.config);
+        let storage = ClaimStorage::new(&markets.world.economy.config);
         for &execution in storage.executions() {
-            self.prepare_freight_retry(world, execution);
+            self.prepare_freight_retry(markets.shared(), execution);
             let fusion = match execution.wave() {
                 Wave::Initial => DispatchFusion::of(execution, counted),
                 Wave::Retry => DispatchFusion::of(execution, storage),
             };
             for &stage in storage.stages(fusion) {
-                self.launch_freight(world, stage, execution);
+                self.launch_freight(markets.shared(), stage, execution);
             }
-            self.commit_freight(world, execution);
+            self.commit_freight(markets.shared(), execution);
         }
         Ok(())
     }
 
-    fn finish_immediate_freight(&self, world: &mut World) -> Result<MatchingState> {
+    fn finish_immediate_freight(&self, markets: &mut Markets<'_>) -> Result<MatchingState> {
         let mut next_wave = Some(Wave::Initial);
         let mut matching = MatchingState::Searching;
         while let Some(wave) = next_wave {
             let execution = Execution::Immediate(wave);
-            self.prepare_freight_retry(world, execution);
+            self.prepare_freight_retry(markets.shared(), execution);
             let ClaimPreparation { claims, searches } = freight::prepare_market_claims(
-                &world.device,
-                &mut world.economy.config,
-                &world.economy.control,
+                &markets.world.device,
+                &mut markets.world.economy.config,
+                &markets.world.economy.control,
             )?;
             matching = match searches {
                 0 => MatchingState::Exhausted,
@@ -174,26 +187,27 @@ impl FreightBooking {
             };
             if let ClaimWork::Ready = claims {
                 for stage in [Stage::EmitClaims, Stage::SortClaims, Stage::Resolve] {
-                    self.launch_freight(world, stage, execution);
+                    self.launch_freight(markets.shared(), stage, execution);
                 }
             }
-            self.commit_freight(world, execution);
+            self.commit_freight(markets.shared(), execution);
             next_wave = wave.next(claims);
         }
         Ok(matching)
     }
 
-    fn prepare_freight_retry(&self, world: &World, execution: Execution) {
+    fn prepare_freight_retry(&self, markets: MarketsRef<'_>, execution: Execution) {
         if let Wave::Retry = execution.wave() {
-            let fusion = DispatchFusion::of(execution, ClaimStorage::new(&world.economy.config));
+            let fusion =
+                DispatchFusion::of(execution, ClaimStorage::new(&markets.world.economy.config));
             for &stage in ClaimStorage::retry_stages(fusion) {
-                self.launch_freight(world, stage, execution);
+                self.launch_freight(markets, stage, execution);
             }
         }
     }
 
-    fn commit_freight(&self, world: &World, execution: Execution) {
-        self.launch_freight(world, Stage::Commit, execution);
-        self.launch_freight(world, Stage::Release, execution);
+    fn commit_freight(&self, markets: MarketsRef<'_>, execution: Execution) {
+        self.launch_freight(markets, Stage::Commit, execution);
+        self.launch_freight(markets, Stage::Release, execution);
     }
 }

@@ -21,7 +21,7 @@ use bad_econ_domain::{
     demography::{DeathCause, Occupation},
     enterprise::EnterpriseState,
 };
-use bad_econ_economy::{
+use bad_econ_world::{
     configuration::{EconomyConfig, HouseholdMembers},
     state::{ActorTable, ReadLedger, ReadLedgerExpand},
 };

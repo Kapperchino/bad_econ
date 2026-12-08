@@ -4,13 +4,12 @@ use bad_econ_compute::system::Tiling;
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::prelude::*;
 use bad_econ_economy::transport::railway::freight::claims::*;
-use bad_econ_economy::transport::railway::freight::dispatch::FreightLaunch;
 use bad_econ_economy::transport::railway::freight::dispatch::admit_claims;
 use bad_econ_economy::transport::railway::freight::dispatch::launch;
-use bad_econ_economy::transport::railway::freight::storage::Buffers;
 use bad_econ_economy::transport::railway::freight::storage::ClaimWork;
 use bad_econ_economy::transport::railway::freight::storage::prepare_claims;
 use bad_econ_economy::transport::railway::freight::*;
+use bad_econ_economy::transport::railway::freight::{FreightBuffers, freight_buffers};
 use burn_wgpu::CubeTensor;
 
 pub(crate) mod tests {
@@ -212,10 +211,11 @@ pub(crate) mod tests {
                 .world
                 .economy
                 .config
-                .railway
+                .transport
+                .rail
                 .topology
                 .region_count;
-            simulation.world.economy.config.railway.freight = Buffers::new(
+            simulation.world.economy.config.transport.rail.freight = freight_buffers(
                 &device,
                 actors as usize,
                 regions as usize,
@@ -223,20 +223,36 @@ pub(crate) mod tests {
                     .world
                     .economy
                     .config
-                    .railway
+                    .transport
+                    .rail
                     .topology
                     .company_count as usize,
             );
-            simulation.world.economy.config.railway.freight.sorting = sorting.for_device(&device);
+            simulation
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .freight
+                .sorting = sorting.for_device(&device);
             let initial_capacity = simulation
                 .world
                 .economy
                 .config
-                .railway
+                .transport
+                .rail
                 .freight
                 .claim_capacity;
             device.write(
-                &simulation.world.economy.config.railway.freight.counters,
+                &simulation
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .freight
+                    .counters,
                 &[0, 0, actors * 16 + 1, 0, 0],
             );
             assert!(matches!(
@@ -247,12 +263,20 @@ pub(crate) mod tests {
                 .world
                 .economy
                 .config
-                .railway
+                .transport
+                .rail
                 .freight
                 .claim_capacity;
             assert!(grown_capacity > initial_capacity);
             device.write(
-                &simulation.world.economy.config.railway.freight.counters,
+                &simulation
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .freight
+                    .counters,
                 &[0, 0, 1, 0, 0],
             );
             assert!(matches!(
@@ -264,21 +288,29 @@ pub(crate) mod tests {
                     .world
                     .economy
                     .config
-                    .railway
+                    .transport
+                    .rail
                     .freight
                     .claim_capacity,
                 grown_capacity
             );
             device.write(
-                &simulation.world.economy.config.railway.freight.counters,
+                &simulation
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .freight
+                    .counters,
                 &[0, 0, 0, 0, 0],
             );
             assert!(matches!(
                 prepare_claims(&device, &mut simulation.world.economy.config)?,
                 ClaimWork::Empty
             ));
-            let buffers = &simulation.world.economy.config.railway.freight;
-            let parameters = simulation.world.markets().first_round_parameters(
+            let buffers = &simulation.world.economy.config.transport.rail.freight;
+            let parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Input(Good::Steel),
                 actors as usize,
@@ -289,7 +321,7 @@ pub(crate) mod tests {
                         device: &device,
                         ..simulation.world.gpu()
                     },
-                    FreightLaunch::of(&simulation.world, &parameters),
+                    simulation.markets_ref().freight_launch(&parameters),
                     stage,
                 )
             };
@@ -462,7 +494,7 @@ pub(crate) mod tests {
     }
 
     struct ClaimSortProbe {
-        buffers: Buffers,
+        buffers: FreightBuffers,
         control: CubeTensor,
         initial: Vec<u32>,
         count: usize,
@@ -470,7 +502,7 @@ pub(crate) mod tests {
 
     impl ClaimSortProbe {
         fn new(device: &Device, capacity: usize, count: usize, sorting: SortMethod) -> Self {
-            let mut buffers = Buffers::new(device, 0, 0, 0);
+            let mut buffers = freight_buffers(device, 0, 0, 0);
             buffers.sorting = sorting.for_device(device);
             buffers.claim_capacity = capacity;
             let mut initial = vec![0xa5a5a5a5; capacity * 7 + 3];

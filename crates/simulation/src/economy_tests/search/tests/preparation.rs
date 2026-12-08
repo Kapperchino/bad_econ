@@ -84,7 +84,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
         let mut expected = Vec::new();
         let cached = (good.consumption_interval() > 1).then_some(ConsumerReserves::Capture);
         for reserves in [ConsumerReserves::Ledger].into_iter().chain(cached) {
-            let parameters = simulation.world.markets().first_round_parameters(
+            let parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Consumer(good),
                 count,
@@ -95,11 +95,11 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
             );
             device.write(&simulation.world.economy.control, &[0; CONTROL_WORDS + 4]);
             device.write(
-                &simulation.world.market.searches.requests,
+                &simulation.subsystems.economy.market.searches.requests,
                 &vec![37; 6 * count],
             );
             device.write(
-                &simulation.world.market.work.scratch,
+                &simulation.subsystems.economy.market.work.scratch,
                 &vec![u32::MAX; scratch::scratch_words(count)],
             );
             let mut observations = Vec::new();
@@ -113,7 +113,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                         orders::prepare_dispatch(
                             &device,
                             &simulation.world.economy.control,
-                            &simulation.world.market.searches.dispatches,
+                            &simulation.subsystems.economy.market.searches.dispatches,
                             count,
                         );
                         Tiling::whole(
@@ -122,7 +122,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                             workgroup,
                         )
                         .indirect(
-                            &simulation.world.market.searches.dispatches,
+                            &simulation.subsystems.economy.market.searches.dispatches,
                             orders::PREPARATION_DISPATCH,
                         )
                     }
@@ -130,7 +130,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 };
                 let resets = orders::search_counts_offset(count) + orders::search_blocks(count);
                 device.write(
-                    &simulation.world.market.searches.successes,
+                    &simulation.subsystems.economy.market.searches.successes,
                     &vec![37; resets],
                 );
                 let mut program = stage.program(&simulation.world.economy.config);
@@ -155,12 +155,17 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     program,
                 );
                 assert_eq!(
-                    device.read_range(&simulation.world.market.searches.successes, 0, resets)?,
+                    device.read_range(
+                        &simulation.subsystems.economy.market.searches.successes,
+                        0,
+                        resets
+                    )?,
                     vec![0; resets],
                 );
                 let mut control = device.read(&simulation.world.economy.control)?;
                 assert_eq!(control[LATCH_WORD], 0);
-                let requests = device.read(&simulation.world.market.searches.requests)?;
+                let requests =
+                    device.read(&simulation.subsystems.economy.market.searches.requests)?;
                 let mut actors = requests[..control[SEARCHES_WORD] as usize].to_vec();
                 let mut candidates = requests
                     [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
@@ -181,7 +186,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     demand: requests[count..5 * count].to_vec(),
                     candidates,
                     statuses: device.read_range(
-                        &simulation.world.market.work.scratch,
+                        &simulation.subsystems.economy.market.work.scratch,
                         4 * count,
                         count,
                     )?,
@@ -417,12 +422,13 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
     assert_ne!(first.faults, 0);
     let sentinel = 0x1234_5678;
     probe.simulation.world.device.write(
-        &probe.simulation.world.market.work.scratch,
+        &probe.simulation.subsystems.economy.market.work.scratch,
         &vec![
             sentinel;
             probe
                 .simulation
-                .world
+                .subsystems
+                .economy
                 .market
                 .work
                 .scratch
@@ -484,7 +490,13 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
         assert_eq!(control[flags::PREPARATION_ACTORS_WORD], 1);
         assert_eq!(
             selected.simulation.world.device.read_range(
-                &selected.simulation.world.market.searches.requests,
+                &selected
+                    .simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .searches
+                    .requests,
                 5 * count,
                 1,
             )?,
@@ -555,7 +567,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
             for firm in households..state.actors.len() {
                 state.set(Field::inventory(good), firm, 1_000);
             }
-            let parameters = simulation.world.markets().first_round_parameters(
+            let parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Consumer(good),
                 state.actors.len(),
@@ -605,15 +617,26 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
                 }
                 let simulation = &probe.simulation;
                 simulation.world.device.write(
-                    &simulation.world.market.work.scratch,
-                    &vec![u32::MAX; simulation.world.market.work.scratch.meta.num_elements()],
-                );
-                simulation.world.device.write(
-                    &simulation.world.market.searches.successes,
+                    &simulation.subsystems.economy.market.work.scratch,
                     &vec![
                         u32::MAX;
                         simulation
-                            .world
+                            .subsystems
+                            .economy
+                            .market
+                            .work
+                            .scratch
+                            .meta
+                            .num_elements()
+                    ],
+                );
+                simulation.world.device.write(
+                    &simulation.subsystems.economy.market.searches.successes,
+                    &vec![
+                        u32::MAX;
+                        simulation
+                            .subsystems
+                            .economy
                             .market
                             .searches
                             .successes
@@ -626,7 +649,13 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
             let resets = count.div_ceil(32) + orders::search_blocks(count);
             assert_eq!(
                 selected.simulation.world.device.read_range(
-                    &selected.simulation.world.market.searches.successes,
+                    &selected
+                        .simulation
+                        .subsystems
+                        .economy
+                        .market
+                        .searches
+                        .successes,
                     0,
                     resets,
                 )?,

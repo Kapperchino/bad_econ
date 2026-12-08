@@ -8,8 +8,13 @@ use super::{
     transport::railway::RailStage,
     world::World,
 };
-use crate::trade::{MarketTurn, MatchingRound, ProvisionMarket};
+use crate::accounting::audit::ObservationBuffers;
+use crate::trade::{
+    FreightActivity, FreightExecution, MarketReplay, MarketTurn, MarketWork, Markets, MarketsRef,
+    MatchingRound, ProvisionMarket,
+};
 use anyhow::Result;
+use bad_econ_compute::capabilities;
 use bad_econ_compute::capabilities::PlaneWidth;
 use bad_econ_compute::gpu::tensor;
 use bad_econ_compute::storage::{flags::CONTROL_WORDS, layout::TICK_WORDS};
@@ -51,7 +56,38 @@ impl LocalStep {
     }
 }
 
-pub struct EconomyRuntime;
+#[derive(Clone, Copy)]
+pub struct ExecutionModes {
+    pub(crate) market_replay: MarketReplay,
+    pub freight_activity: FreightActivity,
+    pub freight_execution: FreightExecution,
+}
+
+impl ExecutionModes {
+    pub fn initial() -> Self {
+        Self {
+            market_replay: MarketReplay::Reusable,
+            freight_activity: FreightActivity::Active,
+            freight_execution: FreightExecution::Synchronous,
+        }
+    }
+
+    pub fn after_registry_growth(self, backend: capabilities::Backend) -> Self {
+        Self {
+            market_replay: match backend {
+                capabilities::Backend::Metal => MarketReplay::Reusable,
+                capabilities::Backend::Wgpu => MarketReplay::RegistryGrowth,
+            },
+            ..self
+        }
+    }
+}
+
+pub struct EconomyRuntime {
+    pub market: MarketWork,
+    pub modes: ExecutionModes,
+    pub observation: ObservationBuffers,
+}
 
 impl EconomyRuntime {
     fn prepare(world: &mut World) -> Result<()> {
@@ -61,14 +97,18 @@ impl EconomyRuntime {
         Ok(())
     }
 
-    fn trade(world: &mut World, step: Step, evidence: &mut PhaseEvidence) -> Result<()> {
+    pub fn trade(
+        markets: &mut Markets<'_>,
+        step: Step,
+        evidence: &mut PhaseEvidence,
+    ) -> Result<()> {
         let Step { phase, trace, .. } = step;
         match phase {
             Phase::Commitment => {
                 std::iter::once(policy::RETAINED_LABOR_ROUND)
                     .chain(0..MATCHING_ROUNDS)
                     .try_for_each(|round| {
-                        world
+                        markets
                             .clearing()
                             .run_market(
                                 MarketTurn::standard(
@@ -81,103 +121,116 @@ impl EconomyRuntime {
                             )
                             .map(|_| ())
                     })?;
-                world.clearing().market_result(evidence)
+                markets.clearing().market_result(evidence)
             }
             Phase::WorkPayment => {
-                world.clearing().run_market(
+                markets.clearing().run_market(
                     MarketTurn::standard(Market::Payroll, phase, trace, MatchingRound::LAST),
                     evidence,
                 )?;
-                Self::local(world, phase)?;
-                world.clearing().market_result(evidence)
+                Self::local(markets.shared(), phase)?;
+                markets.clearing().market_result(evidence)
             }
-            Phase::ProvisionPurchase => ProvisionMarket::provision(world, trace, evidence),
+            Phase::ProvisionPurchase => ProvisionMarket::provision(markets, trace, evidence),
             Phase::Audit => {
-                world.railways(RailStage::Close);
+                crate::transport::railway::run(markets.world, RailStage::Close);
                 Ok(())
             }
             Phase::Opening
             | Phase::Observation
             | Phase::Proposal
             | Phase::PhysicalClose
-            | Phase::AccountsDecisions => Self::local(world, phase),
+            | Phase::AccountsDecisions => Self::local(markets.shared(), phase),
         }
     }
 
-    fn local(world: &World, phase: Phase) -> Result<()> {
-        let parameters =
-            world
-                .markets()
-                .phase_parameters(phase, Market::Labor, world.metadata.actors.len())?;
+    fn local(markets: MarketsRef<'_>, phase: Phase) -> Result<()> {
+        let parameters = markets.context().phase_parameters(
+            phase,
+            Market::Labor,
+            markets.world.metadata.actors.len(),
+        )?;
         LocalStep::plan(phase)
             .iter()
-            .try_for_each(|&step| Self::local_step(world, step, phase, &parameters))
+            .try_for_each(|&step| Self::local_step(markets, step, phase, &parameters))
     }
 
     fn local_step(
-        world: &World,
+        markets: MarketsRef<'_>,
         step: LocalStep,
         phase: Phase,
         parameters: &EconomyParameters,
     ) -> Result<()> {
         match step {
-            LocalStep::FreightQuotes => world.refresh_freight_quotes(),
+            LocalStep::FreightQuotes => crate::transport::railway::refresh_quotes(markets.world),
             LocalStep::InputQuotes => {
-                let quotes = (world.economy.config.actors - world.economy.config.first_firm)
+                let quotes = (markets.world.economy.config.actors
+                    - markets.world.economy.config.first_firm)
                     as usize
                     * REPLACEMENT_QUOTES;
-                let (stage, threads) = match world.device.capabilities.plane_width() {
+                let (stage, threads) = match markets.world.device.capabilities.plane_width() {
                     PlaneWidth::Fixed(32) => (
                         EconomyStage::InputQuotePlanes,
                         quotes * SEARCH_PLANE as usize,
                     ),
                     _ => (EconomyStage::InputQuotes, quotes),
                 };
-                world
-                    .markets()
-                    .run_stage(stage, threads, parameters, &world.market.work.scratch);
-                world.markets().run_stage(
+                markets.context().run_stage(
+                    stage,
+                    threads,
+                    parameters,
+                    &markets.runtime.market.work.scratch,
+                );
+                markets.context().run_stage(
                     EconomyStage::ApplyInputQuotes,
                     quotes,
                     parameters,
-                    &world.market.work.scratch,
+                    &markets.runtime.market.work.scratch,
                 );
             }
-            LocalStep::ClearFeedback => world.feedback().feedback_operation(
+            LocalStep::ClearFeedback => markets.feedback().feedback_operation(
                 EconomyStage::ClearFeedback,
-                match world.economy.config.store_network {
-                    StoreNetwork::Separate => feedback::fixed_words(world.metadata.actors.len()),
+                match markets.world.economy.config.store_network {
+                    StoreNetwork::Separate => {
+                        feedback::fixed_words(markets.world.metadata.actors.len())
+                    }
                     StoreNetwork::Combined => {
-                        CONTROL_WORDS + world.metadata.actors.len() * TICK_WORDS
+                        CONTROL_WORDS + markets.world.metadata.actors.len() * TICK_WORDS
                     }
                 },
                 parameters,
             ),
-            LocalStep::Economy => world.markets().run_stage(
+            LocalStep::Economy => markets.context().run_stage(
                 EconomyStage::Local,
-                world.metadata.actors.len(),
+                markets.world.metadata.actors.len(),
                 parameters,
-                &world.market.work.proposals,
+                &markets.runtime.market.work.proposals,
             ),
             LocalStep::FirmRent => {
-                if world.scenario.config().rent.is_some() {
-                    world.markets().run_stage(
+                if markets.world.scenario.config().rent.is_some() {
+                    markets.context().run_stage(
                         EconomyStage::FirmRent,
-                        world.metadata.actors.len(),
+                        markets.world.metadata.actors.len(),
                         parameters,
-                        &world.market.work.proposals,
+                        &markets.runtime.market.work.proposals,
                     )
                 }
             }
-            LocalStep::RailInfrastructure => world.railways(RailStage::Infrastructure),
+            LocalStep::RailInfrastructure => {
+                crate::transport::railway::run(markets.world, RailStage::Infrastructure)
+            }
             LocalStep::Property => {
                 super::property::launch(
-                    world.gpu(),
-                    &world.economy.spatial,
-                    &world.economy.control,
+                    markets.world.gpu(),
+                    &markets.world.economy.spatial,
+                    &markets.world.economy.control,
                     phase,
                 );
-                super::property::landlords::launch(world.gpu(), &world.economy.control, phase);
+                super::property::landlords::launch(
+                    markets.world.gpu(),
+                    &markets.world.economy.control,
+                    phase,
+                );
             }
         }
         Ok(())
@@ -188,7 +241,7 @@ impl Subsystem for EconomyRuntime {
     fn step(&mut self, world: &mut World, step: Step, evidence: &mut PhaseEvidence) -> Result<()> {
         match step.slot {
             Slot::Prepare => Self::prepare(world),
-            Slot::Main => Self::trade(world, step, evidence),
+            Slot::Main => Self::trade(&mut Markets::new(world, self), step, evidence),
             Slot::Open | Slot::Close => Ok(()),
         }
     }

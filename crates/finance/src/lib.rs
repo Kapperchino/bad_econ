@@ -1,8 +1,8 @@
 use bad_econ_compute::system::{ITEM, ITEM_WORD, LOAN, LOAN_WORD, OUTCOME_WORD, TICK_WORD, WORD};
 use bad_econ_domain::enumerated;
 use bad_econ_domain::{Phase, PhaseEvidence, ledger::Decision};
-use bad_econ_economy::subsystem::{Slot, Step, Subsystem, Trace};
-use bad_econ_economy::world::World;
+use bad_econ_world::subsystem::{Slot, Step, Subsystem, Trace};
+use bad_econ_world::world::World;
 mod bank;
 mod credit;
 mod scan;

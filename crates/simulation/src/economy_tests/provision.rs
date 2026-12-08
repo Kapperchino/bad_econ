@@ -116,7 +116,7 @@ pub(crate) mod tests {
         );
         upload(&simulation, initial);
         simulation.world.clock.day = day;
-        simulation.world.clearing().device_market(
+        simulation.markets().clearing().device_market(
             bad_econ_economy::trade::MarketTurn::standard(
                 Market::Input(Good::Tools),
                 Phase::ProvisionPurchase,
@@ -297,7 +297,11 @@ pub(crate) mod tests {
                 market: Market::Input(Good::Grain),
                 provisioning: Provisioning::Standard,
             }
-            .clear(&mut simulation.world, trace, &mut PhaseEvidence::default())?;
+            .clear(
+                &mut simulation.markets(),
+                trace,
+                &mut PhaseEvidence::default(),
+            )?;
             simulation.download()
         };
         let discarded = cleared(Trace::Discard)?;
@@ -352,7 +356,11 @@ pub(crate) mod tests {
                 market: Market::Household,
                 provisioning: Provisioning::Minimum,
             }
-            .clear(&mut simulation.world, trace, &mut PhaseEvidence::default())?;
+            .clear(
+                &mut simulation.markets(),
+                trace,
+                &mut PhaseEvidence::default(),
+            )?;
             simulation.download()
         };
         let pooled = cleared(Trace::Discard)?;
@@ -440,7 +448,7 @@ pub(crate) mod tests {
                     },
                 }
                 .clear(
-                    &mut simulation.world,
+                    &mut simulation.markets(),
                     trace,
                     &mut PhaseEvidence::default(),
                 )?;
@@ -460,12 +468,12 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 device.read_range(
-                    &actual.world.market.work.feedback,
+                    &actual.subsystems.economy.market.work.feedback,
                     CONTROL_WORDS,
                     actors * TICK_WORDS
                 )?,
                 device.read_range(
-                    &reference.world.market.work.feedback,
+                    &reference.subsystems.economy.market.work.feedback,
                     CONTROL_WORDS,
                     actors * TICK_WORDS
                 )?
@@ -649,7 +657,7 @@ mod seller_feedback_canary {
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
             for trace in [Trace::Discard, Trace::Record] {
                 let mut first = fixture(&device, case)?;
-                let matching = first.world.clearing().device_market(
+                let matching = first.markets().clearing().device_market(
                     bad_econ_economy::trade::MarketTurn {
                         provisioning: Provisioning::Choice,
                         ..bad_econ_economy::trade::MarketTurn::standard(
@@ -673,7 +681,7 @@ mod seller_feedback_canary {
                     _ => panic!("unexpected checkout flow for {trace:?}"),
                 };
                 let proposals = device.read_range(
-                    &first.world.market.work.proposals,
+                    &first.subsystems.economy.market.work.proposals,
                     0,
                     2 * ProposalLayout::WORDS,
                 )?;
@@ -690,7 +698,11 @@ mod seller_feedback_canary {
                 assert_eq!(state.get(Field::Cash, FIRST_STORE), 1000 + 10 * first_stock);
                 let cursor = CONTROL_WORDS + FIRST_STORE * TICK_WORDS;
                 assert_eq!(
-                    device.read_range(&first.world.market.work.feedback, cursor, TICK_WORDS)?,
+                    device.read_range(
+                        &first.subsystems.economy.market.work.feedback,
+                        cursor,
+                        TICK_WORDS
+                    )?,
                     [0, 0]
                 );
                 eprintln!(
@@ -702,7 +714,11 @@ mod seller_feedback_canary {
                     market: Market::Household,
                     provisioning: Provisioning::Choice,
                 }
-                .clear(&mut full.world, trace, &mut PhaseEvidence::default())?;
+                .clear(
+                    &mut full.markets(),
+                    trace,
+                    &mut PhaseEvidence::default(),
+                )?;
                 full.world.faults().check()?;
                 let records = full.download()?;
                 let order_field = full.world.scenario.layout().column(LayoutColumn::Retail {
@@ -782,7 +798,11 @@ mod seller_feedback_canary {
                 market: Market::Input(Good::Flour),
                 provisioning: Provisioning::Standard,
             }
-            .clear(&mut simulation.world, trace, &mut PhaseEvidence::default())?;
+            .clear(
+                &mut simulation.markets(),
+                trace,
+                &mut PhaseEvidence::default(),
+            )?;
             simulation.world.faults().check()?;
             let state = simulation.download()?;
             let mut purchases = [0, 1, 2].map(|buyer| state.get(Field::Flour, buyer));
@@ -810,10 +830,20 @@ mod seller_feedback_canary {
         let mut actual = Simulation::new(scenario, device.clone())?;
         let count = actual.world.economy.config.actors as usize;
         let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
-        actual.world.market.work.feedback = device.empty(minimum_capacity);
+        actual.subsystems.economy.market.work.feedback = device.empty(minimum_capacity);
         expected.advance()?;
         actual.advance()?;
-        assert!(actual.world.market.work.feedback.meta.num_elements() > minimum_capacity);
+        assert!(
+            actual
+                .subsystems
+                .economy
+                .market
+                .work
+                .feedback
+                .meta
+                .num_elements()
+                > minimum_capacity
+        );
         let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
         let original = serde_json::to_vec(&expected.checkpoint()?)?;
         assert!(replayed == original);
@@ -830,7 +860,7 @@ mod seller_feedback_canary {
         let mut actual = Simulation::new(scenario, device.clone())?;
         let count = actual.world.economy.config.actors as usize;
         let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
-        actual.world.market.work.feedback = device.empty(minimum_capacity);
+        actual.subsystems.economy.market.work.feedback = device.empty(minimum_capacity);
         Phase::ALL.into_iter().try_for_each(|phase| {
             assert_eq!(
                 actual.phase(phase, Trace::Record)?,
@@ -839,7 +869,17 @@ mod seller_feedback_canary {
             );
             Ok::<_, anyhow::Error>(())
         })?;
-        assert!(actual.world.market.work.feedback.meta.num_elements() > minimum_capacity);
+        assert!(
+            actual
+                .subsystems
+                .economy
+                .market
+                .work
+                .feedback
+                .meta
+                .num_elements()
+                > minimum_capacity
+        );
         let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
         let original = serde_json::to_vec(&expected.checkpoint()?)?;
         assert!(replayed == original);
@@ -869,19 +909,33 @@ mod continuation {
             .world
             .economy
             .config
-            .railway
+            .transport
+            .rail
             .replace_route_availability(RouteAvailability::Dormant);
-        simulation.world.modes.freight_execution = FreightExecution::Buffered;
+        simulation.subsystems.economy.modes.freight_execution = FreightExecution::Buffered;
         let before = simulation.download()?;
         let capacity = before.actors.len();
         let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
         control[PREPARATION_ACTORS_WORD] = capacity as u32;
         control[INPUT_RAIL_WORD] = 1;
         device.write(&simulation.world.economy.control, &control);
-        let feedback = vec![0; simulation.world.market.work.feedback.meta.num_elements()];
-        device.write(&simulation.world.market.work.feedback, &feedback);
+        let feedback = vec![
+            0;
+            simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .feedback
+                .meta
+                .num_elements()
+        ];
+        device.write(
+            &simulation.subsystems.economy.market.work.feedback,
+            &feedback,
+        );
         for round in 1..simulation.world.economy.config.grain_rounds {
-            simulation.world.clearing().continue_input(
+            simulation.markets().clearing().continue_input(
                 bad_econ_economy::trade::MarketTurn::standard(
                     bad_econ_domain::Market::Input(Good::Grain),
                     Phase::ProvisionPurchase,
@@ -895,7 +949,7 @@ mod continuation {
         assert_eq!(control[PREPARATION_ACTORS_WORD], 0);
         assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 0);
         assert_eq!(control[INPUT_RAIL_WORD], 0);
-        let actual = device.read(&simulation.world.market.work.feedback)?;
+        let actual = device.read(&simulation.subsystems.economy.market.work.feedback)?;
         assert_eq!(actual[FEEDBACK_EVENTS_WORD], 0);
         assert_eq!(&actual[CONTROL_WORDS..], &feedback[CONTROL_WORDS..]);
         assert_eq!(simulation.download()?, before);
@@ -919,12 +973,18 @@ mod continuation {
                 }
                 simulation.phase(phase, Trace::Discard)?;
                 assert_eq!(
-                    simulation.world.economy.config.railway.route_availability(),
+                    simulation
+                        .world
+                        .economy
+                        .config
+                        .transport
+                        .rail
+                        .route_availability(),
                     RouteAvailability::Available,
                 );
             }
             assert_eq!(
-                simulation.world.modes.freight_activity,
+                simulation.subsystems.economy.modes.freight_activity,
                 FreightActivity::Dormant
             );
         }
@@ -994,7 +1054,11 @@ mod shop_knowledge {
             market: Market::Household,
             provisioning: Provisioning::Choice,
         }
-        .clear(&mut simulation.world, trace, &mut PhaseEvidence::default())?;
+        .clear(
+            &mut simulation.markets(),
+            trace,
+            &mut PhaseEvidence::default(),
+        )?;
         simulation.world.faults().check()?;
         simulation.download()
     }

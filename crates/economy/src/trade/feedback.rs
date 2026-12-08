@@ -1,3 +1,4 @@
+use super::{Markets, MarketsRef};
 use super::{MatchingRound, Provisioning};
 use crate::{
     EconomyStage,
@@ -13,13 +14,11 @@ use crate::{
         orders::FeedbackOrigin,
     },
     parameters::EconomyParameters,
-    world::World,
 };
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::{device::MAX_WORKGROUP_SIZE, tensor::word_slice},
     parallel::group::KeyGroups,
-    storage::layout::WORD_BYTES,
     system::{AsBufferArg, ITEMS, System, Tiling, word_count},
 };
 use bad_econ_domain::{Market, Phase};
@@ -36,12 +35,12 @@ pub(super) enum MarketFeedback {
 }
 
 pub struct FeedbackStages<'a> {
-    world: &'a World,
+    markets: MarketsRef<'a>,
 }
 
 impl<'a> FeedbackStages<'a> {
-    pub(crate) fn new(world: &'a World) -> Self {
-        Self { world }
+    pub(crate) fn new(markets: MarketsRef<'a>) -> Self {
+        Self { markets }
     }
 
     pub(crate) fn retail_feedback(
@@ -50,16 +49,17 @@ impl<'a> FeedbackStages<'a> {
         round: MatchingRound,
         provisioning: Provisioning,
     ) -> Result<()> {
-        let parameters = self.world.markets().parameters(
+        let parameters = self.markets.context().parameters(
             Phase::ProvisionPurchase,
             market,
-            self.world.metadata.actors.len(),
+            self.markets.world.metadata.actors.len(),
             round,
             provisioning,
         )?;
         self.feedback_operation(
             EconomyStage::RetailOrders,
-            self.world.metadata.actors.len() - self.world.economy.config.first_firm as usize,
+            self.markets.world.metadata.actors.len()
+                - self.markets.world.economy.config.first_firm as usize,
             &parameters,
         );
         Ok(())
@@ -72,42 +72,43 @@ impl<'a> FeedbackStages<'a> {
         parameters: &EconomyParameters,
     ) {
         EconomyBuffers {
-            control: &self.world.market.work.feedback,
-            ..self.world.markets().market_buffers()
+            control: &self.markets.runtime.market.work.feedback,
+            ..self.markets.context().market_buffers()
         }
         .run(stage, count, parameters)
     }
 
     pub(crate) fn staple_requests(&self, market: Market) -> StapleRequests {
         StapleRequests::of(
-            self.world.economy.config.store_network,
+            self.markets.world.economy.config.store_network,
             MarketFlag::from(market),
         )
     }
 
     pub(crate) fn clear_staple_observations(&self) {
-        let actors = self.world.economy.config.actors as usize;
+        let actors = self.markets.world.economy.config.actors as usize;
         let reset = word_slice(
-            &self.world.market.work.feedback,
+            &self.markets.runtime.market.work.feedback,
             fixed_words(actors),
             actors + 1,
         );
-        self.world.device.clear(&reset);
+        self.markets.world.device.clear(&reset);
     }
 
     pub(crate) fn publish_staple_observations(&self) {
-        let device = &self.world.device;
-        let actors = self.world.economy.config.actors;
+        let device = &self.markets.world.device;
+        let actors = self.markets.world.economy.config.actors;
         let records = record_capacity(
-            word_count(&self.world.market.work.feedback),
+            word_count(&self.markets.runtime.market.work.feedback),
             actors as usize,
         );
-        let observations = KeyGroups::reusing(device, &self.world.market.work.journal, records);
+        let observations =
+            KeyGroups::reusing(device, &self.markets.runtime.market.work.journal, records);
         PublishStapleObservations::launch_tiled(
             device,
             Tiling::whole(ITEMS, records, device.workgroup()),
             |_| ObservationInputLaunch {
-                feedback: self.world.market.work.feedback.buffer_arg(),
+                feedback: self.markets.runtime.market.work.feedback.buffer_arg(),
                 keys: observations.keys.buffer_arg(),
                 actors,
             },
@@ -120,7 +121,7 @@ impl<'a> FeedbackStages<'a> {
                     device,
                     Tiling::whole(ITEMS, records, MAX_WORKGROUP_SIZE),
                     |_| FoldObservationsInputLaunch {
-                        feedback: self.world.market.work.feedback.buffer_arg(),
+                        feedback: self.markets.runtime.market.work.feedback.buffer_arg(),
                         groups: observations.buffer.buffer_arg(),
                         items: order.items,
                         region: order.region,
@@ -133,12 +134,12 @@ impl<'a> FeedbackStages<'a> {
 }
 
 pub struct FeedbackJournal<'a> {
-    world: &'a mut World,
+    markets: Markets<'a>,
 }
 
 impl<'a> FeedbackJournal<'a> {
-    pub(crate) fn new(world: &'a mut World) -> Self {
-        Self { world }
+    pub(crate) fn new(markets: Markets<'a>) -> Self {
+        Self { markets }
     }
 
     pub fn record_feedback(
@@ -148,24 +149,24 @@ impl<'a> FeedbackJournal<'a> {
         origin: FeedbackOrigin,
     ) -> Result<()> {
         let order = FeedbackOrder::of(parameters);
-        let tile = FeedbackTile::of(order, self.world.device.workgroup());
+        let tile = FeedbackTile::of(order, self.markets.world.device.workgroup());
         let tiles = tile.tiles(count);
         self.reserve_journal(tile.words(count))?;
-        let device = &self.world.device;
-        let config = &self.world.economy.config;
-        let journal = &self.world.market.work.journal;
+        let device = &self.markets.world.device;
+        let config = &self.markets.world.economy.config;
+        let journal = &self.markets.runtime.market.work.journal;
         let staples = StapleRequests::of(config.store_network, parameters.market);
         let tiling = || Tiling::whole(ITEMS, tiles * tile.lanes as usize, tile.lanes);
         RecordFeedback::launch_tiled(device, tiling(), |_| RecordFeedbackInputLaunch {
-            state: self.world.economy.state.buffer_arg(),
-            actors: self.world.economy.actors.buffer_arg(),
+            state: self.markets.world.economy.state.buffer_arg(),
+            actors: self.markets.world.economy.actors.buffer_arg(),
             config: config.launch(),
             tables: config.tables(),
-            requests: self.world.market.searches.requests.buffer_arg(),
-            proposals: self.world.market.work.proposals.buffer_arg(),
-            outcomes: self.world.market.work.scratch.buffer_arg(),
-            feedback: self.world.market.work.feedback.buffer_arg(),
-            control: self.world.economy.control.buffer_arg(),
+            requests: self.markets.runtime.market.searches.requests.buffer_arg(),
+            proposals: self.markets.runtime.market.work.proposals.buffer_arg(),
+            outcomes: self.markets.runtime.market.work.scratch.buffer_arg(),
+            feedback: self.markets.runtime.market.work.feedback.buffer_arg(),
+            control: self.markets.world.economy.control.buffer_arg(),
             journal: journal.buffer_arg(),
             tiles: tiles as u32,
             ids: count as u32,
@@ -176,7 +177,7 @@ impl<'a> FeedbackJournal<'a> {
             staples,
         });
         FoldFeedback::launch_tiled(device, tiling(), |_| FoldFeedbackInputLaunch {
-            feedback: self.world.market.work.feedback.buffer_arg(),
+            feedback: self.markets.runtime.market.work.feedback.buffer_arg(),
             journal: journal.buffer_arg(),
             tiles: tiles as u32,
             actors: config.actors,
@@ -190,15 +191,9 @@ impl<'a> FeedbackJournal<'a> {
     }
 
     pub(crate) fn reserve_journal(&mut self, words: usize) -> Result<()> {
-        match self.world.market.work.journal.meta.num_elements() >= words {
-            true => Ok(()),
-            false => {
-                self.world
-                    .device
-                    .admit("market feedback journal", (words * WORD_BYTES) as u64)?;
-                self.world.market.work.journal = self.world.device.empty(words);
-                Ok(())
-            }
-        }
+        self.markets
+            .runtime
+            .market
+            .reserve_journal(&self.markets.world.device, words)
     }
 }

@@ -19,7 +19,7 @@ use bad_econ_domain::{
     demography::{DAYS_PER_YEAR, Occupation, PROBABILITY_SCALE, PopulationObservation},
     enterprise::EnterpriseState,
 };
-use bad_econ_economy::{
+use bad_econ_world::{
     configuration::{Configuration, EconomyConfig},
     state::*,
 };

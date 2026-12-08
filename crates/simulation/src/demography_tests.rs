@@ -118,7 +118,7 @@ mod tests {
                 &simulation.world.device,
                 &records,
                 simulation.world.metadata.next_identity,
-                &simulation.world.market.work.scratch,
+                &simulation.subsystems.economy.market.work.scratch,
             )?;
             assert!(!Arc::ptr_eq(
                 &simulation.subsystems.demography.snapshot,
@@ -192,7 +192,7 @@ mod tests {
                             .next_identity
                             .advanced(3)
                             .context("identity capacity exhausted")?,
-                        &simulation.world.market.work.scratch,
+                        &simulation.subsystems.economy.market.work.scratch,
                     )
                     .is_err()
             );
@@ -278,7 +278,7 @@ mod remapping_tests {
             &simulation.world.device,
             &records,
             previous.next_identity,
-            &simulation.world.market.work.scratch,
+            &simulation.subsystems.economy.market.work.scratch,
         )?;
         grown.remap_workers_from(
             &simulation.world.device,
@@ -385,7 +385,7 @@ mod remapping_tests {
                         &simulation.world.device,
                         &records,
                         original.next_identity,
-                        &simulation.world.market.work.scratch,
+                        &simulation.subsystems.economy.market.work.scratch,
                     )?
                 }
             };

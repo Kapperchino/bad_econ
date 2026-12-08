@@ -444,7 +444,8 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
     let mut requests = vec![
         0;
         simulation
-            .world
+            .subsystems
+            .economy
             .market
             .searches
             .requests
@@ -456,11 +457,14 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
         requests[count + buyer] = count as u32;
         requests[3 * count + buyer] = 100_000;
     }
-    device.write(&simulation.world.market.searches.requests, &requests);
+    device.write(
+        &simulation.subsystems.economy.market.searches.requests,
+        &requests,
+    );
     let empty = vec![NO_ACTOR; count * ProposalLayout::WORDS];
     let search = |groups, scan| -> Result<Vec<u32>> {
-        device.write(&simulation.world.market.work.proposals, &empty);
-        device.clear(&simulation.world.market.searches.successes);
+        device.write(&simulation.subsystems.economy.market.work.proposals, &empty);
+        device.clear(&simulation.subsystems.economy.market.searches.successes);
         MarketSearch::launch_tiled(
             device,
             Tiling::whole(ITEMS, (buyers + groups as usize) * 32, 32),
@@ -481,7 +485,7 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
             },
         );
         device.read_range(
-            &simulation.world.market.work.proposals,
+            &simulation.subsystems.economy.market.work.proposals,
             ProposalLayout::WORDS,
             buyers * ProposalLayout::WORDS,
         )

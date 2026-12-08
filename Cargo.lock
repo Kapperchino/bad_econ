@@ -804,6 +804,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_econ_agents"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_freight",
+ "bad_econ_world",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bad_econ_analytics"
 version = "0.1.0"
 dependencies = [
@@ -845,9 +863,10 @@ name = "bad_econ_demography"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bad_econ_agents",
  "bad_econ_compute",
  "bad_econ_domain",
- "bad_econ_economy",
+ "bad_econ_world",
  "burn",
  "burn-wgpu",
  "bytemuck",
@@ -875,8 +894,12 @@ name = "bad_econ_economy"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bad_econ_agents",
  "bad_econ_compute",
  "bad_econ_domain",
+ "bad_econ_freight",
+ "bad_econ_markets",
+ "bad_econ_world",
  "burn",
  "burn-wgpu",
  "bytemuck",
@@ -891,9 +914,11 @@ name = "bad_econ_enterprise"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bad_econ_agents",
  "bad_econ_compute",
  "bad_econ_domain",
- "bad_econ_economy",
+ "bad_econ_markets",
+ "bad_econ_world",
  "burn",
  "burn-wgpu",
  "bytemuck",
@@ -909,10 +934,46 @@ dependencies = [
  "anyhow",
  "bad_econ_compute",
  "bad_econ_domain",
- "bad_econ_economy",
+ "bad_econ_world",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
+]
+
+[[package]]
+name = "bad_econ_freight"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_world",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bad_econ_markets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_agents",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_freight",
+ "bad_econ_world",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -922,7 +983,7 @@ dependencies = [
  "anyhow",
  "bad_econ_compute",
  "bad_econ_domain",
- "bad_econ_economy",
+ "bad_econ_world",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
@@ -941,6 +1002,7 @@ dependencies = [
  "bad_econ_economy",
  "bad_econ_enterprise",
  "bad_econ_finance",
+ "bad_econ_freight",
  "bad_econ_research",
  "burn",
  "burn-wgpu",
@@ -963,6 +1025,22 @@ dependencies = [
  "bevy",
  "crossbeam-channel",
  "dark-light",
+]
+
+[[package]]
+name = "bad_econ_world"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

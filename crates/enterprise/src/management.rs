@@ -5,8 +5,8 @@ use bad_econ_compute::{
     system::{AsBufferArg, Kernel, Partitioning, System, Tiling},
 };
 use bad_econ_domain::{Field, State, enterprise::EnterpriseState};
-use bad_econ_economy::configuration::{Configuration, EconomyConfig, HomeProduction};
-use bad_econ_economy::state::*;
+use bad_econ_world::configuration::{Configuration, EconomyConfig, HomeProduction};
+use bad_econ_world::state::*;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::collections::BTreeMap;

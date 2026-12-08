@@ -171,13 +171,14 @@ pub(crate) mod tests {
         let Row(seller) = scenario.row_of(Identity(3)).expect("seeded producer");
         let simulation = Simulation::new(scenario, device.clone())?;
         let count = simulation.world.scenario.actors();
-        let parameters = simulation.world.markets().first_round_parameters(
+        let parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Tools),
             count,
         )?;
         let orders = &simulation.world.economy.config.producer_bids;
-        orders.collect(
+        bad_econ_economy::market::producer_bids::collect(
+            orders,
             simulation.world.gpu(),
             &simulation.world.economy.spatial,
             &simulation.world.economy.control,

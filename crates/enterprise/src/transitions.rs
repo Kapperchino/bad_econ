@@ -6,8 +6,8 @@ use bad_econ_domain::{
     Economy, Field, MOVING_FARE, Position, Scenario, State, arithmetic::add,
     demography::LivingState,
 };
-use bad_econ_economy::registry::HouseholdFormation;
-use bad_econ_economy::registry::request::{Request, RequestWord};
+use bad_econ_world::registry::HouseholdFormation;
+use bad_econ_world::registry::request::{Request, RequestWord};
 
 #[derive(Clone, Copy)]
 enum LandTenure {

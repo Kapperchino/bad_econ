@@ -22,7 +22,7 @@ use bad_econ_economy::buffers::{EconomyTensors, PhaseBuffers};
 use bad_econ_economy::layout::{ActorMetadataRows, ObservationControlLayout, SummaryLayout};
 use bad_econ_economy::spatial::SpatialIndex;
 pub use bad_econ_economy::subsystem::Trace;
-use bad_econ_economy::trade::MarketWork;
+use bad_econ_economy::trade::{MarketWork, MarketsRef};
 pub(crate) use bad_econ_economy::world::World;
 use bad_econ_economy::{
     EconomyStage, configuration, market::orders, parameters::EconomyParameters,
@@ -31,9 +31,11 @@ use bad_econ_economy::{
     accounting::audit::ObservationBuffers,
     clock::Clock,
     recovery::{CopyDirection, Recovery},
-    world::ExecutionModes,
 };
-use bad_econ_economy::{runtime::EconomyRuntime, subsystem::Subsystem};
+use bad_econ_economy::{
+    runtime::{EconomyRuntime, ExecutionModes},
+    subsystem::Subsystem,
+};
 use bad_econ_enterprise::{
     management::EnterpriseManagement, ownership::OwnershipRuntime, runtime::EnterpriseRuntime,
 };
@@ -120,7 +122,12 @@ impl Simulation {
         let demography =
             bad_econ_demography::DemographyRuntime::new(&device, &scenario, &mut initial)?;
 
-        let mut config = configuration::Configuration::new(&device, &scenario, &initial);
+        let mut config = configuration::Configuration::new(
+            &device,
+            &scenario,
+            &initial,
+            &bad_econ_freight::Railways,
+        );
         let count = initial.actors.len();
         let stride = match (count, scenario.config().finance.as_ref()) {
             (4096.., None) => registry::entries::registry_stride(
@@ -210,7 +217,6 @@ impl Simulation {
                 device,
                 clock: Clock::opening(initial.day),
                 metadata: initial,
-                modes: ExecutionModes::initial(),
                 economy: EconomyTensors {
                     state,
                     actors,
@@ -218,12 +224,14 @@ impl Simulation {
                     spatial,
                     control,
                 },
-                market: MarketWork::new(work, searches),
-                observation: ObservationBuffers { summary, audit },
                 recovery,
             },
             subsystems: Subsystems {
-                economy: EconomyRuntime,
+                economy: EconomyRuntime {
+                    market: MarketWork::new(work, searches),
+                    modes: ExecutionModes::initial(),
+                    observation: ObservationBuffers { summary, audit },
+                },
                 demography,
                 enterprise: EnterpriseRuntime {
                     ownership,
@@ -316,18 +324,18 @@ impl Simulation {
         let parameters = EconomyParameters {
             offset: row.word(),
             ..self
-                .world
-                .markets()
+                .markets_ref()
+                .context()
                 .phase_parameters(Phase::Audit, Market::Labor, 1)?
         };
-        self.world.markets().run_stage(
+        self.markets_ref().context().run_stage(
             EconomyStage::Inspect,
             self.world.scenario.fields(),
             &parameters,
-            &self.world.observation.summary,
+            &self.subsystems.economy.observation.summary,
         );
         let values = decode(&self.world.device.read_range(
-            &self.world.observation.summary,
+            &self.subsystems.economy.observation.summary,
             0,
             self.world.scenario.fields() * TICK_WORDS,
         )?);
@@ -358,6 +366,15 @@ impl Simulation {
 
     pub fn set_shop_discovery(&mut self, discovery: ShopDiscovery) {
         self.world.set_shop_discovery(discovery);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn markets(&mut self) -> bad_econ_economy::trade::Markets<'_> {
+        bad_econ_economy::trade::Markets::new(&mut self.world, &mut self.subsystems.economy)
+    }
+
+    pub(crate) fn markets_ref(&self) -> MarketsRef<'_> {
+        MarketsRef::new(&self.world, &self.subsystems.economy)
     }
 
     pub fn scenario(&self) -> &Scenario {

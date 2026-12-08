@@ -1,9 +1,9 @@
 use bad_econ_compute::gpu::device::WordRange;
 use bad_econ_compute::system::{AsBufferArg, WORD, WORK};
 use bad_econ_domain::PhaseEvidence;
-use bad_econ_economy::recovery::CopyDirection;
-use bad_econ_economy::subsystem::{Slot, Step, Subsystem};
-use bad_econ_economy::world::World;
+use bad_econ_world::recovery::CopyDirection;
+use bad_econ_world::subsystem::{Slot, Step, Subsystem};
+use bad_econ_world::world::World;
 mod access;
 mod capacity;
 mod kernels;

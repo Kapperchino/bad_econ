@@ -187,7 +187,7 @@ pub(crate) mod tests {
                 .observer()
                 .observe_rings(RingValidation::Selected(&indices));
             let summary = simulation.world.device.read_range(
-                &simulation.world.observation.summary,
+                &simulation.subsystems.economy.observation.summary,
                 0,
                 SummaryLayout::WORDS,
             )?;
@@ -200,7 +200,7 @@ pub(crate) mod tests {
             assert_eq!(
                 summary,
                 simulation.world.device.read_range(
-                    &simulation.world.observation.summary,
+                    &simulation.subsystems.economy.observation.summary,
                     0,
                     SummaryLayout::WORDS,
                 )?
@@ -230,7 +230,7 @@ pub(crate) mod tests {
             assert_eq!(
                 summary,
                 simulation.world.device.read_range(
-                    &simulation.world.observation.summary,
+                    &simulation.subsystems.economy.observation.summary,
                     0,
                     SummaryLayout::WORDS
                 )?,
@@ -424,7 +424,7 @@ pub(crate) mod tests {
                 .world
                 .device
                 .tensor(&SpatialIndex::new(&scenario, &initial).words);
-            simulation.world.observation.audit =
+            simulation.subsystems.economy.observation.audit =
                 bad_econ_economy::accounting::audit::AuditBuffers::new(
                     &simulation.world.device,
                     &initial.actors,
@@ -454,8 +454,18 @@ pub(crate) mod tests {
                     Amounts::Overflow => 0,
                 };
                 simulation.world.device.write(
-                    &simulation.world.market.work.events,
-                    &vec![poison; simulation.world.market.work.events.meta.num_elements()],
+                    &simulation.subsystems.economy.market.work.events,
+                    &vec![
+                        poison;
+                        simulation
+                            .subsystems
+                            .economy
+                            .market
+                            .work
+                            .events
+                            .meta
+                            .num_elements()
+                    ],
                 );
                 let observed = simulation.observe();
                 let control = simulation

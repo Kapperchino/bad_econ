@@ -3,6 +3,7 @@ use super::settlement::SettlementOrders;
 use super::{
     BidRequest, CheckoutQueue, FreightExecution, InputOrders, LargeTier, MarketRound, MarketScale,
 };
+use super::{Markets, MarketsRef};
 use crate::{
     EconomyStage,
     configuration::CHECKOUT_BATCH_ROUNDS,
@@ -14,7 +15,6 @@ use crate::{
     parameters::MarketClock,
     subsystem::Trace,
     transport::railway::RouteAvailability,
-    world::World,
 };
 use anyhow::Result;
 use bad_econ_compute::capabilities::Backend;
@@ -71,10 +71,10 @@ pub(super) struct InputActivity {
 }
 
 impl InputActivity {
-    fn observe(world: &World) -> Result<Self> {
+    fn observe(markets: MarketsRef<'_>) -> Result<Self> {
         let words = ControlWords::read(
-            &world.device,
-            &world.economy.control,
+            &markets.world.device,
+            &markets.world.economy.control,
             CONSTRUCTED_EVENTS_WORD..=flags::INPUT_RAIL_WORD,
         )?;
         Ok(Self {
@@ -96,12 +96,12 @@ pub(super) struct OrderSubmission {
 }
 
 impl OrderSubmission {
-    fn scope(&self, world: &World) -> SubmissionScope {
+    fn scope(&self, markets: MarketsRef<'_>) -> SubmissionScope {
         match (
             self.round.market,
             self.round.trace,
-            world.modes.freight_execution,
-            world.device.capabilities.backend,
+            markets.runtime.modes.freight_execution,
+            markets.world.device.capabilities.backend,
             self.round.scale,
         ) {
             (
@@ -111,7 +111,7 @@ impl OrderSubmission {
                 Backend::Metal,
                 MarketScale::Large(_),
             ) => match (
-                world.markets().matching_rounds(self.round.market),
+                markets.context().matching_rounds(self.round.market),
                 self.round.parameters.clock,
             ) {
                 (1, MarketClock::Device) => SubmissionScope::SingleInput,
@@ -123,11 +123,17 @@ impl OrderSubmission {
 
     pub(super) fn submit(
         self,
-        world: &mut World,
+        markets: &mut Markets<'_>,
         buyers: MarketBuyers,
     ) -> Result<MarketSubmission> {
-        let routing = world.economy.config.railway.route_availability();
-        let scope = match (self.scope(world), buyers, routing) {
+        let routing = markets
+            .world
+            .economy
+            .config
+            .transport
+            .rail
+            .route_availability();
+        let scope = match (self.scope(markets.shared()), buyers, routing) {
             (SubmissionScope::SingleInput, MarketBuyers::SellerRetries(count), _) => {
                 SubmissionScope::SellerRecovery {
                     capacity: input_capacity(count, self.round.count),
@@ -145,16 +151,16 @@ impl OrderSubmission {
                     MarketScale::Large(LargeTier::Batchable) => {
                         round
                             .preparation()
-                            .prepare_orders(world, OrderCollection::InputQueue)?;
+                            .prepare_orders(markets, OrderCollection::InputQueue)?;
                         round.settlement().settle_orders(
-                            world,
+                            markets,
                             SettlementOrders::InputQueue(InputOrders {
                                 count: self.round.count,
                                 routing,
                             }),
                         )
                     }
-                    _ => round.submission().prepare_and_settle(world),
+                    _ => round.submission().prepare_and_settle(markets),
                 }
                 .map(MarketSubmission::settled)
             }
@@ -162,38 +168,40 @@ impl OrderSubmission {
                 .round
                 .routed()
                 .submission()
-                .prepare_bounded_input(world, capacity, routing)
+                .prepare_bounded_input(markets, capacity, routing)
                 .map(MarketSubmission::settled),
             SubmissionScope::PrepareOrders => {
                 self.round
                     .preparation()
-                    .prepare_orders(world, OrderCollection::InputTile)?;
-                self.settle_observed_input(world)
+                    .prepare_orders(markets, OrderCollection::InputTile)?;
+                self.settle_observed_input(markets)
             }
             SubmissionScope::FullMarket => self
                 .round
                 .submission()
-                .prepare_and_settle(world)
+                .prepare_and_settle(markets)
                 .map(MarketSubmission::settled),
         }
     }
 
     pub(super) fn submit_checkout_continuation(
         self,
-        world: &mut World,
+        markets: &mut Markets<'_>,
         queue: CheckoutQueue,
     ) -> Result<()> {
         let mut round = self.round;
         for _ in 0..CHECKOUT_BATCH_ROUNDS {
-            MarketStart::ContinueCheckout
-                .launch(world.markets().market_buffers(), &round.parameters);
+            markets
+                .context()
+                .market_buffers()
+                .start(MarketStart::ContinueCheckout, &round.parameters);
             round.parameters.sort_source = match queue {
-                CheckoutQueue::Bitmap => self.prepare_and_settle(world)?,
-                CheckoutQueue::Tile => self.round.preparation().checkout_tile(world),
+                CheckoutQueue::Bitmap => self.prepare_and_settle(markets)?,
+                CheckoutQueue::Tile => self.round.preparation().checkout_tile(markets.shared()),
             };
             let source = match (
-                self.round.market_feedback(world),
-                world.feedback().staple_requests(self.round.market),
+                self.round.market_feedback(markets.shared()),
+                markets.feedback().staple_requests(self.round.market),
             ) {
                 (MarketFeedback::Recorded, _) => Some(FeedbackSource::UnfilledCheckout),
                 (MarketFeedback::Skipped, StapleRequests::Observed) => {
@@ -202,7 +210,7 @@ impl OrderSubmission {
                 (MarketFeedback::Skipped, StapleRequests::Unobserved) => None,
             };
             if let Some(source) = source {
-                round.record_feedback_from(world, source)?;
+                round.record_feedback_from(markets, source)?;
             }
         }
         Ok(())
@@ -210,35 +218,41 @@ impl OrderSubmission {
 
     pub(super) fn submit_input_continuation(
         self,
-        world: &mut World,
+        markets: &mut Markets<'_>,
         capacity: usize,
     ) -> Result<u32> {
-        world.markets().collect_producer_bids(
+        markets.context().collect_producer_bids(
             self.round.market,
             BidRequest::Continue(self.round.parameters),
         )?;
         self.prepare_bounded_input(
-            world,
+            markets,
             capacity,
-            world.economy.config.railway.route_availability(),
+            markets
+                .world
+                .economy
+                .config
+                .transport
+                .rail
+                .route_availability(),
         )
     }
 
     fn prepare_bounded_input(
         self,
-        world: &mut World,
+        markets: &mut Markets<'_>,
         capacity: usize,
         routing: RouteAvailability,
     ) -> Result<u32> {
         self.round
             .preparation()
-            .prepare_orders(world, bounded_collection(capacity))?;
-        self.settle_bounded_input(world, capacity, routing)
+            .prepare_orders(markets, bounded_collection(capacity))?;
+        self.settle_bounded_input(markets, capacity, routing)
     }
 
     pub(super) fn settle_bounded_input(
         self,
-        world: &mut World,
+        markets: &mut Markets<'_>,
         capacity: usize,
         routing: RouteAvailability,
     ) -> Result<u32> {
@@ -248,35 +262,39 @@ impl OrderSubmission {
         };
         match (bounded_collection(capacity), capacity, routing) {
             (OrderCollection::InputTile, 1..=DIRECT_INPUT_TILE, RouteAvailability::Dormant) => {
-                self.settle_sparse_input(world, input)
+                self.settle_sparse_input(markets, input)
             }
             (OrderCollection::InputQueue, _, _) => self
                 .round
                 .settlement()
-                .settle_orders(world, SettlementOrders::InputQueue(input)),
+                .settle_orders(markets, SettlementOrders::InputQueue(input)),
             _ => self
                 .round
                 .settlement()
-                .settle_orders(world, SettlementOrders::Continuation(input)),
+                .settle_orders(markets, SettlementOrders::Continuation(input)),
         }
     }
 
-    fn prepare_and_settle(self, world: &mut World) -> Result<u32> {
-        self.round
-            .preparation()
-            .prepare_orders(world, self.round.preparation().order_collection(world))?;
+    fn prepare_and_settle(self, markets: &mut Markets<'_>) -> Result<u32> {
+        self.round.preparation().prepare_orders(
+            markets,
+            self.round.preparation().order_collection(markets.shared()),
+        )?;
         self.round
             .settlement()
-            .settle_orders(world, SettlementOrders::FullMarket)
+            .settle_orders(markets, SettlementOrders::FullMarket)
     }
 
-    pub(super) fn settle_observed_input(self, world: &mut World) -> Result<MarketSubmission> {
-        let activity = InputActivity::observe(world)?;
+    pub(super) fn settle_observed_input(
+        self,
+        markets: &mut Markets<'_>,
+    ) -> Result<MarketSubmission> {
+        let activity = InputActivity::observe(markets.shared())?;
         let orders = activity.orders;
         let sort_source = match orders.count {
             0 => 0,
             count => self.settle_sparse_input(
-                world,
+                markets,
                 match self.round.parameters.clock {
                     MarketClock::Device => InputOrders {
                         count: input_capacity(count, self.round.count),
@@ -292,25 +310,31 @@ impl OrderSubmission {
         })
     }
 
-    fn settle_sparse_input(mut self, world: &mut World, orders: InputOrders) -> Result<u32> {
+    fn settle_sparse_input(
+        mut self,
+        markets: &mut Markets<'_>,
+        orders: InputOrders,
+    ) -> Result<u32> {
         match (orders.count, orders.routing) {
             (1..=DIRECT_INPUT_TILE, RouteAvailability::Dormant) => {
-                self.round.settlement().sort_input_tile(world);
+                self.round.settlement().sort_input_tile(markets.shared());
                 self.round.parameters.sort_source = 0;
                 self.round.launch_stage(
-                    world,
+                    markets.shared(),
                     EconomyStage::SettleInputTile,
-                    world.device.workgroup() as usize,
+                    markets.world.device.workgroup() as usize,
                 );
                 Ok(0)
             }
             _ => {
                 if orders.count > INPUT_TILE {
-                    self.round.preparation().compact_sparse_input(world);
+                    self.round
+                        .preparation()
+                        .compact_sparse_input(markets.shared());
                 }
                 self.round
                     .settlement()
-                    .settle_orders(world, SettlementOrders::Observed(orders))
+                    .settle_orders(markets, SettlementOrders::Observed(orders))
             }
         }
     }

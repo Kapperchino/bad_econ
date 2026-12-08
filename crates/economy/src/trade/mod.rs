@@ -2,6 +2,7 @@ pub mod clearing;
 pub mod context;
 pub mod feedback;
 pub mod freight;
+mod markets;
 mod preparation;
 pub mod provision;
 pub mod round;
@@ -9,6 +10,7 @@ mod settlement;
 pub mod submission;
 
 use crate::market::producer_bids::BidRound;
+pub use crate::market::work::MarketWork;
 pub use crate::{
     buffers::PhaseBuffers,
     flags,
@@ -19,40 +21,16 @@ pub use crate::{
     transport::railway::RouteAvailability,
 };
 use anyhow::Result;
-use bad_econ_compute::{Device, gpu::control::ControlWords};
+use bad_econ_compute::gpu::control::ControlWords;
 pub use bad_econ_domain::{ActorRows, Good, Market, Phase, StoreNetwork, food::FoodIncome};
 
 pub(crate) use clearing::MarketClearing;
 pub(crate) use context::MarketContext;
 pub(crate) use feedback::{FeedbackJournal, FeedbackStages};
 pub use freight::{FreightActivity, FreightExecution};
+pub use markets::{Markets, MarketsRef};
 pub use provision::ProvisionMarket;
 pub use round::MarketRound;
-
-pub struct MarketWork {
-    pub work: PhaseBuffers,
-    pub searches: orders::SearchBuffers,
-}
-
-impl MarketWork {
-    pub fn new(work: PhaseBuffers, searches: orders::SearchBuffers) -> Self {
-        Self { work, searches }
-    }
-
-    pub fn resized(
-        &mut self,
-        device: &Device,
-        rows: &ActorRows,
-        actors: usize,
-        stores: StoreNetwork,
-    ) -> Self {
-        let searches = self.searches.resized(device, rows);
-        Self {
-            work: self.work.resized(device, actors, stores),
-            searches,
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MarketReplay {

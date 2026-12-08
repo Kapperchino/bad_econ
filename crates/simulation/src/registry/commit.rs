@@ -97,7 +97,7 @@ impl<'a> EnterpriseCommit<'a> {
             &self.simulation.world.device,
             births,
             self.simulation.world.metadata.next_identity,
-            &self.simulation.world.market.work.scratch,
+            &self.simulation.subsystems.economy.market.work.scratch,
         )
     }
 
@@ -105,7 +105,7 @@ impl<'a> EnterpriseCommit<'a> {
         let records = registry::records::RecordBuffers {
             requests: &self.simulation.enterprise_requests,
             births: self.simulation.subsystems.demography.birth_buffer(),
-            scratch: &self.simulation.world.market.work.scratch,
+            scratch: &self.simulation.subsystems.economy.market.work.scratch,
         };
         bad_econ_enterprise::propose(
             self.simulation.world.gpu(),
@@ -115,7 +115,7 @@ impl<'a> EnterpriseCommit<'a> {
         );
         let pending = records.read(
             &self.simulation.world.device,
-            &self.simulation.world.market.searches.requests,
+            &self.simulation.subsystems.economy.market.searches.requests,
         )?;
         let records = pending.as_slice();
         let count = records

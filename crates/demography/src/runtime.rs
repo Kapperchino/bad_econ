@@ -1,10 +1,10 @@
 use super::households::{FormationInputLaunch, FormationRecord, HouseholdFormationSystem};
 use super::*;
 use bad_econ_domain::PhaseEvidence;
-use bad_econ_economy::recovery::CopyDirection;
-use bad_econ_economy::registry::HouseholdFormation;
-use bad_econ_economy::subsystem::{Slot, Step, Subsystem};
-use bad_econ_economy::world::World;
+use bad_econ_world::recovery::CopyDirection;
+use bad_econ_world::registry::HouseholdFormation;
+use bad_econ_world::subsystem::{Slot, Step, Subsystem};
+use bad_econ_world::world::World;
 
 #[derive(Clone)]
 pub struct DemographyRuntime {
@@ -194,7 +194,7 @@ impl DemographyRuntime {
         &self,
         device: &Device,
         state: &CubeTensor,
-        config: &bad_econ_economy::configuration::Configuration,
+        config: &bad_econ_world::configuration::Configuration,
     ) -> Result<PopulationObservation> {
         let buffer = self.observation_totals(device, state, config)?;
         self.observation_from_words(&device.read(&buffer)?)
@@ -204,7 +204,7 @@ impl DemographyRuntime {
         &self,
         device: &Device,
         state: &CubeTensor,
-        config: &bad_econ_economy::configuration::Configuration,
+        config: &bad_econ_world::configuration::Configuration,
     ) -> Result<CubeTensor> {
         match self.model {
             PopulationModel::Cohorts => cohorts::totals(device, state, config),
@@ -215,7 +215,7 @@ impl DemographyRuntime {
         &self,
         device: &Device,
         state: &CubeTensor,
-        config: &bad_econ_economy::configuration::Configuration,
+        config: &bad_econ_world::configuration::Configuration,
     ) -> Result<CubeTensor> {
         let lanes = PartialLanes::new(device);
         let partials = lanes.partials(device, self.count);

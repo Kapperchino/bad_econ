@@ -5,7 +5,7 @@ use super::{
 use crate::Simulation;
 use anyhow::{Context, Result};
 use bad_econ_compute::gpu::tensor;
-use bad_econ_economy::{configuration, transport::railway::Network};
+use bad_econ_economy::{configuration, transport::railway};
 use bad_econ_enterprise::{management, ownership};
 
 struct RegistryBindings {
@@ -74,7 +74,7 @@ impl RegistryObservation {
 struct SettlementRuntimes {
     management: Option<management::EnterpriseManagement>,
     ownership: Option<ownership::OwnershipRuntime>,
-    railway: Option<Network>,
+    railway: Option<railway::Network>,
 }
 
 impl SettlementRuntimes {
@@ -118,7 +118,8 @@ impl SettlementRuntimes {
             .map(|companies| {
                 let state = staged.get_or_insert_with(&mut metadata);
                 state.companies.clone_from(companies);
-                simulation.world.economy.config.railway.updated(
+                railway::updated(
+                    &simulation.world.economy.config.transport.rail,
                     &simulation.world.device,
                     &simulation.world.scenario,
                     state,
@@ -139,7 +140,7 @@ impl SettlementRuntimes {
             simulation.subsystems.enterprise.management = management;
         }
         if let Some(railway) = self.railway {
-            simulation.world.economy.config.railway = railway;
+            simulation.world.economy.config.transport.rail = railway;
         }
     }
 }
@@ -233,7 +234,7 @@ impl<'a> TransitionCommit<'a> {
             self.simulation.world.gpu(),
             settlement.as_ref(),
             &self.simulation.enterprise_requests,
-            &self.simulation.world.market.work.scratch,
+            &self.simulation.subsystems.economy.market.work.scratch,
             &self.simulation.world.economy.control,
             self.simulation.world.clock.kernel_day()?,
         );

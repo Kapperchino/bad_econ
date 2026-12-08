@@ -1,0 +1,209 @@
+use crate::*;
+use bad_econ_domain::RetailAccount;
+use bad_econ_domain::enterprise::{BusinessScale, EnterpriseModel};
+
+#[cube]
+pub fn distributor(ledger: &Ledger<'_>, firm: u32) -> bool {
+    ledger
+        .code::<EnterpriseModel>(firm)
+        .is(EnterpriseModel::Distributor)
+}
+
+#[cube]
+pub fn merchant(ledger: &Ledger<'_>, firm: u32) -> bool {
+    ledger.code::<EnterpriseModel>(firm).bits()
+        != code_word::<EnterpriseModel>(EnterpriseModel::Producer)
+}
+
+#[cube]
+pub fn shop(ledger: &Ledger<'_>, firm: u32) -> bool {
+    ledger
+        .code::<EnterpriseModel>(firm)
+        .is(EnterpriseModel::Store)
+}
+
+#[derive(CubeType)]
+pub struct ShiftBudget {
+    pub cash: Ticks,
+    pub pay: u32,
+}
+
+#[cube]
+impl ShiftBudget {
+    pub fn new(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Self {
+        let config = ledger.config;
+        let cash = positive(
+            ledger.value(Field::BusinessOpeningCash, firm),
+            crate::firms::obligation(ledger, control, firm),
+        );
+        let wage = match comptime!(config.bargaining.wages) {
+            WageSetting::Bargained => legal_grid_rate(config),
+            WageSetting::Posted => ledger.number(Field::Wage, firm),
+        };
+        ShiftBudget {
+            cash,
+            pay: wage * ledger.number(Field::LaborMinutes, firm),
+        }
+    }
+}
+
+#[cube]
+pub fn obligation(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
+    let config = ledger.config;
+    plus(
+        ledger.value(Field::RentArrears, firm),
+        ticks(
+            select(
+                ledger.number(Field::LaborMinutes, firm) == 0,
+                0,
+                config.firm_rent,
+            ),
+            0,
+        ),
+    )
+    .record(control)
+}
+
+#[cube]
+pub fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
+    let config = economy.ledger.config;
+    let kind = economy.actors.kind(firm);
+    let industrial_goods = comptime!(
+        Good::ALL
+            .into_iter()
+            .filter(|&good| BusinessScale::industrial_producer(good))
+            .fold(0u32, |mask, good| mask | (1 << good as u32))
+    );
+    let industrial_producer = industrial_goods & (1u32 << kind.bits()) != 0
+        && economy
+            .ledger
+            .code::<EnterpriseModel>(firm)
+            .is(EnterpriseModel::Producer);
+    let workers = economy.actors.capacity(firm);
+    let homes = times32(
+        economy.ledger.number(Field::OccupiedPlots, firm),
+        economy.ledger.number(Field::OutputTicks, firm),
+    );
+    let capacity = select(kind.produces(Good::Housing), homes, ticks(workers, 0));
+    let at_industrial_capacity = !lt(
+        capacity,
+        ticks(comptime!(BusinessScale::INDUSTRIAL_CAPACITY), 0),
+    );
+    let draw = economy.actors.expansion_draw(firm);
+    draw < select(
+        industrial_producer || at_industrial_capacity,
+        config.industrial_expansion,
+        config.small_business_expansion,
+    )
+}
+
+#[cube]
+pub fn household_seller(ledger: &Ledger<'_>, firm: u32) -> bool {
+    comptime!(ledger.config.store_network == StoreNetwork::Combined) || shop(ledger, firm)
+}
+
+#[derive(CubeType)]
+pub struct PriceQuote {
+    actor: u32,
+    price: Ticks,
+    precise: Ticks,
+}
+
+#[cube]
+impl PriceQuote {
+    pub fn load(ledger: &Ledger<'_>, actor: u32) -> Self {
+        PriceQuote {
+            actor,
+            price: ledger.value(Field::Price, actor),
+            precise: ledger.value(Field::PriceQuote, actor),
+        }
+    }
+
+    pub fn adjust(&self, ledger: &mut Ledger<'_>, control: &mut [u32], multiplier: u32) {
+        let actor = self.actor;
+        let config = ledger.config;
+        let price = self.price;
+        let previous = self.precise;
+        let rounded = divide(
+            plus(previous, ticks(PRICE_SCALE / 2, 0)).record(control),
+            PRICE_SCALE,
+        );
+        let quote = select(
+            equal(rounded, price),
+            previous,
+            times(price, PRICE_SCALE).record(control),
+        );
+        let next = divide(times(quote, multiplier).record(control), PRICE_SCALE);
+        let next = minimum(
+            maximum(next, times32(config.minimum_price, PRICE_SCALE)),
+            times32(config.maximum_price, PRICE_SCALE),
+        );
+        ledger.set(Field::PriceQuote, actor, next);
+        ledger.set(
+            Field::Price,
+            actor,
+            divide(
+                plus(next, ticks(PRICE_SCALE / 2, 0)).record(control),
+                PRICE_SCALE,
+            ),
+        );
+    }
+}
+
+#[cube]
+pub fn daily_handling_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
+    let ledger = &economy.ledger;
+    let minutes = min(
+        ledger.config.work_cap,
+        1440u32 - ledger.config.reserved_minutes,
+    );
+    let batches = minutes / max(ledger.number(Field::BasicLaborMinutes, firm), 1);
+    times32(
+        economy.actors.capacity(firm) * batches,
+        ledger.number(Field::BasicOutputTicks, firm),
+    )
+}
+
+#[cube]
+pub fn handling_demand(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Ticks {
+    let ledger = &economy.ledger;
+    let primary = economy.actors.kind(firm).bits();
+    let stock = ledger.value_at(primary, firm);
+    let mut demand = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
+    if primary == good_word(Good::Grain) {
+        let days = max(
+            min(
+                ledger.number(Field::StockCoverage, firm),
+                ledger.config.coverage,
+            ),
+            1,
+        );
+        let daily_stock = CheckedTicks::ceiling_ratio(stock, 1, days).record(control);
+        demand = maximum(demand, daily_stock);
+    }
+    let mut total = minimum(stock, demand);
+    for good in 1..Good::COUNT as u32 + 1 {
+        if good != primary {
+            let forecast = ledger.value_at(
+                crate::columns::retail_field(ledger.config, good, comptime!(RetailAccount::Demand)),
+                firm,
+            );
+            let stock = ledger.value_at(good, firm);
+            total = plus(total, minimum(stock, maximum(forecast, ticks(1, 0)))).record(control);
+        }
+    }
+    total
+}
+
+#[cube]
+pub fn cost(tables: &MarketTables, units: u32) -> Ticks {
+    let quote = tables.construction_quote();
+    times32(
+        units,
+        select(
+            quote == u32::MAX,
+            tables.opening_price(comptime!(Good::Construction as u32 - 1)),
+            quote,
+        ),
+    )
+}

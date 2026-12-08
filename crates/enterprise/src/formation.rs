@@ -7,8 +7,8 @@ use bad_econ_domain::{
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     property::{AssignedRegion, CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
-use bad_econ_economy::registry::HouseholdFormation;
-use bad_econ_economy::registry::request::{HouseholdSplit, RequestKind, RequestWord};
+use bad_econ_world::registry::HouseholdFormation;
+use bad_econ_world::registry::request::{HouseholdSplit, RequestKind, RequestWord};
 use std::ops::Range;
 
 fn resize_values(state: &mut State, scenario: &Scenario, actors: usize) {

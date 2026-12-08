@@ -202,7 +202,7 @@ impl SearchProbe {
             }
         }
         let simulation = Simulation::new(scenario, device(64)?)?;
-        let mut parameters = simulation.world.markets().first_round_parameters(
+        let mut parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
             market,
             state.actors.len(),
@@ -273,21 +273,24 @@ impl SearchProbe {
         control[SEARCHES_WORD] = 1;
         device.write(&simulation.world.economy.control, &control);
         device.write(
-            &simulation.world.market.work.proposals,
+            &simulation.subsystems.economy.market.work.proposals,
             &vec![NO_ACTOR; count * ProposalLayout::WORDS],
         );
         let mut searches = match cache {
             CacheRefresh::Reset => vec![
                 0;
                 simulation
-                    .world
+                    .subsystems
+                    .economy
                     .market
                     .searches
                     .requests
                     .meta
                     .num_elements()
             ],
-            CacheRefresh::Retain => device.read(&simulation.world.market.searches.requests)?,
+            CacheRefresh::Retain => {
+                device.read(&simulation.subsystems.economy.market.searches.requests)?
+            }
         };
         searches[..count * 6].fill(0);
         searches[0] = buyer as u32;
@@ -319,9 +322,12 @@ impl SearchProbe {
         searches[2 * count + buyer] = (wanted >> 32) as u32;
         searches[3 * count + buyer] = self.state.get(Field::Cash, buyer) as u32;
         searches[4 * count + buyer] = (self.state.get(Field::Cash, buyer) >> u32::BITS) as u32;
-        device.write(&simulation.world.market.searches.requests, &searches);
         device.write(
-            &simulation.world.market.searches.successes,
+            &simulation.subsystems.economy.market.searches.requests,
+            &searches,
+        );
+        device.write(
+            &simulation.subsystems.economy.market.searches.successes,
             &vec![0; orders::search_counts_offset(count) + 2 * orders::search_blocks(count) + 512],
         );
         if matches!(
@@ -434,7 +440,7 @@ impl SearchProbe {
             StatusReset::Full,
             stage.program(config),
         );
-        let proposals = device.read(&simulation.world.market.work.proposals)?;
+        let proposals = device.read(&simulation.subsystems.economy.market.work.proposals)?;
         let mut proposal =
             proposals[buyer * ProposalLayout::WORDS..(buyer + 1) * ProposalLayout::WORDS].to_vec();
         if proposal[ProposalLayout::ACTOR] == NO_ACTOR {
@@ -461,8 +467,8 @@ impl SearchProbe {
         let simulation = &self.simulation;
         for buffer in [
             &simulation.world.economy.control,
-            &simulation.world.market.searches.requests,
-            &simulation.world.market.searches.successes,
+            &simulation.subsystems.economy.market.searches.requests,
+            &simulation.subsystems.economy.market.searches.successes,
         ] {
             simulation
                 .world
@@ -470,8 +476,18 @@ impl SearchProbe {
                 .write(buffer, &vec![0; buffer.meta.num_elements()]);
         }
         simulation.world.device.write(
-            &simulation.world.market.work.scratch,
-            &vec![u32::MAX; simulation.world.market.work.scratch.meta.num_elements()],
+            &simulation.subsystems.economy.market.work.scratch,
+            &vec![
+                u32::MAX;
+                simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .work
+                    .scratch
+                    .meta
+                    .num_elements()
+            ],
         );
     }
 
@@ -487,10 +503,11 @@ impl SearchProbe {
             &simulation.world.economy.state,
             bytemuck::cast_slice(&encode(&self.state.values)),
         );
-        initialization.launch(
-            simulation.world.markets().market_buffers(),
-            &self.parameters,
-        );
+        simulation
+            .markets_ref()
+            .context()
+            .market_buffers()
+            .start(initialization, &self.parameters);
         let dispatch = match stage {
             SearchStage::Prepare(PreparationRound::Selected) => Tiling::whole(
                 ITEMS,
@@ -498,7 +515,7 @@ impl SearchProbe {
                 device.workgroup(),
             )
             .indirect(
-                &simulation.world.market.searches.dispatches,
+                &simulation.subsystems.economy.market.searches.dispatches,
                 orders::PREPARATION_DISPATCH,
             ),
             _ => Tiling::whole(ITEMS, count, device.workgroup()),
@@ -519,17 +536,21 @@ impl SearchProbe {
         orders::prepare_dispatch(
             device,
             &simulation.world.economy.control,
-            &simulation.world.market.searches.dispatches,
+            &simulation.subsystems.economy.market.searches.dispatches,
             count,
         );
         let control = device.read(&simulation.world.economy.control)?;
-        let requests = device.read(&simulation.world.market.searches.requests)?;
+        let requests = device.read(&simulation.subsystems.economy.market.searches.requests)?;
         let mut queue = requests[..control[SEARCHES_WORD] as usize].to_vec();
         queue.sort_unstable();
         Ok(PreparedInputs {
             queue,
             payload: requests[count..5 * count].to_vec(),
-            statuses: device.read_range(&simulation.world.market.work.scratch, 4 * count, count)?,
+            statuses: device.read_range(
+                &simulation.subsystems.economy.market.work.scratch,
+                4 * count,
+                count,
+            )?,
             faults: FaultFlags::read(&control)?.bits(),
         })
     }
@@ -585,7 +606,7 @@ impl SearchProbe {
         let requests = simulation
             .world
             .device
-            .read(&simulation.world.market.searches.requests)?;
+            .read(&simulation.subsystems.economy.market.searches.requests)?;
         let mut candidates = requests
             [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
             .to_vec();
@@ -638,7 +659,7 @@ impl SearchProbe {
             },
         );
         device.read_range(
-            &simulation.world.market.work.scratch,
+            &simulation.subsystems.economy.market.work.scratch,
             scratch::ScratchRegion::SORTED_MEMBERS.start(count),
             SUPPLIERS as usize,
         )
@@ -711,10 +732,38 @@ impl<'a> SearchLaunch<'a> {
             config: self.simulation.world.economy.config.launch(),
             tables,
             spatial: self.simulation.world.economy.spatial.buffer_arg(),
-            proposals: self.simulation.world.market.work.proposals.buffer_arg(),
-            searches: self.simulation.world.market.searches.requests.buffer_arg(),
-            successes: self.simulation.world.market.searches.successes.buffer_arg(),
-            scratch: self.simulation.world.market.work.scratch.buffer_arg(),
+            proposals: self
+                .simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .proposals
+                .buffer_arg(),
+            searches: self
+                .simulation
+                .subsystems
+                .economy
+                .market
+                .searches
+                .requests
+                .buffer_arg(),
+            successes: self
+                .simulation
+                .subsystems
+                .economy
+                .market
+                .searches
+                .successes
+                .buffer_arg(),
+            scratch: self
+                .simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .scratch
+                .buffer_arg(),
             control: self.simulation.world.economy.control.buffer_arg(),
             parameters: parameters.launch(),
             status_reset,

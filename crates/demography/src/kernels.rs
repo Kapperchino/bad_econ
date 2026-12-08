@@ -1,6 +1,13 @@
 use super::cohorts;
 use super::tiles::*;
 use super::{LIVING, NO_WORKER, PersonLayout as P, PopulationModel, Stage};
+use bad_econ_agents::{
+    households::{
+        DAY_MINUTES, NORMAL_WORK_MINUTES,
+        food::{BreadDemand, HomeKitchen},
+    },
+    property::rent,
+};
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::{
     codes::{Code, code_word, field_word, good_word},
@@ -13,15 +20,10 @@ use bad_econ_domain::{
     codes::word_codes,
     demography::{DAYS_PER_YEAR, DeathCause, PROBABILITY_SCALE},
 };
-use bad_econ_economy::state::*;
-use bad_econ_economy::{
+use bad_econ_world::state::*;
+use bad_econ_world::{
     configuration::{EconomyConfig, HouseholdMembers},
-    households::{
-        DAY_MINUTES, NORMAL_WORK_MINUTES,
-        food::{BreadDemand, HomeKitchen},
-    },
     policy::POLICY_SCALE,
-    property::rent,
 };
 use cubecl::prelude::*;
 

@@ -3,7 +3,7 @@ use super::*;
 use bad_econ_compute::storage::tiles::{CellMut, Row, Words};
 use bad_econ_compute::storage::words::*;
 use bad_econ_compute::system::{HOUSEHOLD, Kernel, Partitioning, RANGE_WORD};
-use bad_econ_economy::registry::HouseholdFormation;
+use bad_econ_world::registry::HouseholdFormation;
 use cubecl::tile::TileTensor;
 
 word_layout!(

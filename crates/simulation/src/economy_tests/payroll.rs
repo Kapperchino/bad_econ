@@ -74,7 +74,17 @@ pub(crate) mod tests {
                 let mut state = initial.clone();
                 state.set(Field::Escrow, peer, case.escrow);
                 let mut proposals = vec![0; count * ProposalLayout::WORDS];
-                let mut scratch = vec![0; actual.world.market.work.scratch.meta.num_elements()];
+                let mut scratch = vec![
+                    0;
+                    actual
+                        .subsystems
+                        .economy
+                        .market
+                        .work
+                        .scratch
+                        .meta
+                        .num_elements()
+                ];
                 for (actor, &amount) in case.amounts.iter().enumerate() {
                     state.set(Field::Due, actor, amount);
                     state.set(Field::Employer, actor, peer as u64 + 1);
@@ -97,11 +107,14 @@ pub(crate) mod tests {
                         &simulation.world.economy.state,
                         bytemuck::cast_slice(&encode(&state.values)),
                     );
-                    device.write(&simulation.world.market.work.proposals, &proposals);
-                    device.write(&simulation.world.market.work.scratch, &scratch);
+                    device.write(
+                        &simulation.subsystems.economy.market.work.proposals,
+                        &proposals,
+                    );
+                    device.write(&simulation.subsystems.economy.market.work.scratch, &scratch);
                     device.write(&simulation.world.economy.control, &control);
                 }
-                let parameters = actual.world.markets().first_round_parameters(
+                let parameters = actual.markets_ref().context().first_round_parameters(
                     Phase::WorkPayment,
                     Market::Payroll,
                     count,
@@ -113,8 +126,14 @@ pub(crate) mod tests {
                         config: expected.world.economy.config.launch(),
                         tables: expected.world.economy.config.tables(),
                         spatial: expected.world.economy.spatial.buffer_arg(),
-                        proposals: expected.world.market.work.proposals.buffer_arg(),
-                        bundles: expected.world.market.work.scratch.buffer_arg(),
+                        proposals: expected
+                            .subsystems
+                            .economy
+                            .market
+                            .work
+                            .proposals
+                            .buffer_arg(),
+                        bundles: expected.subsystems.economy.market.work.scratch.buffer_arg(),
                         control: expected.world.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         stage: EconomyStage::GroupExecute,
@@ -123,7 +142,13 @@ pub(crate) mod tests {
                 PayrollSettlement::launch_tiled(
                     &device,
                     Tiling::whole(ITEMS, workgroup as usize, workgroup),
-                    |_| SettlementInputLaunch::for_market(&actual.world, &parameters),
+                    |_| {
+                        SettlementInputLaunch::for_market(
+                            &actual.world,
+                            &actual.subsystems.economy.market,
+                            &parameters,
+                        )
+                    },
                 );
                 for (name, actual, expected) in [
                     (
@@ -133,8 +158,8 @@ pub(crate) mod tests {
                     ),
                     (
                         "statuses",
-                        &actual.world.market.work.scratch,
-                        &expected.world.market.work.scratch,
+                        &actual.subsystems.economy.market.work.scratch,
+                        &expected.subsystems.economy.market.work.scratch,
                     ),
                     (
                         "faults",

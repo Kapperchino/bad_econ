@@ -429,7 +429,7 @@ pub(crate) mod tests {
             }
             let mut simulation =
                 Simulation::from_state(scenario.clone(), initial.clone(), device.clone())?;
-            simulation.world.clearing().device_market(
+            simulation.markets().clearing().device_market(
                 bad_econ_economy::trade::MarketTurn::standard(
                     Market::Input(Good::Tools),
                     Phase::ProvisionPurchase,
@@ -572,7 +572,7 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation = Simulation::from_state(scenario.clone(), initial.clone(), device)?;
         simulation.world.clock.day = (known % 2) as u64;
-        simulation.world.clearing().device_market(
+        simulation.markets().clearing().device_market(
             bad_econ_economy::trade::MarketTurn::standard(
                 Market::Input(Good::Tools),
                 Phase::ProvisionPurchase,
@@ -638,7 +638,7 @@ pub(crate) mod tests {
             }
             let mut simulation =
                 Simulation::from_state(scenario.clone(), initial.clone(), device.clone())?;
-            simulation.world.clearing().device_market(
+            simulation.markets().clearing().device_market(
                 bad_econ_economy::trade::MarketTurn::standard(
                     Market::Input(Good::Tools),
                     Phase::ProvisionPurchase,
@@ -722,7 +722,7 @@ pub(crate) mod tests {
             initial.set(Field::Wage, owner, 100);
         }
         let mut simulation = Simulation::from_state(scenario.clone(), initial.clone(), device)?;
-        simulation.world.clearing().device_market(
+        simulation.markets().clearing().device_market(
             bad_econ_economy::trade::MarketTurn::standard(
                 Market::Input(Good::Tools),
                 Phase::ProvisionPurchase,
@@ -765,14 +765,15 @@ pub(crate) mod tests {
             &[40, 0, 25, 0]
         );
         let missing = simulation.world.device.read_range(
-            &simulation.world.market.work.feedback,
+            &simulation.subsystems.economy.market.work.feedback,
             CONTROL_WORDS + seller * TICK_WORDS,
             2,
         )?;
         assert_eq!(missing, [15, 0]);
-        let retry = SellerRecovery::Collect.prepare(&mut simulation.world)?;
+        let retry = SellerRecovery::Collect
+            .prepare(&simulation.world, &simulation.subsystems.economy.market)?;
         assert_eq!(retry, 1);
-        simulation.world.clearing().device_market(
+        simulation.markets().clearing().device_market(
             bad_econ_economy::trade::MarketTurn::standard(
                 Market::Input(Good::Tools),
                 Phase::ProvisionPurchase,
@@ -829,7 +830,7 @@ pub(crate) mod tests {
             let mut simulation =
                 Simulation::from_state(scenario.clone(), initial.clone(), device.clone())?;
             simulation.world.clock.day = 1 + (buyer % 2) as u64;
-            simulation.world.clearing().device_market(
+            simulation.markets().clearing().device_market(
                 bad_econ_economy::trade::MarketTurn::standard(
                     Market::Input(Good::Tools),
                     Phase::ProvisionPurchase,
@@ -948,7 +949,7 @@ pub(crate) mod tests {
             assert_eq!(offer(Column::QuantityLow)?, 20);
             assert_eq!(offer(Column::Risk)?, 500);
             assert_eq!(offer(Column::DiscoveryPlan)?, DiscoveryPlan::Fill as u32);
-            let params = sim.world.markets().first_round_parameters(
+            let params = sim.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Input(Good::Tools),
                 sim.world.economy.config.actors as usize,
@@ -995,7 +996,7 @@ pub(crate) mod tests {
                 );
             }
             let mut sim = sim;
-            sim.world.clearing().device_market(
+            sim.markets().clearing().device_market(
                 bad_econ_economy::trade::MarketTurn::standard(
                     Market::Input(Good::Tools),
                     Phase::ProvisionPurchase,
@@ -1042,16 +1043,16 @@ pub(crate) mod tests {
             initial.commercial_history[row + REQUESTED_ORDERS] = 2;
             initial.commercial_history[row + EXPECTED_FEES] = fees;
             let mut simulation = Simulation::from_state(scenario.clone(), initial, device.clone())?;
-            let parameters = simulation.world.markets().first_round_parameters(
+            let parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::Proposal,
                 Market::Labor,
                 simulation.world.economy.config.actors as usize,
             )?;
-            simulation.world.markets().run_stage(
+            simulation.markets_ref().context().run_stage(
                 EconomyStage::Local,
                 parameters.count as usize,
                 &parameters,
-                &simulation.world.market.work.proposals,
+                &simulation.subsystems.economy.market.work.proposals,
             );
             let state = simulation.download()?;
             assert_eq!(
@@ -1216,7 +1217,7 @@ pub(crate) mod tests {
     ) -> anyhow::Result<Simulation> {
         let sim = Simulation::from_state(scenario.clone(), state, device.clone())?;
         let actors = sim.world.economy.config.actors as usize;
-        let requests = &sim.world.market.searches.requests;
+        let requests = &sim.subsystems.economy.market.searches.requests;
         device.write(requests, &[buyer as u32]);
         for (column, value) in [(1, 20), (2, 0), (3, 10000), (4, 0)] {
             device.write(
@@ -1259,7 +1260,7 @@ pub(crate) mod tests {
 
     fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyhow::Result<()> {
         let config = &simulation.world.economy.config;
-        let parameters = simulation.world.markets().first_round_parameters(
+        let parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(good),
             config.actors as usize,
@@ -1278,10 +1279,34 @@ pub(crate) mod tests {
                 config: config.launch(),
                 tables: config.commercial_tables(),
                 spatial: simulation.world.economy.spatial.buffer_arg(),
-                proposals: simulation.world.market.work.proposals.buffer_arg(),
-                searches: simulation.world.market.searches.requests.buffer_arg(),
-                successes: simulation.world.market.searches.successes.buffer_arg(),
-                scratch: simulation.world.market.work.scratch.buffer_arg(),
+                proposals: simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .work
+                    .proposals
+                    .buffer_arg(),
+                searches: simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .searches
+                    .requests
+                    .buffer_arg(),
+                successes: simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .searches
+                    .successes
+                    .buffer_arg(),
+                scratch: simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .work
+                    .scratch
+                    .buffer_arg(),
                 control: simulation.world.economy.control.buffer_arg(),
                 parameters: parameters.launch(),
                 status_reset: StatusReset::Active,
@@ -1404,21 +1429,29 @@ pub(crate) mod tests {
             let actors = simulation.world.economy.config.actors as usize;
             profile_stage(simulation, SearchStage::Exchange(ExchangeStep::List))?;
             device.write(
-                &simulation.world.market.searches.requests,
+                &simulation.subsystems.economy.market.searches.requests,
                 &order.map(|id| id as u32),
             );
             for (index, id) in self.buyers.into_iter().enumerate() {
                 device.write(
-                    &word_slice(&simulation.world.market.searches.requests, actors + id, 1),
+                    &word_slice(
+                        &simulation.subsystems.economy.market.searches.requests,
+                        actors + id,
+                        1,
+                    ),
                     &[if index == heavy { u32::MAX } else { 2 }],
                 );
             }
-            let parameters = simulation.world.markets().first_round_parameters(
+            let parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Input(Good::Tools),
                 actors,
             )?;
-            locate_customers(&mut simulation.world, &parameters)?;
+            locate_customers(
+                &simulation.world,
+                &mut simulation.subsystems.economy.market,
+                &parameters,
+            )?;
             profile_stage(
                 simulation,
                 SearchStage::Exchange(ExchangeStep::Share(Propagation::First)),
@@ -1464,13 +1497,15 @@ pub(crate) mod tests {
             .len()
             * CUSTOMER_ZONES;
         let words = super::geography::tally_words(keys, 1);
-        market.simulation.world.market.work.journal = market.simulation.world.device.empty(1);
+        market.simulation.subsystems.economy.market.work.journal =
+            market.simulation.world.device.empty(1);
         for call in 0..2 {
             assert_eq!(market.locate(buyers, 0)?, expected, "call {call}");
             assert_eq!(
                 market
                     .simulation
-                    .world
+                    .subsystems
+                    .economy
                     .market
                     .work
                     .journal
@@ -1520,13 +1555,16 @@ pub(crate) mod tests {
                 &[value],
             )
         };
-        device.write(&simulation.world.market.searches.requests, &buyers);
+        device.write(
+            &simulation.subsystems.economy.market.searches.requests,
+            &buyers,
+        );
         device.write(
             &word_slice(&simulation.world.economy.control, SEARCHES_WORD, 1),
             &[3],
         );
         device.write(
-            &simulation.world.market.work.proposals,
+            &simulation.subsystems.economy.market.work.proposals,
             &vec![NO_ACTOR; config.actors as usize * ProposalLayout::WORDS],
         );
         for (index, buyer) in buyers.into_iter().enumerate() {
@@ -1559,7 +1597,7 @@ pub(crate) mod tests {
         broker_put(brokers[1], BrokerField::Reserved, 13);
         broker_put(brokers[1], BrokerField::ReservedOrders, 2);
         profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Publish))?;
-        let proposals = device.read(&simulation.world.market.work.proposals)?;
+        let proposals = device.read(&simulation.subsystems.economy.market.work.proposals)?;
         for (buyer, broker, quantity) in [(buyers[1], brokers[1], 9), (buyers[2], brokers[0], 7)] {
             assert_eq!(
                 quoted(&simulation, buyer as usize, Column::Matched)?,
@@ -1577,6 +1615,7 @@ pub(crate) mod tests {
         }
         post_commissions(
             &simulation.world,
+            &simulation.subsystems.economy.market,
             bad_econ_compute::parallel::ScanMode::new(&device),
             SellerRecovery::Scheduled,
         );
@@ -1611,13 +1650,16 @@ pub(crate) mod tests {
                 &[value],
             )
         };
-        device.write(&simulation.world.market.searches.requests, &[buyer]);
+        device.write(
+            &simulation.subsystems.economy.market.searches.requests,
+            &[buyer],
+        );
         device.write(
             &word_slice(&simulation.world.economy.control, SEARCHES_WORD, 1),
             &[1],
         );
         device.write(
-            &simulation.world.market.work.proposals,
+            &simulation.subsystems.economy.market.work.proposals,
             &vec![NO_ACTOR; config.actors as usize * ProposalLayout::WORDS],
         );
         for (column, value) in [
@@ -1690,13 +1732,16 @@ pub(crate) mod tests {
                 &[value],
             )
         };
-        device.write(&simulation.world.market.searches.requests, &[buyer]);
+        device.write(
+            &simulation.subsystems.economy.market.searches.requests,
+            &[buyer],
+        );
         device.write(
             &word_slice(&simulation.world.economy.control, SEARCHES_WORD, 1),
             &[1],
         );
         device.write(
-            &simulation.world.market.work.proposals,
+            &simulation.subsystems.economy.market.work.proposals,
             &vec![NO_ACTOR; config.actors as usize * ProposalLayout::WORDS],
         );
         for (column, value) in [
@@ -1721,6 +1766,7 @@ pub(crate) mod tests {
         put(Column::Settlement, BrokerSettlement::New as u32);
         post_commissions(
             &simulation.world,
+            &simulation.subsystems.economy.market,
             bad_econ_compute::parallel::ScanMode::new(&device),
             SellerRecovery::Scheduled,
         );

@@ -225,13 +225,14 @@ impl<'a> EntryCommit<'a> {
             .map(|research| research.with_actors(&metadata.actors, stride as u32))
             .transpose()?;
 
-        let market = self.simulation.world.market.resized(
+        let market = self.simulation.subsystems.economy.market.resized(
             &self.simulation.world.device,
             &metadata.actors,
             count,
             config.store_network,
         );
         let world = &self.simulation.world;
+        let economy = &self.simulation.subsystems.economy;
         let mut next = Simulation {
             status: self.simulation.status.clone(),
             snapshot: self.simulation.snapshot.clone(),
@@ -241,20 +242,12 @@ impl<'a> EntryCommit<'a> {
                 device: world.device.clone(),
                 metadata,
                 clock: world.clock,
-                modes: world
-                    .modes
-                    .after_registry_growth(world.device.capabilities.backend),
                 economy: EconomyTensors {
                     state,
                     actors,
                     config,
                     spatial,
                     control: world.economy.control.clone(),
-                },
-                market,
-                observation: ObservationBuffers {
-                    summary: world.observation.summary.clone(),
-                    audit,
                 },
                 recovery: allocation.recovery(
                     &world.recovery,
@@ -263,7 +256,16 @@ impl<'a> EntryCommit<'a> {
                 ),
             },
             subsystems: Subsystems {
-                economy: EconomyRuntime,
+                economy: EconomyRuntime {
+                    market,
+                    modes: economy
+                        .modes
+                        .after_registry_growth(world.device.capabilities.backend),
+                    observation: ObservationBuffers {
+                        summary: economy.observation.summary.clone(),
+                        audit,
+                    },
+                },
                 demography,
                 enterprise: EnterpriseRuntime {
                     ownership,
@@ -285,7 +287,7 @@ impl<'a> EntryCommit<'a> {
             },
             settlement.as_ref(),
             &next.enterprise_requests,
-            &next.world.market.work.scratch,
+            &next.subsystems.economy.market.work.scratch,
             &next.world.economy.control,
             next.world.clock.kernel_day()?,
         );

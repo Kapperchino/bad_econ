@@ -105,7 +105,7 @@ pub(crate) mod tests {
         let grown = after.initial()?;
         let firms = grown.actors.len() - after.population_rows();
         assert_eq!(firms, state.actors.len() - before.population_rows());
-        let cached = Configuration::new(&device, &before, &state);
+        let cached = Configuration::new(&device, &before, &state, &bad_econ_freight::Railways);
         let updated = cached.updated(&device, &after, &state.actors, &grown);
         assert!(
             Configuration::price_table_words(&after, firms)
@@ -137,7 +137,7 @@ pub(crate) mod tests {
         state.commercial_history = std::iter::repeat_n(7, firm_words)
             .chain(flows.iter().copied())
             .collect();
-        let cached = Configuration::new(&device, &before, &state);
+        let cached = Configuration::new(&device, &before, &state, &bad_econ_freight::Railways);
         let grown = after.initial()?;
         assert_eq!(
             grown.actors.len() - after.population_rows(),
@@ -169,7 +169,8 @@ pub(crate) mod tests {
         let scenario = Scenario::industrial(128, 42, Experiment::Baseline)?;
         let device = bad_econ_compute::testing::device(64)?;
         let mut state = scenario.initial()?;
-        let mut cached = Configuration::new(&device, &scenario, &state);
+        let mut cached =
+            Configuration::new(&device, &scenario, &state, &bad_econ_freight::Railways);
         for change in [
             RentalChange::Migration,
             RentalChange::Ownership,
@@ -239,7 +240,8 @@ pub(crate) mod tests {
                 true => cached.update_rentals(&device, &scenario, &state, [changed]),
                 false => cached = cached.updated(&device, &scenario, &previous, &state),
             }
-            let rebuilt = Configuration::new(&device, &scenario, &state);
+            let rebuilt =
+                Configuration::new(&device, &scenario, &state, &bad_econ_freight::Railways);
             if (
                 previous.len(),
                 previous_accounts.meta.num_elements(),

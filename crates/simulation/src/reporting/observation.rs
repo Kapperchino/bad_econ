@@ -56,13 +56,18 @@ impl<'a> Observer<'a> {
         let input = bad_econ_economy::accounting::audit::AuditInput {
             economy: self.simulation.world.gpu(),
             spatial: &self.simulation.world.economy.spatial,
-            partials: &self.simulation.world.market.work.events,
-            summary: &self.simulation.world.observation.summary,
+            partials: &self.simulation.subsystems.economy.market.work.events,
+            summary: &self.simulation.subsystems.economy.observation.summary,
             control: &self.simulation.world.economy.control,
             ring_mask: self.simulation.world.recovery.snapshot_copy.ring_mask(),
             rings,
         };
-        self.simulation.world.observation.audit.summarize(input)?;
+        self.simulation
+            .subsystems
+            .economy
+            .observation
+            .audit
+            .summarize(input)?;
         let population_buffer = self.simulation.subsystems.demography.observation_totals(
             &self.simulation.world.device,
             &self.simulation.world.economy.state,
@@ -71,7 +76,7 @@ impl<'a> Observer<'a> {
         let population =
             WordRange::prefix(&population_buffer, population_buffer.meta.num_elements());
         let totals = WordRange::prefix(
-            &self.simulation.world.observation.summary,
+            &self.simulation.subsystems.economy.observation.summary,
             SummaryLayout::WORDS,
         );
         let control = WordRange::prefix(

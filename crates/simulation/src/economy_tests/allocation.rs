@@ -35,7 +35,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         rows[at(Column::RequestQuantity)] = wanted;
     }
     device.write(&region, &rows);
-    let mut parameters = simulation.world.markets().first_round_parameters(
+    let mut parameters = simulation.markets_ref().context().first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Tools),
         first + firms,

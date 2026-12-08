@@ -13,10 +13,10 @@ use bad_econ_compute::{
 };
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{Field, Identity, State, enterprise::EstateStatus};
-use bad_econ_economy::buffers::DeviceEconomy;
-use bad_econ_economy::configuration::EconomyConfig;
-use bad_econ_economy::policy::POLICY_SCALE;
-use bad_econ_economy::state::*;
+use bad_econ_world::buffers::DeviceEconomy;
+use bad_econ_world::configuration::EconomyConfig;
+use bad_econ_world::policy::POLICY_SCALE;
+use bad_econ_world::state::*;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;

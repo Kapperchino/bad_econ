@@ -152,7 +152,7 @@ fn plane_empty_bounds_match_scalar_trees_flat_blocks_and_rail_access_on_gpu() ->
     let scenario = Scenario::industrial(8192, 42, Experiment::Transport)?;
     for workgroup in [32, 64, 256] {
         let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
-        simulation.world.railways(railway::RailStage::Access);
+        bad_econ_economy::transport::railway::run(&simulation.world, railway::RailStage::Access);
         simulation.world.economy.config.spatial_side = 1;
         for capacity in [1024, 8192] {
             simulation.world.economy.config.actors = capacity;
@@ -164,7 +164,8 @@ fn plane_empty_bounds_match_scalar_trees_flat_blocks_and_rail_access_on_gpu() ->
                     .world
                     .economy
                     .config
-                    .railway
+                    .transport
+                    .rail
                     .replace_route_availability(availability);
                 for count in [0, 1, 7, 8, 9, 31, 32, 33, 511, 513, 957, 2048, 2049]
                     .into_iter()
@@ -280,7 +281,8 @@ fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu(
         assert_eq!(
             probe
                 .simulation
-                .world
+                .subsystems
+                .economy
                 .market
                 .searches
                 .requests
@@ -301,7 +303,7 @@ fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu(
                 rotation % suppliers + 1
             );
             let header = probe.simulation.world.device.read_range(
-                &probe.simulation.world.market.searches.requests,
+                &probe.simulation.subsystems.economy.market.searches.requests,
                 14 * count,
                 1,
             )?[0];
@@ -386,7 +388,7 @@ fn empty_supplier_cache_summary_preserves_empty_single_word_and_cross_word_ties_
                     "{suppliers}, {ties:?}, {cash}, {rotation}"
                 );
                 let header = probe.simulation.world.device.read_range(
-                    &probe.simulation.world.market.searches.requests,
+                    &probe.simulation.subsystems.economy.market.searches.requests,
                     14 * count,
                     1,
                 )?[0];
@@ -480,7 +482,7 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
             .simulation
             .world
             .device
-            .read(&probe.simulation.world.market.searches.requests)?;
+            .read(&probe.simulation.subsystems.economy.market.searches.requests)?;
         assert_eq!(requests[14 * count] & 0xffff, stocks.captured);
         if stocks.reachable > 0 {
             assert_eq!(actual.proposal[ProposalLayout::ACTOR], 1);

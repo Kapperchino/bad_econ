@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+bad_econ_freight.workspace = true
 bad_econ_compute.workspace = true
 bad_econ_demography.workspace = true
 bad_econ_domain.workspace = true

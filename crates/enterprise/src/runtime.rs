@@ -1,8 +1,8 @@
 use super::{management::EnterpriseManagement, ownership::OwnershipRuntime};
 use anyhow::Result;
 use bad_econ_domain::{Phase, PhaseEvidence};
-use bad_econ_economy::subsystem::{Slot, Step, Subsystem};
-use bad_econ_economy::world::World;
+use bad_econ_world::subsystem::{Slot, Step, Subsystem};
+use bad_econ_world::world::World;
 
 pub struct EnterpriseRuntime {
     pub ownership: OwnershipRuntime,

@@ -33,32 +33,34 @@ impl Kernel for DeliveryScoreFixture {
                 if members.item == 0 {
                     match comptime!(input.case) {
                         DeliveryScoreCase::QuoteWrap | DeliveryScoreCase::AccessWrap => {
-                            for index in 0..input.config.railway.quotes.len() {
-                                input.config.railway.quotes.set(index, u32::MAX);
+                            for index in 0..input.config.transport.rail.quotes.len() {
+                                input.config.transport.rail.quotes.set(index, u32::MAX);
                             }
                         }
                         _ => (),
                     }
                     if comptime!(input.case == DeliveryScoreCase::AccessWrap) {
                         for actor in 0..input.config.actors {
-                            input.config.railway.access.set(actor * 2, 2);
-                            input.config.railway.access.set(actor * 2 + 1, 0);
+                            input.config.transport.rail.access.set(actor * 2, 2);
+                            input.config.transport.rail.access.set(actor * 2 + 1, 0);
                         }
-                        input.config.railway.access.set(input.buyer * 2, 0);
-                        input.config.railway.access.set(input.seller * 2, 1);
+                        input.config.transport.rail.access.set(input.buyer * 2, 0);
+                        input.config.transport.rail.access.set(input.seller * 2, 1);
                         input
                             .config
-                            .railway
+                            .transport
+                            .rail
                             .access
                             .set(input.seller * 2 + 1, u32::MAX - 3);
-                        let nodes = input.config.railway.nodes;
+                        let nodes = input.config.transport.rail.nodes;
                         let base = nodes * comptime!(railway::layout::RAIL_ROUTE_WORDS as u32);
-                        input.config.railway.routes.set(base, 50);
-                        input.config.railway.routes.set(base + 2, 0);
-                        input.config.railway.routes.set(base + 3, 0);
+                        input.config.transport.rail.routes.set(base, 50);
+                        input.config.transport.rail.routes.set(base + 2, 0);
+                        input.config.transport.rail.routes.set(base + 3, 0);
                         input
                             .config
-                            .railway
+                            .transport
+                            .rail
                             .quotes
                             .set(nodes * input.config.ring, 0);
                     }
@@ -126,7 +128,7 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         &simulation.world.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
-    simulation.world.refresh_freight_quotes();
+    bad_econ_economy::transport::railway::refresh_quotes(&simulation.world);
     match case {
         DeliveryScoreCase::PenaltyWrap => {
             simulation.world.economy.config.delivery_penalty = u32::MAX
@@ -164,7 +166,7 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         .world
         .device
         .write(&simulation.world.economy.spatial, &spatial);
-    let mut parameters = simulation.world.markets().first_round_parameters(
+    let mut parameters = simulation.markets_ref().context().first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Consumer(good),
         count,
@@ -274,8 +276,8 @@ impl Kernel for DeliveryFloorCheck {
                     let seller = index % count;
                     let trip = actors.distance(buyer, seller);
                     let mut access = 0u32;
-                    if input.config.railway.has_routes() {
-                        access = input.config.railway.access.get(buyer * 2 + 1);
+                    if rail_network::has_routes(&input.config.transport.rail) {
+                        access = input.config.transport.rail.access.get(buyer * 2 + 1);
                     }
                     let floor = minimum_delivery_days(&input.config, access, seller, trip);
                     let route = railway::FreightRequest::new(&actors, &input.config, buyer, seller)
@@ -300,7 +302,8 @@ impl Kernel for DeliveryFloorCheck {
                     let previous = max(
                         ceildiv(
                             trip,
-                            input.config.shipment_speed * input.config.railway.speed_multiplier,
+                            input.config.shipment_speed
+                                * input.config.transport.rail.speed_multiplier,
                         ),
                         1,
                     );
@@ -344,7 +347,7 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
     ] {
         let mut simulation = Simulation::new(scenario, device.clone())?;
         simulation.advance()?;
-        simulation.world.refresh_freight_quotes();
+        bad_econ_economy::transport::railway::refresh_quotes(&simulation.world);
         let findings = device.tensor(&[0; 4]);
         let count = simulation.world.metadata.actors.len();
         DeliveryFloorCheck::launch_tiled(

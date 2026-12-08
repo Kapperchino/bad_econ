@@ -196,7 +196,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     let reference = device.empty(2 * firms.len());
     let cells = SpatialGrid::market(simulation.world.scenario.config()).cells() as usize;
     for good in [Good::Coal, Good::LuxuryClothes] {
-        let parameters = simulation.world.markets().first_round_parameters(
+        let parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Consumer(good),
             state.actors.len(),
@@ -434,12 +434,16 @@ fn spatial_fuel_search_preserves_dispatch_buffers_across_workgroups_on_gpu() -> 
                 .simulation
                 .world
                 .device
-                .read(&probe.simulation.world.market.work.proposals)?;
-            let expected_successes = probe
-                .simulation
-                .world
-                .device
-                .read(&probe.simulation.world.market.searches.successes)?;
+                .read(&probe.simulation.subsystems.economy.market.work.proposals)?;
+            let expected_successes = probe.simulation.world.device.read(
+                &probe
+                    .simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .searches
+                    .successes,
+            )?;
             for workgroup in [32, 64, 128, 256] {
                 probe.simulation.world.device.set_workgroup(workgroup)?;
                 assert_eq!(
@@ -457,16 +461,20 @@ fn spatial_fuel_search_preserves_dispatch_buffers_across_workgroups_on_gpu() -> 
                         .simulation
                         .world
                         .device
-                        .read(&probe.simulation.world.market.work.proposals)?,
+                        .read(&probe.simulation.subsystems.economy.market.work.proposals)?,
                     expected_proposals,
                     "{good:?}, {case:?}, workgroup {workgroup}, proposals",
                 );
                 assert_eq!(
-                    probe
-                        .simulation
-                        .world
-                        .device
-                        .read(&probe.simulation.world.market.searches.successes)?,
+                    probe.simulation.world.device.read(
+                        &probe
+                            .simulation
+                            .subsystems
+                            .economy
+                            .market
+                            .searches
+                            .successes
+                    )?,
                     expected_successes,
                     "{good:?}, {case:?}, workgroup {workgroup}, successes",
                 );
@@ -575,7 +583,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             let mut full_evidence = bad_econ_domain::PhaseEvidence::default();
             let mut filtered_evidence = bad_econ_domain::PhaseEvidence::default();
             let reference = full
-                .world
+                .markets()
                 .clearing()
                 .device_market(
                     bad_econ_economy::trade::MarketTurn::standard(
@@ -588,7 +596,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
                 )
                 .and_then(|_| full.world.faults().check());
             let actual = filtered
-                .world
+                .markets()
                 .clearing()
                 .device_market(
                     bad_econ_economy::trade::MarketTurn::standard(
@@ -629,8 +637,8 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
                 device.read(&full.world.economy.state)?,
                 "{orders:?}, round {round}"
             );
-            let expected_feedback = device.read(&full.world.market.work.feedback)?;
-            let actual_feedback = device.read(&filtered.world.market.work.feedback)?;
+            let expected_feedback = device.read(&full.subsystems.economy.market.work.feedback)?;
+            let actual_feedback = device.read(&filtered.subsystems.economy.market.work.feedback)?;
             assert_eq!(
                 actual_feedback[FAULT_WORD..FAULT_WORD + FAULT_KINDS],
                 expected_feedback[FAULT_WORD..FAULT_WORD + FAULT_KINDS]

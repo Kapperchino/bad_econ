@@ -10,11 +10,11 @@ use bad_econ_domain::{
     food::FlourMill,
     industry::Recipe,
 };
-use bad_econ_economy::configuration::{EconomyConfig, MarketTables};
-use bad_econ_economy::policy::REVIEW_DAYS;
-use bad_econ_economy::registry::request::{KernelRequest, RequestKind, RequestWord};
-use bad_econ_economy::spatial::SpatialView;
-use bad_econ_economy::state::*;
+use bad_econ_world::configuration::{EconomyConfig, MarketTables};
+use bad_econ_world::policy::REVIEW_DAYS;
+use bad_econ_world::registry::request::{KernelRequest, RequestKind, RequestWord};
+use bad_econ_world::spatial::SpatialView;
+use bad_econ_world::state::*;
 use cubecl::prelude::*;
 
 const NO_QUOTE: u32 = u32::MAX;
@@ -326,7 +326,7 @@ pub(crate) fn discover(
     let members = crate::founder_shares(&*economy, owner);
     let investment = divide(divide(cash, members), 2);
     let wage = config.starting_wage;
-    let construction = bad_econ_economy::market::construction::cost(
+    let construction = bad_econ_world::firms::cost(
         tables,
         comptime!(bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT),
     );
@@ -371,7 +371,7 @@ pub(crate) fn discover(
                             || kind == good_word(Good::Dye));
                     let work_days = select(
                         seasonal,
-                        bad_econ_economy::production::farming::CropCalendar::new(config)
+                        bad_econ_agents::production::farming::CropCalendar::new(config)
                             .paid_days(kind),
                         365u32,
                     );

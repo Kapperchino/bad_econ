@@ -206,7 +206,7 @@ pub(crate) mod tests {
                 proposals[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] =
                     (quantity >> 32) as u32;
             }
-            let parameters = simulation.world.markets().first_round_parameters(
+            let parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Consumer(good),
                 64,
@@ -302,7 +302,7 @@ pub(crate) mod tests {
                 let encoded = bytemuck::cast_slice(&encode(&state.values)).to_vec();
                 device.write(&simulation.world.economy.state, &encoded);
                 let expected_state = device.tensor(&encoded);
-                let mut parameters = simulation.world.markets().first_round_parameters(
+                let mut parameters = simulation.markets_ref().context().first_round_parameters(
                     Phase::ProvisionPurchase,
                     market,
                     count,
@@ -314,7 +314,10 @@ pub(crate) mod tests {
                 proposals[ProposalLayout::QUANTITY_LOW] = 3;
                 proposals[ProposalLayout::QUANTITY_HIGH] = 0;
                 proposals[ProposalLayout::DISTANCE] = 0;
-                device.write(&simulation.world.market.work.proposals, &proposals);
+                device.write(
+                    &simulation.subsystems.economy.market.work.proposals,
+                    &proposals,
+                );
                 let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
                 control[flags::SEARCHES_WORD] = 1;
                 device.write(&simulation.world.economy.control, &control);
@@ -324,7 +327,8 @@ pub(crate) mod tests {
                 let mut requests = vec![
                     0;
                     simulation
-                        .world
+                        .subsystems
+                        .economy
                         .market
                         .searches
                         .requests
@@ -332,11 +336,15 @@ pub(crate) mod tests {
                         .num_elements()
                 ];
                 requests[search::BreadColumn::Priority as usize * count] = (position + 1) as u32;
-                device.write(&simulation.world.market.searches.requests, &requests);
+                device.write(
+                    &simulation.subsystems.economy.market.searches.requests,
+                    &requests,
+                );
                 let mut successes = vec![
                     0;
                     simulation
-                        .world
+                        .subsystems
+                        .economy
                         .market
                         .searches
                         .successes
@@ -348,7 +356,10 @@ pub(crate) mod tests {
                     successes[masks + block] =
                         u32::from(block >= position / orders::COMPACTION_BLOCK as usize);
                 }
-                device.write(&simulation.world.market.searches.successes, &successes);
+                device.write(
+                    &simulation.subsystems.economy.market.searches.successes,
+                    &successes,
+                );
                 search::MarketSearch::launch_tiled(
                     &device,
                     Tiling::whole(ITEMS, 1, device.workgroup()),
@@ -358,10 +369,34 @@ pub(crate) mod tests {
                         config: simulation.world.economy.config.launch(),
                         tables: simulation.world.economy.config.tables(),
                         spatial: simulation.world.economy.spatial.buffer_arg(),
-                        proposals: simulation.world.market.work.proposals.buffer_arg(),
-                        searches: simulation.world.market.searches.requests.buffer_arg(),
-                        successes: simulation.world.market.searches.successes.buffer_arg(),
-                        scratch: simulation.world.market.work.scratch.buffer_arg(),
+                        proposals: simulation
+                            .subsystems
+                            .economy
+                            .market
+                            .work
+                            .proposals
+                            .buffer_arg(),
+                        searches: simulation
+                            .subsystems
+                            .economy
+                            .market
+                            .searches
+                            .requests
+                            .buffer_arg(),
+                        successes: simulation
+                            .subsystems
+                            .economy
+                            .market
+                            .searches
+                            .successes
+                            .buffer_arg(),
+                        scratch: simulation
+                            .subsystems
+                            .economy
+                            .market
+                            .work
+                            .scratch
+                            .buffer_arg(),
                         control: simulation.world.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         status_reset: search::StatusReset::Active,
@@ -379,7 +414,13 @@ pub(crate) mod tests {
                         actors: simulation.world.economy.actors.buffer_arg(),
                         config: simulation.world.economy.config.launch(),
                         tables: simulation.world.economy.config.tables(),
-                        proposals: simulation.world.market.work.proposals.buffer_arg(),
+                        proposals: simulation
+                            .subsystems
+                            .economy
+                            .market
+                            .work
+                            .proposals
+                            .buffer_arg(),
                         control: expected_control.buffer_arg(),
                         statuses: expected_status.buffer_arg(),
                         parameters: EconomyParameters {
@@ -394,7 +435,11 @@ pub(crate) mod tests {
                     device.read(&expected_state)?
                 );
                 assert_eq!(
-                    device.read_range(&simulation.world.market.work.scratch, 4 * count, 1)?,
+                    device.read_range(
+                        &simulation.subsystems.economy.market.work.scratch,
+                        4 * count,
+                        1
+                    )?,
                     device.read(&expected_status)?,
                 );
                 let control = device.read(&simulation.world.economy.control)?;
@@ -404,11 +449,15 @@ pub(crate) mod tests {
                 );
                 assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 1);
                 assert_eq!(
-                    device.read_range(&simulation.world.market.work.scratch, 0, 1)?,
+                    device.read_range(&simulation.subsystems.economy.market.work.scratch, 0, 1)?,
                     [peer as u32]
                 );
                 assert_eq!(
-                    device.read_range(&simulation.world.market.work.scratch, count, 1)?,
+                    device.read_range(
+                        &simulation.subsystems.economy.market.work.scratch,
+                        count,
+                        1
+                    )?,
                     [0]
                 );
             }

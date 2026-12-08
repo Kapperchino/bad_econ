@@ -204,10 +204,10 @@ impl<'a> Lifecycle<'a> {
                 "finish the current diagnostic day before advancing"
             )),
         }?;
-        let previous_execution = self.simulation.world.modes.freight_execution;
-        self.simulation.world.modes.freight_execution = FreightExecution::Buffered;
+        let previous_execution = self.simulation.subsystems.economy.modes.freight_execution;
+        self.simulation.subsystems.economy.modes.freight_execution = FreightExecution::Buffered;
         let result = self.with_replay(Self::run_day);
-        self.simulation.world.modes.freight_execution = previous_execution;
+        self.simulation.subsystems.economy.modes.freight_execution = previous_execution;
         result
     }
 
@@ -240,7 +240,8 @@ impl<'a> Lifecycle<'a> {
         let fixed = feedback::fixed_words(actors) + actors + 1;
         let current = self
             .simulation
-            .world
+            .subsystems
+            .economy
             .market
             .work
             .feedback
@@ -254,7 +255,8 @@ impl<'a> Lifecycle<'a> {
             .world
             .device
             .admit("seller demand observations", (words * WORD_BYTES) as u64)?;
-        self.simulation.world.market.work.feedback = self.simulation.world.device.empty(words);
+        self.simulation.subsystems.economy.market.work.feedback =
+            self.simulation.world.device.empty(words);
         Ok(())
     }
 
@@ -262,7 +264,7 @@ impl<'a> Lifecycle<'a> {
         self.simulation.timings.clear();
         let checks = match (
             &self.simulation.subsystems.finance,
-            self.simulation.world.modes.freight_execution,
+            self.simulation.subsystems.economy.modes.freight_execution,
         ) {
             (None, FreightExecution::Buffered) => PhaseChecks::Batched,
             _ => PhaseChecks::Immediate,

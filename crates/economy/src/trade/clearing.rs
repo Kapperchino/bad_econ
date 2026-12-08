@@ -1,7 +1,8 @@
+use super::Markets;
 use super::feedback::FeedbackTiming;
 use super::submission::MarketBuyers;
 use super::{BidRequest, MarketRound, MarketTurn, MatchingState};
-use crate::{flags::EventStatus, scratch::ScratchRegion, subsystem::Trace, world::World};
+use crate::{flags::EventStatus, scratch::ScratchRegion, subsystem::Trace};
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::control::ControlWords,
@@ -10,12 +11,12 @@ use bad_econ_compute::{
 use bad_econ_domain::{Market, PhaseEvidence};
 
 pub struct MarketClearing<'a> {
-    world: &'a mut World,
+    markets: Markets<'a>,
 }
 
 impl<'a> MarketClearing<'a> {
-    pub(crate) fn new(world: &'a mut World) -> Self {
-        Self { world }
+    pub(crate) fn new(markets: Markets<'a>) -> Self {
+        Self { markets }
     }
 
     pub(crate) fn market_result(&mut self, evidence: &mut PhaseEvidence) -> Result<()> {
@@ -28,7 +29,8 @@ impl<'a> MarketClearing<'a> {
         counters: ControlLayout,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        self.world
+        self.markets
+            .world
             .faults()
             .result(FaultFlags::gather(&counters.faults)?)?;
         evidence.frontier_depth = evidence.frontier_depth.max(counters.progress as usize);
@@ -41,8 +43,8 @@ impl<'a> MarketClearing<'a> {
         turn: MarketTurn,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
-        self.world
-            .markets()
+        self.markets
+            .context()
             .collect_producer_bids(turn.market, BidRequest::Open(turn))?;
         self.device_market(turn, evidence)
     }
@@ -61,36 +63,40 @@ impl<'a> MarketClearing<'a> {
         evidence: &mut PhaseEvidence,
         buyers: MarketBuyers,
     ) -> Result<MatchingState> {
-        let mut round = MarketRound::open(self.world, turn)?;
-        let submission = round.submission().submit(self.world, buyers)?;
+        let mut round = MarketRound::open(self.markets.shared(), turn)?;
+        let submission = round.submission().submit(&mut self.markets, buyers)?;
         round.parameters.sort_source = submission.sort_source;
-        let matching = round.complete_matching(self.world, submission.activity)?;
-        round.finish_commercial(self.world);
+        let matching = round.complete_matching(&mut self.markets, submission.activity)?;
+        round.finish_commercial(self.markets.shared());
         let feedback = match (turn.market, &matching) {
             (Market::Household, MatchingState::Exhausted) => FeedbackTiming::Terminal,
             (Market::Household, _) => FeedbackTiming::During,
             _ => FeedbackTiming::Terminal,
         };
-        round.record_feedback(self.world, feedback)?;
+        round.record_feedback(&mut self.markets, feedback)?;
         if let Trace::Record = turn.trace {
-            self.world.faults().check()?;
+            self.markets.world.faults().check()?;
             self.record_market_decisions(round.count, evidence)?;
         }
         Ok(matching)
     }
 
     pub fn continue_input(&mut self, turn: MarketTurn, capacity: usize) -> Result<MatchingState> {
-        let mut round = MarketRound::reopen_input(self.world, turn)?;
+        let mut round = MarketRound::reopen_input(self.markets.shared(), turn)?;
         round.parameters.sort_source = round
             .submission()
-            .submit_input_continuation(self.world, capacity)?;
-        round.finish_commercial(self.world);
-        round.record_feedback(self.world, FeedbackTiming::Terminal)?;
+            .submit_input_continuation(&mut self.markets, capacity)?;
+        round.finish_commercial(self.markets.shared());
+        round.record_feedback(&mut self.markets, FeedbackTiming::Terminal)?;
         Ok(MatchingState::DeviceInput { capacity })
     }
 
     fn read_market_control(&mut self) -> Result<ControlLayout> {
-        ControlWords::record(&self.world.device, &self.world.economy.control)?.layout()
+        ControlWords::record(
+            &self.markets.world.device,
+            &self.markets.world.economy.control,
+        )?
+        .layout()
     }
 
     fn record_market_decisions(
@@ -98,8 +104,8 @@ impl<'a> MarketClearing<'a> {
         count: usize,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        let statuses = self.world.device.read_range(
-            &self.world.market.work.scratch,
+        let statuses = self.markets.world.device.read_range(
+            &self.markets.runtime.market.work.scratch,
             ScratchRegion::Statuses.start(count),
             count,
         )?;

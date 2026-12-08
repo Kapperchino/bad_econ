@@ -5,12 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-testing = []
+testing = ["bad_econ_markets/testing"]
 
 [dependencies]
 bad_econ_compute.workspace = true
 bad_econ_domain.workspace = true
-bad_econ_economy.workspace = true
+bad_econ_world.workspace = true
+bad_econ_agents.workspace = true
+bad_econ_markets.workspace = true
 anyhow.workspace = true
 burn.workspace = true
 burn-wgpu.workspace = true
@@ -22,4 +24,4 @@ serde.workspace = true
 [dev-dependencies]
 bad_econ_compute = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
-bad_econ_economy = { workspace = true, features = ["testing"] }
+bad_econ_world = { workspace = true, features = ["testing"] }

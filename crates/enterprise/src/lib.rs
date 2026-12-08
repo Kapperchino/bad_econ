@@ -1,7 +1,7 @@
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::system::Partitioning;
-use bad_econ_economy::buffers::DeviceEconomy;
-use bad_econ_economy::state::*;
+use bad_econ_world::buffers::DeviceEconomy;
+use bad_econ_world::state::*;
 pub mod acquisitions;
 mod assets;
 pub mod formation;
@@ -27,11 +27,11 @@ use bad_econ_domain::{
     ActorKind, Field, Good, MOVING_FARE,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
-use bad_econ_economy::configuration::{
+use bad_econ_world::configuration::{
     EconomyConfig, HomeProduction, HouseholdMembers, MarketTables,
 };
-use bad_econ_economy::policy::{POLICY_SCALE, REVIEW_DAYS};
-use bad_econ_economy::registry::{
+use bad_econ_world::policy::{POLICY_SCALE, REVIEW_DAYS};
+use bad_econ_world::registry::{
     records::{
         ProposedRecord, RecordBuffers, RecordCountBuffers, RecordCountBuffersLaunch, count_records,
     },
@@ -154,7 +154,7 @@ impl Kernel for EntryQuotes {
                     input.day,
                     &members,
                 );
-                bad_econ_economy::households::mobility::prepare_quotes(
+                bad_econ_markets::households::mobility::prepare_quotes(
                     &input.tables,
                     &mut economy,
                     &input.spatial,
@@ -232,7 +232,7 @@ fn requests(
         if comptime!(config.home_production == HomeProduction::Available)
             && economy.actors.kind(actor).is_household()
         {
-            bad_econ_economy::households::mobility::plan_move(
+            bad_econ_markets::households::mobility::plan_move(
                 tables, economy, spatial, quotes, actor, day,
             );
         }
@@ -271,7 +271,7 @@ fn requests(
             );
             let located = source < config.actors;
             let authorized = located
-                && bad_econ_economy::property::PropertySite::new(select(located, source, actor))
+                && bad_econ_agents::property::PropertySite::new(select(located, source, actor))
                     .authorized(&economy.ledger, actor);
             if !authorized {
                 proposal = 0;
@@ -325,7 +325,7 @@ fn requests(
             action = KernelRequest::bare(RequestKind::Estate);
         }
         let pending = economy.ledger.number(Field::PendingCapacity, actor);
-        let building = bad_econ_economy::property::PropertySite::new(actor)
+        let building = bad_econ_agents::property::PropertySite::new(actor)
             .has_construction_project(&economy.ledger);
         if !kind.is_household() && status.is(EnterpriseState::Operating) && pending > 0 && !building
         {
@@ -420,7 +420,7 @@ pub fn propose(
     records: RecordBuffers<'_>,
     day: u32,
 ) {
-    bad_econ_economy::market::construction::refresh(DeviceEconomy {
+    bad_econ_markets::market::construction::refresh(DeviceEconomy {
         device,
         state,
         actors,

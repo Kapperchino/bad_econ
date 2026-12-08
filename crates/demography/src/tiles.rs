@@ -17,7 +17,7 @@ use bad_econ_compute::{
     system::{Members, Partitioning},
 };
 use bad_econ_domain::{Field, Good, GoodAccount, codes::StateCode};
-use bad_econ_economy::state::{ReadLedger, ReadLedgerExpand, read_ledger};
+use bad_econ_world::state::{ReadLedger, ReadLedgerExpand, read_ledger};
 use cubecl::prelude::*;
 use cubecl::tile::Tile;
 

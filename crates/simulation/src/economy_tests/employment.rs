@@ -46,16 +46,16 @@ pub(crate) mod tests {
         initial.set(Field::RentArrears, mill, arrears);
         let mut sim =
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
-        let posting = sim.world.markets().first_round_parameters(
+        let posting = sim.markets_ref().context().first_round_parameters(
             Phase::Proposal,
             Market::Labor,
             initial.actors.len(),
         )?;
-        sim.world.markets().run_stage(
+        sim.markets_ref().context().run_stage(
             EconomyStage::Local,
             initial.actors.len(),
             &posting,
-            &sim.world.market.work.proposals,
+            &sim.subsystems.economy.market.work.proposals,
         );
         sim.world.faults().check()?;
         let mut stressed = sim.download()?;
@@ -66,11 +66,11 @@ pub(crate) mod tests {
         stressed.set(Field::Slots, mill, 0);
         let saved = serde_json::to_vec(&Checkpoint::new(&scenario, &stressed)?)?;
         let mut restored = Simulation::from_checkpoint(serde_json::from_slice(&saved)?, device)?;
-        restored.world.markets().run_stage(
+        restored.markets_ref().context().run_stage(
             EconomyStage::Local,
             initial.actors.len(),
             &posting,
-            &restored.world.market.work.proposals,
+            &restored.subsystems.economy.market.work.proposals,
         );
         restored.world.faults().check()?;
         let recovered = restored.download()?;
@@ -216,13 +216,13 @@ pub(crate) mod tests {
                     .device
                     .write(&sim.world.economy.state, bytemuck::cast_slice(&values));
                 let params = match case.decision {
-                    WageDecision::Hiring => sim.world.markets().first_round_parameters(
+                    WageDecision::Hiring => sim.markets_ref().context().first_round_parameters(
                         Phase::Proposal,
                         Market::Labor,
                         rows,
                     )?,
                     WageDecision::Review { days_late } => {
-                        let mut params = sim.world.markets().first_round_parameters(
+                        let mut params = sim.markets_ref().context().first_round_parameters(
                             Phase::AccountsDecisions,
                             Market::Labor,
                             rows,
@@ -231,11 +231,11 @@ pub(crate) mod tests {
                         params
                     }
                 };
-                sim.world.markets().run_stage(
+                sim.markets_ref().context().run_stage(
                     EconomyStage::Local,
                     rows,
                     &params,
-                    &sim.world.market.work.proposals,
+                    &sim.subsystems.economy.market.work.proposals,
                 );
                 sim.world.faults().check()?;
                 let word = (Field::Wage as usize * stride + firm) * TICK_WORDS + LOW_WORD;

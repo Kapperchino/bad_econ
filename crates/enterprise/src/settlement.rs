@@ -12,7 +12,7 @@ use bad_econ_domain::{
     property::PropertyConfig,
     railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY,
 };
-use bad_econ_economy::registry::request::{RequestKind, RequestWord};
+use bad_econ_world::registry::request::{RequestKind, RequestWord};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashMap},

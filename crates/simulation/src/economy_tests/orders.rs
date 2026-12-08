@@ -96,7 +96,7 @@ pub(crate) mod tests {
         let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
         let simulation = Simulation::new(scenario, bad_econ_compute::testing::device(64)?)?;
         let count = simulation.world.metadata.actors.len();
-        let mut parameters = simulation.world.markets().first_round_parameters(
+        let mut parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::Commitment,
             Market::Input(Good::Grain),
             count,
@@ -106,15 +106,35 @@ pub(crate) mod tests {
         control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
         control[CONSTRUCTED_EVENTS_WORD] = 1;
         control[SEARCHES_WORD] = 1;
-        let mut scratch = vec![0; simulation.world.market.work.scratch.meta.num_elements()];
+        let mut scratch = vec![
+            0;
+            simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .scratch
+                .meta
+                .num_elements()
+        ];
         scratch[0] = 1;
-        let mut proposals =
-            vec![NO_ACTOR; simulation.world.market.work.proposals.meta.num_elements()];
+        let mut proposals = vec![
+            NO_ACTOR;
+            simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .proposals
+                .meta
+                .num_elements()
+        ];
         proposals[ProposalLayout::ACTOR] = 2;
         let mut successes = vec![
             0;
             simulation
-                .world
+                .subsystems
+                .economy
                 .market
                 .searches
                 .successes
@@ -126,7 +146,8 @@ pub(crate) mod tests {
         let requests = vec![
             0;
             simulation
-                .world
+                .subsystems
+                .economy
                 .market
                 .searches
                 .requests
@@ -135,29 +156,41 @@ pub(crate) mod tests {
         ];
         for (buffer, words) in [
             (&simulation.world.economy.control, &control),
-            (&simulation.world.market.work.scratch, &scratch),
-            (&simulation.world.market.work.proposals, &proposals),
-            (&simulation.world.market.searches.successes, &successes),
-            (&simulation.world.market.searches.requests, &requests),
+            (&simulation.subsystems.economy.market.work.scratch, &scratch),
+            (
+                &simulation.subsystems.economy.market.work.proposals,
+                &proposals,
+            ),
+            (
+                &simulation.subsystems.economy.market.searches.successes,
+                &successes,
+            ),
+            (
+                &simulation.subsystems.economy.market.searches.requests,
+                &requests,
+            ),
         ] {
             simulation.world.device.write(buffer, words);
         }
         let preserved = || -> Result<()> {
             for (buffer, words) in [
-                (&simulation.world.market.work.scratch, &scratch),
+                (&simulation.subsystems.economy.market.work.scratch, &scratch),
                 (&simulation.world.economy.control, &control),
-                (&simulation.world.market.work.proposals, &proposals),
+                (
+                    &simulation.subsystems.economy.market.work.proposals,
+                    &proposals,
+                ),
             ] {
                 assert_eq!(&simulation.world.device.read(buffer)?, words);
             }
             Ok(())
         };
         for stage in [EconomyStage::GroupCompactFill, EconomyStage::GroupRanges] {
-            simulation.world.markets().run_stage(
+            simulation.markets_ref().context().run_stage(
                 stage,
                 count,
                 &parameters,
-                &simulation.world.market.work.proposals,
+                &simulation.subsystems.economy.market.work.proposals,
             );
             preserved()?;
         }
@@ -193,23 +226,33 @@ pub(crate) mod tests {
         let mut simulation = Simulation::new(scenario, bad_econ_compute::testing::device(64)?)?;
         let count = initial.actors.len();
         let firm = 97;
-        let mut parameters = simulation.world.markets().first_round_parameters(
+        let mut parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Household,
             count,
         )?;
         parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
         parameters.sort_source = ScratchRegion::AlternatePeers.start(count) as u32;
-        let mut proposals = vec![0; simulation.world.market.work.proposals.meta.num_elements()];
+        let mut proposals = vec![
+            0;
+            simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .proposals
+                .meta
+                .num_elements()
+        ];
         for actor in 0..count {
             proposals[actor * ProposalLayout::WORDS + ProposalLayout::ACTOR] = firm as u32;
             proposals[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 7;
         }
         proposals[64 * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 9;
-        simulation
-            .world
-            .device
-            .write(&simulation.world.market.work.proposals, &proposals);
+        simulation.world.device.write(
+            &simulation.subsystems.economy.market.work.proposals,
+            &proposals,
+        );
         for case in [
             FeedbackCase::Active,
             FeedbackCase::Empty,
@@ -229,7 +272,17 @@ pub(crate) mod tests {
                 .world
                 .device
                 .write(&simulation.world.economy.control, &control);
-            let mut feedback = vec![0; simulation.world.market.work.feedback.meta.num_elements()];
+            let mut feedback = vec![
+                0;
+                simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .work
+                    .feedback
+                    .meta
+                    .num_elements()
+            ];
             let base = FeedbackHeader::WORDS + firm * TICK_WORDS;
             if let FeedbackCase::Overflow = case {
                 feedback[base] = u32::MAX - 8;
@@ -237,7 +290,17 @@ pub(crate) mod tests {
             }
             let buyers = ScratchRegion::AlternateBuyers.start(count);
             let statuses = ScratchRegion::Statuses.start(count);
-            let mut scratch = vec![0; simulation.world.market.work.scratch.meta.num_elements()];
+            let mut scratch = vec![
+                0;
+                simulation
+                    .subsystems
+                    .economy
+                    .market
+                    .work
+                    .scratch
+                    .meta
+                    .num_elements()
+            ];
             scratch[buyers..buyers + 3].copy_from_slice(&[64, 37, 3]);
             scratch[statuses..statuses + count].fill(EventStatus::Rejected as u32);
             scratch[statuses + 37] = EventStatus::Accepted as u32;
@@ -245,15 +308,15 @@ pub(crate) mod tests {
                 &simulation.world.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
+            simulation.world.device.write(
+                &simulation.subsystems.economy.market.work.feedback,
+                &feedback,
+            );
             simulation
                 .world
                 .device
-                .write(&simulation.world.market.work.feedback, &feedback);
-            simulation
-                .world
-                .device
-                .write(&simulation.world.market.work.scratch, &scratch);
-            simulation.world.journal().record_feedback(
+                .write(&simulation.subsystems.economy.market.work.scratch, &scratch);
+            simulation.markets().journal().record_feedback(
                 count,
                 &parameters,
                 FeedbackOrigin::Boundary(FeedbackSource::Constructed),
@@ -261,7 +324,7 @@ pub(crate) mod tests {
             let actual = simulation
                 .world
                 .device
-                .read(&simulation.world.market.work.feedback)?;
+                .read(&simulation.subsystems.economy.market.work.feedback)?;
             let expected = match case {
                 FeedbackCase::Active => [16, 0, 0],
                 FeedbackCase::Empty | FeedbackCase::Faulted => [0, 0, 0],
@@ -288,7 +351,7 @@ pub(crate) mod tests {
         let count = scenario.initial()?.actors.len();
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
-        let mut parameters = simulation.world.markets().first_round_parameters(
+        let mut parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Household,
             count,
@@ -296,26 +359,43 @@ pub(crate) mod tests {
         parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
         let words =
             FeedbackTile::of(FeedbackOrder::of(&parameters), device.workgroup()).words(count);
-        let opening = device.read(&simulation.world.market.work.feedback)?;
+        let opening = device.read(&simulation.subsystems.economy.market.work.feedback)?;
         let record = |simulation: &mut Simulation| -> Result<Vec<u32>> {
-            device.write(&simulation.world.market.work.feedback, &opening);
-            simulation.world.journal().record_feedback(
+            device.write(
+                &simulation.subsystems.economy.market.work.feedback,
+                &opening,
+            );
+            simulation.markets().journal().record_feedback(
                 count,
                 &parameters,
                 FeedbackOrigin::Boundary(FeedbackSource::Constructed),
             )?;
-            device.read(&simulation.world.market.work.feedback)
+            device.read(&simulation.subsystems.economy.market.work.feedback)
         };
         let expected = record(&mut simulation)?;
-        simulation.world.market.work.journal = device.empty(1);
+        simulation.subsystems.economy.market.work.journal = device.empty(1);
         assert_eq!(record(&mut simulation)?, expected);
         assert_eq!(
-            simulation.world.market.work.journal.meta.num_elements(),
+            simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .journal
+                .meta
+                .num_elements(),
             words
         );
         assert_eq!(record(&mut simulation)?, expected);
         assert_eq!(
-            simulation.world.market.work.journal.meta.num_elements(),
+            simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .journal
+                .meta
+                .num_elements(),
             words
         );
         Ok(())

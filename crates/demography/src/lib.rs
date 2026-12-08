@@ -1,7 +1,7 @@
 use bad_econ_compute::system::{
     DRAW, HOUSEHOLD, METRIC, PEOPLE, PERSON, PERSON_WORD, RANGE_WORD, TABLE, WORD,
 };
-use bad_econ_economy::buffers::DeviceEconomy;
+use bad_econ_world::buffers::DeviceEconomy;
 mod cohorts;
 mod households;
 mod kernels;
@@ -23,8 +23,8 @@ use bad_econ_domain::{
     ActorKind, ActorRows, Field, Identity, NextIdentity, Phase, Scenario, ScenarioConfig, State,
     codes::WordCode, demography::*,
 };
-use bad_econ_economy::configuration::FoodRationing;
-use bad_econ_economy::registry::records::PendingRecord;
+use bad_econ_world::configuration::FoodRationing;
+use bad_econ_world::registry::records::PendingRecord;
 use burn_wgpu::CubeTensor;
 use bytemuck::Pod;
 use cubecl::prelude::*;

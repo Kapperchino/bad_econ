@@ -552,7 +552,7 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
                 &gpu.world.device,
                 &pending,
                 expected.next_identity,
-                &gpu.world.market.work.scratch,
+                &gpu.subsystems.economy.market.work.scratch,
             )?
             .download(&gpu.world.device, &expected, CopyDirection::Save)?;
         replace_people_preserving_workers(&mut expected, people);
@@ -700,7 +700,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
             &reference.world.device,
             &pending,
             expected.next_identity,
-            &reference.world.market.work.scratch,
+            &reference.subsystems.economy.market.work.scratch,
         )?
         .download(&reference.world.device, &expected, CopyDirection::Save)?;
     replace_people_preserving_workers(&mut expected, people);
@@ -888,7 +888,7 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
                 &reference.world.device,
                 &pending,
                 expected.next_identity,
-                &reference.world.market.work.scratch,
+                &reference.subsystems.economy.market.work.scratch,
             )?
             .download(&reference.world.device, &expected, CopyDirection::Save)?;
         replace_people_preserving_workers(&mut expected, people);

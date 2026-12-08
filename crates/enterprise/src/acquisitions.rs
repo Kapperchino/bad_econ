@@ -6,7 +6,7 @@ use bad_econ_domain::{
     company::{AcquisitionScope, BusinessLine, Company, CompanySize, OwnerStubbornness},
     enterprise::{EnterpriseModel, EnterpriseState, Ownership},
 };
-use bad_econ_economy::registry::request::{Request, RequestWord};
+use bad_econ_world::registry::request::{Request, RequestWord};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct CompanyFounders(BTreeMap<Identity, Identity>);

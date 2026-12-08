@@ -1,4 +1,5 @@
 use super::{CheckoutPool, LargeTier, MarketRound, MarketScale};
+use super::{Markets, MarketsRef};
 use crate::scratch;
 use crate::{
     EconomyStage,
@@ -19,7 +20,6 @@ use crate::{
     policy::RETAINED_LABOR_ROUND,
     spatial::{DISCOVERY_BLOCK, QUERY_GRID, SpatialGrid},
     subsystem::Trace,
-    world::World,
 };
 use anyhow::Result;
 use bad_econ_compute::capabilities::{Backend, Platform};
@@ -46,9 +46,9 @@ enum BrokerSearch {
 }
 
 impl BrokerSearch {
-    fn new(world: &World, round: &MarketRound) -> Self {
+    fn new(markets: MarketsRef<'_>, round: &MarketRound) -> Self {
         use bad_econ_domain::enterprise::CommercialNetworks;
-        let networks = world.economy.config.commercial_networks;
+        let networks = markets.world.economy.config.commercial_networks;
         let exchange = search::exchange::applies(networks, round.market);
         match (exchange, networks) {
             (false, _) => Self::Disabled,
@@ -111,8 +111,8 @@ pub(super) struct OrderPreparation {
 }
 
 impl OrderPreparation {
-    pub(super) fn order_collection(&self, world: &World) -> OrderCollection {
-        let capabilities = world.device.capabilities;
+    pub(super) fn order_collection(&self, markets: MarketsRef<'_>) -> OrderCollection {
+        let capabilities = markets.world.device.capabilities;
         match (
             self.round.market,
             self.round.trace,
@@ -133,99 +133,101 @@ impl OrderPreparation {
 
     pub(super) fn prepare_orders(
         self,
-        world: &mut World,
+        markets: &mut Markets<'_>,
         collection: OrderCollection,
     ) -> Result<()> {
-        let search = OrderSearch::new(self.round, world, collection);
+        let search = OrderSearch::new(self.round, markets.shared(), collection);
         let preparation = Preparation::new(self.round.market, self.round.round.index());
-        search.refresh_index(world, preparation);
-        let grain = search.grain_search(world);
-        search.prepare_suppliers(world, grain);
+        search.refresh_index(markets.shared(), preparation);
+        let grain = search.grain_search(markets.shared());
+        search.prepare_suppliers(markets.shared(), grain);
         let boundary = match self.round.market {
             Market::Labor | Market::Payroll => {
-                self.prepare_proposals(world, preparation);
+                self.prepare_proposals(markets.shared(), preparation);
                 Boundary::Pending
             }
-            _ => search.collect(world, grain)?,
+            _ => search.collect(markets, grain)?,
         };
         match boundary {
             Boundary::Prepared => (),
-            Boundary::Pending => self.round.launch_market_boundary(world),
+            Boundary::Pending => self.round.launch_market_boundary(markets.shared()),
         }
         Ok(())
     }
 
-    pub(super) fn checkout_tile(mut self, world: &World) -> u32 {
+    pub(super) fn checkout_tile(mut self, markets: MarketsRef<'_>) -> u32 {
         self.round.parameters.sort_source =
             scratch::ScratchRegion::AlternatePeers.start(self.round.count) as u32;
-        let search = OrderSearch::new(self.round, world, OrderCollection::Bitmap);
+        let search = OrderSearch::new(self.round, markets, OrderCollection::Bitmap);
         for step in [CheckoutStep::RefreshOffers, CheckoutStep::Place] {
-            search.launch(world, SearchStage::Checkout(step));
+            search.launch(markets, SearchStage::Checkout(step));
         }
-        self.sort_tiles(world, &search, self.round.parameters.sort_count as usize);
-        search.launch(world, SearchStage::Checkout(CheckoutStep::Fill));
-        search.launch(world, SearchStage::Checkout(CheckoutStep::Post));
+        self.sort_tiles(markets, &search, self.round.parameters.sort_count as usize);
+        search.launch(markets, SearchStage::Checkout(CheckoutStep::Fill));
+        search.launch(markets, SearchStage::Checkout(CheckoutStep::Post));
         self.round.parameters.sort_source
     }
 
-    pub(super) fn fill_checkout(self, world: &World) {
-        OrderSearch::new(self.round, world, OrderCollection::Bitmap)
-            .launch(world, SearchStage::Checkout(CheckoutStep::Fill));
+    pub(super) fn fill_checkout(self, markets: MarketsRef<'_>) {
+        OrderSearch::new(self.round, markets, OrderCollection::Bitmap)
+            .launch(markets, SearchStage::Checkout(CheckoutStep::Fill));
     }
 
-    pub(super) fn sort_input_queue(mut self, world: &World, limit: usize) -> u32 {
+    pub(super) fn sort_input_queue(mut self, markets: MarketsRef<'_>, limit: usize) -> u32 {
         self.round.parameters.sort_count = limit as u32;
-        let search = OrderSearch::new(self.round, world, OrderCollection::InputQueue);
+        let search = OrderSearch::new(self.round, markets, OrderCollection::InputQueue);
         self.round.parameters.sort_source =
             scratch::ScratchRegion::AlternatePeers.start(self.round.count) as u32;
-        self.sort_tiles(world, &search, limit);
+        self.sort_tiles(markets, &search, limit);
         self.round.parameters.sort_source
     }
 
-    fn sort_tiles(&self, world: &World, search: &OrderSearch, limit: usize) {
+    fn sort_tiles(&self, markets: MarketsRef<'_>, search: &OrderSearch, limit: usize) {
         match TileSort::new(limit) {
             TileSort::Single => {
-                search.launch(world, SearchStage::Checkout(CheckoutStep::SortRanged))
+                search.launch(markets, SearchStage::Checkout(CheckoutStep::SortRanged))
             }
             TileSort::Merged => {
-                search.launch(world, SearchStage::Checkout(CheckoutStep::SortTiles));
-                search.launch(world, SearchStage::Checkout(CheckoutStep::MergeTiles));
+                search.launch(markets, SearchStage::Checkout(CheckoutStep::SortTiles));
+                search.launch(markets, SearchStage::Checkout(CheckoutStep::MergeTiles));
                 self.round
-                    .launch_stage(world, EconomyStage::QueueRanges, limit);
+                    .launch_stage(markets, EconomyStage::QueueRanges, limit);
             }
         }
     }
 
-    fn prepare_proposals(self, world: &World, preparation: Preparation) {
+    fn prepare_proposals(self, markets: MarketsRef<'_>, preparation: Preparation) {
         let stage = match preparation {
             Preparation::RetainedLabor => EconomyStage::ProposeRetainedCompact,
             _ => EconomyStage::ProposeCompact,
         };
-        self.round.launch_stage(world, stage, self.round.count);
+        self.round.launch_stage(markets, stage, self.round.count);
         parallel::scan(
-            &world.device,
-            &world.market.work.scratch,
+            &markets.world.device,
+            &markets.runtime.market.work.scratch,
             scratch::ScratchRegion::Totals.start(self.round.count),
-            self.round.count.div_ceil(world.device.workgroup() as usize),
+            self.round
+                .count
+                .div_ceil(markets.world.device.workgroup() as usize),
         );
         self.round
-            .launch_stage(world, EconomyStage::GroupCompactFill, self.round.count);
+            .launch_stage(markets, EconomyStage::GroupCompactFill, self.round.count);
     }
 
-    pub(super) fn compact_sparse_input(self, world: &World) {
-        let search = OrderSearch::new(self.round, world, OrderCollection::Bitmap);
-        search.scan_successes(world);
-        search.launch(world, SearchStage::Compact);
+    pub(super) fn compact_sparse_input(self, markets: MarketsRef<'_>) {
+        let search = OrderSearch::new(self.round, markets, OrderCollection::Bitmap);
+        search.scan_successes(markets);
+        search.launch(markets, SearchStage::Compact);
     }
 }
 impl OrderSearch {
-    fn new(round: MarketRound, world: &World, collection: OrderCollection) -> Self {
-        let members = match (round.market, world.economy.config.home_production) {
+    fn new(round: MarketRound, markets: MarketsRef<'_>, collection: OrderCollection) -> Self {
+        let members = match (round.market, markets.world.economy.config.home_production) {
             (
                 Market::Household | Market::Consumer(Good::Bread) | Market::Input(Good::Bread),
                 HomeProduction::Unavailable,
             ) => round.count,
-            _ => world.metadata.actors.firms(),
+            _ => markets.world.metadata.actors.firms(),
         };
         Self {
             round,
@@ -235,11 +237,11 @@ impl OrderSearch {
         }
     }
 
-    fn shop_directory(&self, world: &World) -> search::ShopDirectory {
+    pub fn shop_directory(&self, markets: MarketsRef<'_>) -> search::ShopDirectory {
         use crate::market::demand::ConsumerReserves;
-        use search::ShopDirectory;
+        pub use search::ShopDirectory;
         match (
-            world.economy.config.store_network,
+            markets.world.economy.config.store_network,
             self.round.consumer_reserves(),
         ) {
             (StoreNetwork::Separate, ConsumerReserves::Capture) => ShopDirectory::Save,
@@ -248,10 +250,10 @@ impl OrderSearch {
         }
     }
 
-    fn refresh_index(&self, world: &World, preparation: Preparation) {
+    fn refresh_index(&self, markets: MarketsRef<'_>, preparation: Preparation) {
         let refresh = match (self.round.market, preparation) {
             (Market::Household, Preparation::Repeat) => {
-                world.economy.config.store_network == StoreNetwork::Combined
+                markets.world.economy.config.store_network == StoreNetwork::Combined
             }
             (
                 Market::Labor
@@ -263,47 +265,52 @@ impl OrderSearch {
             | (Market::Input(_) | Market::Consumer(_), Preparation::First) => true,
             _ => false,
         };
-        if refresh && self.shop_directory(world) != search::ShopDirectory::Reuse {
-            let cells = SpatialGrid::market(world.scenario.config()).cells() as usize;
+        if refresh && self.shop_directory(markets) != search::ShopDirectory::Reuse {
+            let cells = SpatialGrid::market(markets.world.scenario.config()).cells() as usize;
             self.round
-                .launch_stage(world, EconomyStage::IndexCount, self.members);
+                .launch_stage(markets, EconomyStage::IndexCount, self.members);
             parallel::scan(
-                &world.device,
-                &world.market.work.scratch,
+                &markets.world.device,
+                &markets.runtime.market.work.scratch,
                 self.round.count,
-                self.members.div_ceil(world.device.workgroup() as usize),
+                self.members
+                    .div_ceil(markets.world.device.workgroup() as usize),
             );
             indexing::MarketIndex::launch_tiled(
-                &world.device,
-                Tiling::whole(ITEMS, self.members.max(cells + 1), world.device.workgroup()),
+                &markets.world.device,
+                Tiling::whole(
+                    ITEMS,
+                    self.members.max(cells + 1),
+                    markets.world.device.workgroup(),
+                ),
                 |_| indexing::IndexInputLaunch {
-                    config: world.economy.config.launch(),
-                    spatial: world.economy.spatial.buffer_arg(),
-                    scratch: world.market.work.scratch.buffer_arg(),
-                    control: world.economy.control.buffer_arg(),
+                    config: markets.world.economy.config.launch(),
+                    spatial: markets.world.economy.spatial.buffer_arg(),
+                    scratch: markets.runtime.market.work.scratch.buffer_arg(),
+                    control: markets.world.economy.control.buffer_arg(),
                     parameters: self.round.parameters.launch(),
                 },
             );
         }
     }
 
-    fn bread_offers(&self, world: &World) -> BreadOffers {
+    fn bread_offers(&self, markets: MarketsRef<'_>) -> BreadOffers {
         match (
             self.round.checkout,
-            world.economy.config.spatial_side,
-            world.device.capabilities.backend,
+            markets.world.economy.config.spatial_side,
+            markets.world.device.capabilities.backend,
         ) {
             (CheckoutPool::Pooled, 1, Backend::Metal) => BreadOffers::Indexed,
             _ => BreadOffers::Scanned,
         }
     }
 
-    fn input_offers(&self, world: &World) -> Option<SupplySource> {
+    fn input_offers(&self, markets: MarketsRef<'_>) -> Option<SupplySource> {
         match (
             self.round.market,
             self.round.scale,
-            world.device.capabilities.backend,
-            BrokerSearch::new(world, &self.round),
+            markets.world.device.capabilities.backend,
+            BrokerSearch::new(markets, &self.round),
         ) {
             (Market::Input(Good::Bread | Good::Grain | Good::Flour), _, _, _) => None,
             (Market::Input(_), MarketScale::Large(_), Backend::Metal, BrokerSearch::Disabled) => {
@@ -316,9 +323,9 @@ impl OrderSearch {
         }
     }
 
-    fn staple_shops(&self, world: &World) -> StapleShops {
-        let config = &world.economy.config;
-        let capabilities = world.device.capabilities;
+    fn staple_shops(&self, markets: MarketsRef<'_>) -> StapleShops {
+        let config = &markets.world.economy.config;
+        let capabilities = markets.world.device.capabilities;
         match (
             (self.round.market, config.economy),
             capabilities.platform,
@@ -337,14 +344,14 @@ impl OrderSearch {
         }
     }
 
-    fn grain_search(&self, world: &World) -> GrainSearch {
+    fn grain_search(&self, markets: MarketsRef<'_>) -> GrainSearch {
         match (
             self.round.market,
-            world.economy.config.home_production,
-            world.economy.config.spatial_side,
+            markets.world.economy.config.home_production,
+            markets.world.economy.config.spatial_side,
             self.round.scale,
             self.round.parameters.scan,
-            world.device.capabilities.planes.min,
+            markets.world.device.capabilities.planes.min,
         ) {
             (
                 Market::Input(Good::Grain),
@@ -353,17 +360,19 @@ impl OrderSearch {
                 MarketScale::Large(_),
                 ScanMode::Plane,
                 32,
-            ) if world.economy.config.economy != Economy::Industrial => GrainSearch::FirmIndex,
+            ) if markets.world.economy.config.economy != Economy::Industrial => {
+                GrainSearch::FirmIndex
+            }
             _ => GrainSearch::Standard,
         }
     }
 
-    fn quote_source(&self, world: &World) -> QuoteSource {
+    fn quote_source(&self, markets: MarketsRef<'_>) -> QuoteSource {
         let capacity = self.round.count / self.members.max(1);
         match (
             self.round.market,
             self.round.scale,
-            world.economy.config.spatial_side,
+            markets.world.economy.config.spatial_side,
             capacity,
         ) {
             (
@@ -382,53 +391,53 @@ impl OrderSearch {
         }
     }
 
-    fn prepare_suppliers(&self, world: &World, grain: GrainSearch) {
+    fn prepare_suppliers(&self, markets: MarketsRef<'_>, grain: GrainSearch) {
         if matches!(
             self.round.market,
             Market::Input(Good::Bread) | Market::Consumer(_) | Market::Household
         ) {
-            self.launch(world, SearchStage::Supply(SupplyStep::Index));
+            self.launch(markets, SearchStage::Supply(SupplyStep::Index));
             if let Market::Input(Good::Bread) | Market::Household = self.round.market {
-                self.launch(world, SearchStage::Supply(SupplyStep::FoldQuotes));
+                self.launch(markets, SearchStage::Supply(SupplyStep::FoldQuotes));
             }
-            if self.quote_source(world) == QuoteSource::Masked {
-                self.launch(world, SearchStage::Supply(SupplyStep::QuoteMasks));
+            if self.quote_source(markets) == QuoteSource::Masked {
+                self.launch(markets, SearchStage::Supply(SupplyStep::QuoteMasks));
             }
         }
-        if self.input_offers(world) == Some(SupplySource::Listed) {
-            self.launch(world, SearchStage::Supply(SupplyStep::ListInputOffers));
+        if self.input_offers(markets) == Some(SupplySource::Listed) {
+            self.launch(markets, SearchStage::Supply(SupplyStep::ListInputOffers));
         }
-        if self.bread_offers(world) == BreadOffers::Indexed {
+        if self.bread_offers(markets) == BreadOffers::Indexed {
             if self.round.round.index() == 0 {
-                self.launch(world, SearchStage::Checkout(CheckoutStep::OrderShops));
+                self.launch(markets, SearchStage::Checkout(CheckoutStep::OrderShops));
             }
-            self.launch(world, SearchStage::Checkout(CheckoutStep::ListOffers));
+            self.launch(markets, SearchStage::Checkout(CheckoutStep::ListOffers));
         }
-        if let StapleShops::Indexed = self.staple_shops(world) {
+        if let StapleShops::Indexed = self.staple_shops(markets) {
             if self.round.round.index() == 0 {
-                self.launch(world, SearchStage::Supply(SupplyStep::IndexLocalShops));
+                self.launch(markets, SearchStage::Supply(SupplyStep::IndexLocalShops));
             }
-            self.launch(world, SearchStage::Supply(SupplyStep::IndexStapleShops));
+            self.launch(markets, SearchStage::Supply(SupplyStep::IndexStapleShops));
         }
         if let GrainSearch::FirmIndex = grain {
             let step = match self.round.round.index() {
                 0 => SupplyStep::GrainFirms,
                 _ => SupplyStep::RefreshGrain,
             };
-            self.launch(world, SearchStage::Supply(step));
+            self.launch(markets, SearchStage::Supply(step));
         }
         if let Market::Consumer(_) = self.round.market {
-            self.launch(world, SearchStage::Supply(SupplyStep::EmptySort));
-            self.launch(world, SearchStage::Supply(SupplyStep::EmptyBounds));
+            self.launch(markets, SearchStage::Supply(SupplyStep::EmptySort));
+            self.launch(markets, SearchStage::Supply(SupplyStep::EmptyBounds));
         }
     }
 
-    fn collect(&self, world: &mut World, grain: GrainSearch) -> Result<Boundary> {
+    fn collect(&self, markets: &mut Markets<'_>, grain: GrainSearch) -> Result<Boundary> {
         let round = match (
             self.round.market,
             self.round.checkout,
             self.round.round.index(),
-            world.markets().matching_rounds(self.round.market),
+            markets.context().matching_rounds(self.round.market),
             self.round.trace,
         ) {
             (Market::Household, CheckoutPool::Pooled, 0, _, _) => PreparationRound::Capture,
@@ -439,36 +448,52 @@ impl OrderSearch {
             (Market::Input(_) | Market::Consumer(_), _, _, _, _) => PreparationRound::Selected,
             _ => PreparationRound::First,
         };
-        let brokers = BrokerSearch::new(world, &self.round);
+        let brokers = BrokerSearch::new(markets.shared(), &self.round);
         brokers
             .opening()
             .iter()
-            .for_each(|&step| self.launch(world, SearchStage::Exchange(step)));
-        self.launch_prepared(world, SearchStage::Prepare(round));
+            .for_each(|&step| self.launch(markets.shared(), SearchStage::Exchange(step)));
+        self.launch_prepared(markets.shared(), SearchStage::Prepare(round));
         if let (BrokerSearch::Listings | BrokerSearch::Allocations, 0) =
             (brokers, self.round.round.index())
         {
-            search::exchange::locate_customers(world, &self.round.parameters)?;
+            search::exchange::locate_customers(
+                &*markets.world,
+                &mut markets.runtime.market,
+                &self.round.parameters,
+            )?;
         }
         brokers
             .closing()
             .iter()
-            .for_each(|&step| self.launch(world, SearchStage::Exchange(step)));
+            .for_each(|&step| self.launch(markets.shared(), SearchStage::Exchange(step)));
         if let (OrderCollection::ConsumerMask, MarketScale::Large(LargeTier::Regional), 1) = (
             self.collection,
             self.round.scale,
-            world.economy.config.spatial_side,
+            markets.world.economy.config.spatial_side,
         ) {
-            self.launch(world, SearchStage::Supply(SupplyStep::RoadCandidates));
+            self.launch(
+                markets.shared(),
+                SearchStage::Supply(SupplyStep::RoadCandidates),
+            );
         }
         let matched = |source, queue| SearchStage::Match(MatchPlan { source, queue });
-        let stage = match (self.round.market, grain, self.input_offers(world)) {
+        let stage = match (
+            self.round.market,
+            grain,
+            self.input_offers(markets.shared()),
+        ) {
             (_, _, Some(source)) => matched(source, JobQueue::Searches),
-            _ if self.bread_offers(world) == BreadOffers::Indexed => SearchStage::BreadOffers,
+            _ if self.bread_offers(markets.shared()) == BreadOffers::Indexed => {
+                SearchStage::BreadOffers
+            }
             (Market::Household | Market::Consumer(_), _, _) => SearchStage::Fuel,
             (Market::Input(Good::Bread), _, _) => matched(SupplySource::Index, JobQueue::Searches),
-            _ if self.staple_shops(world) == StapleShops::Indexed => {
-                self.launch(world, SearchStage::Collect(LocalCollection::Staple));
+            _ if self.staple_shops(markets.shared()) == StapleShops::Indexed => {
+                self.launch(
+                    markets.shared(),
+                    SearchStage::Collect(LocalCollection::Staple),
+                );
                 matched(SupplySource::Listed, JobQueue::Unmatched)
             }
             (Market::Input(Good::Grain), GrainSearch::FirmIndex, _) => {
@@ -476,67 +501,82 @@ impl OrderSearch {
             }
             (Market::Input(Good::Flour | Good::Grain), GrainSearch::Standard, _)
                 if matches!(
-                    (self.round.scale, world.device.capabilities.backend),
+                    (self.round.scale, markets.world.device.capabilities.backend),
                     (MarketScale::Large(LargeTier::Regional), Backend::Metal)
                 ) =>
             {
-                self.launch(world, SearchStage::Collect(LocalCollection::Local));
+                self.launch(
+                    markets.shared(),
+                    SearchStage::Collect(LocalCollection::Local),
+                );
                 matched(SupplySource::State, JobQueue::Unmatched)
             }
             _ => matched(SupplySource::State, JobQueue::Searches),
         };
-        self.launch(world, stage);
+        self.launch(markets.shared(), stage);
         if let BrokerSearch::Allocations = brokers {
-            self.allocate_broker_requests(world);
-            self.launch(world, SearchStage::Exchange(ExchangeStep::QueueShortfalls));
-            self.launch(world, SearchStage::Exchange(ExchangeStep::RetryCapacity));
+            self.allocate_broker_requests(markets.shared());
             self.launch(
-                world,
+                markets.shared(),
+                SearchStage::Exchange(ExchangeStep::QueueShortfalls),
+            );
+            self.launch(
+                markets.shared(),
+                SearchStage::Exchange(ExchangeStep::RetryCapacity),
+            );
+            self.launch(
+                markets.shared(),
                 SearchStage::Exchange(ExchangeStep::Discover(SearchBuyers::BrokerRetries)),
             );
             let retry = Self {
                 buyers: SearchBuyers::BrokerRetries,
                 ..*self
             };
-            retry.launch(world, stage);
-            retry.allocate_broker_requests(world);
-            self.launch(world, SearchStage::Exchange(ExchangeStep::Publish));
-            self.launch(world, SearchStage::Exchange(ExchangeStep::Reserve));
+            retry.launch(markets.shared(), stage);
+            retry.allocate_broker_requests(markets.shared());
+            self.launch(
+                markets.shared(),
+                SearchStage::Exchange(ExchangeStep::Publish),
+            );
+            self.launch(
+                markets.shared(),
+                SearchStage::Exchange(ExchangeStep::Reserve),
+            );
         }
-        self.filter_orders(world);
-        Ok(self.finish_orders(world))
+        self.filter_orders(markets.shared());
+        Ok(self.finish_orders(markets.shared()))
     }
 
-    fn finish_orders(&self, world: &World) -> Boundary {
+    fn finish_orders(&self, markets: MarketsRef<'_>) -> Boundary {
         if matches!(
             self.collection,
             OrderCollection::Bitmap | OrderCollection::ConsumerMask
         ) {
-            self.scan_successes(world);
-            self.launch(world, SearchStage::Compact);
+            self.scan_successes(markets);
+            self.launch(markets, SearchStage::Compact);
         }
         match self.round.parameters.empty_orders {
             EmptyOrderMode::FeedbackOnly => {
-                self.launch_filtered(world);
+                self.launch_filtered(markets);
                 Boundary::Prepared
             }
             EmptyOrderMode::Settle => Boundary::Pending,
         }
     }
 
-    fn launch_filtered(&self, world: &World) {
-        self.dispatch(world, SearchStage::Filter(FilterStep::Finish));
-        let device = &world.device;
+    fn launch_filtered(&self, markets: MarketsRef<'_>) {
+        self.dispatch(markets, SearchStage::Filter(FilterStep::Finish));
+        let device = &markets.world.device;
         let count = self.round.count;
         search::FilteredBoundary::launch_tiled(
             device,
             Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup()),
             |_| search::FilteredBoundaryInputLaunch {
-                config: world.economy.config.launch(),
-                spatial: world.economy.spatial.buffer_arg(),
-                scratch: world.market.work.scratch.buffer_arg(),
-                control: world.economy.control.buffer_arg(),
-                dispatches: world.market.searches.dispatches.buffer_arg(),
+                config: markets.world.economy.config.launch(),
+                spatial: markets.world.economy.spatial.buffer_arg(),
+                scratch: markets.runtime.market.work.scratch.buffer_arg(),
+                control: markets.world.economy.control.buffer_arg(),
+                dispatches: markets.runtime.market.searches.dispatches.buffer_arg(),
                 parameters: self.round.parameters.launch(),
                 preparation_resets: orders::preparation_resets(count),
                 shape: orders::DispatchShape::new(device, count),
@@ -544,62 +584,71 @@ impl OrderSearch {
         );
     }
 
-    fn allocate_broker_requests(&self, world: &World) {
-        search::exchange::allocate_grouped(world.gpu(), &self.round.parameters, self.buyers);
+    fn allocate_broker_requests(&self, markets: MarketsRef<'_>) {
+        search::exchange::allocate_grouped(
+            markets.world.gpu(),
+            &self.round.parameters,
+            self.buyers,
+        );
     }
 
-    fn filter_orders(&self, world: &World) {
+    fn filter_orders(&self, markets: MarketsRef<'_>) {
         match (self.round.parameters.empty_orders, self.collection) {
             (EmptyOrderMode::FeedbackOnly, OrderCollection::ConsumerMask) => {
-                self.reduce_successes(world, SuccessRegion::Samples);
-                self.launch(world, SearchStage::Filter(FilterStep::StockLimits));
-                self.launch(world, SearchStage::Filter(FilterStep::Buyers));
-                self.reduce_successes(world, SuccessRegion::Filters);
+                self.reduce_successes(markets, SuccessRegion::Samples);
+                self.launch(markets, SearchStage::Filter(FilterStep::StockLimits));
+                self.launch(markets, SearchStage::Filter(FilterStep::Buyers));
+                self.reduce_successes(markets, SuccessRegion::Filters);
             }
             (EmptyOrderMode::FeedbackOnly, _) => {
-                self.launch(world, SearchStage::Filter(FilterStep::Orders));
-                self.reduce_successes(world, SuccessRegion::Filters);
+                self.launch(markets, SearchStage::Filter(FilterStep::Orders));
+                self.reduce_successes(markets, SuccessRegion::Filters);
             }
             (EmptyOrderMode::Settle, _) => (),
         }
     }
 
-    fn reduce_successes(&self, world: &World, region: SuccessRegion) {
-        sort_success_region(world, region, self.collection);
+    fn reduce_successes(&self, markets: MarketsRef<'_>, region: SuccessRegion) {
+        sort_success_region(markets, region, self.collection);
     }
 
-    fn scan_successes(&self, world: &World) {
+    fn scan_successes(&self, markets: MarketsRef<'_>) {
         search::assemble_successes(
-            &world.device,
-            &world.market.searches.successes,
+            &markets.world.device,
+            &markets.runtime.market.searches.successes,
             self.round.count,
-            world.economy.config.actors,
+            markets.world.economy.config.actors,
         );
         parallel::scan(
-            &world.device,
-            &world.market.searches.successes,
+            &markets.world.device,
+            &markets.runtime.market.searches.successes,
             orders::search_counts_offset(self.round.count),
             orders::search_blocks(self.round.count),
         );
     }
 
-    fn launch_prepared(&self, world: &World, stage: SearchStage) {
+    fn launch_prepared(&self, markets: MarketsRef<'_>, stage: SearchStage) {
         match search::BoundarySet::of(stage) {
-            Some(set) => self.launch_bounded(world, stage, set),
+            Some(set) => self.launch_bounded(markets, stage, set),
             None => {
-                self.launch(world, stage);
-                self.round.launch_market_boundary(world);
+                self.launch(markets, stage);
+                self.round.launch_market_boundary(markets);
             }
         }
     }
 
-    fn launch_bounded(&self, world: &World, stage: SearchStage, set: search::BoundarySet) {
-        self.dispatch(world, stage);
-        self.dispatch_boundary(world, set);
+    fn launch_bounded(
+        &self,
+        markets: MarketsRef<'_>,
+        stage: SearchStage,
+        set: search::BoundarySet,
+    ) {
+        self.dispatch(markets, stage);
+        self.dispatch_boundary(markets, set);
     }
 
-    fn dispatch_boundary(&self, world: &World, set: search::BoundarySet) {
-        let device = &world.device;
+    pub fn dispatch_boundary(&self, markets: MarketsRef<'_>, set: search::BoundarySet) {
+        let device = &markets.world.device;
         let launch = SearchStage::Append(set.set()).launch(LaunchContext {
             backend: device.capabilities.backend,
             buyers: self.buyers,
@@ -613,13 +662,13 @@ impl OrderSearch {
         let count = self.round.count;
         search::AppendBoundary::launch_tiled(
             device,
-            self.grid(world, launch.grid, workgroup),
+            self.grid(markets, launch.grid, workgroup),
             |_| search::BoundaryInputLaunch {
-                scratch: world.market.work.scratch.buffer_arg(),
-                searches: world.market.searches.requests.buffer_arg(),
-                control: world.economy.control.buffer_arg(),
-                dispatches: world.market.searches.dispatches.buffer_arg(),
-                actors: world.economy.config.actors,
+                scratch: markets.runtime.market.work.scratch.buffer_arg(),
+                searches: markets.runtime.market.searches.requests.buffer_arg(),
+                control: markets.world.economy.control.buffer_arg(),
+                dispatches: markets.runtime.market.searches.dispatches.buffer_arg(),
+                actors: markets.world.economy.config.actors,
                 preparation_resets: orders::preparation_resets(count),
                 set,
                 scan: self.round.parameters.scan,
@@ -629,16 +678,16 @@ impl OrderSearch {
         );
     }
 
-    fn launch(&self, world: &World, stage: SearchStage) {
-        self.dispatch(world, stage);
+    fn launch(&self, markets: MarketsRef<'_>, stage: SearchStage) {
+        self.dispatch(markets, stage);
         stage
             .followups(self.collection, self.buyers)
             .into_iter()
-            .for_each(|followup| self.dispatch(world, followup));
+            .for_each(|followup| self.dispatch(markets, followup));
     }
 
-    fn dispatch(&self, world: &World, stage: SearchStage) {
-        let capabilities = world.device.capabilities;
+    fn dispatch(&self, markets: MarketsRef<'_>, stage: SearchStage) {
+        let capabilities = markets.world.device.capabilities;
         let lanes = stage.lanes(capabilities.platform, self.round.parameters.scan);
         let launch = stage.launch(LaunchContext {
             backend: capabilities.backend,
@@ -647,7 +696,7 @@ impl OrderSearch {
             lanes,
         });
         let workgroup = match launch.workgroup {
-            Workgroup::Device => world.device.workgroup(),
+            Workgroup::Device => markets.world.device.workgroup(),
             Workgroup::Fixed(size) => size,
         };
         let status_reset = match (self.round.market, self.round.trace) {
@@ -655,21 +704,25 @@ impl OrderSearch {
             | (_, Trace::Discard) => StatusReset::Active,
             (_, Trace::Record) => StatusReset::Full,
         };
-        let program = stage.configured(&world.economy.config, self.program_options(world), lanes);
+        let program = stage.configured(
+            &markets.world.economy.config,
+            self.program_options(markets),
+            lanes,
+        );
         MarketSearch::launch_tiled(
-            &world.device,
-            self.grid(world, launch.grid, workgroup),
+            &markets.world.device,
+            self.grid(markets, launch.grid, workgroup),
             |_| SearchInputLaunch {
-                state: world.economy.state.buffer_arg(),
-                actors: world.economy.actors.buffer_arg(),
-                config: world.economy.config.launch(),
-                tables: world.economy.config.commercial_tables(),
-                spatial: world.economy.spatial.buffer_arg(),
-                proposals: world.market.work.proposals.buffer_arg(),
-                searches: world.market.searches.requests.buffer_arg(),
-                successes: world.market.searches.successes.buffer_arg(),
-                scratch: world.market.work.scratch.buffer_arg(),
-                control: world.economy.control.buffer_arg(),
+                state: markets.world.economy.state.buffer_arg(),
+                actors: markets.world.economy.actors.buffer_arg(),
+                config: markets.world.economy.config.launch(),
+                tables: markets.world.economy.config.commercial_tables(),
+                spatial: markets.world.economy.spatial.buffer_arg(),
+                proposals: markets.runtime.market.work.proposals.buffer_arg(),
+                searches: markets.runtime.market.searches.requests.buffer_arg(),
+                successes: markets.runtime.market.searches.successes.buffer_arg(),
+                scratch: markets.runtime.market.work.scratch.buffer_arg(),
+                control: markets.world.economy.control.buffer_arg(),
                 parameters: self.round.parameters.launch(),
                 program,
                 status_reset,
@@ -677,20 +730,20 @@ impl OrderSearch {
         );
     }
 
-    fn program_options(&self, world: &World) -> ProgramOptions {
+    fn program_options(&self, markets: MarketsRef<'_>) -> ProgramOptions {
         ProgramOptions {
             collection: self.collection,
             buyers: self.buyers,
-            directory: self.shop_directory(world),
-            local_shops: self.staple_shops(world),
-            quote_source: self.quote_source(world),
-            input_offers: self.input_offers(world).unwrap_or(SupplySource::Listed),
+            directory: self.shop_directory(markets),
+            local_shops: self.staple_shops(markets),
+            quote_source: self.quote_source(markets),
+            input_offers: self.input_offers(markets).unwrap_or(SupplySource::Listed),
             consumer_reserves: self.round.consumer_reserves(),
         }
     }
 
-    fn population(&self, world: &World, population: Population) -> usize {
-        let config = &world.economy.config;
+    fn population(&self, markets: MarketsRef<'_>, population: Population) -> usize {
+        let config = &markets.world.economy.config;
         let count = self.round.count;
         let homes = config.first_firm as usize;
         match population {
@@ -698,7 +751,8 @@ impl OrderSearch {
             Population::BuyerMasks => count.div_ceil(32),
             Population::Members => self.members,
             Population::IndexLanes => {
-                self.members.div_ceil(DISCOVERY_BLOCK as usize) * world.device.workgroup() as usize
+                self.members.div_ceil(DISCOVERY_BLOCK as usize)
+                    * markets.world.device.workgroup() as usize
             }
             Population::EmptyBoundsLanes => {
                 search::empty_bounds_invocations(self.members, self.round.parameters.scan)
@@ -720,29 +774,29 @@ impl OrderSearch {
         }
     }
 
-    fn grid(&self, world: &World, grid: Grid, workgroup: u32) -> Tiling {
-        let device = &world.device;
-        let dispatches = &world.market.searches.dispatches;
+    fn grid(&self, markets: MarketsRef<'_>, grid: Grid, workgroup: u32) -> Tiling {
+        let device = &markets.world.device;
+        let dispatches = &markets.runtime.market.searches.dispatches;
         let count = self.round.count;
         let groups = |groups: usize| Tiling::whole(ITEMS, groups * workgroup as usize, workgroup);
         match grid {
             Grid::Fixed(count) => groups(count as usize),
             Grid::Elements(population) => Tiling::whole(
                 ITEMS,
-                self.population(world, population),
+                self.population(markets, population),
                 device.workgroup(),
             ),
             Grid::Elementwise => Tiling::whole(ITEMS, count, workgroup),
             Grid::Units(population) => {
-                Tiling::whole(ITEMS, self.population(world, population), workgroup)
+                Tiling::whole(ITEMS, self.population(markets, population), workgroup)
             }
-            Grid::Groups(population) => groups(self.population(world, population)),
+            Grid::Groups(population) => groups(self.population(markets, population)),
             Grid::PersistentUnits(population) => self.persistent(
-                world,
-                Tiling::whole(ITEMS, self.population(world, population), workgroup),
+                markets,
+                Tiling::whole(ITEMS, self.population(markets, population), workgroup),
             ),
             Grid::PersistentGroups(population) => {
-                self.persistent(world, groups(self.population(world, population)))
+                self.persistent(markets, groups(self.population(markets, population)))
             }
             Grid::CheckoutTiles => groups(
                 self.round
@@ -753,7 +807,7 @@ impl OrderSearch {
             Grid::Jobs => {
                 let tiling = Tiling::whole(ITEMS, count * workgroup as usize, workgroup);
                 match device.capabilities.backend {
-                    Backend::Metal => self.persistent(world, tiling),
+                    Backend::Metal => self.persistent(markets, tiling),
                     _ => tiling.indirect(dispatches, orders::SEARCH_DISPATCH),
                 }
             }
@@ -765,7 +819,7 @@ impl OrderSearch {
             .indirect(dispatches, slot),
             Grid::Discovery(buyers) => search::exchange::discovery_dispatch(
                 device,
-                &world.economy.config,
+                &markets.world.economy.config,
                 dispatches,
                 buyers,
                 workgroup,
@@ -773,8 +827,8 @@ impl OrderSearch {
         }
     }
 
-    fn persistent(&self, world: &World, tiling: Tiling) -> Tiling {
-        tiling.persistent(&world.device)
+    fn persistent(&self, markets: MarketsRef<'_>, tiling: Tiling) -> Tiling {
+        tiling.persistent(&markets.world.device)
     }
 }
 
@@ -811,16 +865,20 @@ enum SuccessRegion {
     Filters,
 }
 
-fn sort_success_region(world: &World, region: SuccessRegion, collection: OrderCollection) {
+fn sort_success_region(
+    markets: MarketsRef<'_>,
+    region: SuccessRegion,
+    collection: OrderCollection,
+) {
     use bad_econ_compute::gpu::tensor::word_slice;
     use bad_econ_compute::parallel::{
         Reduction,
         scatter::{Folds, ScatterGroups, ScatterSink, SinkOffsets},
     };
-    let actors = world.economy.config.actors as usize;
-    let successes = &world.market.searches.successes;
+    let actors = markets.world.economy.config.actors as usize;
+    let successes = &markets.runtime.market.searches.successes;
     let prefix = (successes.meta.num_elements() - 2 * actors) as u32;
-    let device = &world.device;
+    let device = &markets.world.device;
     match region {
         SuccessRegion::Samples => {
             let items = orders::sample_items(actors);

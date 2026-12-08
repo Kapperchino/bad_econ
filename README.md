@@ -49,7 +49,11 @@ The workspace splits into layers. Each crate depends only on crates listed above
 | `bad_econ_domain` | Scenarios, state, checkpoints, observations and deterministic arithmetic. It runs on the CPU only. |
 | `bad_econ_compute` | GPU device, kernel system, parallel primitives, state word layout and audited snapshots. |
 | `bad_econ_analytics` | The analytical solver. |
-| `bad_econ_economy` | The `World` every subsystem shares, the `Subsystem` trait, the actor registry protocol and the economy subsystem: markets, households, production, property, settlement and transport. |
+| `bad_econ_world` | The `World` every subsystem shares, the `Subsystem` trait, the actor ledger and configuration, the actor registry protocol, the commercial exchange layout, and the `Transport` contract: each mode's network data and the `Transport` trait that builds it. |
+| `bad_econ_freight` | The rail transport mode: network construction, route and quote kernels, freight booking and dispatch, and cartage. It implements `Transport` as `Railways`. |
+| `bad_econ_agents` | Household food, heating and home production, firm production and property. |
+| `bad_econ_markets` | Market search, exchange, orders, pricing and settlement, accounting, and the market-facing household behaviour: consumption, employment and mobility. |
+| `bad_econ_economy` | The economy subsystem: the fused economy kernel, daily phases and market rounds. |
 | `bad_econ_demography`, `bad_econ_enterprise`, `bad_econ_finance`, `bad_econ_research` | Subsystems that implement `Subsystem`. |
 | `bad_econ_simulation` | The `Simulation` that owns the world and its subsystems, runs each phase, commits registry growth and reports observations. |
 | `bad_econ_viewer` | The Bevy viewer. |

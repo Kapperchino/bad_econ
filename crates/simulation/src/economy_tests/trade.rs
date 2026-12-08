@@ -278,7 +278,7 @@ pub(crate) mod tests {
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             let mut evidence = PhaseEvidence::default();
-            let result = simulation.world.clearing().run_market(
+            let result = simulation.markets().clearing().run_market(
                 bad_econ_economy::trade::MarketTurn::standard(
                     Market::Labor,
                     Phase::Commitment,
@@ -294,7 +294,8 @@ pub(crate) mod tests {
                         simulation
                             .world
                             .device
-                            .read(&simulation.world.market.work.proposals)?[ProposalLayout::ACTOR],
+                            .read(&simulation.subsystems.economy.market.work.proposals)?
+                            [ProposalLayout::ACTOR],
                         1
                     );
                 }
