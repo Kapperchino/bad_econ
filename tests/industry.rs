@@ -1,12 +1,9 @@
 use super::fixtures::{Households, ScenarioFixture, resume_state};
-use super::support;
+use bad_econ_compute::testing as support;
 
 use anyhow::Result;
-use bad_econ::{
-    domain::{research::*, *},
-    runtime::SimulationCommand,
-    simulation::Simulation,
-};
+use bad_econ_domain::{research::*, *};
+use bad_econ_simulation::{Simulation, runtime::SimulationCommand};
 
 fn steelworks(coal: u64) -> Result<ScenarioConfig> {
     let mut config = ScenarioFixture::baseline(6, 42, Experiment::Concentrated)?
@@ -156,7 +153,7 @@ fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() ->
 
 #[test]
 fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
-    use bad_econ::domain::food::{FoodPolicy, MillCalibration};
+    use bad_econ_domain::food::{FoodPolicy, MillCalibration};
     let mut config = ScenarioFixture::baseline(80, 42, Experiment::Concentrated)?
         .retained_profits()
         .fixed_forecasts()

@@ -1,11 +1,8 @@
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::ActorKind;
-use bad_econ::{
-    domain::*,
-    runtime::*,
-    simulation::{Simulation, Trace},
-};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::ActorKind;
+use bad_econ_domain::*;
+use bad_econ_simulation::{Simulation, Trace, runtime::*};
 
 #[test]
 fn checkpoint_rejects_tampering_and_keeps_last_audited_boundary() -> Result<()> {

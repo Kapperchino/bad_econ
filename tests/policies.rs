@@ -1,11 +1,8 @@
 use super::fixtures::{Households, ScenarioFixture};
-use super::support;
 use anyhow::{Context, Result};
-use bad_econ::{
-    arithmetic,
-    domain::*,
-    simulation::{Simulation, Trace},
-};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::{arithmetic, *};
+use bad_econ_simulation::{Simulation, Trace};
 
 fn planning_scenario() -> Result<Scenario> {
     let mut config = ScenarioFixture::baseline(12, 81, Experiment::Baseline)?

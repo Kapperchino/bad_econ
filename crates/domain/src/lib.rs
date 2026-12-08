@@ -1,0 +1,87 @@
+#[macro_export]
+macro_rules! enumerated {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident $(= $value:expr)?),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        $vis enum $name {
+            $($(#[$variant_meta])* $variant $(= $value)?),+
+        }
+
+        impl $name {
+            pub const ALL: [Self; [$($name::$variant),+].len()] = [$($name::$variant),+];
+        }
+    };
+}
+
+pub mod arithmetic;
+pub mod ledger;
+
+mod actors;
+mod audit;
+mod checkpoint;
+pub mod codes;
+mod goods;
+mod inspection;
+mod observation;
+mod phase;
+mod policy;
+mod scenario;
+mod state;
+
+pub use actors::{Actor, ActorKind, ActorRows, AssignedRow, Identity, Position, Row};
+pub use audit::StateAudit;
+pub use checkpoint::{Checkpoint, Restored};
+pub use goods::{Good, GoodKind, PerGood};
+pub use inspection::{Inspection, InspectionRequest};
+pub use observation::{MarketObservation, ObservationSnapshot, QuoteDistribution};
+pub use phase::{Market, Phase, PhaseEvidence};
+pub use policy::PerMille;
+pub use scenario::DemographicRecords;
+pub use scenario::{
+    Experiment, MillModel, SCENARIO_VERSION, Scenario, ScenarioConfig, ScenarioFeature,
+    ScenarioVersion, StoreNetwork,
+};
+pub use state::{
+    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, ColumnIndex, CommercialAccount, Field,
+    GoodAccount, LayoutColumn, NextIdentity, PRODUCTION_FIELDS, RetailAccount, RetailHistory,
+    STATE_HASH_VERSION, State, StateColumn, StateLayout, TRANSIT_FIELDS, TradingRelationship,
+    USED_FIELDS,
+};
+
+pub mod bargaining;
+pub mod calendar;
+mod cohorts;
+pub mod company;
+pub use cohorts::CohortSizes;
+pub mod demography;
+pub mod diagnostics;
+mod employment;
+pub use employment::HiringTerm;
+pub mod commerce;
+pub mod enterprise;
+pub mod finance;
+pub mod food;
+mod households;
+pub mod industry;
+pub mod landlords;
+mod payroll;
+mod prices;
+pub mod property;
+mod rent;
+pub use rent::{FIRM_RENT_GRACE_DAYS, HousingState, RentPolicy};
+pub mod railway;
+pub mod research;
+pub use households::{HouseholdLiquidity, HouseholdPolicy, MOVING_FARE};
+pub use industry::{Economy, ProductionMethod, Technology};
+mod population;
+mod resources;
+mod supply;
+pub use payroll::{MAX_TAX_BRACKETS, PAYROLL_SCALE, PayrollPolicy, TaxBracket};
+pub use population::{
+    BehaviorPolicy, FirmSeed, HouseholdSeed, InitialTotals, Population, ShopDiscovery, Technique,
+};
+pub use resources::{ProductionSite, ResourceMap, ResourceRegion};

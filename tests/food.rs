@@ -1,11 +1,9 @@
 use super::fixtures::{Households, ScenarioFixture, resume_state};
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::PerMille;
-use bad_econ::{
-    domain::{demography::*, enterprise::HouseholdProduction, food::FoodPolicy, *},
-    simulation::Simulation,
-};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::PerMille;
+use bad_econ_domain::{demography::*, enterprise::HouseholdProduction, food::FoodPolicy, *};
+use bad_econ_simulation::Simulation;
 
 fn diet_config() -> Result<ScenarioConfig> {
     let mut config = ScenarioFixture::baseline(3, 42, Experiment::Concentrated)?

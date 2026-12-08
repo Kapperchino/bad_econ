@@ -1,21 +1,17 @@
 use anyhow::Result;
-use bad_econ::domain::Identity;
-use bad_econ::{
-    domain::{
-        BehaviorPolicy, Checkpoint, Experiment, FirmSeed, Good, HouseholdSeed, PerGood, PerMille,
-        Population, Position, ResourceMap, ResourceRegion, Scenario, ScenarioConfig, State,
-        Technique, enterprise,
-    },
-    simulation::{
-        Simulation,
-        analytics::{Coefficient, SparseMatrix},
-    },
+use bad_econ_analytics::{Coefficient, SparseMatrix};
+use bad_econ_domain::Identity;
+use bad_econ_domain::{
+    BehaviorPolicy, Checkpoint, Experiment, FirmSeed, Good, HouseholdSeed, PerGood, PerMille,
+    Population, Position, ResourceMap, ResourceRegion, Scenario, ScenarioConfig, State, Technique,
+    enterprise,
 };
+use bad_econ_simulation::Simulation;
 
 pub(crate) fn resume_state(scenario: &Scenario, state: &State) -> Result<Simulation> {
     Simulation::from_checkpoint(
         Checkpoint::new(scenario, state)?,
-        super::support::device(64)?,
+        bad_econ_compute::testing::device(64)?,
     )
 }
 

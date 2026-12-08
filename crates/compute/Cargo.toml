@@ -1,0 +1,39 @@
+[package]
+name = "bad_econ_compute"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+testing = []
+
+[dependencies]
+bad_econ_domain.workspace = true
+anyhow.workspace = true
+bitflags.workspace = true
+burn.workspace = true
+burn-wgpu.workspace = true
+bytemuck.workspace = true
+cubecl.workspace = true
+cubek.workspace = true
+pollster.workspace = true
+serde.workspace = true
+sha2.workspace = true
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "macos"))'.dependencies]
+ash.workspace = true
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
+cubecl = { workspace = true, features = ["vulkan"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+burn = { workspace = true, features = ["metal"] }
+cubecl = { workspace = true, features = ["metal", "persistence"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+objc2-metal.workspace = true
+sysinfo.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

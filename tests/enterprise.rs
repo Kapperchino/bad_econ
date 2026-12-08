@@ -1,14 +1,12 @@
 use super::fixtures::{Households, ScenarioFixture, resume_state};
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::PerMille;
-use bad_econ::{
-    domain::{
-        enterprise::{HouseholdProduction, Ownership, OwnershipShare},
-        *,
-    },
-    simulation::Simulation,
+use bad_econ_compute::testing as support;
+use bad_econ_domain::PerMille;
+use bad_econ_domain::{
+    enterprise::{HouseholdProduction, Ownership, OwnershipShare},
+    *,
 };
+use bad_econ_simulation::Simulation;
 
 #[test]
 fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<()> {
@@ -142,9 +140,9 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     let checkpoint = simulation.checkpoint()?;
     checkpoint.restore()?;
     let mut resumed = Simulation::new(scenario, support::device(64)?)?;
-    resumed.command(bad_econ::runtime::SimulationCommand::Restore(Box::new(
-        checkpoint,
-    )))?;
+    resumed.command(bad_econ_simulation::runtime::SimulationCommand::Restore(
+        Box::new(checkpoint),
+    ))?;
     for _ in 0..3 {
         simulation.advance()?;
         resumed.advance()?;
@@ -251,7 +249,7 @@ fn transition_economy() -> Result<Scenario> {
 
 #[test]
 fn repeated_migration_preserves_accounts_and_rebuilds_market_access() -> Result<()> {
-    use bad_econ::runtime::SimulationCommand;
+    use bad_econ_simulation::runtime::SimulationCommand;
     let scenario = transition_economy()?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     for _ in 0..7 {
@@ -287,7 +285,8 @@ fn repeated_migration_preserves_accounts_and_rebuilds_market_access() -> Result<
 #[test]
 fn liquidation_distributes_assets_and_deliveries_by_shares_without_reusing_identity() -> Result<()>
 {
-    use bad_econ::{domain::enterprise::EnterpriseState, runtime::SimulationCommand};
+    use bad_econ_domain::enterprise::EnterpriseState;
+    use bad_econ_simulation::runtime::SimulationCommand;
     let mut config = transition_economy()?.config().clone();
     config.shipment_speed = 10;
     config.ownership = vec![Ownership::new(Ownership {

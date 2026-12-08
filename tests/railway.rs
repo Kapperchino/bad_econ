@@ -1,11 +1,9 @@
 use super::fixtures::{ScenarioFixture, resume_state};
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::PerMille;
-use bad_econ::{
-    domain::{railway::*, *},
-    simulation::Simulation,
-};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::PerMille;
+use bad_econ_domain::{railway::*, *};
+use bad_econ_simulation::Simulation;
 
 fn network() -> Result<ScenarioConfig> {
     let mut config = ScenarioFixture::baseline(4, 42, Experiment::Transport)?

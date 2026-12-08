@@ -1,8 +1,7 @@
 use anyhow::Result;
-use bad_econ::{
-    domain::*,
-    simulation::{Device, Simulation},
-};
+use bad_econ_compute::Device;
+use bad_econ_domain::*;
+use bad_econ_simulation::Simulation;
 use clap::{Parser, ValueEnum};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +31,7 @@ struct Arguments {
     research: ResearchPolicy,
 }
 
-bad_econ::enumerated! {
+bad_econ_domain::enumerated! {
     #[derive(Clone, Copy, Serialize)]
     #[repr(usize)]
     enum HouseholdClass {

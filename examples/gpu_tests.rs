@@ -24,7 +24,7 @@ struct Arguments {
         long,
         num_args = 1..,
         allow_hyphen_values = true,
-        default_values = ["--features", "viewer", "--lib", "--tests"]
+        default_values = ["--workspace", "--all-features", "--lib", "--tests"]
     )]
     cargo: Vec<String>,
 }

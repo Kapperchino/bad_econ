@@ -1,14 +1,12 @@
 use super::fixtures::{Households, ScenarioFixture, resume_state};
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::ActorKind;
-use bad_econ::{
-    domain::{
-        demography::{DeathCause, LivingState},
-        *,
-    },
-    simulation::Simulation,
+use bad_econ_compute::testing as support;
+use bad_econ_domain::ActorKind;
+use bad_econ_domain::{
+    demography::{DeathCause, LivingState},
+    *,
 };
+use bad_econ_simulation::Simulation;
 
 fn heating_scenario(households: u32) -> Result<Scenario> {
     let mut config = ScenarioFixture::baseline(households, 19, Experiment::Baseline)?

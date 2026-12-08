@@ -40,6 +40,19 @@ The viewer starts paused on the **Overview** dashboard and follows your system a
 Expansion preferences are fixed for each owner by the scenario seed. Commercial farms, mills, mines, railways and other industrial producers use the industrial expansion rate (80% by default) at any size. Distributors, bakeries, tailors and furniture workshops use the small-business rate (40% by default) below 20 worker slots. Landlords use the same cutoff measured in homes. At 20 or above, these businesses use the industrial rate.
 
 Scenario files configure populations, production, research, credit, property and railways. [Example scenarios](scenarios/)
+## Crates
+
+The workspace splits into layers. Each crate depends only on crates listed above it.
+
+| Crate | Contents |
+| --- | --- |
+| `bad_econ_domain` | Scenarios, state, checkpoints, observations and deterministic arithmetic. It runs on the CPU only. |
+| `bad_econ_compute` | GPU device, kernel system, parallel primitives, state word layout and audited snapshots. |
+| `bad_econ_analytics`, `bad_econ_finance`, `bad_econ_research` | The analytical solver, credit and research subsystems. |
+| `bad_econ_simulation` | The economy kernels and the `Simulation` that advances each day. |
+| `bad_econ_viewer` | The Bevy viewer. |
+| `bad_econ` | The command-line binary, examples and the integration tests in `tests/`. |
+
 ## Test and benchmark
 
 ```sh
@@ -60,5 +73,5 @@ The regional directory indexes distributor sites and updates when sites enter or
 To time day advancement in the viewer worker with one million people, run the release benchmark below. It measures 60 days after two warm-up days and includes publishing each daily snapshot. Rendering and playback delays are outside the timer.
 
 ```sh
-cargo test --locked --release --features viewer --lib benchmark_million_people_viewer_days_on_gpu -- --ignored --nocapture
+cargo test --locked --release -p bad_econ_viewer --lib benchmark_million_people_viewer_days_on_gpu -- --ignored --nocapture
 ```

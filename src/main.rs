@@ -1,10 +1,8 @@
 use anyhow::{Context, Result};
-use bad_econ::{
-    arithmetic,
-    domain::{property::PropertySnapshot, *},
-    runtime::PhaseTiming,
-    simulation::{Device, MemoryBudget, MemoryEstimate, Simulation, analytics::AnalysisRequest},
-};
+use bad_econ_analytics::AnalysisRequest;
+use bad_econ_compute::{Device, MemoryBudget};
+use bad_econ_domain::{arithmetic, property::PropertySnapshot, *};
+use bad_econ_simulation::{MemoryEstimate, Simulation, runtime::PhaseTiming};
 use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser};
 use cubecl::MemoryUsage;
 use mimalloc::MiMalloc;
@@ -272,9 +270,9 @@ fn main() -> Result<()> {
         }
         Command::Benchmark(args) => args.benchmark(),
         #[cfg(feature = "viewer")]
-        Command::View(args) => args.open(bad_econ::viewer::ViewMode::Interactive),
+        Command::View(args) => args.open(bad_econ_viewer::ViewMode::Interactive),
         #[cfg(feature = "viewer")]
-        Command::ViewCheck(args) => args.open(bad_econ::viewer::ViewMode::Verify),
+        Command::ViewCheck(args) => args.open(bad_econ_viewer::ViewMode::Verify),
         Command::Analyze(args) => args.analyze(),
     }
 }
@@ -594,8 +592,8 @@ impl DayStatistics {
 
 #[cfg(feature = "viewer")]
 impl ViewArgs {
-    fn open(&self, mode: bad_econ::viewer::ViewMode) -> Result<()> {
-        bad_econ::viewer::run(self.scenario.scenario()?, self.workgroup, mode)
+    fn open(&self, mode: bad_econ_viewer::ViewMode) -> Result<()> {
+        bad_econ_viewer::run(self.scenario.scenario()?, self.workgroup, mode)
     }
 }
 

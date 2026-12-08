@@ -1,13 +1,12 @@
-use super::support;
 use anyhow::{Context, Result};
-use bad_econ::simulation::system::{PROBE, WORD};
-use bad_econ::{
-    domain::*,
-    simulation::{
-        MemoryBudget, MemoryEstimate, Simulation,
-        system::{Kernel, Partitioning, System, Tiling},
-    },
+use bad_econ_compute::system::{PROBE, WORD};
+use bad_econ_compute::testing as support;
+use bad_econ_compute::{
+    MemoryBudget,
+    system::{Kernel, Partitioning, System, Tiling},
 };
+use bad_econ_domain::*;
+use bad_econ_simulation::{MemoryEstimate, Simulation};
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
@@ -95,7 +94,7 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     #[cfg(target_os = "macos")]
     assert_eq!(
         device.capabilities.backend,
-        bad_econ::simulation::capabilities::Backend::Metal
+        bad_econ_compute::capabilities::Backend::Metal
     );
     eprintln!("{} memory budget: {:?}", device.name, device.memory_budget);
     assert!(matches!(
@@ -131,7 +130,7 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
 
 #[test]
 fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<()> {
-    use bad_econ::runtime::{RuntimeState, SimulationCommand};
+    use bad_econ_simulation::runtime::{RuntimeState, SimulationCommand};
     let scenario = Scenario::baseline(48, 42, Experiment::Baseline)?;
     let mut constrained = Simulation::new(scenario, support::device(64)?)?;
     constrained.advance()?;

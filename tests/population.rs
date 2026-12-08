@@ -1,9 +1,9 @@
 use super::fixtures::{ScenarioFixture, resume_state};
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::ActorKind;
-use bad_econ::domain::PerMille;
-use bad_econ::domain::*;
+use bad_econ_compute::testing as support;
+use bad_econ_domain::ActorKind;
+use bad_econ_domain::PerMille;
+use bad_econ_domain::*;
 
 fn scenario() -> Result<Scenario> {
     let mut config = ScenarioFixture::baseline(3, 19, Experiment::Baseline)?
@@ -82,7 +82,7 @@ fn scenario() -> Result<Scenario> {
 
 #[test]
 fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
-    use bad_econ::simulation::Simulation;
+    use bad_econ_simulation::Simulation;
     let scenario = scenario()?;
     let expected = scenario.initial()?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
@@ -181,7 +181,7 @@ fn negotiated_cohort_shifts_pay_each_hire_on_gpu() -> Result<()> {
 }
 
 fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()> {
-    use bad_econ::simulation::Simulation;
+    use bad_econ_simulation::Simulation;
     let scenario = Scenario::for_people(
         29,
         CohortSizes::default(),
@@ -281,7 +281,7 @@ fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()>
 
 #[test]
 fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Result<()> {
-    use bad_econ::simulation::Simulation;
+    use bad_econ_simulation::Simulation;
     use std::num::NonZeroU32;
     let make = |workers, farmers| {
         Scenario::for_people(
@@ -454,7 +454,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
 
 #[test]
 fn runtime_shop_discovery_and_regular_bakeries_survive_checkpoints_on_gpu() -> Result<()> {
-    use bad_econ::simulation::Simulation;
+    use bad_econ_simulation::Simulation;
 
     let device = support::device(64)?;
     let scenario = scenario()?;

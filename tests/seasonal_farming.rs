@@ -1,18 +1,16 @@
 use super::fixtures::{ScenarioFixture, resume_state};
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::ActorKind;
-use bad_econ::domain::PerMille;
-use bad_econ::domain::ScenarioVersion;
-use bad_econ::{
-    domain::{
-        enterprise::{HouseholdProduction, LandAccess},
-        food::FoodPolicy,
-        research::{AdoptionPolicy, Consent, ResearchConfig, ResearchLab},
-        *,
-    },
-    simulation::Simulation,
+use bad_econ_compute::testing as support;
+use bad_econ_domain::ActorKind;
+use bad_econ_domain::PerMille;
+use bad_econ_domain::ScenarioVersion;
+use bad_econ_domain::{
+    enterprise::{HouseholdProduction, LandAccess},
+    food::FoodPolicy,
+    research::{AdoptionPolicy, Consent, ResearchConfig, ResearchLab},
+    *,
 };
+use bad_econ_simulation::Simulation;
 
 const CROPS: [Good; 4] = [Good::Grain, Good::Flax, Good::Cotton, Good::Dye];
 
@@ -719,13 +717,10 @@ fn grain_distributor_buys_household_surplus_and_resells_it_to_a_mill_on_gpu() ->
         state.set(Field::Demand, mill, 100);
         let mut simulation = resume_state(&scenario, &state)?;
         for phase in &Phase::ALL[..5] {
-            simulation.phase(*phase, bad_econ::simulation::Trace::Discard)?;
+            simulation.phase(*phase, bad_econ_simulation::Trace::Discard)?;
         }
         let opening = simulation.download()?;
-        simulation.phase(
-            Phase::ProvisionPurchase,
-            bad_econ::simulation::Trace::Record,
-        )?;
+        simulation.phase(Phase::ProvisionPurchase, bad_econ_simulation::Trace::Record)?;
         let cleared = simulation.download()?;
         let sold = cleared.get(Field::GrainSales, 0);
         assert_eq!(sold, 1);
@@ -748,7 +743,7 @@ fn grain_distributor_buys_household_surplus_and_resells_it_to_a_mill_on_gpu() ->
             u64::from(scenario.config().prices[0])
         );
         for phase in &Phase::ALL[6..] {
-            simulation.phase(*phase, bad_econ::simulation::Trace::Discard)?;
+            simulation.phase(*phase, bad_econ_simulation::Trace::Discard)?;
         }
         let forecast = simulation.download()?.get(Field::ExpectedGrainSales, 0);
         assert_eq!(forecast, sold * 365 / 30);
@@ -884,13 +879,10 @@ fn grain_distributor_orders_only_what_its_staff_can_handle_on_gpu() -> Result<()
     let daily = u64::from(state.actors.at(dealer).capacity) * state.get(Field::OutputTicks, dealer);
     let mut simulation = resume_state(&scenario, &state)?;
     for phase in &Phase::ALL[..5] {
-        simulation.phase(*phase, bad_econ::simulation::Trace::Discard)?;
+        simulation.phase(*phase, bad_econ_simulation::Trace::Discard)?;
     }
     let opening = simulation.download()?;
-    simulation.phase(
-        Phase::ProvisionPurchase,
-        bad_econ::simulation::Trace::Record,
-    )?;
+    simulation.phase(Phase::ProvisionPurchase, bad_econ_simulation::Trace::Record)?;
     let cleared = simulation.download()?;
     let sales: Vec<_> = (0..6)
         .map(|farmer| cleared.get(Field::GrainSales, farmer))
@@ -1004,7 +996,7 @@ fn planted_wheat_responds_to_carryover_sales_and_paid_work_on_gpu() -> Result<()
         state.set(Field::Demand, timber, 100);
         let mut simulation = resume_state(&scenario, &state)?;
         for phase in &Phase::ALL[..5] {
-            simulation.phase(*phase, bad_econ::simulation::Trace::Discard)?;
+            simulation.phase(*phase, bad_econ_simulation::Trace::Discard)?;
         }
         let planted = simulation.download()?;
         assert_eq!(planted.get(Field::Employer, 0), timber as u64 + 1);

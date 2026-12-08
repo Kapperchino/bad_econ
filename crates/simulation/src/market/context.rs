@@ -1,0 +1,196 @@
+use super::{BidRequest, MarketFreight, MarketTurn, MatchingRound, Provisioning};
+use crate::{
+    Simulation,
+    economy::{
+        EconomyStage, buffers::EconomyBuffers, market::producer_bids::SellerDirectory,
+        parameters::EconomyParameters, policy::MATCHING_ROUNDS,
+    },
+};
+use anyhow::{Context, Result};
+use bad_econ_compute::parallel;
+use bad_econ_domain::{Good, Market, Phase, food::FoodIncome};
+use burn_wgpu::CubeTensor;
+
+pub(crate) struct MarketContext<'a> {
+    simulation: &'a Simulation,
+}
+
+impl<'a> MarketContext<'a> {
+    pub(crate) fn new(simulation: &'a Simulation) -> Self {
+        Self { simulation }
+    }
+
+    pub(crate) fn parameters(
+        &self,
+        phase: Phase,
+        market: Market,
+        count: usize,
+        round: MatchingRound,
+        provisioning: Provisioning,
+    ) -> Result<EconomyParameters> {
+        let day = self.simulation.clock.kernel_day()?;
+        match phase {
+            Phase::Audit => (),
+            _ => {
+                let _ = day
+                    .checked_add(self.simulation.scenario.ring() as u32 + 1)
+                    .context("delivery date capacity exhausted")?;
+            }
+        }
+        Ok(EconomyParameters {
+            day,
+            matching_round: round.parameter(provisioning),
+            settlement_rotation: (bad_econ_domain::arithmetic::DrawKey {
+                seed: self.simulation.scenario.config().seed,
+                day: self.simulation.clock.day,
+                phase: phase as u32,
+                subject: bad_econ_domain::arithmetic::DrawSubject::Market,
+                purpose: bad_econ_domain::arithmetic::DrawPurpose::SettlementRotation,
+                index: match (market, round.index()) {
+                    (Market::Input(Good::Grain), index @ MATCHING_ROUNDS..) => {
+                        ((u64::from(market.code()) + 1) << 32) | index as u64
+                    }
+                    (_, index) => u64::from(market.code()) * MATCHING_ROUNDS as u64 + index as u64,
+                },
+            }
+            .draw()
+                % self.simulation.metadata.actors.len().max(1) as u64)
+                as u32,
+            good: match market {
+                Market::Input(good) | Market::Consumer(good) => good as u32,
+                Market::Household => Good::Bread as u32,
+                _ => 0,
+            },
+            count: count as u32,
+            ..EconomyParameters::new(
+                parallel::ScanMode::new(&self.simulation.device),
+                phase,
+                market.into(),
+            )
+        })
+    }
+
+    pub(crate) fn phase_parameters(
+        &self,
+        phase: Phase,
+        market: Market,
+        count: usize,
+    ) -> Result<EconomyParameters> {
+        self.parameters(
+            phase,
+            market,
+            count,
+            MatchingRound::LAST,
+            Provisioning::Standard,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_round_parameters(
+        &self,
+        phase: Phase,
+        market: Market,
+        count: usize,
+    ) -> Result<EconomyParameters> {
+        self.parameters(
+            phase,
+            market,
+            count,
+            MatchingRound::FIRST,
+            Provisioning::Standard,
+        )
+    }
+
+    pub(super) fn turn_parameters(&self, turn: MarketTurn) -> Result<EconomyParameters> {
+        self.parameters(
+            turn.phase,
+            turn.market,
+            self.simulation.metadata.actors.len(),
+            turn.round,
+            turn.provisioning,
+        )
+    }
+
+    pub(crate) fn market_buffers(&self) -> EconomyBuffers<'a> {
+        EconomyBuffers {
+            economy: self.simulation.gpu(),
+            spatial: &self.simulation.economy.spatial,
+            proposals: &self.simulation.market.work.proposals,
+            events: &self.simulation.market.work.scratch,
+            control: &self.simulation.economy.control,
+        }
+    }
+
+    pub(crate) fn run_stage(
+        &self,
+        entry: EconomyStage,
+        count: usize,
+        parameters: &EconomyParameters,
+        output: &CubeTensor,
+    ) {
+        EconomyBuffers {
+            proposals: output,
+            events: &self.simulation.market.work.events,
+            ..self.market_buffers()
+        }
+        .run(entry, count, parameters);
+    }
+
+    pub(crate) fn collect_producer_bids(&self, market: Market, request: BidRequest) -> Result<()> {
+        SellerDirectory::for_market(
+            self.simulation.economy.config.commercial_networks,
+            market,
+            self.simulation.economy.config.home_production,
+        )
+        .map_or(Ok(()), |sellers| {
+            let parameters = match request {
+                BidRequest::Open(turn) => self.turn_parameters(turn)?,
+                BidRequest::Continue(parameters) => parameters,
+            };
+            self.simulation.economy.config.producer_bids.collect(
+                self.simulation.gpu(),
+                &self.simulation.economy.spatial,
+                &self.simulation.economy.control,
+                &parameters,
+                request.round(),
+                sellers,
+            );
+            Ok(())
+        })
+    }
+
+    pub(super) fn matching_rounds(&self, market: Market) -> usize {
+        match market {
+            Market::Input(Good::Grain) => self.simulation.economy.config.grain_rounds as usize,
+            Market::Input(good) | Market::Consumer(good)
+                if self.simulation.economy.config.food.income == FoodIncome::PurchasingPower
+                    && !matches!(
+                        good,
+                        Good::Grain
+                            | Good::Flour
+                            | Good::Bread
+                            | Good::Coal
+                            | Good::Wood
+                            | Good::Construction
+                    ) =>
+            {
+                match market {
+                    Market::Input(_) => 1,
+                    _ => 2,
+                }
+            }
+            _ => MATCHING_ROUNDS,
+        }
+    }
+
+    pub(super) fn market_freight(&self, market: Market) -> MarketFreight {
+        match (
+            self.simulation.scenario.config().railway.companies.len(),
+            market,
+        ) {
+            (0, _) | (_, Market::Input(Good::Construction)) => MarketFreight::Unrailed,
+            (_, Market::Input(_)) => MarketFreight::Railed,
+            _ => MarketFreight::Unrailed,
+        }
+    }
+}

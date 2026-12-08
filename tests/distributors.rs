@@ -1,15 +1,13 @@
 use super::fixtures::{Households, ScenarioFixture, resume_state};
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::PerMille;
-use bad_econ::domain::ScenarioVersion;
-use bad_econ::{
-    domain::{
-        enterprise::{Distributor, HouseholdProduction},
-        *,
-    },
-    simulation::{Simulation, Trace},
+use bad_econ_compute::testing as support;
+use bad_econ_domain::PerMille;
+use bad_econ_domain::ScenarioVersion;
+use bad_econ_domain::{
+    enterprise::{Distributor, HouseholdProduction},
+    *,
 };
+use bad_econ_simulation::{Simulation, Trace};
 
 fn economy() -> Result<Scenario> {
     let mut config = ScenarioFixture::baseline(3, 17, Experiment::Baseline)?

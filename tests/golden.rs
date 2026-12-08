@@ -1,8 +1,9 @@
 use anyhow::{Context, Result, anyhow};
-use bad_econ::{
-    domain::{Checkpoint, CohortSizes, Economy, Experiment, Phase, Scenario, ScenarioConfig},
-    simulation::{Simulation, Trace, analytics::AnalysisRequest},
+use bad_econ_analytics::AnalysisRequest;
+use bad_econ_domain::{
+    Checkpoint, CohortSizes, Economy, Experiment, Phase, Scenario, ScenarioConfig,
 };
+use bad_econ_simulation::{Simulation, Trace};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -105,16 +106,19 @@ fn trajectory(simulation: &mut Simulation, days: u32, stepping: Stepping) -> Res
 }
 
 fn simulate(origin: Origin, days: u32, stepping: Stepping) -> Result<Vec<Day>> {
-    let mut simulation = Simulation::new(origin.scenario()?, super::support::device(64)?)?;
+    let mut simulation =
+        Simulation::new(origin.scenario()?, bad_econ_compute::testing::device(64)?)?;
     trajectory(&mut simulation, days, stepping)
 }
 
 fn resumed(origin: Origin, days: u32, at: u32) -> Result<Vec<Day>> {
-    let mut simulation = Simulation::new(origin.scenario()?, super::support::device(64)?)?;
+    let mut simulation =
+        Simulation::new(origin.scenario()?, bad_econ_compute::testing::device(64)?)?;
     let before = trajectory(&mut simulation, at, Stepping::Advance)?;
     let checkpoint: Checkpoint =
         serde_json::from_slice(&serde_json::to_vec(&simulation.checkpoint()?)?)?;
-    let mut restored = Simulation::from_checkpoint(checkpoint, super::support::device(64)?)?;
+    let mut restored =
+        Simulation::from_checkpoint(checkpoint, bad_econ_compute::testing::device(64)?)?;
     let after = trajectory(&mut restored, days - at, Stepping::Advance)?;
     Ok(before.into_iter().chain(after).collect())
 }
@@ -362,6 +366,6 @@ fn analysis_report_matches_golden_on_gpu() -> Result<()> {
     let request: AnalysisRequest = serde_json::from_slice(&std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios/analysis.json"),
     )?)?;
-    let report = serde_json::to_value(request.run(&super::support::device(64)?)?)?;
+    let report = serde_json::to_value(request.run(&bad_econ_compute::testing::device(64)?)?)?;
     Golden::current().settle("analysis", &report)
 }

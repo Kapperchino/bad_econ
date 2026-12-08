@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use bad_econ::simulation::analytics::{Diagnostic, Estimate};
+use bad_econ_analytics::{Diagnostic, Estimate};
 
 pub fn available<T>(value: Diagnostic<T>) -> Result<T> {
     match value {

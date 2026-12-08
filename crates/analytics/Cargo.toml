@@ -1,0 +1,19 @@
+[package]
+name = "bad_econ_analytics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bad_econ_compute.workspace = true
+bad_econ_domain.workspace = true
+anyhow.workspace = true
+burn.workspace = true
+burn-wgpu.workspace = true
+bytemuck.workspace = true
+cubecl.workspace = true
+cubek.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+bad_econ_compute = { workspace = true, features = ["testing"] }

@@ -1,0 +1,232 @@
+use super::codes::{WordCode, word_codes};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::ops::{Index, IndexMut};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum GoodKind {
+    Natural,
+    Manufactured,
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Good {
+    Grain = 1,
+    Flour = 2,
+    Bread = 3,
+    Iron = 4,
+    Coal = 5,
+    Steel = 6,
+    Flax = 7,
+    Linen = 8,
+    Cloth = 9,
+    #[serde(alias = "Coats")]
+    Clothes = 10,
+    Wood = 11,
+    Tools = 12,
+    Furniture = 13,
+    Cotton = 14,
+    Dye = 15,
+    Glass = 16,
+    Construction = 17,
+    Housing = 18,
+    Locomotives = 19,
+    Railway = 20,
+    LuxuryClothes = 21,
+    LuxuryFurniture = 22,
+}
+}
+
+impl Good {
+    pub const COUNT: usize = Self::ALL.len();
+    pub const CROP_MASK: u32 = (1 << Self::Grain as u32)
+        | (1 << Self::Flax as u32)
+        | (1 << Self::Cotton as u32)
+        | (1 << Self::Dye as u32);
+    pub const LUXURY_RESERVE_DAYS: u32 = 30;
+    pub fn kind(self) -> GoodKind {
+        match self {
+            Self::Grain
+            | Self::Iron
+            | Self::Coal
+            | Self::Flax
+            | Self::Wood
+            | Self::Cotton
+            | Self::Dye => GoodKind::Natural,
+            Self::Flour
+            | Self::Bread
+            | Self::Steel
+            | Self::Linen
+            | Self::Cloth
+            | Self::Clothes
+            | Self::Tools
+            | Self::Furniture
+            | Self::Glass
+            | Self::Construction
+            | Self::Housing
+            | Self::Locomotives
+            | Self::Railway
+            | Self::LuxuryClothes
+            | Self::LuxuryFurniture => GoodKind::Manufactured,
+        }
+    }
+    pub fn inputs(self) -> [Option<Self>; 2] {
+        match self {
+            Self::Flour => [Some(Self::Grain), None],
+            Self::Bread => [Some(Self::Flour), None],
+            Self::Steel => [Some(Self::Iron), Some(Self::Coal)],
+            Self::Linen => [Some(Self::Flax), None],
+            Self::Cloth => [Some(Self::Cotton), Some(Self::Dye)],
+            Self::Clothes => [Some(Self::Cloth), Some(Self::Linen)],
+            Self::Tools => [Some(Self::Iron), Some(Self::Wood)],
+            Self::Furniture | Self::Construction => [Some(Self::Wood), Some(Self::Tools)],
+            Self::Glass => [Some(Self::Coal), None],
+            Self::Housing => [Some(Self::Construction), None],
+            Self::Locomotives => [Some(Self::Steel), Some(Self::Tools)],
+            Self::LuxuryClothes => [Some(Self::Clothes), Some(Self::Dye)],
+            Self::LuxuryFurniture => [Some(Self::Furniture), Some(Self::Glass)],
+            _ => [None, None],
+        }
+    }
+    pub fn consumption_interval(self) -> u32 {
+        match self {
+            Self::Bread => 1,
+            Self::Linen | Self::Cloth => 20,
+            Self::Clothes | Self::LuxuryClothes => 40,
+            Self::Furniture | Self::Glass | Self::LuxuryFurniture => 60,
+            _ => 0,
+        }
+    }
+    pub fn luxury_basic(self) -> Option<Self> {
+        match self {
+            Self::LuxuryClothes => Some(Self::Clothes),
+            Self::LuxuryFurniture => Some(Self::Furniture),
+            _ => None,
+        }
+    }
+    pub fn initial_price(self) -> u32 {
+        [
+            150, 300, 450, 160, 100, 350, 100, 220, 260, 600, 100, 320, 500, 100, 120, 250, 120,
+            10, 800, 1, 1200, 1500,
+        ][self.index()]
+    }
+    pub fn food<T: Default + Copy>(values: [T; 3]) -> PerGood<T> {
+        let mut goods = [T::default(); Self::COUNT];
+        goods[..3].copy_from_slice(&values);
+        PerGood(goods)
+    }
+    pub const fn index(self) -> usize {
+        self as usize - 1
+    }
+    pub fn is_crop(self) -> bool {
+        Self::CROP_MASK & (1 << self.word()) != 0
+    }
+}
+
+impl std::fmt::Display for Good {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LuxuryClothes => formatter.write_str("Luxury clothes"),
+            Self::LuxuryFurniture => formatter.write_str("Luxury furniture"),
+            _ => write!(formatter, "{self:?}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PerGood<T>([T; Good::COUNT]);
+
+impl<T> PerGood<T> {
+    pub fn from_fn(mut value: impl FnMut(Good) -> T) -> Self {
+        Self(std::array::from_fn(|index| value(Good::ALL[index])))
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (Good, &T)> + '_ {
+        Good::ALL.into_iter().zip(&self.0)
+    }
+
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &T> + '_ {
+        self.0.iter()
+    }
+
+    pub fn map<U>(self, transform: impl FnMut(T) -> U) -> PerGood<U> {
+        PerGood(self.0.map(transform))
+    }
+
+    pub fn zip<U>(self, other: PerGood<U>) -> PerGood<(T, U)> {
+        let mut other = other.0.into_iter();
+        PerGood(
+            self.0
+                .map(|value| (value, other.next().expect("equal lengths"))),
+        )
+    }
+
+    pub fn into_array(self) -> [T; Good::COUNT] {
+        self.0
+    }
+
+    pub fn as_array(&self) -> &[T; Good::COUNT] {
+        &self.0
+    }
+}
+
+impl<T: Default + Copy> PerGood<T> {
+    pub fn legacy<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error>
+    where
+        T: Deserialize<'de>,
+    {
+        let values = Vec::<T>::deserialize(deserializer)?;
+        match values.len() {
+            3 | 16 | 17 | 18 | 19 | 20 | Good::COUNT => {
+                let mut result = [T::default(); Good::COUNT];
+                result[..values.len()].copy_from_slice(&values);
+                Ok(Self(result))
+            }
+            _ => Err(serde::de::Error::custom(
+                "expected three legacy goods or the full goods catalogue",
+            )),
+        }
+    }
+}
+
+impl<T: Default> Default for PerGood<T> {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| T::default()))
+    }
+}
+
+impl<T> From<[T; Good::COUNT]> for PerGood<T> {
+    fn from(values: [T; Good::COUNT]) -> Self {
+        Self(values)
+    }
+}
+
+impl<T> From<PerGood<T>> for [T; Good::COUNT] {
+    fn from(values: PerGood<T>) -> Self {
+        values.0
+    }
+}
+
+impl<T> Index<Good> for PerGood<T> {
+    type Output = T;
+
+    fn index(&self, good: Good) -> &T {
+        &self.0[good.index()]
+    }
+}
+
+impl<T> IndexMut<Good> for PerGood<T> {
+    fn index_mut(&mut self, good: Good) -> &mut T {
+        &mut self.0[good.index()]
+    }
+}
+
+impl<'a, T> IntoIterator for &'a PerGood<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}

@@ -1,10 +1,7 @@
-use super::support;
 use anyhow::Result;
-use bad_econ::{
-    domain::{Identity, finance::*},
-    ledger::Coordinate,
-    simulation::finance::*,
-};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::{Identity, finance::*, ledger::Coordinate};
+use bad_econ_finance::*;
 
 fn actors(count: usize) -> Vec<FinancialActor> {
     (0..count)
@@ -156,11 +153,8 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
 
 #[test]
 fn loan_arithmetic_fault_restores_the_simulations_entire_audited_boundary() -> Result<()> {
-    use bad_econ::{
-        domain::{Experiment, Scenario},
-        runtime::RuntimeState,
-        simulation::Simulation,
-    };
+    use bad_econ_domain::{Experiment, Scenario};
+    use bad_econ_simulation::{Simulation, runtime::RuntimeState};
     let mut scenario = Scenario::baseline(3, 42, Experiment::Baseline)?
         .config()
         .clone();

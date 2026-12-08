@@ -1,11 +1,9 @@
 use super::fixtures::ScenarioFixture;
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::ActorKind;
-use bad_econ::{
-    domain::{enterprise::HouseholdProduction, *},
-    simulation::{Simulation, Trace},
-};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::ActorKind;
+use bad_econ_domain::{enterprise::HouseholdProduction, *};
+use bad_econ_simulation::{Simulation, Trace};
 
 #[test]
 fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {

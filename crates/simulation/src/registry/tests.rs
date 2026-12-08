@@ -1,0 +1,1146 @@
+use crate::{
+    Simulation, Trace,
+    economy::layout::ActorMetadataRows,
+    enterprise,
+    registry::{
+        self,
+        records::PendingRecord,
+        request::{HouseholdSplit, RequestKind, RequestWord},
+    },
+    runtime::checkpoint::CopyDirection,
+};
+use anyhow::{Context, Result};
+use bad_econ_compute::testing::device;
+use bad_econ_compute::{
+    MemoryBudget,
+    gpu::tensor,
+    storage::{flags::FaultFlags, layout::TICK_WORDS},
+};
+use bad_econ_domain::{demography::PersonIdentity, *};
+
+fn registry_plan(
+    scenario: &Scenario,
+    gpu: &Simulation,
+    records: &[PendingRecord],
+) -> Result<Option<registry::RegistryPlan>> {
+    registry::RegistryPlan::new(
+        scenario,
+        &gpu.metadata,
+        &gpu.runtimes.migrations,
+        records,
+        0,
+    )
+}
+
+fn pending_requests(gpu: &Simulation, requests: &[RequestWord]) -> Result<Vec<PendingRecord>> {
+    gpu.device.write(
+        &gpu.runtimes.enterprise_requests,
+        bytemuck::cast_slice(requests),
+    );
+    registry::records::from_dense(requests, &vec![0; requests.len()])
+}
+
+fn observed(simulation: &mut Simulation) -> Result<()> {
+    assert_eq!(simulation.observe()?, simulation.snapshot);
+    Ok(())
+}
+
+struct WorkerReference {
+    actor: usize,
+    identity: PersonIdentity,
+}
+
+fn replace_people_preserving_workers(
+    state: &mut State,
+    people: Vec<bad_econ_domain::demography::Person>,
+) {
+    let workers = state
+        .actors
+        .iter()
+        .enumerate()
+        .filter(|(_, actor)| actor.kind.is_household())
+        .filter_map(|(index, actor)| {
+            state
+                .people
+                .get(state.get(Field::Worker, index) as usize)
+                .filter(|person| person.household == actor.identity)
+                .map(|person| WorkerReference {
+                    actor: index,
+                    identity: person.identity,
+                })
+        })
+        .collect::<Vec<_>>();
+    let indices = people
+        .iter()
+        .enumerate()
+        .map(|(index, person)| (person.identity, index as u64))
+        .collect::<std::collections::HashMap<_, _>>();
+    state.people = people;
+    for worker in workers {
+        if let Some(&index) = indices.get(&worker.identity) {
+            state.set(Field::Worker, worker.actor, index);
+        }
+    }
+}
+
+fn estate_fixture(scenario: &Scenario, day: u64, deceased: &[usize]) -> Result<State> {
+    use bad_econ_domain::demography::{DeathCause, LivingState};
+    let mut state = scenario.initial()?;
+    state.day = day;
+    let mut living = vec![0; scenario.population_rows()];
+    for person in &mut state.people {
+        let Row(row) = scenario
+            .row_of(person.household)
+            .context("estate fixture household")?;
+        if deceased.contains(&row) {
+            person.state = LivingState::Deceased {
+                day,
+                cause: DeathCause::Background,
+            }
+        } else {
+            living[row] += u64::from(matches!(person.state, LivingState::Living));
+        }
+    }
+    for (row, count) in living.into_iter().enumerate() {
+        state.set(Field::LivingMembers, row, count);
+    }
+    Ok(state)
+}
+
+#[test]
+fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -> Result<()> {
+    use bad_econ_domain::enterprise::EstateStatus;
+    let mut config: ScenarioConfig =
+        serde_json::from_str(include_str!("../../../../scenarios/property.json"))?;
+    config.reserve = 0;
+    config.distribution_rate = PerMille::WHOLE;
+    config.shipment_speed = 500;
+    let population = config.population.as_mut().context("property households")?;
+    for (household, x) in population
+        .households
+        .iter_mut()
+        .zip([499, 499, 300, 300, 250, 250, 500, 750])
+    {
+        household.position.x = x;
+    }
+    let scenario = Scenario::new(config)?;
+    let mut initial = estate_fixture(&scenario, 29, &[0, 1])?;
+    initial.set(Field::EstateSettled, 0, EstateStatus::Unclaimed as u64);
+    initial.set(Field::ParentHousehold, 1, initial.actors.at(0).identity.0);
+    let accounts = initial.actors.len();
+    let shipment = initial
+        .shipment_coordinate(Good::Bread, 0, scenario.layout(), 0)
+        .0 as usize;
+    let transit = (TRANSIT_FIELDS + Good::Bread as usize - 1) * accounts;
+    initial.set(Field::Bread, 0, initial.get(Field::Bread, 0) - 1);
+    initial.values[shipment] = 1;
+    initial.values[transit] = 1;
+    initial.set(Field::Transit, 0, 1);
+    let mut original = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)
+        .context("loading unclaimed estates")?;
+    let mut replay = Simulation::from_checkpoint(original.checkpoint()?, device(64)?)
+        .context("restoring unclaimed estates")?;
+    original.enterprises().commit_enterprises()?;
+    replay.enterprises().commit_enterprises()?;
+    observed(&mut original)?;
+    observed(&mut replay)?;
+    let waiting = original.download()?;
+    assert_eq!(
+        waiting.get(Field::EstateSettled, 0),
+        EstateStatus::Unclaimed as u64
+    );
+    assert_eq!(
+        waiting.get(Field::EstateSettled, 1),
+        EstateStatus::Transferred as u64
+    );
+    for simulation in [&mut original, &mut replay] {
+        simulation.clock.day = 30;
+        simulation.enterprises().commit_enterprises()?;
+        observed(simulation)?;
+    }
+    let settled = original.download()?;
+    assert_eq!(settled, replay.download()?);
+    let successor = settled.actors.at(2).identity;
+    let total_cash = (0..3).map(|row| initial.get(Field::Cash, row)).sum::<u64>();
+    assert_eq!(settled.get(Field::Cash, 2), total_cash);
+    assert_eq!(
+        settled.get(Field::Bread, 2),
+        (0..3)
+            .map(|row| initial.get(Field::Bread, row))
+            .sum::<u64>()
+    );
+    assert_eq!(
+        settled.get(Field::EstateSettled, 0),
+        EstateStatus::Transferred as u64
+    );
+    assert_eq!(settled.get(Field::Transit, 0), 0);
+    assert_eq!(settled.values[shipment], 0);
+    assert_eq!(settled.values[shipment + 2], 1);
+    assert_eq!(settled.values[transit + 2], 1);
+    let mut dividends = 0;
+    for firm in initial
+        .actors
+        .firm_indices()
+        .filter(|&row| initial.actors.at(row).owner == Row(0))
+    {
+        let actor = settled.actors.at(firm);
+        assert_eq!(actor.owner, Row(2));
+        let issued = settled
+            .ownership
+            .iter()
+            .find(|ownership| ownership.firm == actor.identity)
+            .context("inherited firm")?;
+        assert_eq!(
+            issued.shares,
+            [bad_econ_domain::enterprise::OwnershipShare {
+                household: successor,
+                units: 1_000_000
+            }]
+        );
+        dividends += settled
+            .get(Field::Cash, firm)
+            .saturating_sub(settled.get(Field::OperatingReserve, firm));
+    }
+    assert!(dividends > 0);
+    original
+        .runtimes
+        .ownership
+        .distribute(original.gpu(), &original.economy.control);
+    assert_eq!(
+        original.download()?.get(Field::Cash, 2),
+        total_cash + dividends
+    );
+    assert_eq!(original.observe()?.cash, initial.initial_cash);
+    Ok(())
+}
+
+#[test]
+fn gpu_estate_settlement_preserves_the_owner_of_the_heirs_migration_destination() -> Result<()> {
+    use bad_econ_domain::enterprise::OwnershipShare;
+    let scenario = Scenario::baseline(4, 42, Experiment::Concentrated)?;
+    let mut initial = estate_fixture(&scenario, 29, &[0])?;
+    initial.set(Field::ParentHousehold, 1, initial.actors.at(0).identity.0);
+    let destination = scenario.population_rows();
+    let mut firm = initial.actors.at(destination);
+    firm.owner = Row(3);
+    let issued = initial
+        .ownership
+        .iter_mut()
+        .find(|issued| issued.firm == firm.identity)
+        .context("migration destination firm")?;
+    issued.shares = vec![OwnershipShare {
+        household: initial.actors.at(3).identity,
+        units: 1_000_000,
+    }];
+    let ownership = issued.clone();
+    initial.actors.set(destination, firm);
+    let mut gpu = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
+    let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
+    requests[0] = RequestWord::bare(RequestKind::Estate);
+    requests[1] = RequestWord::targeting(RequestKind::Move, destination);
+    let pending = pending_requests(&gpu, &requests)?;
+    let plan = registry_plan(&scenario, &gpu, &pending)?.context("sparse settlement")?;
+    gpu.transitions().commit_registry(plan, &pending)?;
+    observed(&mut gpu)?;
+    let settled = gpu.download()?;
+    assert_eq!(settled.actors.at(destination).owner, Row(3));
+    assert!(settled.ownership.contains(&ownership));
+    assert!(settled.get(Field::MoveDue, 1) > settled.day);
+    Checkpoint::new(&scenario, &settled)?;
+    Ok(())
+}
+
+#[test]
+fn gpu_unfunded_dense_migration_records_an_overflow_fault() -> Result<()> {
+    let scenario = Scenario::baseline(4, 42, Experiment::Concentrated)?;
+    let mut initial = scenario.initial()?;
+    let short = u64::from(MOVING_FARE) - 1;
+    let total = initial.get(Field::Cash, 0) + initial.get(Field::Cash, 1);
+    initial.set(Field::Cash, 0, total - short);
+    initial.set(Field::Cash, 1, short);
+    let mut gpu = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
+    let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
+    requests[1] = RequestWord::targeting(RequestKind::Move, scenario.population_rows());
+    let pending = pending_requests(&gpu, &requests)?;
+    let plan = registry_plan(&scenario, &gpu, &pending)?.context("dense migration")?;
+    assert!(gpu.transitions().commit_registry(plan, &[]).is_err());
+    let faults = FaultFlags::read(&gpu.device.read(&gpu.economy.control)?)?;
+    assert!(faults.contains(FaultFlags::ARITHMETIC_OVERFLOW));
+    Ok(())
+}
+
+#[test]
+fn gpu_moves_without_a_valid_destination_count_no_arrival_and_stay_put() -> Result<()> {
+    let scenario = Scenario::baseline(4, 42, Experiment::Concentrated)?;
+    let mut gpu = Simulation::from_state(scenario.clone(), scenario.initial()?, device(64)?)?;
+    let actors = gpu.actors().len();
+    for request in [
+        RequestWord::targeting(RequestKind::Move, actors),
+        RequestWord::bare(RequestKind::Move),
+    ] {
+        let before = gpu.download()?;
+        let mut requests = vec![RequestWord::NONE; actors];
+        requests[1] = request;
+        gpu.device.write(
+            &gpu.runtimes.enterprise_requests,
+            bytemuck::cast_slice(&requests),
+        );
+        let incoming = gpu.device.tensor(&vec![0u32; 2 * actors]);
+        registry::apply(
+            gpu.gpu(),
+            &gpu.runtimes.enterprise_requests,
+            &incoming,
+            &gpu.economy.control,
+            1,
+        );
+        assert_eq!(
+            gpu.device.read(&incoming)?,
+            vec![0; 2 * actors],
+            "{request:?}"
+        );
+        assert_eq!(gpu.download()?, before, "{request:?}");
+        assert_eq!(
+            FaultFlags::read(&gpu.device.read(&gpu.economy.control)?)?,
+            FaultFlags::empty()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn gpu_food_migration_pays_living_suppliers_and_skips_estates() -> Result<()> {
+    use bad_econ_domain::enterprise::{FoodAccess, HouseholdProduction};
+    let mut config = Scenario::baseline(4, 42, Experiment::Concentrated)?
+        .config()
+        .clone();
+    config.household_production = HouseholdProduction::industrial();
+    let scenario = Scenario::new(config)?;
+    for deceased in [&[][..], &[0][..]] {
+        let mut initial = estate_fixture(&scenario, 29, deceased)?;
+        let bread = (0..initial.actors.len())
+            .map(|row| initial.get(Field::Bread, row))
+            .sum();
+        for row in 0..initial.actors.len() {
+            initial.set(Field::Bread, row, 0);
+        }
+        initial.set(Field::Bread, 0, bread);
+        initial.set(Field::ParentHousehold, 2, initial.actors.at(0).identity.0);
+        initial.set(Field::LandPlots, 1, 0);
+        initial.set(Field::Shortage, 1, 1);
+        initial.set(Field::FoodAccess, 1, FoodAccess::MissingSupply as u64);
+        let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
+        gpu.enterprises().commit_enterprises()?;
+        observed(&mut gpu)?;
+        let settled = gpu.download()?;
+        match deceased {
+            [] => {
+                assert_eq!(
+                    settled.get(Field::Cash, 0),
+                    initial.get(Field::Cash, 0) + 100
+                );
+                assert_eq!(
+                    settled.get(Field::Cash, 1),
+                    initial.get(Field::Cash, 1) - 100
+                );
+                assert!(settled.get(Field::MoveDue, 1) > settled.day);
+            }
+            _ => {
+                assert_eq!(settled.get(Field::Cash, 0), 0);
+                assert_eq!(settled.get(Field::Cash, 1), initial.get(Field::Cash, 1));
+                assert_eq!(settled.get(Field::MoveDue, 1), 0);
+            }
+        }
+        assert_eq!(gpu.snapshot.cash, initial.initial_cash);
+    }
+    Ok(())
+}
+
+#[test]
+fn gpu_estates_retain_assets_without_a_surviving_household() -> Result<()> {
+    use bad_econ_domain::enterprise::EstateStatus;
+    let scenario = Scenario::baseline(3, 42, Experiment::Concentrated)?;
+    let initial = estate_fixture(&scenario, 29, &[0, 1, 2])?;
+    let mut gpu = Simulation::from_state(scenario, initial.clone(), device(64)?)?;
+    gpu.enterprises().commit_enterprises()?;
+    observed(&mut gpu)?;
+    let settled = gpu.download()?;
+    assert_eq!(settled.ownership, initial.ownership);
+    assert_eq!(settled.actors, initial.actors);
+    for row in 0..3 {
+        assert_eq!(
+            settled.get(Field::EstateSettled, row),
+            EstateStatus::Unclaimed as u64
+        );
+        assert_eq!(settled.get(Field::Cash, row), initial.get(Field::Cash, row));
+    }
+    assert_eq!(gpu.snapshot.cash, initial.initial_cash);
+    Ok(())
+}
+
+#[test]
+fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
+    use bad_econ_domain::{
+        enterprise::EstateStatus,
+        finance::{LoanField, LoanStatus},
+    };
+    use bad_econ_finance::FinanceStage;
+    let mut config: ScenarioConfig =
+        serde_json::from_str(include_str!("../../../../scenarios/institutions.json"))?;
+    config.research = None;
+    let borrower = &mut config.population.as_mut().context("households")?.households[0];
+    borrower.cash = 100;
+    let policy = config.finance.as_mut().context("finance policy")?;
+    policy.loans[0].borrower = borrower.identity;
+    policy.loans[0].daily_rate = 0;
+    let scenario = Scenario::new(config)?;
+    let initial = estate_fixture(&scenario, 29, &[0])?;
+    let cash = initial.get(Field::Cash, 0);
+    let layout = scenario
+        .config()
+        .finance
+        .as_ref()
+        .context("finance policy")?
+        .layout(initial.actors.len() * scenario.fields())?;
+    let mut gpu = Simulation::from_state(scenario, initial.clone(), device(64)?)?;
+    gpu.runtimes
+        .finance
+        .as_ref()
+        .context("finance runtime")?
+        .phase(&gpu.device, &gpu.economy.state, 29, FinanceStage::Lending)?;
+    gpu.enterprises().commit_enterprises()?;
+    observed(&mut gpu)?;
+    let waiting = gpu.download()?;
+    assert_eq!(
+        waiting.values[layout.loan(LoanField::Status, 0)],
+        LoanStatus::Active as u64
+    );
+    assert_eq!(
+        waiting.get(Field::EstateSettled, 0),
+        EstateStatus::AwaitingSettlement as u64
+    );
+    assert!(waiting.get(Field::Cash, 0) > cash);
+    assert_eq!(waiting.ownership, initial.ownership);
+    gpu.clock.day = 60;
+    gpu.runtimes
+        .finance
+        .as_ref()
+        .context("finance runtime")?
+        .phase(&gpu.device, &gpu.economy.state, 60, FinanceStage::Opening)?;
+    gpu.enterprises().commit_enterprises()?;
+    observed(&mut gpu)?;
+    let settled = gpu.download()?;
+    assert_eq!(
+        settled.values[layout.loan(LoanField::Status, 0)],
+        LoanStatus::Repaid as u64
+    );
+    assert_eq!(
+        settled.get(Field::EstateSettled, 0),
+        EstateStatus::Transferred as u64
+    );
+    assert_eq!(settled.get(Field::Cash, 0), 0);
+    assert_eq!(
+        settled.get(Field::Cash, 1),
+        cash + initial.get(Field::Cash, 1)
+    );
+    assert_eq!(gpu.snapshot.cash, initial.initial_cash);
+    Ok(())
+}
+
+#[test]
+fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Result<()> {
+    use bad_econ_domain::enterprise::OwnershipShare;
+
+    let mut config = Scenario::industrial(3000, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.research = None;
+    config.firms = 6 * Good::COUNT as u32;
+    let scenario = Scenario::new(config)?;
+    let mut initial = estate_fixture(&scenario, 1700, &[0, 1, 31, 40, 41])?;
+    assert!(
+        bad_econ_domain::landlords::RentalRegistry::new(&scenario, &initial)
+            .accounts
+            .len()
+            > 1
+    );
+    for (child, parent) in [(1, 0), (2, 0), (3, 0), (32, 31), (41, 40)] {
+        initial.set(
+            Field::ParentHousehold,
+            child,
+            initial.actors.at(parent).identity.0,
+        );
+    }
+    for (firm, parent) in [(3000, 0), (3001, 31), (3002, 10)] {
+        let mut actor = initial.actors.at(firm);
+        actor.owner = Row(parent);
+        let identity = actor.identity;
+        initial.actors.set(firm, actor);
+        let household = initial.actors.at(parent).identity;
+        let ownership = initial
+            .ownership
+            .iter_mut()
+            .find(|ownership| ownership.firm == identity)
+            .context("issued ownership")?;
+        ownership.shares = vec![OwnershipShare {
+            household,
+            units: 1_000_000,
+        }];
+    }
+    let heir = initial.actors.at(2).identity;
+    initial
+        .ownership
+        .iter_mut()
+        .find(|ownership| ownership.firm == initial.actors.at(3000).identity)
+        .context("joint ownership")?
+        .shares = vec![
+        OwnershipShare {
+            household: initial.actors.at(0).identity,
+            units: 500_000,
+        },
+        OwnershipShare {
+            household: heir,
+            units: 500_000,
+        },
+    ];
+    let slot = (initial.day % scenario.ring() as u64) as usize;
+    let delivery = initial
+        .shipment_coordinate(Good::Bread, slot, scenario.layout(), 0)
+        .0 as usize;
+    initial.set(Field::Bread, 0, initial.get(Field::Bread, 0) - 1);
+    initial.values[delivery] += 1;
+    initial.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * initial.actors.len()] += 1;
+    initial.set(Field::Transit, 0, initial.get(Field::Transit, 0) + 1);
+    let mut requests = vec![RequestWord::NONE; initial.actors.len()];
+    for actor in [0, 1, 31, 40, 41] {
+        requests[actor] = RequestWord::bare(RequestKind::Estate);
+    }
+    requests[5] = RequestWord::targeting(RequestKind::Move, 3002);
+    requests[3001] = RequestWord::new(RequestKind::Expand, 2);
+    initial.set(Field::PendingCapacity, 3001, 2);
+    initial.set(Field::InstalledCapital, 3001, 1);
+    for formation in [None, Some(6)] {
+        let mut initial = initial.clone();
+        let mut requests = requests.clone();
+        if let Some(parent) = formation {
+            let identity = initial.actors.at(parent).identity;
+            let person = initial
+                .people
+                .iter()
+                .find(|person| person.household == identity)
+                .context("forming household member")?
+                .identity;
+            initial.set(Field::SplitPerson, parent, person.0);
+            requests[parent] = RequestWord::household(HouseholdSplit::Form);
+        }
+        let mut births = vec![0; requests.len()];
+        births[5] = 1;
+        let pending = registry::records::from_dense(&requests, &births)?;
+        let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)
+            .context("initial inheritance state")?;
+        gpu.device.write(
+            &gpu.runtimes.enterprise_requests,
+            bytemuck::cast_slice(&requests),
+        );
+        gpu.device
+            .write(gpu.runtimes.demography.birth_buffer(), &births);
+        let mut expected = gpu.download()?;
+        let people = gpu
+            .runtimes
+            .demography
+            .grow_births(
+                &gpu.device,
+                &pending,
+                expected.next_identity,
+                &gpu.market.work.scratch,
+            )?
+            .download(&gpu.device, &expected, CopyDirection::Save)?;
+        replace_people_preserving_workers(&mut expected, people);
+        expected.next_identity = expected
+            .next_identity
+            .advanced(1)
+            .context("identity capacity exhausted")?;
+        enterprise::transitions(&mut expected, &scenario, &requests)?;
+        let before = gpu.readback_bytes();
+        match registry::entries::EntryGrowth::new(
+            &scenario,
+            &gpu.metadata,
+            &gpu.runtimes.migrations,
+            &pending,
+        )? {
+            Some(growth) => gpu.entries().commit_entries(growth, &pending)?,
+            None => {
+                let plan = registry_plan(&scenario, &gpu, &pending)?
+                    .context("parent estates must use sparse GPU settlement")?;
+                gpu.transitions().commit_registry(plan, &pending)?;
+            }
+        }
+        assert!(gpu.readback_bytes() - before < initial.values.len() as u64);
+        observed(&mut gpu)?;
+        let mut reference =
+            Simulation::from_state(scenario.clone(), expected.clone(), device(64)?)?;
+        assert!(gpu.download()? == reference.download()?);
+        assert_eq!(gpu.actors().at(3000).owner, Row(2));
+        assert_eq!(gpu.actors().at(3001).owner, Row(32));
+        for phase in Phase::ALL {
+            gpu.phase(phase, Trace::Discard)?;
+            reference.phase(phase, Trace::Discard)?;
+            let actual = gpu.download()?;
+            let expected = reference.download()?;
+            let differences = actual
+                .values
+                .iter()
+                .zip(&expected.values)
+                .enumerate()
+                .filter(|(_, (actual, expected))| actual != expected)
+                .take(12)
+                .collect::<Vec<_>>();
+            assert!(
+                actual == expected,
+                "formation {formation:?}, phase {phase:?}: {differences:?}"
+            );
+        }
+        gpu.checkpoint()?.restore()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() -> Result<()> {
+    let mut config = Scenario::industrial(300, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.household_cash = 1_000_000;
+    config.household_liquidity = HouseholdLiquidity::Uniform;
+    config.buffer_days = 30;
+    config.demography.annual_births_per_million_fertile_women = 0;
+    let scenario = Scenario::new(config)?;
+    let mut initial = scenario.initial()?;
+    for person in &mut initial.people {
+        person.identity = PersonIdentity(person.identity.0 + (1 << 32));
+    }
+    initial.next_identity = initial
+        .next_identity
+        .advanced(1 << 32)
+        .context("identity capacity exhausted")?;
+    for household in 0..scenario.config().households as usize {
+        let identity = initial.actors.at(household).identity;
+        let selected = initial
+            .people
+            .iter()
+            .position(|person| person.household == identity)
+            .context("initial household adult")?;
+        initial.set(Field::Worker, household, selected as u64);
+    }
+    let parents = [0, 31, 299];
+    for parent in parents {
+        let identity = initial.actors.at(parent).identity;
+        let person = initial
+            .people
+            .iter()
+            .filter(|person| person.household == identity)
+            .nth(parent % 3)
+            .context("household member")?
+            .identity;
+        initial.set(Field::SplitPerson, parent, person.0);
+        initial.set(
+            Field::LivingMembers,
+            parent,
+            initial
+                .people
+                .iter()
+                .filter(|person| person.household == identity)
+                .count() as u64,
+        );
+    }
+    for (good, amount) in [(Good::Tools, 2), (Good::Wood, 5)] {
+        let field = Field::inventory(good);
+        let donor = (300..initial.actors.len())
+            .max_by_key(|&actor| initial.get(field, actor))
+            .context("material supplier")?;
+        initial.set(field, donor, initial.get(field, donor) - amount);
+        initial.set(field, 1, initial.get(field, 1) + amount);
+    }
+    initial.set(Field::PendingCapacity, 302, 2);
+    initial.set(Field::InstalledCapital, 302, 1);
+    let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
+    let mut reference = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
+    let mut requests = vec![RequestWord::NONE; initial.actors.len()];
+    for parent in parents {
+        requests[parent] = RequestWord::household(HouseholdSplit::Form);
+    }
+    requests[1] = RequestWord::produce(Good::Bread);
+    requests[5] = RequestWord::targeting(RequestKind::Move, 301);
+    requests[300] = RequestWord::bare(RequestKind::Close);
+    requests[302] = RequestWord::new(RequestKind::Expand, 2);
+    let mut births = vec![0; requests.len()];
+    births[0] = 1;
+    births[1] = 2;
+    births[299] = 2;
+    for simulation in [&gpu, &reference] {
+        simulation
+            .device
+            .write(simulation.runtimes.demography.birth_buffer(), &births);
+    }
+    let pending = registry::records::from_dense(&requests, &births)?;
+    let growth = registry::entries::EntryGrowth::new(
+        &scenario,
+        &gpu.metadata,
+        &gpu.runtimes.migrations,
+        &pending,
+    )?
+    .context("household growth should use the GPU")?;
+    gpu.entries().commit_entries(growth, &pending)?;
+    let mut expected = reference.download()?;
+    let people = reference
+        .runtimes
+        .demography
+        .grow_births(
+            &reference.device,
+            &pending,
+            expected.next_identity,
+            &reference.market.work.scratch,
+        )?
+        .download(&reference.device, &expected, CopyDirection::Save)?;
+    replace_people_preserving_workers(&mut expected, people);
+    expected.next_identity = expected
+        .next_identity
+        .advanced(3)
+        .context("identity capacity exhausted")?;
+    enterprise::enter(&mut expected, &scenario, &requests)?;
+    enterprise::transitions(&mut expected, &scenario, &requests)?;
+    reference
+        .replace(scenario.clone(), expected)
+        .context("reference household rebuild")?;
+    assert_eq!(gpu.download()?, reference.download()?);
+    assert_eq!(gpu.snapshot, reference.snapshot);
+    gpu.transfer().copy_audited(CopyDirection::Save)?;
+    let checkpoint = gpu.checkpoint().context("grown household checkpoint")?;
+    let restored = Simulation::from_checkpoint(checkpoint, device(64)?)?;
+    for simulation in [&gpu, &restored] {
+        for actor in [0, 31, 299, 2] {
+            let records = [PendingRecord {
+                actor,
+                request: RequestWord::bare(RequestKind::Estate),
+                birth: registry::records::BirthCode::NONE,
+            }];
+            let plan = registry::RegistryPlan::new(
+                &scenario,
+                &simulation.metadata,
+                &simulation.runtimes.migrations,
+                &records,
+                0,
+            )?;
+            assert!(plan.is_some());
+            assert_eq!(
+                simulation
+                    .runtimes
+                    .migrations
+                    .children(simulation.actors().at(actor as usize).identity)
+                    .count(),
+                usize::from(actor != 2),
+            );
+        }
+    }
+    let before = gpu.download()?;
+    let invalid = [enterprise::HouseholdFormation {
+        parent: 0,
+        household: gpu.actors().len(),
+        person: PersonIdentity(u64::MAX),
+    }];
+    assert!(
+        gpu.runtimes
+            .demography
+            .form_households(&gpu.device, &invalid, gpu.actors().len() + 1)
+            .is_err()
+    );
+    assert_eq!(gpu.download()?, before);
+    for _ in 0..3 {
+        gpu.advance()?;
+        reference.advance()?;
+        assert_eq!(gpu.download()?, reference.download()?);
+        assert_eq!(gpu.snapshot, reference.snapshot);
+    }
+    Ok(())
+}
+
+#[test]
+fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()> {
+    use bad_econ_domain::commerce::{FLOW_WORDS, HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS};
+    let mut config = Scenario::industrial(300, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.rent = None;
+    config.demography.annual_births_per_million_fertile_women = 1_000_000;
+    config.buffer_days = 30;
+    config.household_cash = 1_000_000;
+    let scenario = Scenario::new(config)?;
+    let mut initial = Simulation::new(scenario.clone(), device(64)?)?.download()?;
+    initial.day = 120;
+    let homes = scenario.population_rows();
+    let tail = (initial.actors.len() - homes) * PORTFOLIO_WORDS;
+    initial
+        .commercial_history
+        .resize(tail + homes * HOUSEHOLD_FLOW_WORDS, 0);
+    initial.commercial_history[tail..tail + FLOW_WORDS].copy_from_slice(&[120, 20, 0, 10, 0]);
+    let arrival = initial
+        .actors
+        .at(scenario.config().households as usize + 2)
+        .position;
+    initial.set(Field::MoveDue, 4, initial.day);
+    initial.set(Field::MoveX, 4, arrival.x.into());
+    initial.set(Field::MoveY, 4, arrival.y.into());
+    for actor in 0..3 {
+        for (good, amount) in [(Good::Tools, 20), (Good::Wood, 50)] {
+            let field = Field::inventory(good);
+            let donor = (3..initial.actors.len())
+                .max_by_key(|&index| initial.get(field, index))
+                .expect("material supplier");
+            initial.set(
+                field,
+                donor,
+                initial
+                    .get(field, donor)
+                    .checked_sub(amount)
+                    .context(format!(
+                        "insufficient {good:?}: {}",
+                        initial.get(field, donor)
+                    ))?,
+            );
+            initial.set(field, actor, initial.get(field, actor) + amount);
+        }
+    }
+    let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
+    let mut reference = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
+    for day in 0..4 {
+        let source = scenario.config().households as usize + 2;
+        let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
+        requests[0] = RequestWord::produce(Good::Bread);
+        requests[1] = RequestWord::targeting(RequestKind::ProducerEntry, source);
+        requests[2] = RequestWord::targeting(RequestKind::DistributorEntry, source);
+        let closing = scenario.config().households as usize + day;
+        requests[3] = RequestWord::targeting(RequestKind::Move, closing);
+        match day {
+            0 => requests[4] = RequestWord::bare(RequestKind::Arrive),
+            _ => {
+                requests[10] = RequestWord::targeting(RequestKind::Invest, closing);
+                requests[closing] = RequestWord::bare(RequestKind::Close);
+            }
+        }
+        let mut births = vec![0; requests.len()];
+        births[0] = 1;
+        births[299] = 2;
+        for simulation in [&gpu, &reference] {
+            simulation
+                .device
+                .write(simulation.runtimes.demography.birth_buffer(), &births);
+        }
+        let pending = registry::records::from_dense(&requests, &births)?;
+        if day == 0 {
+            let growth = registry::entries::EntryGrowth::new(
+                &scenario,
+                &gpu.metadata,
+                &gpu.runtimes.migrations,
+                &pending,
+            )?
+            .context("growth with an arriving household")?;
+            let actors = growth
+                .plan
+                .actors
+                .as_ref()
+                .context("prepared arrival rows")?;
+            assert_eq!(actors.len(), requests.len());
+            assert!(actors.growth_capacity() >= requests.len() + 3);
+            let before = gpu.download()?;
+            let budget = gpu.device.memory_budget;
+            gpu.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
+            assert!(gpu.entries().commit_entries(growth, &pending).is_err());
+            gpu.device.memory_budget = budget;
+            assert_eq!(gpu.download()?, before);
+        }
+        let growth = registry::entries::EntryGrowth::new(
+            &scenario,
+            &gpu.metadata,
+            &gpu.runtimes.migrations,
+            &pending,
+        )?
+        .context("supported transitions")?;
+        let previous_state = gpu.economy.state.clone();
+        let previous_audited = gpu.recovery.audited.clone();
+        let previous_stride = gpu.economy.config.state_stride;
+        gpu.entries()
+            .commit_entries(growth, &pending)
+            .context("GPU growth")?;
+        if gpu.actors().len() <= previous_stride as usize {
+            assert!(tensor::same_buffer(&previous_state, &gpu.economy.state));
+        }
+        assert!(gpu.recovery.audited.shares_prefix(&previous_audited));
+        assert!(gpu.economy.config.state_stride as usize > gpu.actors().len());
+        let mut expected = reference.download()?;
+        let people = reference
+            .runtimes
+            .demography
+            .grow_births(
+                &reference.device,
+                &pending,
+                expected.next_identity,
+                &reference.market.work.scratch,
+            )?
+            .download(&reference.device, &expected, CopyDirection::Save)?;
+        replace_people_preserving_workers(&mut expected, people);
+        expected.next_identity = expected
+            .next_identity
+            .advanced(2)
+            .context("identity capacity exhausted")?;
+        enterprise::enter(&mut expected, &scenario, &requests)?;
+        enterprise::transitions(&mut expected, &scenario, &requests)?;
+        reference.replace(scenario.clone(), expected)?;
+        let grown = gpu.download()?;
+        if day == 0 {
+            let tail = (grown.actors.len() - homes) * PORTFOLIO_WORDS;
+            assert_eq!(
+                grown.commercial_history[tail..tail + FLOW_WORDS],
+                [120, 20, 0, 10, 0]
+            );
+        }
+        assert_eq!(grown, reference.download()?, "growth {day}");
+        assert_eq!(gpu.snapshot, reference.snapshot, "growth {day}");
+        gpu.transfer().copy_audited(CopyDirection::Save)?;
+        gpu.advance()?;
+        reference.advance()?;
+        assert_eq!(gpu.download()?, reference.download()?, "day {day}");
+        assert_eq!(gpu.snapshot, reference.snapshot, "day {day}");
+    }
+    let before = gpu.download()?;
+    let mut restored = Simulation::from_checkpoint(gpu.checkpoint()?, device(64)?)?;
+    assert_eq!(restored.download()?, before);
+    let mut corrupted = gpu.device.read(&gpu.economy.state)?;
+    let cash = Field::Cash as usize * gpu.economy.config.state_stride as usize * TICK_WORDS;
+    corrupted[cash..cash + TICK_WORDS].fill(u32::MAX);
+    gpu.device.write(&gpu.economy.state, &corrupted);
+    assert!(gpu.advance().is_err());
+    assert_eq!(gpu.download()?, before);
+    Ok(())
+}
+
+#[test]
+fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment() -> Result<()> {
+    use bad_econ_domain::enterprise::{Ownership, OwnershipShare};
+    let mut config = Scenario::industrial(1000, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.research = None;
+    config.household_cash = 5000;
+    config.household_liquidity = bad_econ_domain::HouseholdLiquidity::Uniform;
+    let scenario = Scenario::new(config)?;
+    for shareholders in [1, 2] {
+        let mut initial = scenario.initial()?;
+        initial.day = 31;
+        let firm = scenario.config().households as usize;
+        let identity = initial.actors.at(firm).identity;
+        let ownership = initial
+            .ownership
+            .iter_mut()
+            .find(|owned| owned.firm == identity)
+            .unwrap();
+        *ownership = Ownership::new(Ownership {
+            firm: identity,
+            shares: match shareholders {
+                1 => vec![OwnershipShare {
+                    household: Identity(1),
+                    units: 1_000_000,
+                }],
+                _ => vec![
+                    OwnershipShare {
+                        household: Identity(1),
+                        units: 333_333,
+                    },
+                    OwnershipShare {
+                        household: Identity(3),
+                        units: 666_667,
+                    },
+                ],
+            },
+        })?;
+        initial.set(Field::MoveDue, 5, 31);
+        initial.set(Field::MoveX, 5, 123);
+        initial.set(Field::MoveY, 5, 321);
+        initial.set(Field::PendingCapacity, firm + 2, 3);
+        initial.set(Field::InstalledCapital, firm + 2, 1);
+        let shipment = initial
+            .shipment_coordinate(
+                Good::Grain,
+                initial.day as usize % scenario.ring(),
+                scenario.layout(),
+                firm,
+            )
+            .0 as usize;
+        initial.values[shipment] = 7;
+        initial.set(Field::Grain, firm, initial.get(Field::Grain, firm) - 7);
+        initial.values[TRANSIT_FIELDS * initial.actors.len() + firm] = 7;
+        initial.set(Field::Transit, firm, 7);
+        let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
+        initial = gpu.download()?;
+        let mut requests = vec![RequestWord::NONE; initial.actors.len()];
+        requests[4] = RequestWord::targeting(RequestKind::Move, 5);
+        requests[5] = RequestWord::bare(RequestKind::Arrive);
+        requests[6] = RequestWord::targeting(RequestKind::Invest, firm);
+        requests[8] = RequestWord::targeting(RequestKind::Invest, firm + 1);
+        requests[firm] = RequestWord::bare(RequestKind::Close);
+        requests[firm + 2] = RequestWord::new(RequestKind::Expand, 3);
+        let pending = pending_requests(&gpu, &requests)?;
+        let plan = registry_plan(&scenario, &gpu, &pending)?.context("sparse settlements")?;
+        let budget = gpu.device.memory_budget;
+        gpu.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
+        assert!(gpu.transitions().commit_registry(plan, &pending).is_err());
+        gpu.device.memory_budget = budget;
+        assert_eq!(gpu.download()?, initial);
+        let plan = registry_plan(&scenario, &gpu, &pending)?.context("sparse settlements")?;
+        let readback = gpu.readback_bytes();
+        gpu.transitions().commit_registry(plan, &pending)?;
+        assert!(gpu.readback_bytes() - readback < 20 * scenario.fields() as u64 * 8);
+        enterprise::transitions(&mut initial, &scenario, &requests)?;
+        let mut reference = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
+        assert_eq!(gpu.download()?, reference.download()?);
+        assert_eq!(gpu.snapshot, reference.snapshot);
+        gpu.transfer().copy_audited(CopyDirection::Save)?;
+        for _ in 0..3 {
+            gpu.advance()?;
+            reference.advance()?;
+            assert_eq!(gpu.download()?, reference.download()?);
+            assert_eq!(gpu.snapshot, reference.snapshot);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn company_investment_updates_every_site_and_closing_one_site_preserves_the_others() -> Result<()> {
+    use bad_econ_domain::{
+        company::Company,
+        enterprise::{EnterpriseState, Ownership, OwnershipShare},
+    };
+    let mut config = Scenario::baseline(8, 42, Experiment::Concentrated)?
+        .config()
+        .clone();
+    config.entrepreneurship.interested_per_mille = bad_econ_domain::PerMille::ZERO;
+    config.companies = vec![Company {
+        identity: Identity(9),
+        sites: vec![Identity(9), Identity(10)],
+    }];
+    config.ownership = vec![Ownership {
+        firm: Identity(9),
+        shares: vec![
+            OwnershipShare {
+                household: Identity(1),
+                units: 500_000,
+            },
+            OwnershipShare {
+                household: Identity(2),
+                units: 500_000,
+            },
+        ],
+    }];
+    let scenario = Scenario::new(config)?;
+    let mut expected = scenario.initial()?;
+    let mut gpu = Simulation::from_state(scenario.clone(), expected.clone(), device(64)?)?;
+    let mut requests = vec![RequestWord::NONE; expected.actors.len()];
+    requests[2] = RequestWord::targeting(RequestKind::Invest, 9);
+    requests[9] = RequestWord::bare(RequestKind::Close);
+    let pending = pending_requests(&gpu, &requests)?;
+    let plan = registry_plan(&scenario, &gpu, &pending)?.context("company settlement")?;
+    gpu.transitions().commit_registry(plan, &pending)?;
+    observed(&mut gpu)?;
+    enterprise::transitions(&mut expected, &scenario, &requests)?;
+    let actual = gpu.download()?;
+    assert_eq!(actual, expected);
+    let primary = actual
+        .ownership
+        .iter()
+        .find(|entry| entry.firm == Identity(9))
+        .unwrap();
+    let branch = actual
+        .ownership
+        .iter()
+        .find(|entry| entry.firm == Identity(10))
+        .unwrap();
+    assert_eq!(primary.shares, branch.shares);
+    assert!(
+        primary
+            .shares
+            .iter()
+            .any(|share| share.household == Identity(3) && share.units > 0)
+    );
+    assert_eq!(
+        actual.get(Field::EnterpriseStatus, 8),
+        EnterpriseState::Operating as u64
+    );
+    assert_eq!(
+        actual.get(Field::EnterpriseStatus, 9),
+        EnterpriseState::Closed as u64
+    );
+    gpu.transfer().copy_audited(CopyDirection::Save)?;
+    gpu.checkpoint()?.restore()?;
+    Ok(())
+}
+
+#[test]
+fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> Result<()> {
+    let scenario = Scenario::industrial(97, 42, Experiment::Baseline)?;
+    let actor = 97;
+    let initial = scenario.initial()?;
+    let mut requests = vec![RequestWord::NONE; initial.actors.len()];
+    requests[actor] = RequestWord::new(RequestKind::Expand, 5);
+    let pending = registry::records::from_dense(&requests, &vec![0; requests.len()])?;
+    for capacity in [initial.actors.at(actor).capacity, 0] {
+        let mut state = initial.clone();
+        let mut firm = state.actors.at(actor);
+        firm.capacity = capacity;
+        state.actors.set(actor, firm);
+        state.set(Field::InstalledCapital, actor, 1);
+        state.set(Field::PendingCapacity, actor, 5);
+        let mut simulation =
+            Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device(64)?)?;
+        let mut expected = simulation.download()?;
+        let spatial = simulation.device.read(&simulation.economy.spatial)?;
+        simulation.device.write(
+            &simulation.runtimes.enterprise_requests,
+            bytemuck::cast_slice(&requests),
+        );
+        let plan = |simulation: &Simulation| {
+            registry::RegistryPlan::new(
+                &scenario,
+                &simulation.metadata,
+                &simulation.runtimes.migrations,
+                &pending,
+                0,
+            )?
+            .context("capacity transition")
+        };
+        let budget = simulation.device.memory_budget;
+        simulation.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
+        let rejected = plan(&simulation)?;
+        assert!(
+            simulation
+                .transitions()
+                .commit_registry(rejected, &[])
+                .is_err()
+        );
+        simulation.device.memory_budget = budget;
+        assert_eq!(simulation.download()?, expected);
+        let accepted = plan(&simulation)?;
+        simulation.transitions().commit_registry(accepted, &[])?;
+        observed(&mut simulation)?;
+        enterprise::transitions(&mut expected, &scenario, &requests)?;
+        assert_eq!(simulation.download()?, expected);
+        assert_eq!(
+            simulation.device.read(&simulation.economy.spatial)?,
+            spatial
+        );
+        let rows = ActorMetadataRows::from_actors(&scenario, &expected.actors);
+        assert_eq!(
+            simulation.device.read(&simulation.economy.actors)?,
+            rows.words()
+        );
+    }
+    Ok(())
+}

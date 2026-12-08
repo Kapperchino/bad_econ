@@ -1,11 +1,10 @@
-use super::{fixtures::WoodFirms, support};
+use super::fixtures::WoodFirms;
+use bad_econ_compute::testing as support;
 
 use anyhow::{Context, Result};
-use bad_econ::{
-    domain::{finance::*, research::*, *},
-    runtime::SimulationCommand,
-    simulation::{Simulation, Trace, research::SnapshotReader},
-};
+use bad_econ_domain::{finance::*, research::*, *};
+use bad_econ_research::SnapshotReader;
+use bad_econ_simulation::{Simulation, Trace, runtime::SimulationCommand};
 
 fn configuration() -> Result<ScenarioConfig> {
     WoodFirms {

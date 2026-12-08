@@ -1,7 +1,8 @@
-use super::{estimates::available, fixtures::uniform_matrix, support};
+use super::{estimates::available, fixtures::uniform_matrix};
+use bad_econ_compute::testing as support;
 
 use anyhow::Result;
-use bad_econ::simulation::analytics::*;
+use bad_econ_analytics::*;
 
 fn matrix(rows: usize, columns: usize, values: &[u32]) -> Result<SparseMatrix> {
     uniform_matrix(rows, columns, values, 1)

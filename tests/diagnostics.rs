@@ -1,12 +1,10 @@
 use super::fixtures::ScenarioFixture;
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::ActorKind;
-use bad_econ::domain::PerMille;
-use bad_econ::{
-    domain::*,
-    simulation::{Simulation, Trace},
-};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::ActorKind;
+use bad_econ_domain::PerMille;
+use bad_econ_domain::*;
+use bad_econ_simulation::{Simulation, Trace};
 
 fn economy() -> Result<Scenario> {
     let mut config = ScenarioFixture::industrial(100, 42, Experiment::Concentrated)?

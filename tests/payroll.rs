@@ -1,9 +1,7 @@
-use super::{
-    fixtures::{WoodFirms, resume_state},
-    support,
-};
+use super::fixtures::{WoodFirms, resume_state};
 use anyhow::Result;
-use bad_econ::domain::*;
+use bad_econ_compute::testing as support;
+use bad_econ_domain::*;
 
 fn scenario() -> Result<Scenario> {
     let mut config = WoodFirms {
@@ -25,7 +23,7 @@ fn scenario() -> Result<Scenario> {
 
 #[test]
 fn graduated_payroll_conserves_fractional_claims_across_checkpoints() -> Result<()> {
-    use bad_econ::{runtime::SimulationCommand, simulation::Simulation};
+    use bad_econ_simulation::{Simulation, runtime::SimulationCommand};
     let mut simulation = Simulation::new(scenario()?, support::device(64)?)?;
     let opening = simulation.snapshot.cash;
     let mut incumbents = Vec::new();
@@ -124,10 +122,8 @@ fn regular_hires_review_competing_offers_at_expiry_and_can_replace_lost_shifts_o
 
 #[test]
 fn farm_service_day_labour_and_colliery_hires_use_different_terms_on_gpu() -> Result<()> {
-    use bad_econ::{
-        domain::enterprise::{LandAccess, LandGrant},
-        simulation::Simulation,
-    };
+    use bad_econ_domain::enterprise::{LandAccess, LandGrant};
+    use bad_econ_simulation::Simulation;
     let mut config = scenario()?.config().clone();
     config.search_radius = 50;
     config.land_access = Some(LandAccess {

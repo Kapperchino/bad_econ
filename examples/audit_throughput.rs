@@ -1,9 +1,8 @@
 use anyhow::{Context, Result};
-use bad_econ::{
-    cli::{BenchmarkFile, Trials},
-    domain::{Experiment, ObservationSnapshot, Scenario},
-    simulation::{Device, Simulation},
-};
+use bad_econ::cli::{BenchmarkFile, Trials};
+use bad_econ_compute::Device;
+use bad_econ_domain::{Experiment, ObservationSnapshot, Scenario};
+use bad_econ_simulation::Simulation;
 use clap::Parser;
 use serde::Serialize;
 use std::{num::NonZeroU32, path::PathBuf};

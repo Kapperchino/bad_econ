@@ -1,52 +1,81 @@
-[package]
-name = "bad_econ"
+[workspace]
+members = ["crates/*"]
+exclude = ["vendor"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97.1"
-autotests = false
 
-[features]
-viewer = ["dep:accesskit", "dep:bevy", "dep:crossbeam-channel", "dep:dark-light"]
-
-[dependencies]
-accesskit = { version = "0.24", optional = true }
+[workspace.dependencies]
+bad_econ_analytics = { path = "crates/analytics" }
+bad_econ_compute = { path = "crates/compute" }
+bad_econ_domain = { path = "crates/domain" }
+bad_econ_finance = { path = "crates/finance" }
+bad_econ_research = { path = "crates/research" }
+bad_econ_simulation = { path = "crates/simulation" }
+bad_econ_viewer = { path = "crates/viewer" }
+accesskit = "0.24"
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11"
-clap = { version = "4", features = ["derive"] }
+ash = { version = "=0.38.0", default-features = false }
+bevy = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_asset", "bevy_audio", "wav", "bevy_log", "bevy_winit", "bevy_render", "bevy_core_pipeline", "bevy_sprite", "bevy_sprite_render", "bevy_text", "bevy_ui", "bevy_ui_render", "bevy_ui_widgets", "ui_picking", "png", "default_font", "debug", "x11", "wayland"] }
 bitflags = "2.13.2"
-enumflags2 = { version = "0.7.12", features = ["std"] }
-crossbeam-channel = { version = "0.5.17", optional = true }
 burn = { version = "=0.23.0-pre.3", default-features = false, features = ["std", "wgpu", "extension"] }
 burn-wgpu = { version = "=0.23.0-pre.3", default-features = false, features = ["std"] }
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5.17"
 cubecl = { version = "=0.12.0-pre.3", default-features = false, features = ["std", "wgpu", "tile"] }
 cubek = { version = "=0.4.0-pre.3", default-features = false, features = ["std", "stdlib", "reduce", "matmul", "random"] }
-pollster = "1.0.1"
-bevy = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_asset", "bevy_audio", "wav", "bevy_log", "bevy_winit", "bevy_render", "bevy_core_pipeline", "bevy_sprite", "bevy_sprite_render", "bevy_text", "bevy_ui", "bevy_ui_render", "bevy_ui_widgets", "ui_picking", "png", "default_font", "debug", "x11", "wayland"], optional = true }
+dark-light = "3"
+enumflags2 = { version = "0.7.12", features = ["std"] }
 mimalloc = "0.1.52"
-
-[target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "macos"))'.dependencies]
-ash = { version = "=0.38.0", default-features = false }
-
-[target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
-cubecl = { version = "=0.12.0-pre.3", default-features = false, features = ["vulkan"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-dark-light = { version = "3", optional = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-burn = { version = "=0.23.0-pre.3", default-features = false, features = ["metal"] }
-cubecl = { version = "=0.12.0-pre.3", default-features = false, features = ["metal", "persistence"] }
-
-[target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLDevice"] }
+pollster = "1.0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
-
-[target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", default-features = false, features = ["Win32_Graphics_Dxgi"] }
+
+[package]
+name = "bad_econ"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+autotests = false
+
+[features]
+viewer = ["dep:bad_econ_viewer"]
+
+[dependencies]
+bad_econ_analytics.workspace = true
+bad_econ_compute.workspace = true
+bad_econ_domain.workspace = true
+bad_econ_simulation.workspace = true
+bad_econ_viewer = { workspace = true, optional = true }
+anyhow.workspace = true
+burn-wgpu.workspace = true
+bytemuck.workspace = true
+clap.workspace = true
+cubecl.workspace = true
+cubek.workspace = true
+mimalloc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+bad_econ_compute = { workspace = true, features = ["testing"] }
+bad_econ_domain = { workspace = true, features = ["testing"] }
+bad_econ_finance.workspace = true
+bad_econ_research.workspace = true
+sha2.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [patch.crates-io]
 cubecl-common = { path = "vendor/cubecl-common" }

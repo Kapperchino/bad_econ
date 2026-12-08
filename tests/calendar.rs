@@ -1,14 +1,12 @@
 use super::fixtures::{ScenarioFixture, resume_state};
 use anyhow::Result;
-use bad_econ::domain::Identity;
-use bad_econ::{
-    domain::{
-        Checkpoint, Experiment, Inspection, InspectionRequest, ObservationSnapshot, Scenario,
-        calendar::{CalendarDate, HarvestSeason, Month, Season, Weather},
-        enterprise::HouseholdProduction,
-    },
-    runtime::SimulationCommand,
+use bad_econ_domain::Identity;
+use bad_econ_domain::{
+    Checkpoint, Experiment, Inspection, InspectionRequest, ObservationSnapshot, Scenario,
+    calendar::{CalendarDate, HarvestSeason, Month, Season, Weather},
+    enterprise::HouseholdProduction,
 };
+use bad_econ_simulation::runtime::SimulationCommand;
 
 #[test]
 fn dates_weather_and_year_rollover_survive_gpu_checkpoints() -> Result<()> {

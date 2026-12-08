@@ -1,11 +1,9 @@
 use super::fixtures::{ScenarioFixture, resume_state};
-use super::support;
 use anyhow::Result;
-use bad_econ::domain::PerMille;
-use bad_econ::{
-    domain::{enterprise::*, food::FoodPolicy, *},
-    simulation::Simulation,
-};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::PerMille;
+use bad_econ_domain::{enterprise::*, food::FoodPolicy, *};
+use bad_econ_simulation::Simulation;
 
 #[test]
 fn small_prices_accumulate_changes_and_replay_without_rounding_floors_on_gpu() -> Result<()> {

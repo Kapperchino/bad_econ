@@ -1,11 +1,11 @@
 use super::{
     estimates::{self, available},
     fixtures::dense_matrix as dense,
-    support,
 };
+use bad_econ_compute::testing as support;
 
 use anyhow::{Result, anyhow};
-use bad_econ::simulation::analytics::*;
+use bad_econ_analytics::*;
 
 fn grain_goods() -> Result<SparseMatrix> {
     dense(2, 2, &[1, 1, 0, 0], &[2, 1, 1, 1])

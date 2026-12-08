@@ -784,29 +784,132 @@ dependencies = [
 name = "bad_econ"
 version = "0.1.0"
 dependencies = [
- "accesskit",
+ "anyhow",
+ "bad_econ_analytics",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_finance",
+ "bad_econ_research",
+ "bad_econ_simulation",
+ "bad_econ_viewer",
+ "burn-wgpu",
+ "bytemuck",
+ "clap",
+ "cubecl",
+ "cubek",
+ "mimalloc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "bad_econ_analytics"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+]
+
+[[package]]
+name = "bad_econ_compute"
+version = "0.1.0"
+dependencies = [
  "anyhow",
  "ash",
- "bevy",
+ "bad_econ_domain",
  "bitflags 2.13.2",
  "burn",
  "burn-wgpu",
  "bytemuck",
- "clap",
- "crossbeam-channel",
  "cubecl",
  "cubek",
- "dark-light",
- "enumflags2",
- "mimalloc",
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
  "pollster",
  "serde",
- "serde_json",
  "sha2 0.11.1",
  "sysinfo",
  "windows",
+]
+
+[[package]]
+name = "bad_econ_domain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitflags 2.13.2",
+ "bytemuck",
+ "clap",
+ "enumflags2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "bad_econ_finance"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+]
+
+[[package]]
+name = "bad_econ_research"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "bad_econ_simulation"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_finance",
+ "bad_econ_research",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bad_econ_viewer"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_simulation",
+ "bevy",
+ "crossbeam-channel",
+ "dark-light",
 ]
 
 [[package]]

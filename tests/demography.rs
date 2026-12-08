@@ -1,12 +1,13 @@
 use super::fixtures::ScenarioFixture;
-use super::support;
 use anyhow::Result;
-use bad_econ::{domain::*, runtime::SimulationCommand, simulation::Simulation};
+use bad_econ_compute::testing as support;
+use bad_econ_domain::*;
+use bad_econ_simulation::{Simulation, runtime::SimulationCommand};
 
 #[test]
 fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() -> Result<()> {
-    use bad_econ::domain::demography::{PersonIdentity, PersonSeed, Sex};
-    use bad_econ::domain::enterprise::{EnterpriseState, HouseholdProduction};
+    use bad_econ_domain::demography::{PersonIdentity, PersonSeed, Sex};
+    use bad_econ_domain::enterprise::{EnterpriseState, HouseholdProduction};
     let mut config = ScenarioFixture::baseline(3, 3, Experiment::Concentrated)?
         .stable_population()
         .without_cold()
@@ -111,7 +112,8 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
 
 #[test]
 fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<()> {
-    use bad_econ::simulation::{MemoryBudget, Trace};
+    use bad_econ_compute::MemoryBudget;
+    use bad_econ_simulation::Trace;
     let mut config = ScenarioFixture::baseline(3000, 19, Experiment::Concentrated)?
         .without_background_deaths()
         .without_cold()
@@ -163,5 +165,20 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
     simulation.advance()?;
     assert_eq!(simulation.download()?, expected);
+    Ok(())
+}
+
+#[test]
+fn host_population_observation_follows_the_scenario_population_model_on_gpu() -> Result<()> {
+    let scenario = Scenario::baseline(48, 42, Experiment::Baseline)?;
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    simulation.advance()?;
+    let mut state = simulation.download()?;
+    state.people.clear();
+    state.initial_population = 0;
+    assert_eq!(
+        demography::PopulationObservation::for_scenario(&state, &scenario),
+        demography::PopulationObservation::default()
+    );
     Ok(())
 }
