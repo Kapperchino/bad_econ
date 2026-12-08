@@ -146,6 +146,7 @@ pub mod compaction;
 pub mod dispatch;
 pub mod owners;
 pub mod storage;
+pub mod trade;
 
 use super::CompanyRecord;
 use super::layout::{ROAD, RegionRecord, RouteCell};
@@ -169,6 +170,7 @@ pub use storage::{
 };
 #[cfg(any(test, feature = "testing"))]
 pub use storage::{claim_tensors, prepare_claims};
+pub use trade::FreightTrade;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {

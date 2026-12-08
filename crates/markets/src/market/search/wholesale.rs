@@ -838,7 +838,6 @@ pub(super) fn reference_price(
     let region = observation::histogram_region(&economy.actors, config, buyer);
     let x = region % side;
     let y = region / side;
-    let access = BuyerLocation::new(&economy.actors, config, buyer).access;
     let mut reference = incumbent;
     for row in max(y, 1) - 1..min(y + 2, side) {
         for column in max(x, 1) - 1..min(x + 2, side) {
@@ -863,13 +862,12 @@ pub(super) fn reference_price(
                         directory.listing(config, good_index, seller)
                             + comptime!(WarehouseListing::ASK as u32),
                     );
-                    let route = cartage::TransportQuote::new(
+                    let route = routing::Shipment::new(
                         economy,
-                        &railway::DeliveryRequest {
+                        &routing::Delivery {
                             buyer,
                             seller,
                             trip,
-                            buyer_access: access,
                         },
                     );
                     reference = min(
@@ -1119,7 +1117,7 @@ fn search_regions(
 }
 
 #[cube]
-fn search_rail(
+fn search_networked(
     economy: &EconomyView<'_>,
     buyer: u32,
     good: u32,
@@ -1137,7 +1135,6 @@ fn search_rail(
         .get(base + comptime!(OFFER_COUNTS as u32) + good_index);
     let mut region = members.unit;
     let stride = members.width;
-    let buyer_access = BuyerLocation::new(&economy.actors, config, buyer).access;
     let mut best = bid_key(limit, NO_ACTOR);
     while region < regions {
         let index = config.market_table.get(
@@ -1163,13 +1160,12 @@ fn search_rail(
                 .get(record + comptime!(WarehouseListing::ASK as u32));
             let trip = economy.actors.distance(buyer, seller);
             if seller != buyer && trip <= config.search_radius && can_sell(economy, seller, good) {
-                let request = railway::DeliveryRequest {
+                let request = routing::Delivery {
                     buyer,
                     seller,
                     trip,
-                    buyer_access,
                 };
-                let shipment = cartage::TransportQuote::new(economy, &request);
+                let shipment = routing::Shipment::new(economy, &request);
                 if u64::cast_from(shipment.budget_price(ask)) <= native(cash) {
                     best = min(
                         best,
@@ -1206,13 +1202,13 @@ pub fn source(
     if lowest > 0 && u64::cast_from(lowest) <= limit {
         let slot = quote_slot(config.search_radius, (buyer - config.first_firm) as usize);
         let mut search_needed = true;
-        let rail = rail_network::has_routes(&config.transport.rail);
+        let networked = routing::networked(config);
         let budget = min(native(cash), u64::cast_from(u32::MAX)) as u32;
         if tables.price_table[slot] == good {
             let price = u64::cast_from(tables.price_table[slot + comptime!(QuoteCache::PRICE)]);
             let seller = tables.price_table[slot + comptime!(QuoteCache::SELLER)];
             let budget_covered =
-                !rail || budget <= tables.price_table[slot + comptime!(QuoteCache::BUDGET)];
+                !networked || budget <= tables.price_table[slot + comptime!(QuoteCache::BUDGET)];
             if budget_covered {
                 if seller == NO_ACTOR {
                     search_needed = limit > price;
@@ -1220,7 +1216,7 @@ pub fn source(
                     search_needed = false;
                 } else if can_sell(economy, seller, good) {
                     let mut funds_cover = true;
-                    if rail {
+                    if networked {
                         let trip = economy.actors.distance(buyer, seller);
                         let ask = config.market_table.get(
                             RegionDirectory::new(
@@ -1241,8 +1237,8 @@ pub fn source(
             }
         }
         if search_needed {
-            if rail_network::has_routes(&config.transport.rail) {
-                best = search_rail(economy, buyer, good, cash, limit, members);
+            if routing::networked(config) {
+                best = search_networked(economy, buyer, good, cash, limit, members);
             } else {
                 best = search_regions(
                     tables,
@@ -1300,7 +1296,6 @@ pub(super) fn consider(
         let seller = quote.seller;
         if seller != NO_ACTOR {
             let offer = OfferRequest::located(
-                economy,
                 buyer,
                 seller,
                 economy.actors.distance(buyer, seller),

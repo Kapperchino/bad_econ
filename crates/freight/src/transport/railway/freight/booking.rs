@@ -535,7 +535,11 @@ impl<'a> BookingRound<'a> {
         let economy = EconomyView::new(&self.bookings.state, &self.bookings.actors, self.config);
         let trip = actors.distance(buyer, seller);
         let payment = cartage::FreightPayment::new(&economy, buyer, seller, trip);
-        let allocation = payment.allocation(trip, self.config, &booking.path);
+        let allocation = payment.allocation(
+            trip,
+            self.config,
+            &booking.path.route(&self.config.transport.rail),
+        );
         let mut ledger = economy.ledger;
         let terms = crate::columns::TradeFields::new(actors, self.config, seller, good);
         let price = plus(

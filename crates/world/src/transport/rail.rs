@@ -1,3 +1,4 @@
+use super::RouteAvailability;
 use bad_econ_compute::Device;
 use bad_econ_compute::storage::rows::word_layout;
 use bad_econ_compute::storage::tiles::Words;
@@ -77,12 +78,6 @@ pub struct Network {
     pub topology: RailTopology,
     pub companies: CompanyBuffers,
     pub access: CubeTensor,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RouteAvailability {
-    Available,
-    Dormant,
 }
 
 pub struct CompanyBuffers {

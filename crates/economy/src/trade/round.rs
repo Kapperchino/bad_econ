@@ -1,11 +1,10 @@
 use super::feedback::{FeedbackTiming, MarketFeedback};
-use super::freight::FreightBooking;
 use super::preparation::OrderPreparation;
 use super::settlement::{OrderSettlement, RangeEvidence};
 use super::submission::{InputActivity, OrderSubmission, rounded_capacity};
 use super::{
-    BreadIndex, CheckoutBatch, CheckoutPool, CheckoutQueue, FreightActivity, FreightExecution,
-    MarketFreight, MarketScale, MarketTurn, MatchingRound, MatchingState, Provisioning,
+    BreadIndex, CheckoutBatch, CheckoutPool, CheckoutQueue, MarketScale, MarketTurn, MatchingRound,
+    MatchingState, Provisioning,
 };
 use super::{Markets, MarketsRef};
 use crate::{
@@ -18,9 +17,14 @@ use crate::{
         search,
     },
     parameters::{EconomyParameters, EmptyOrderMode, MarketClock},
+    routing::Modes,
+    runtime::EconomyRuntime,
     scratch::ScratchRegion,
     subsystem::Trace,
-    transport::railway::freight::{ClaimStorage, ResourceSelection},
+    transport::{
+        BookingExecution, BookingPlan, BookingStorage, NetworkActivity, ResourceSelection,
+        RouteAvailability, TradeBooking, TradeSession, TransportRuntime,
+    },
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -37,7 +41,7 @@ pub struct MarketRound {
     pub(super) trace: Trace,
     pub(super) count: usize,
     pub(super) scale: MarketScale,
-    pub(super) freight: MarketFreight,
+    pub(super) booking: BookingPlan,
     pub(super) checkout: CheckoutPool,
     pub(super) round: MatchingRound,
     pub(super) provisioning: Provisioning,
@@ -79,7 +83,7 @@ impl MarketRound {
             trace,
             count,
             scale,
-            freight: markets.context().market_freight(market),
+            booking: markets.context().market_booking(market),
             checkout: match (
                 scale,
                 market,
@@ -244,14 +248,14 @@ impl MarketRound {
         activity: Option<InputActivity>,
     ) -> Result<MatchingState> {
         let matching = match (
-            self.freight,
+            self.booking,
             self.trace,
-            markets.runtime.modes.freight_execution,
+            markets.runtime.modes.booking_execution,
         ) {
-            (MarketFreight::Railed, Trace::Record, _)
-            | (MarketFreight::Railed, _, FreightExecution::Synchronous) => {
-                self.booking().finish_freight(markets)?
-            }
+            (BookingPlan::Booked, Trace::Record, _)
+            | (BookingPlan::Booked, _, BookingExecution::Synchronous) => MatchingState::from(
+                Modes::finish(markets.world, &self.trade(markets.runtime, None))?,
+            ),
             _ => MatchingState::Searching,
         };
         match (
@@ -355,18 +359,18 @@ impl MarketRound {
         match (
             self.trace,
             self.scale,
-            self.freight,
-            markets.runtime.modes.freight_activity,
-            markets.runtime.modes.freight_execution,
-            ClaimStorage::new(&markets.world.economy.config),
+            self.booking,
+            markets.runtime.modes.network_activity,
+            markets.runtime.modes.booking_execution,
+            Modes::storage(&markets.world.economy.config),
         ) {
             (
                 Trace::Discard,
                 MarketScale::Large(_),
-                MarketFreight::Railed,
-                FreightActivity::Active,
-                FreightExecution::Buffered,
-                ClaimStorage::Unallocated,
+                BookingPlan::Booked,
+                NetworkActivity::Active,
+                BookingExecution::Buffered,
+                BookingStorage::Unallocated,
             )
             | (Trace::Record, ..)
             | (_, MarketScale::Small, ..) => MarketClock::Scalars,
@@ -422,8 +426,22 @@ impl MarketRound {
         )
     }
 
-    pub(super) fn booking(self) -> FreightBooking {
-        FreightBooking { round: self }
+    pub(super) fn trade<'a>(
+        &self,
+        runtime: &'a EconomyRuntime,
+        routes: Option<RouteAvailability>,
+    ) -> TradeBooking<'a> {
+        TradeBooking {
+            proposals: &runtime.market.work.proposals,
+            scratch: &runtime.market.work.scratch,
+            parameters: self.parameters,
+            session: TradeSession {
+                execution: runtime.modes.booking_execution,
+                trace: self.trace,
+            },
+            resources: self.resources,
+            routes,
+        }
     }
 
     pub(super) fn settlement(self) -> OrderSettlement {

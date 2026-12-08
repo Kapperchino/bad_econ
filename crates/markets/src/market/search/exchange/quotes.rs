@@ -841,7 +841,7 @@ impl ListingTerms {
         values[comptime!(BrokerTerms::X)] = economy.actors.x(self.broker);
         values[comptime!(BrokerTerms::Y)] = economy.actors.y(self.broker);
         values[comptime!(BrokerTerms::FREIGHT_EPOCH)] =
-            select(rail_network::has_routes(&config.transport.rail), day + 1, 0);
+            select(routing::networked(config), day + 1, 0);
         values[comptime!(BrokerTerms::SHIPMENT_SPEED)] = config.shipment_speed;
         values
     }

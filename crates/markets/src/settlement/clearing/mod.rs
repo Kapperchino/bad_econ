@@ -139,7 +139,10 @@ fn receive_shipment(
 ) -> KernelEventStatus {
     let config = economy.ledger.config;
     let good = parameters.traded_good();
-    let route = railway::FreightRoute::by_road(&economy.actors, config, actor, other);
+    let route = routing::Route::road(routing::travel_days(
+        economy.actors.distance(actor, other),
+        config.shipment_speed,
+    ));
     let trip = economy.actors.distance(actor, other);
     let payment = cartage::FreightPayment::new(&*economy, actor, other, trip);
     let commission = market::search::exchange::charge(

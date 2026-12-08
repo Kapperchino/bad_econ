@@ -66,7 +66,7 @@ impl ActorDay {
         }
         if kind.produces(Good::Railway) {
             employment::post_wage(&mut economy.ledger, control, id);
-            railway::offer_crew_jobs(economy, control, id);
+            routing::offer_crew_jobs(economy, control, id);
         }
         if kind.is_trading_firm() {
             if milling::historical(&*economy, id) {
@@ -179,7 +179,7 @@ impl ActorDay {
             let shift = economy.ledger.number(Field::LaborMinutes, id);
             economy
                 .ledger
-                .set_number(Field::CartageCapacity, id, crew * shift);
+                .set_number(Field::CrewMinutes, id, crew * shift);
             economy.ledger.set_number(Field::Pipeline, id, 0);
         }
         if kind.is_household() {
@@ -400,12 +400,11 @@ impl ActorDay {
             };
             let cash = economy.ledger.value(Field::Cash, id);
             economy.ledger.set(Field::BusinessClosingCash, id, cash);
-            let rail_revenue = economy.ledger.value(Field::RailRevenue, id);
-            let cartage_revenue = economy.ledger.value(Field::CartageIncome, id);
+            let carriage = routing::operator_revenue(&economy.ledger, control, id);
             economy.ledger.set(
                 Field::BusinessRevenue,
                 id,
-                plus(plus(revenue, rail_revenue).record(control), cartage_revenue).record(control),
+                plus(revenue, carriage).record(control),
             );
         }
         if kind.is_household() && comptime!(config.home_production == HomeProduction::Available) {

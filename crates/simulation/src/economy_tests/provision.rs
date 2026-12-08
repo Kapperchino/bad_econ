@@ -894,9 +894,8 @@ mod continuation {
     use bad_econ_compute::storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS};
     use bad_econ_domain::{Experiment, Field, Good, Phase, Scenario};
     use bad_econ_economy::{
-        flags::{FEEDBACK_EVENTS_WORD, INPUT_RAIL_WORD, PREPARATION_ACTORS_WORD},
-        trade::{FreightActivity, FreightExecution},
-        transport::railway::RouteAvailability,
+        flags::{FEEDBACK_EVENTS_WORD, NETWORK_BOOKING_WORD, PREPARATION_ACTORS_WORD},
+        transport::{BookingExecution, NetworkActivity, RouteAvailability},
     };
 
     #[test]
@@ -912,12 +911,12 @@ mod continuation {
             .transport
             .rail
             .replace_route_availability(RouteAvailability::Dormant);
-        simulation.subsystems.economy.modes.freight_execution = FreightExecution::Buffered;
+        simulation.subsystems.economy.modes.booking_execution = BookingExecution::Buffered;
         let before = simulation.download()?;
         let capacity = before.actors.len();
         let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
         control[PREPARATION_ACTORS_WORD] = capacity as u32;
-        control[INPUT_RAIL_WORD] = 1;
+        control[NETWORK_BOOKING_WORD] = 1;
         device.write(&simulation.world.economy.control, &control);
         let feedback = vec![
             0;
@@ -948,7 +947,7 @@ mod continuation {
         let control = device.read(&simulation.world.economy.control)?;
         assert_eq!(control[PREPARATION_ACTORS_WORD], 0);
         assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 0);
-        assert_eq!(control[INPUT_RAIL_WORD], 0);
+        assert_eq!(control[NETWORK_BOOKING_WORD], 0);
         let actual = device.read(&simulation.subsystems.economy.market.work.feedback)?;
         assert_eq!(actual[FEEDBACK_EVENTS_WORD], 0);
         assert_eq!(&actual[CONTROL_WORDS..], &feedback[CONTROL_WORDS..]);
@@ -984,8 +983,8 @@ mod continuation {
                 );
             }
             assert_eq!(
-                simulation.subsystems.economy.modes.freight_activity,
-                FreightActivity::Dormant
+                simulation.subsystems.economy.modes.network_activity,
+                NetworkActivity::Dormant
             );
         }
         Ok(())

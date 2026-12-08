@@ -170,7 +170,7 @@ mod tests {
             &device,
             &scenario,
             &scenario.initial()?,
-            &bad_econ_freight::Railways,
+            &bad_econ_routing::Transports,
         );
         config.tax_base_rate = 100;
         config.employee_charge = 50;

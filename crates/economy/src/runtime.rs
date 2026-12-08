@@ -5,13 +5,13 @@ use super::{
     policy::{self, MATCHING_ROUNDS},
     recovery::CopyDirection,
     subsystem::{Slot, Step, Subsystem},
-    transport::railway::RailStage,
+    transport::{BookingExecution, NetworkActivity, TransportRuntime, TransportStage},
     world::World,
 };
 use crate::accounting::audit::ObservationBuffers;
+use crate::routing::Modes;
 use crate::trade::{
-    FreightActivity, FreightExecution, MarketReplay, MarketTurn, MarketWork, Markets, MarketsRef,
-    MatchingRound, ProvisionMarket,
+    MarketReplay, MarketTurn, MarketWork, Markets, MarketsRef, MatchingRound, ProvisionMarket,
 };
 use anyhow::Result;
 use bad_econ_compute::capabilities;
@@ -22,12 +22,12 @@ use bad_econ_domain::{Market, Phase, PhaseEvidence, State, StoreNetwork, calenda
 
 #[derive(Clone, Copy)]
 enum LocalStep {
-    FreightQuotes,
+    TransportQuotes,
     InputQuotes,
     ClearFeedback,
     Economy,
     FirmRent,
-    RailInfrastructure,
+    TransportOperations,
     Property,
 }
 
@@ -36,7 +36,7 @@ impl LocalStep {
         match phase {
             Phase::Opening => &[Self::ClearFeedback, Self::Economy, Self::Property],
             Phase::Proposal => &[
-                Self::FreightQuotes,
+                Self::TransportQuotes,
                 Self::InputQuotes,
                 Self::Economy,
                 Self::Property,
@@ -46,7 +46,7 @@ impl LocalStep {
             Phase::WorkPayment => &[
                 Self::Economy,
                 Self::FirmRent,
-                Self::RailInfrastructure,
+                Self::TransportOperations,
                 Self::Property,
             ],
             Phase::Observation | Phase::Commitment | Phase::ProvisionPurchase | Phase::Audit => {
@@ -59,16 +59,16 @@ impl LocalStep {
 #[derive(Clone, Copy)]
 pub struct ExecutionModes {
     pub(crate) market_replay: MarketReplay,
-    pub freight_activity: FreightActivity,
-    pub freight_execution: FreightExecution,
+    pub network_activity: NetworkActivity,
+    pub booking_execution: BookingExecution,
 }
 
 impl ExecutionModes {
     pub fn initial() -> Self {
         Self {
             market_replay: MarketReplay::Reusable,
-            freight_activity: FreightActivity::Active,
-            freight_execution: FreightExecution::Synchronous,
+            network_activity: NetworkActivity::Active,
+            booking_execution: BookingExecution::Synchronous,
         }
     }
 
@@ -133,7 +133,7 @@ impl EconomyRuntime {
             }
             Phase::ProvisionPurchase => ProvisionMarket::provision(markets, trace, evidence),
             Phase::Audit => {
-                crate::transport::railway::run(markets.world, RailStage::Close);
+                Modes::run(markets.world, TransportStage::Close);
                 Ok(())
             }
             Phase::Opening
@@ -162,7 +162,7 @@ impl EconomyRuntime {
         parameters: &EconomyParameters,
     ) -> Result<()> {
         match step {
-            LocalStep::FreightQuotes => crate::transport::railway::refresh_quotes(markets.world),
+            LocalStep::TransportQuotes => Modes::run(markets.world, TransportStage::Quotes),
             LocalStep::InputQuotes => {
                 let quotes = (markets.world.economy.config.actors
                     - markets.world.economy.config.first_firm)
@@ -216,9 +216,7 @@ impl EconomyRuntime {
                     )
                 }
             }
-            LocalStep::RailInfrastructure => {
-                crate::transport::railway::run(markets.world, RailStage::Infrastructure)
-            }
+            LocalStep::TransportOperations => Modes::run(markets.world, TransportStage::Operations),
             LocalStep::Property => {
                 super::property::launch(
                     markets.world.gpu(),

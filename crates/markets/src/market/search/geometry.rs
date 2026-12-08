@@ -61,8 +61,8 @@ pub struct BuyerLocation {
 impl BuyerLocation {
     pub(super) fn new(actors: &ActorTable, config: &EconomyConfig, buyer: u32) -> Self {
         let mut access = 0u32;
-        if rail_network::has_routes(&config.transport.rail) {
-            access = rail_access(config, buyer);
+        if routing::networked(config) {
+            access = routing::access(config, buyer);
         }
         BuyerLocation {
             x: actors.x(buyer),

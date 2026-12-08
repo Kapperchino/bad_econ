@@ -217,7 +217,7 @@ mod tests {
 
     fn collect_rent(workgroup: u32, scenario: &Scenario, initial: &State) -> Result<State> {
         let device = device(workgroup)?;
-        let config = Configuration::new(&device, scenario, initial, &bad_econ_freight::Railways);
+        let config = Configuration::new(&device, scenario, initial, &bad_econ_routing::Transports);
         let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
         let metadata = ActorMetadataRows::from_actors(scenario, &initial.actors);
         let actors = device.tensor(&metadata.words());

@@ -49,8 +49,10 @@ The workspace splits into layers. Each crate depends only on crates listed above
 | `bad_econ_domain` | Scenarios, state, checkpoints, observations and deterministic arithmetic. It runs on the CPU only. |
 | `bad_econ_compute` | GPU device, kernel system, parallel primitives, state word layout and audited snapshots. |
 | `bad_econ_analytics` | The analytical solver. |
-| `bad_econ_world` | The `World` every subsystem shares, the `Subsystem` trait, the actor ledger and configuration, the actor registry protocol, the commercial exchange layout, and the `Transport` contract: each mode's network data and the `Transport` trait that builds it. |
-| `bad_econ_freight` | The rail transport mode: network construction, route and quote kernels, freight booking and dispatch, and cartage. It implements `Transport` as `Railways`. |
+| `bad_econ_world` | The `World` every subsystem shares, the `Subsystem` trait, the actor ledger and configuration, the actor registry protocol, the commercial exchange layout, and the transport contract: each mode's network data, the routing vocabulary (`Mode`, `Delivery`, `Route`), the `TransportMode` trait every mode implements on the GPU (routes, crews, revenue, materials), the `TransportRuntime` trait for its daily lifecycle (quotes, operations, trade booking, hauling, close) and the `Transport` trait that builds the networks. |
+| `bad_econ_cartage` | The road mode, `Roads`: road tariffs, the freight payment split, cart crews and carter dispatch after the market. Network modes build on it for their access legs. |
+| `bad_econ_freight` | The rail mode, `Railways`: network construction, route and quote kernels, track crews and upkeep, and capacity booking during trade. |
+| `bad_econ_routing` | Composes the transport modes into `Modes`. It picks the best route for a delivery (road first, then each network mode), prices shipments, sums operator crews and revenue, runs each mode's daily lifecycle, and builds every mode's network through `Transports`. Markets and the economy reach transport only through this crate. |
 | `bad_econ_agents` | Household food, heating and home production, firm production and property. |
 | `bad_econ_markets` | Market search, exchange, orders, pricing and settlement, accounting, and the market-facing household behaviour: consumption, employment and mobility. |
 | `bad_econ_economy` | The economy subsystem: the fused economy kernel, daily phases and market rounds. |

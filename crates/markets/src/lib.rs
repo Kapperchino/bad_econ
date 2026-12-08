@@ -11,7 +11,6 @@ pub mod households {
 }
 
 pub use bad_econ_agents::{production, property};
-pub use bad_econ_freight::transport;
 pub use bad_econ_world::{
     bargaining, buffers, clock, columns, commerce, configuration, dispatch, fatigue, faults, firms,
     flags, layout, parameters, policy, recovery, regions, registry, scratch, spatial, state,

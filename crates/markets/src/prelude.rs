@@ -5,8 +5,8 @@ pub use crate::market::{
 };
 pub use crate::settlement::{batch, clearing, groups};
 pub use bad_econ_agents::prelude::*;
-pub use bad_econ_freight::transport::railway::rail_network;
-pub use bad_econ_freight::transport::{cartage, railway};
+pub use bad_econ_routing as routing;
+pub use bad_econ_routing::cartage;
 
 pub use crate::market::demand::{PurchaseRequest, trial_packet};
 pub use crate::market::proposals::MarketProposal;

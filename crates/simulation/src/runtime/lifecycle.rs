@@ -8,9 +8,9 @@ use bad_econ_economy::{
     market::feedback,
     recovery::CopyDirection,
     subsystem::{Slot, Step},
-    trade::FreightExecution,
-    transport::railway::freight,
+    transport::{BookingExecution, TransportRuntime},
 };
+use bad_econ_routing::Modes;
 use std::time::Instant;
 
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
@@ -33,7 +33,7 @@ impl PhaseChecks {
 
 #[derive(Clone, Copy)]
 enum DayReplay {
-    Freight(u64),
+    Booking(u64),
     StapleObservations,
 }
 
@@ -41,7 +41,7 @@ impl DayReplay {
     fn from_error(error: &anyhow::Error) -> Option<Self> {
         error
             .downcast_ref::<ClaimCapacityDemand>()
-            .map(|demand| Self::Freight(demand.records.get()))
+            .map(|demand| Self::Booking(demand.records.get()))
             .or_else(|| {
                 error
                     .downcast_ref::<StapleCapacityDemand>()
@@ -204,10 +204,10 @@ impl<'a> Lifecycle<'a> {
                 "finish the current diagnostic day before advancing"
             )),
         }?;
-        let previous_execution = self.simulation.subsystems.economy.modes.freight_execution;
-        self.simulation.subsystems.economy.modes.freight_execution = FreightExecution::Buffered;
+        let previous_execution = self.simulation.subsystems.economy.modes.booking_execution;
+        self.simulation.subsystems.economy.modes.booking_execution = BookingExecution::Buffered;
         let result = self.with_replay(Self::run_day);
-        self.simulation.subsystems.economy.modes.freight_execution = previous_execution;
+        self.simulation.subsystems.economy.modes.booking_execution = previous_execution;
         result
     }
 
@@ -216,11 +216,7 @@ impl<'a> Lifecycle<'a> {
         let mut result = attempt(self);
         while let Some(replay) = result.as_ref().err().and_then(DayReplay::from_error) {
             match replay {
-                DayReplay::Freight(records) => freight::reserve_claims_for_replay(
-                    &self.simulation.world.device,
-                    &mut self.simulation.world.economy.config,
-                    records,
-                ),
+                DayReplay::Booking(records) => Modes::reserve(&mut self.simulation.world, records),
                 DayReplay::StapleObservations => self.grow_staple_observations(),
             }
             .inspect_err(|error| {
@@ -264,9 +260,9 @@ impl<'a> Lifecycle<'a> {
         self.simulation.timings.clear();
         let checks = match (
             &self.simulation.subsystems.finance,
-            self.simulation.subsystems.economy.modes.freight_execution,
+            self.simulation.subsystems.economy.modes.booking_execution,
         ) {
-            (None, FreightExecution::Buffered) => PhaseChecks::Batched,
+            (None, BookingExecution::Buffered) => PhaseChecks::Batched,
             _ => PhaseChecks::Immediate,
         };
         Phase::ALL.into_iter().try_for_each(|phase| -> Result<()> {

@@ -326,9 +326,9 @@ impl PurchaseRequest {
             };
             wanted = minimum(wanted, milling::input_limit(&*economy, id, good, day, days));
         }
-        let rail = railway::demand(economy, id, good);
-        self.search = search || !equal(rail, zero());
-        self.wanted = maximum(wanted, rail);
+        let operated = routing::operator_demand(economy, id, good);
+        self.search = search || !equal(operated, zero());
+        self.wanted = maximum(wanted, operated);
     }
 }
 

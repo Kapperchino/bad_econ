@@ -128,9 +128,8 @@ pub(crate) fn staple(
         let seller = market::producer_bids::sender(config, buyer, parameters.settlement_rotation);
         if seller < config.actors {
             let trip = actors.distance(buyer, seller);
-            let offer =
-                OfferRequest::located(economy, buyer, seller, trip, BuyerDemand::new(wanted, cash))
-                    .evaluate(tables, economy, control, parameters);
+            let offer = OfferRequest::located(buyer, seller, trip, BuyerDemand::new(wanted, cash))
+                .evaluate(tables, economy, control, parameters);
             if offer.eligible {
                 proposal.peer = seller;
                 proposal.quantity = offer.quantity;
@@ -160,14 +159,9 @@ pub(crate) fn staple(
             if actors.distance(buyer, seller) == 0
                 && indexing::discoverable(tables, economy, parameters, seller)
             {
-                let offer = OfferRequest::located(
-                    economy,
-                    buyer,
-                    seller,
-                    0u32,
-                    BuyerDemand::new(wanted, cash),
-                )
-                .evaluate(tables, economy, control, parameters);
+                let offer =
+                    OfferRequest::located(buyer, seller, 0u32, BuyerDemand::new(wanted, cash))
+                        .evaluate(tables, economy, control, parameters);
                 if offer.eligible {
                     proposal.peer = seller;
                     proposal.quantity = offer.quantity;
@@ -411,18 +405,15 @@ impl<'a> LocalSearch<'a> {
     }
 
     fn record_match(&mut self, buyer: u32, seller: u32, trip: u32, household: bool) {
-        if !household
-            && rail_network::has_routes(&self.config.transport.rail)
-            && self.control[INPUT_RAIL_WORD] == 0
+        if !household && routing::networked(self.config) && self.control[NETWORK_BOOKING_WORD] == 0
         {
-            let delivery = railway::DeliveryRequest {
+            let delivery = routing::Delivery {
                 buyer,
                 seller,
                 trip,
-                buyer_access: rail_access(self.config, buyer),
             };
-            if delivery.may_book(self.config) {
-                self.control[INPUT_RAIL_WORD] = 1;
+            if routing::may_book(self.config, &delivery) {
+                self.control[NETWORK_BOOKING_WORD] = 1;
             }
         }
         if comptime!(self.program.options.collection != OrderCollection::InputQueue) {

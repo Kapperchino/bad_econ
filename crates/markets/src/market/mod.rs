@@ -135,7 +135,7 @@ impl Kernel for StartMarket {
                         control[flags::MINIMUM_QUOTE_WORD] = u32::MAX;
                     }
                     if comptime!(matches!(parameters.market, MarketFlag::Input(_))) {
-                        control[flags::INPUT_RAIL_WORD] = 0;
+                        control[flags::NETWORK_BOOKING_WORD] = 0;
                         control[flags::UNMATCHED_WORD] = 0;
                     }
                     if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))

@@ -5,9 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-testing = ["bad_econ_world/testing"]
+testing = ["bad_econ_world/testing", "bad_econ_cartage/testing"]
 
 [dependencies]
+bad_econ_cartage.workspace = true
 bad_econ_compute.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_world.workspace = true

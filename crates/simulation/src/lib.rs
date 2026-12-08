@@ -126,7 +126,7 @@ impl Simulation {
             &device,
             &scenario,
             &initial,
-            &bad_econ_freight::Railways,
+            &bad_econ_routing::Transports,
         );
         let count = initial.actors.len();
         let stride = match (count, scenario.config().finance.as_ref()) {

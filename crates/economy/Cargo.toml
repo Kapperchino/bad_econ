@@ -8,7 +8,6 @@ rust-version.workspace = true
 testing = ["bad_econ_markets/testing"]
 
 [dependencies]
-bad_econ_freight.workspace = true
 bad_econ_agents.workspace = true
 bad_econ_compute.workspace = true
 bad_econ_domain.workspace = true

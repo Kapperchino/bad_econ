@@ -1,0 +1,172 @@
+use super::*;
+use crate::subsystem::Trace;
+use crate::transport::{
+    BookingExecution, BookingPlan, BookingProgress, NetworkActivity, RouteAvailability,
+    TradeBooking, TransportRuntime,
+};
+use anyhow::Result;
+
+#[derive(Clone, Copy)]
+pub struct FreightTrade<'a> {
+    trade: &'a TradeBooking<'a>,
+}
+
+impl<'a> FreightTrade<'a> {
+    pub fn new(trade: &'a TradeBooking<'a>) -> Self {
+        Self { trade }
+    }
+
+    fn activity(world: &World) -> NetworkActivity {
+        match world.economy.config.transport.rail.route_availability() {
+            RouteAvailability::Available => NetworkActivity::Active,
+            RouteAvailability::Dormant => NetworkActivity::Dormant,
+        }
+    }
+
+    fn initial(&self) -> Execution {
+        match (self.trade.session.trace, self.trade.session.execution) {
+            (Trace::Discard, BookingExecution::Buffered) => Execution::Buffered(Wave::Initial),
+            _ => Execution::Immediate(Wave::Initial),
+        }
+    }
+
+    pub fn execution(&self, world: &World) -> Option<Execution> {
+        match (
+            Railways::booking(&world.scenario),
+            self.trade.routes,
+            Self::activity(world),
+            self.trade.session.execution,
+            self.trade.session.trace,
+        ) {
+            (BookingPlan::Skipped, _, _, _, _)
+            | (_, Some(RouteAvailability::Dormant), _, _, _)
+            | (_, _, NetworkActivity::Dormant, BookingExecution::Buffered, Trace::Discard) => None,
+            _ => Some(self.initial()),
+        }
+    }
+
+    fn launch(&self, world: &World, stage: Stage, execution: Execution) {
+        launch_buffered(
+            world.gpu(),
+            FreightLaunch {
+                spatial: &world.economy.spatial,
+                proposals: self.trade.proposals,
+                scratch: self.trade.scratch,
+                control: &world.economy.control,
+                parameters: &self.trade.parameters,
+            },
+            stage,
+            execution,
+            match execution {
+                Execution::Buffered(_) => self.trade.resources,
+                Execution::Immediate(_) => ResourceSelection::AllFirms,
+            },
+        );
+    }
+
+    pub fn snapshot(&self, world: &World) {
+        if let Some(execution) = self.execution(world) {
+            self.launch(world, Stage::Snapshot, execution);
+        }
+    }
+
+    pub fn book(&self, world: &mut World) -> Result<()> {
+        self.execution(world)
+            .map_or(Ok(()), |execution| self.book_with(world, execution))
+    }
+
+    fn book_with(&self, world: &mut World, execution: Execution) -> Result<()> {
+        let fusion = DispatchFusion::of(execution, ClaimStorage::new(&world.economy.config));
+        for &stage in ClaimStorage::booking_stages(fusion) {
+            self.launch(world, stage, execution);
+        }
+        if let Execution::Buffered(_) = execution {
+            self.finish(world)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(&self, world: &mut World) -> Result<BookingProgress> {
+        let progress = match (
+            self.trade.session.trace,
+            Self::activity(world),
+            self.trade.session.execution,
+        ) {
+            (Trace::Discard, NetworkActivity::Dormant, _) => {
+                self.commit(world, Execution::Immediate(Wave::Initial));
+                BookingProgress::Searching
+            }
+            (Trace::Discard, _, BookingExecution::Buffered) => {
+                self.finish_buffered(world)?;
+                BookingProgress::Searching
+            }
+            _ => self.finish_immediate(world)?,
+        };
+        self.launch(world, Stage::Accounts, self.initial());
+        Ok(progress)
+    }
+
+    fn finish_buffered(&self, world: &mut World) -> Result<()> {
+        let counted = ClaimStorage::new(&world.economy.config);
+        if let ClaimStorage::Unallocated = counted {
+            reserve_market_claims(
+                &world.device,
+                &mut world.economy.config,
+                &world.economy.control,
+            )?;
+        }
+        let storage = ClaimStorage::new(&world.economy.config);
+        for &execution in storage.executions() {
+            self.prepare_retry(world, execution);
+            let fusion = match execution.wave() {
+                Wave::Initial => DispatchFusion::of(execution, counted),
+                Wave::Retry => DispatchFusion::of(execution, storage),
+            };
+            for &stage in storage.stages(fusion) {
+                self.launch(world, stage, execution);
+            }
+            self.commit(world, execution);
+        }
+        Ok(())
+    }
+
+    fn finish_immediate(&self, world: &mut World) -> Result<BookingProgress> {
+        let mut next_wave = Some(Wave::Initial);
+        let mut progress = BookingProgress::Searching;
+        while let Some(wave) = next_wave {
+            let execution = Execution::Immediate(wave);
+            self.prepare_retry(world, execution);
+            let ClaimPreparation { claims, searches } = prepare_market_claims(
+                &world.device,
+                &mut world.economy.config,
+                &world.economy.control,
+            )?;
+            progress = match searches {
+                0 => BookingProgress::Exhausted,
+                _ => BookingProgress::Searching,
+            };
+            if let ClaimWork::Ready = claims {
+                for stage in [Stage::EmitClaims, Stage::SortClaims, Stage::Resolve] {
+                    self.launch(world, stage, execution);
+                }
+            }
+            self.commit(world, execution);
+            next_wave = wave.next(claims);
+        }
+        Ok(progress)
+    }
+
+    fn prepare_retry(&self, world: &World, execution: Execution) {
+        if let Wave::Retry = execution.wave() {
+            let fusion = DispatchFusion::of(execution, ClaimStorage::new(&world.economy.config));
+            for &stage in ClaimStorage::retry_stages(fusion) {
+                self.launch(world, stage, execution);
+            }
+        }
+    }
+
+    fn commit(&self, world: &World, execution: Execution) {
+        self.launch(world, Stage::Commit, execution);
+        self.launch(world, Stage::Release, execution);
+    }
+}

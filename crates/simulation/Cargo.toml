@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-bad_econ_freight.workspace = true
+bad_econ_routing.workspace = true
 bad_econ_compute.workspace = true
 bad_econ_demography.workspace = true
 bad_econ_domain.workspace = true
@@ -28,3 +28,5 @@ bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_demography = { workspace = true, features = ["testing"] }
 bad_econ_economy = { workspace = true, features = ["testing"] }
 bad_econ_enterprise = { workspace = true, features = ["testing"] }
+bad_econ_freight = { workspace = true, features = ["testing"] }
+bad_econ_routing = { workspace = true, features = ["testing"] }

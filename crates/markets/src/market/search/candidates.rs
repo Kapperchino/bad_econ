@@ -182,9 +182,9 @@ pub fn minimum_delivery_days(
     trip: u32,
 ) -> u32 {
     let mut days = road_days(config, trip);
-    if rail_network::has_routes(&config.transport.rail) {
-        let access = buyer_access + rail_access(config, seller);
-        days = min(days, rail_days(config, access));
+    if routing::networked(config) {
+        let access = buyer_access + routing::access(config, seller);
+        days = min(days, routing::network_days(config, access));
     }
     days
 }
@@ -192,16 +192,6 @@ pub fn minimum_delivery_days(
 #[cube]
 pub(super) fn road_days(config: &EconomyConfig, distance: u32) -> u32 {
     max(ceildiv(distance, config.shipment_speed), 1)
-}
-
-#[cube]
-pub(super) fn rail_days(config: &EconomyConfig, minutes: u32) -> u32 {
-    ceildiv(minutes, config.shipment_speed) + 1
-}
-
-#[cube]
-pub(super) fn rail_access(config: &EconomyConfig, actor: u32) -> u32 {
-    config.transport.rail.access.get(actor * 2 + 1)
 }
 
 #[cube]
@@ -470,7 +460,7 @@ pub(super) struct OfferPrice {
 
 #[cube]
 impl OfferPrice {
-    pub(super) fn delivered(quote: u32, freight: &cartage::TransportQuote, fee: u32) -> Self {
+    pub(super) fn delivered(quote: u32, freight: &routing::Shipment, fee: u32) -> Self {
         OfferPrice {
             quoted: freight.buyer_price(quote) + fee,
             budget: freight.budget_price(quote) + fee,
@@ -492,40 +482,26 @@ pub struct OfferRequest {
     pub(super) buyer: u32,
     pub(super) seller: u32,
     pub(super) trip: u32,
-    pub(super) buyer_access: u32,
     pub(super) demand: BuyerDemand,
 }
 
 #[cube]
 impl OfferRequest {
     pub(crate) fn labor(economy: &EconomyView<'_>, buyer: u32, seller: u32) -> Self {
-        let config = economy.ledger.config;
         let trip = economy.actors.distance(buyer, seller);
-        let mut buyer_access = 0u32;
-        if rail_network::has_routes(&config.transport.rail) {
-            buyer_access = rail_access(config, buyer);
-        }
         OfferRequest {
             buyer,
             seller,
             trip,
-            buyer_access,
             demand: BuyerDemand::new(zero(), zero()),
         }
     }
 
-    pub(super) fn located(
-        economy: &EconomyView<'_>,
-        buyer: u32,
-        seller: u32,
-        trip: u32,
-        demand: BuyerDemand,
-    ) -> Self {
+    pub(super) fn located(buyer: u32, seller: u32, trip: u32, demand: BuyerDemand) -> Self {
         OfferRequest {
             buyer,
             seller,
             trip,
-            buyer_access: BuyerLocation::new(&economy.actors, economy.ledger.config, buyer).access,
             demand,
         }
     }
@@ -600,13 +576,12 @@ impl OfferRequest {
                 parameters.market,
                 MarketFlag::Labor | MarketFlag::Input(InputMarket::Construction)
             )) {
-                let shipment = cartage::TransportQuote::new(
+                let shipment = routing::Shipment::new(
                     economy,
-                    &railway::DeliveryRequest {
+                    &routing::Delivery {
                         buyer: self.buyer,
                         seller: self.seller,
                         trip: self.trip,
-                        buyer_access: self.buyer_access,
                     },
                 );
                 price.replace(&OfferPrice::delivered(supply.quote, &shipment, 0));
@@ -838,7 +813,6 @@ impl MatchingBuyer {
             buyer: self.id,
             seller,
             trip,
-            buyer_access: self.access,
             demand: self.demand,
         }
     }

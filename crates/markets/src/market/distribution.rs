@@ -16,8 +16,8 @@ pub(crate) fn profitable_resale(
     trip: u32,
 ) -> bool {
     let ledger = &economy.ledger;
-    let request = railway::DeliveryRequest::new(economy, buyer, seller, trip);
-    let cost = cartage::TransportQuote::new(economy, &request).buyer_price(quote);
+    let request = routing::Delivery::new(buyer, seller, trip);
+    let cost = routing::Shipment::new(economy, &request).buyer_price(quote);
     buyer != seller
         && quote > 0
         && ledger
@@ -343,13 +343,11 @@ fn delivery_to_store(economy: &EconomyView<'_>, stores: &Words, warehouse: u32) 
     let mut fare = 0u32;
     if nearest > 0 && nearest <= config.search_radius {
         let road = cartage::trip_rate(config, nearest);
-        let route = railway::FreightRequest::new(&economy.actors, config, store, warehouse)
-            .preferred(config);
-        fare = select(
-            route.carrier < config.transport.rail.company_count,
-            min(road, route.fee),
-            road,
+        let route = routing::route(
+            config,
+            &routing::Delivery::new(store, warehouse, economy.actors.distance(store, warehouse)),
         );
+        fare = select(route.networked(), min(road, route.fee), road);
     }
     ticks(fare, 0)
 }

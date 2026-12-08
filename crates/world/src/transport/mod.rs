@@ -1,4 +1,14 @@
 pub mod rail;
+pub mod route;
+pub mod runtime;
+
+pub use route::{
+    Delivery, Mode, NO_OPERATOR, Route, RouteAvailability, TransportMode, travel_days,
+};
+pub use runtime::{
+    BookingExecution, BookingPlan, BookingProgress, BookingStorage, HaulBuffers, NetworkActivity,
+    ResourceSelection, TradeBooking, TradeSession, TransportRuntime, TransportStage,
+};
 
 use bad_econ_compute::Device;
 use bad_econ_domain::{Scenario, State};
@@ -14,6 +24,10 @@ pub struct TransportNetworks {
 }
 
 impl TransportNetworks {
+    pub fn availability(&self) -> RouteAvailability {
+        self.rail.route_availability()
+    }
+
     pub fn launch(&self) -> TransportTablesLaunch {
         TransportTablesLaunch {
             rail: self.rail.launch(),

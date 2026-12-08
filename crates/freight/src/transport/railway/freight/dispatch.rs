@@ -17,12 +17,7 @@ struct DispatchInput {
     resource_selection: ResourceSelection,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ResourceSelection {
-    AllFirms,
-    MarketSuppliers,
-    RoutedInputs,
-}
+pub use crate::transport::ResourceSelection;
 
 struct FreightDispatch;
 
@@ -45,7 +40,7 @@ impl Kernel for FreightDispatch {
                 let resources =
                     layout.sellers + layout.carriers + input.config.transport.rail.region_count;
                 let routed = comptime!(input.resource_selection != ResourceSelection::RoutedInputs)
-                    || input.control[crate::flags::INPUT_RAIL_WORD] > 0;
+                    || input.control[crate::flags::NETWORK_BOOKING_WORD] > 0;
                 if !routed {
                     input.progress[comptime!(Wave::Initial.progress())] = 0;
                     input.progress[comptime!(Wave::Retry.progress())] = 0;

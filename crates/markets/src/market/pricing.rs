@@ -185,8 +185,8 @@ impl FirmPricing {
         trip: u32,
         price: u32,
     ) -> bool {
-        let delivery = railway::DeliveryRequest::new(economy, buyer, self.firm, trip);
-        let quote = cartage::TransportQuote::new(economy, &delivery);
+        let delivery = routing::Delivery::new(buyer, self.firm, trip);
+        let quote = routing::Shipment::new(economy, &delivery);
         self.offers_at_fare(
             tables,
             control,
@@ -623,10 +623,6 @@ impl<'a> ReplacementMarket<'a> {
         let grid = indexing::market_grid(config);
         let cells = grid.cell_count();
         let segment = firm_cells(config, cells);
-        let mut buyer_access = 0u32;
-        if rail_network::has_routes(&config.transport.rail) {
-            buyer_access = config.transport.rail.access.get(buyer * 2 + 1);
-        }
         let mut lane = 0u32;
         if comptime!(lanes == SearchLanes::Plane) {
             lane = UNIT_POS_PLANE;
@@ -673,13 +669,12 @@ impl<'a> ReplacementMarket<'a> {
                             let mut days = 0u32;
                             let mut delivered = price;
                             if !construction && !shelf_price {
-                                let shipment = cartage::TransportQuote::new(
+                                let shipment = routing::Shipment::new(
                                     economy,
-                                    &railway::DeliveryRequest {
+                                    &routing::Delivery {
                                         buyer,
                                         seller,
                                         trip,
-                                        buyer_access,
                                     },
                                 );
                                 days = shipment.route.days;

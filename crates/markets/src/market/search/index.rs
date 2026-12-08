@@ -271,7 +271,7 @@ impl SupplierBlockStats {
         self.maximum_available =
             !reduce_minimum(!self.maximum_available, comptime!(reduction), members);
         self.maximum_quote = !reduce_minimum(!self.maximum_quote, comptime!(reduction), members);
-        if rail_network::has_routes(&config.transport.rail) {
+        if routing::networked(config) {
             self.min_access = reduce_minimum(self.min_access, comptime!(reduction), members);
         }
     }
@@ -451,8 +451,8 @@ impl<'a> SupplyIndex<'a> {
         let y = economy.actors.y(actor);
         self.record_location(member, x, y);
         let mut access = max_word();
-        if rail_network::has_routes(&self.config.transport.rail) {
-            access = rail_access(self.config, actor);
+        if routing::networked(self.config) {
+            access = routing::access(self.config, actor);
         }
         stats.collect(&supply, x, y, access);
     }
@@ -557,9 +557,12 @@ impl<'a> SupplierBlock<'a> {
     fn delivery_days(&self, buyer: &BuyerLocation, distance: u32) -> u32 {
         let config = self.config;
         let mut days = road_days(config, distance);
-        if rail_network::has_routes(&config.transport.rail) {
+        if routing::networked(config) {
             let seller_access = self.record.number(BlockRecord::MIN_ACCESS);
-            days = min(days, rail_days(config, buyer.access + seller_access));
+            days = min(
+                days,
+                routing::network_days(config, buyer.access + seller_access),
+            );
         }
         days
     }

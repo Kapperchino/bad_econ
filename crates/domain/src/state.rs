@@ -389,7 +389,7 @@ pub enum Field {
     CartageMinutes,
     CartageIncome,
     CartagePayable,
-    CartageCapacity,
+    CrewMinutes,
     MaintenanceWork,
     ConstructionDaysRemaining,
     GrainReviewEarnings,

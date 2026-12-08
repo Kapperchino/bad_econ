@@ -663,22 +663,12 @@ impl<'a> DistributorSearch<'a> {
                         && (lt(self.sold, sold) || (equal(self.sold, sold) && nearer))
                     {
                         let mut price = road_price;
-                        if price > bid.unit_price
-                            && rail_network::has_routes(&config.transport.rail)
-                        {
-                            let route = railway::DeliveryRequest::new(
-                                economy,
-                                bid.buyer,
-                                offer.seller,
-                                distance,
-                            )
-                            .quote(config);
-                            price = offer.price
-                                + select(
-                                    route.carrier < config.transport.rail.company_count,
-                                    route.fee,
-                                    freight,
-                                );
+                        if price > bid.unit_price && routing::networked(config) {
+                            let route = routing::route(
+                                config,
+                                &routing::Delivery::new(bid.buyer, offer.seller, distance),
+                            );
+                            price = offer.price + select(route.networked(), route.fee, freight);
                         }
                         if price <= bid.unit_price {
                             self.buyer = bid.buyer;

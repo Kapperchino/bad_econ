@@ -3,13 +3,13 @@ use bad_econ_compute::system::Kernel;
 use bad_econ_compute::system::Tiling;
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::prelude::*;
-use bad_econ_economy::transport::railway::freight::claims::*;
-use bad_econ_economy::transport::railway::freight::dispatch::admit_claims;
-use bad_econ_economy::transport::railway::freight::dispatch::launch;
-use bad_econ_economy::transport::railway::freight::storage::ClaimWork;
-use bad_econ_economy::transport::railway::freight::storage::prepare_claims;
-use bad_econ_economy::transport::railway::freight::*;
-use bad_econ_economy::transport::railway::freight::{FreightBuffers, freight_buffers};
+use bad_econ_freight::transport::railway::freight::claims::*;
+use bad_econ_freight::transport::railway::freight::dispatch::admit_claims;
+use bad_econ_freight::transport::railway::freight::dispatch::launch;
+use bad_econ_freight::transport::railway::freight::storage::ClaimWork;
+use bad_econ_freight::transport::railway::freight::storage::prepare_claims;
+use bad_econ_freight::transport::railway::freight::*;
+use bad_econ_freight::transport::railway::freight::{FreightBuffers, freight_buffers};
 use burn_wgpu::CubeTensor;
 
 pub(crate) mod tests {
@@ -20,7 +20,7 @@ pub(crate) mod tests {
     use bad_econ_domain::Identity;
     use bad_econ_domain::Market;
     use bad_econ_domain::{HouseholdSeed, Scenario, ScenarioConfig};
-    use bad_econ_economy::transport::railway::freight::owners::{ShareTotal, accrue_demand};
+    use bad_econ_freight::transport::railway::freight::owners::{ShareTotal, accrue_demand};
 
     const PROBE_CONTROL_WORDS: usize = bad_econ_economy::flags::CLAIM_CAPACITY_HIGH_WORD + 1;
 
@@ -321,7 +321,10 @@ pub(crate) mod tests {
                         device: &device,
                         ..simulation.world.gpu()
                     },
-                    simulation.markets_ref().freight_launch(&parameters),
+                    crate::economy_tests::freight::freight_launch(
+                        simulation.markets_ref(),
+                        &parameters,
+                    ),
                     stage,
                 )
             };

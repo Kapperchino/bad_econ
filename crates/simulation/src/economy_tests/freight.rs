@@ -2,25 +2,38 @@ use bad_econ_compute::system::Kernel;
 use bad_econ_domain::railway::RailCapacityField;
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::prelude::*;
-use bad_econ_economy::transport::railway::CompanyRecord;
-use bad_econ_economy::transport::railway::freight::capacity::CapacityRequest;
-use bad_econ_economy::transport::railway::freight::dispatch::ResourceSelection;
-use bad_econ_economy::transport::railway::freight::dispatch::launch;
-use bad_econ_economy::transport::railway::freight::dispatch::launch_buffered;
-use bad_econ_economy::transport::railway::freight::storage::ClaimAllocation;
-use bad_econ_economy::transport::railway::freight::storage::ClaimStorage;
-use bad_econ_economy::transport::railway::freight::storage::ClaimWork;
-use bad_econ_economy::transport::railway::freight::storage::claim_work;
-use bad_econ_economy::transport::railway::freight::storage::prepare_market_claims;
-use bad_econ_economy::transport::railway::freight::storage::reserve_claims_for_replay;
-use bad_econ_economy::transport::railway::freight::*;
-use bad_econ_economy::transport::railway::freight::{admission_terms, claim_tensors, share_start};
-use bad_econ_economy::transport::railway::layout::RegionRecord;
-use bad_econ_economy::transport::railway::layout::RouteCell;
-use bad_econ_economy::transport::railway::layout::*;
-use bad_econ_economy::transport::railway::routing::FreightRequest;
-use bad_econ_economy::transport::railway::routing::FreightRoute;
-use bad_econ_economy::transport::railway::*;
+use bad_econ_freight::transport::railway::CompanyRecord;
+use bad_econ_freight::transport::railway::freight::capacity::CapacityRequest;
+use bad_econ_freight::transport::railway::freight::dispatch::ResourceSelection;
+use bad_econ_freight::transport::railway::freight::dispatch::launch;
+use bad_econ_freight::transport::railway::freight::dispatch::launch_buffered;
+use bad_econ_freight::transport::railway::freight::storage::ClaimAllocation;
+use bad_econ_freight::transport::railway::freight::storage::ClaimStorage;
+use bad_econ_freight::transport::railway::freight::storage::ClaimWork;
+use bad_econ_freight::transport::railway::freight::storage::claim_work;
+use bad_econ_freight::transport::railway::freight::storage::prepare_market_claims;
+use bad_econ_freight::transport::railway::freight::storage::reserve_claims_for_replay;
+use bad_econ_freight::transport::railway::freight::*;
+use bad_econ_freight::transport::railway::freight::{admission_terms, claim_tensors, share_start};
+use bad_econ_freight::transport::railway::layout::RegionRecord;
+use bad_econ_freight::transport::railway::layout::RouteCell;
+use bad_econ_freight::transport::railway::layout::*;
+use bad_econ_freight::transport::railway::routing::FreightRequest;
+use bad_econ_freight::transport::railway::routing::FreightRoute;
+use bad_econ_freight::transport::railway::*;
+
+pub(crate) fn freight_launch<'a>(
+    markets: bad_econ_economy::trade::MarketsRef<'a>,
+    parameters: &'a bad_econ_economy::parameters::EconomyParameters,
+) -> FreightLaunch<'a> {
+    FreightLaunch {
+        spatial: &markets.world.economy.spatial,
+        proposals: &markets.runtime.market.work.proposals,
+        scratch: &markets.runtime.market.work.scratch,
+        control: &markets.world.economy.control,
+        parameters,
+    }
+}
 
 pub(crate) mod tests {
     use super::*;
@@ -28,8 +41,8 @@ pub(crate) mod tests {
     use bad_econ_compute::storage::flags::{FAULT_KINDS, FAULT_WORD};
     use bad_econ_domain::{Identity, Row};
     use bad_econ_domain::{Market, Scenario};
-    use bad_econ_economy::transport::railway::routing::RouteWalk;
     use bad_econ_economy::{flags, scratch};
+    use bad_econ_freight::transport::railway::routing::RouteWalk;
 
     const FAULT_WORDS: std::ops::Range<usize> = FAULT_WORD..FAULT_WORD + FAULT_KINDS;
     use crate::Simulation;
@@ -494,7 +507,7 @@ pub(crate) mod tests {
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                bad_econ_economy::transport::railway::run(&simulation.world, stage);
+                bad_econ_freight::transport::railway::run(&simulation.world, stage);
             }
             let parameters = simulation.markets_ref().context().first_round_parameters(
                 Phase::ProvisionPurchase,
@@ -843,7 +856,7 @@ pub(crate) mod tests {
         )?;
         assert_eq!(original[base + 4], 2);
         for _ in 0..2 {
-            bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Routes);
+            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
             assert_eq!(
                 device.read(
                     &simulation
@@ -878,7 +891,7 @@ pub(crate) mod tests {
         suspended[operating] = 0;
         suspended[operating + 1] = 0;
         device.write(&simulation.world.economy.state, &suspended);
-        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
         let stopped = device.read(
             &simulation
                 .world
@@ -892,8 +905,8 @@ pub(crate) mod tests {
         assert_eq!(stopped[base + 2], u32::MAX);
         assert_eq!(stopped[base + 4], 0);
         device.write(&simulation.world.economy.state, &state);
-        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Quotes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
         assert_eq!(
             device.read(
                 &simulation
@@ -948,8 +961,8 @@ pub(crate) mod tests {
                 .companies,
             &companies,
         );
-        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_economy::transport::railway::run(&simulation.world, RailStage::Quotes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
         assert_eq!(
             device.read(
                 &simulation
@@ -1200,7 +1213,7 @@ pub(crate) mod tests {
             device.write(&simulation.subsystems.economy.market.work.scratch, &scratch);
             device.write(&simulation.world.economy.control, &control);
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                bad_econ_economy::transport::railway::run(&simulation.world, stage);
+                bad_econ_freight::transport::railway::run(&simulation.world, stage);
             }
             device.write(
                 &simulation
@@ -1247,9 +1260,10 @@ pub(crate) mod tests {
                     device: &self.device,
                     ..self.simulation.world.gpu()
                 },
-                self.simulation
-                    .markets_ref()
-                    .freight_launch(&self.parameters),
+                crate::economy_tests::freight::freight_launch(
+                    self.simulation.markets_ref(),
+                    &self.parameters,
+                ),
                 stage,
                 execution,
                 ResourceSelection::AllFirms,
@@ -1287,7 +1301,10 @@ pub(crate) mod tests {
                     device: &device,
                     ..simulation.world.gpu()
                 },
-                simulation.markets_ref().freight_launch(&parameters),
+                crate::economy_tests::freight::freight_launch(
+                    simulation.markets_ref(),
+                    &parameters,
+                ),
                 stage,
                 wave.get(),
                 ResourceSelection::AllFirms,
@@ -1763,7 +1780,10 @@ pub(crate) mod tests {
                     device: &device,
                     ..simulation.world.gpu()
                 },
-                simulation.markets_ref().freight_launch(&parameters),
+                crate::economy_tests::freight::freight_launch(
+                    simulation.markets_ref(),
+                    &parameters,
+                ),
                 Stage::AdmitClaims,
                 Execution::Buffered(Wave::Initial),
                 ResourceSelection::AllFirms,
@@ -1843,7 +1863,7 @@ pub(crate) mod tests {
                 device: &device,
                 ..simulation.world.gpu()
             },
-            simulation.markets_ref().freight_launch(&parameters),
+            crate::economy_tests::freight::freight_launch(simulation.markets_ref(), &parameters),
             Stage::Snapshot,
         );
         let initial_dispatches = device.read(&buffers.dispatches)?;
@@ -1895,7 +1915,10 @@ pub(crate) mod tests {
                         device: &device,
                         ..simulation.world.gpu()
                     },
-                    simulation.markets_ref().freight_launch(&parameters),
+                    crate::economy_tests::freight::freight_launch(
+                        simulation.markets_ref(),
+                        &parameters,
+                    ),
                     stage,
                     Execution::Buffered(Wave::Retry),
                     ResourceSelection::AllFirms,
@@ -1944,7 +1967,7 @@ pub(crate) mod tests {
                 device: &device,
                 ..simulation.world.gpu()
             },
-            simulation.markets_ref().freight_launch(&parameters),
+            crate::economy_tests::freight::freight_launch(simulation.markets_ref(), &parameters),
             Stage::Queue,
             Execution::Buffered(Wave::Retry),
             ResourceSelection::AllFirms,
@@ -1960,14 +1983,17 @@ pub(crate) mod tests {
         );
         assert_eq!(device.read(&buffers.counters)?, [7, 11, 0, 0, 0]);
         let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
-        let routed = bad_econ_economy::flags::INPUT_RAIL_WORD;
+        let routed = bad_econ_economy::flags::NETWORK_BOOKING_WORD;
         for rail in [1, 0] {
             control[routed] = rail;
             device.write(&simulation.world.economy.control, &control);
             device.write(&buffers.counters, &[7, 3]);
             launch_buffered(
                 simulation.world.gpu(),
-                simulation.markets_ref().freight_launch(&parameters),
+                crate::economy_tests::freight::freight_launch(
+                    simulation.markets_ref(),
+                    &parameters,
+                ),
                 Stage::Snapshot,
                 Execution::Buffered(Wave::Initial),
                 ResourceSelection::RoutedInputs,
@@ -2125,7 +2151,7 @@ pub(crate) mod tests {
                             .max(2),
                     "claim capacity {grown_capacity}, day {}, activity {:?}, purchased {}, rail used {}, rail operating {:?}, rail stocks {:?}",
                     recovered.day,
-                    buffered.subsystems.economy.modes.freight_activity,
+                    buffered.subsystems.economy.modes.network_activity,
                     (0..seller)
                         .map(|actor| recovered.get(Field::Purchased, actor))
                         .sum::<u64>(),

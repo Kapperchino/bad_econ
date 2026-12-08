@@ -9,13 +9,14 @@ use crate::{
         sorting::{self, INPUT_TILE, SortKeys},
     },
     parameters::{EconomyParameters, MarketClock},
+    routing::Modes,
     settlement::batch::{
         SettlementInputLaunch,
         labor::{LaborExecution, LaborInputLaunch, LaborSettlement},
         payroll::PayrollSettlement,
         quantity::QuantitySettlement,
     },
-    transport::railway::{RouteAvailability, freight::Stage as FreightStage},
+    transport::{BookingPlan, RouteAvailability, TransportRuntime},
 };
 use anyhow::Result;
 use bad_econ_compute::capabilities::{Backend, Platform};
@@ -82,10 +83,13 @@ impl OrderSettlement {
             | SettlementOrders::Continuation(input)
             | SettlementOrders::InputQueue(input) => Some(input),
         };
-        let freight = self
-            .round
-            .booking()
-            .freight_settlement(markets.shared(), observed.as_ref());
+        let routes = observed.as_ref().map(|orders| orders.routing);
+        let plan = match self.round.booking {
+            BookingPlan::Skipped => BookingPlan::Skipped,
+            BookingPlan::Booked => {
+                Modes::plan(markets.world, &self.round.trade(markets.runtime, routes))
+            }
+        };
         let observed = observed.map(|orders| orders.count);
         let limit = match self.round.market {
             Market::Household => self.round.parameters.sort_count as usize,
@@ -98,12 +102,8 @@ impl OrderSettlement {
                 .sort_input_queue(markets.shared(), input.count),
             _ => self.sort_orders(markets.shared(), observed, limit),
         };
-        if let Some(execution) = freight {
-            self.round.booking().launch_freight(
-                markets.shared(),
-                FreightStage::Snapshot,
-                execution,
-            );
+        if let BookingPlan::Booked = plan {
+            Modes::snapshot(markets.world, &self.round.trade(markets.runtime, routes));
         }
         match orders {
             SettlementOrders::InputQueue(_) => {
@@ -128,21 +128,21 @@ impl OrderSettlement {
                 .launch_stage(markets.shared(), GroupRemainder, limit);
         }
         let evidence = self.finalize_orders(markets.shared(), batch, limit, RangeEvidence::Pending);
-        match (orders, freight, evidence) {
+        match (orders, plan, evidence) {
             (
                 SettlementOrders::Continuation(InputOrders {
                     routing: RouteAvailability::Dormant,
                     ..
                 }),
-                None,
+                BookingPlan::Skipped,
                 RangeEvidence::Folded,
             ) => (),
             (_, _, evidence) => {
                 self.round.launch_boundary(markets.shared(), evidence);
             }
         }
-        if let Some(execution) = freight {
-            self.round.booking().book_freight(markets, execution)?;
+        if let BookingPlan::Booked = plan {
+            Modes::book(markets.world, &self.round.trade(markets.runtime, routes))?;
         }
         Ok(self.round.parameters.sort_source)
     }

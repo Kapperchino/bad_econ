@@ -136,8 +136,3 @@ impl QuoteTable {
         self.cells + node
     }
 }
-
-#[cube]
-pub(super) fn travel_days(distance: u32, speed: u32) -> u32 {
-    max(ceildiv(distance, speed), 1)
-}

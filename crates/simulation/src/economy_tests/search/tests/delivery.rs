@@ -1,6 +1,7 @@
 use super::*;
 use bad_econ_compute::system::Partitioning;
 use bad_econ_domain::Identity;
+use bad_econ_freight::transport::railway;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum DeliveryScoreCase {
@@ -128,7 +129,7 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         &simulation.world.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
-    bad_econ_economy::transport::railway::refresh_quotes(&simulation.world);
+    bad_econ_freight::transport::railway::refresh_quotes(&simulation.world);
     match case {
         DeliveryScoreCase::PenaltyWrap => {
             simulation.world.economy.config.delivery_penalty = u32::MAX
@@ -276,25 +277,14 @@ impl Kernel for DeliveryFloorCheck {
                     let seller = index % count;
                     let trip = actors.distance(buyer, seller);
                     let mut access = 0u32;
-                    if rail_network::has_routes(&input.config.transport.rail) {
-                        access = input.config.transport.rail.access.get(buyer * 2 + 1);
+                    if routing::networked(&input.config) {
+                        access = routing::access(&input.config, buyer);
                     }
                     let floor = minimum_delivery_days(&input.config, access, seller, trip);
-                    let route = railway::FreightRequest::new(&actors, &input.config, buyer, seller)
-                        .preferred(&input.config);
-                    let days = railway::DeliveryRequest {
-                        buyer,
-                        seller,
-                        trip,
-                        buyer_access: access,
-                    }
-                    .quote(&input.config)
-                    .days;
+                    let route =
+                        routing::route(&input.config, &routing::Delivery::new(buyer, seller, trip));
                     if route.days < max(ceildiv(trip, input.config.shipment_speed), 1) {
                         input.findings.set(3, 1);
-                    }
-                    if days != route.days {
-                        input.findings.set(2, 1);
                     }
                     if floor > route.days {
                         input.findings.set(0, 1);
@@ -347,7 +337,7 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
     ] {
         let mut simulation = Simulation::new(scenario, device.clone())?;
         simulation.advance()?;
-        bad_econ_economy::transport::railway::refresh_quotes(&simulation.world);
+        bad_econ_freight::transport::railway::refresh_quotes(&simulation.world);
         let findings = device.tensor(&[0; 4]);
         let count = simulation.world.metadata.actors.len();
         DeliveryFloorCheck::launch_tiled(

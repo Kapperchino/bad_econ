@@ -5,7 +5,7 @@ use super::{
 use crate::Simulation;
 use anyhow::{Context, Result};
 use bad_econ_compute::gpu::tensor;
-use bad_econ_economy::{configuration, transport::railway};
+use bad_econ_economy::{configuration, transport::TransportNetworks};
 use bad_econ_enterprise::{management, ownership};
 
 struct RegistryBindings {
@@ -74,7 +74,7 @@ impl RegistryObservation {
 struct SettlementRuntimes {
     management: Option<management::EnterpriseManagement>,
     ownership: Option<ownership::OwnershipRuntime>,
-    railway: Option<railway::Network>,
+    transport: Option<TransportNetworks>,
 }
 
 impl SettlementRuntimes {
@@ -103,32 +103,21 @@ impl SettlementRuntimes {
                 ownership::OwnershipRuntime::new(&simulation.world.device, state)
             })
             .transpose()?;
-        let railway = batch
-            .companies
-            .as_ref()
-            .filter(|_| {
-                !simulation
-                    .world
-                    .scenario
-                    .config()
-                    .railway
-                    .companies
-                    .is_empty()
-            })
-            .map(|companies| {
-                let state = staged.get_or_insert_with(&mut metadata);
-                state.companies.clone_from(companies);
-                railway::updated(
-                    &simulation.world.economy.config.transport.rail,
-                    &simulation.world.device,
-                    &simulation.world.scenario,
-                    state,
-                )
-            });
+        let config = &simulation.world.economy.config;
+        let transport = batch.companies.as_ref().map(|companies| {
+            let state = staged.get_or_insert_with(&mut metadata);
+            state.companies.clone_from(companies);
+            config.modes().updated(
+                &config.transport,
+                &simulation.world.device,
+                &simulation.world.scenario,
+                state,
+            )
+        });
         Ok(Self {
             management,
             ownership,
-            railway,
+            transport,
         })
     }
 
@@ -139,8 +128,8 @@ impl SettlementRuntimes {
         if let Some(management) = self.management {
             simulation.subsystems.enterprise.management = management;
         }
-        if let Some(railway) = self.railway {
-            simulation.world.economy.config.transport.rail = railway;
+        if let Some(transport) = self.transport {
+            simulation.world.economy.config.transport = transport;
         }
     }
 }

@@ -99,42 +99,6 @@ fn consume(
 }
 
 #[cube]
-pub fn offer_crew_jobs(economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
-    let config = economy.ledger.config;
-    let built = economy.ledger.number(Field::RailBuilt, firm);
-    let mut segments = 0;
-    for company in 0..config.transport.rail.company_count {
-        if rail_network::company(&config.transport.rail, company, CompanyRecord::FIRM) == firm {
-            segments += rail_network::owned_segments(&config.transport.rail, company).len();
-        }
-    }
-    let minutes = economy.ledger.number(Field::LaborMinutes, firm);
-    let cart_crews = 1 + ceildiv(
-        economy.ledger.number(Field::CartageMinutes, firm),
-        max(minutes, 1),
-    );
-    let requested = cart_crews
-        + ceildiv(
-            built,
-            comptime!(bad_econ_domain::railway::SEGMENTS_PER_CREW),
-        )
-        + u32::cast_from(segments > built);
-    let limit = economy.actors.capacity(firm);
-    let budget = crate::firms::ShiftBudget::new(&economy.ledger, control, firm);
-    let funded = divide(budget.cash, max(budget.pay, 1));
-    let operating = economy
-        .ledger
-        .code::<EnterpriseState>(firm)
-        .is(EnterpriseState::Operating);
-    let jobs = minimum(
-        funded,
-        ticks(select(operating, min(requested, limit), 0), 0),
-    );
-    economy.ledger.set(Field::Plan, firm, jobs);
-    economy.ledger.set(Field::Slots, firm, jobs);
-}
-
-#[cube]
 pub fn infrastructure(economy: &mut EconomyView<'_>, control: &mut [u32], members: &Members) {
     let config = economy.ledger.config;
     let company = members.group;
@@ -203,7 +167,7 @@ pub fn infrastructure(economy: &mut EconomyView<'_>, control: &mut [u32], member
             let shift = economy.ledger.number(Field::LaborMinutes, firm);
             economy
                 .ledger
-                .set_number(Field::CartageCapacity, firm, (crew - rail_crews) * shift);
+                .set_number(Field::CrewMinutes, firm, (crew - rail_crews) * shift);
             *built_count = built + u32::cast_from(build);
             *service = u32::cast_from(maintained);
             let mut affordable = ticks(config.transport.rail.region_count, 0);

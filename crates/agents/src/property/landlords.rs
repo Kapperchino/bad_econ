@@ -515,7 +515,8 @@ mod tests {
             .sum::<u64>();
         let workgroup = 64;
         let device = device(workgroup)?;
-        let config = Configuration::new(&device, &scenario, &initial, &bad_econ_freight::Railways);
+        let config =
+            Configuration::new(&device, &scenario, &initial, &bad_econ_routing::Transports);
         let metadata = ActorMetadataRows::from_actors(&scenario, &initial.actors);
         let actors = device.tensor(&metadata.words());
         for capacity in [0, 65, 257, u32::MAX] {

@@ -1,7 +1,7 @@
 pub mod prelude;
 pub mod transport {
+    pub use bad_econ_cartage as cartage;
     pub use bad_econ_world::transport::*;
-    pub mod cartage;
     pub mod railway;
 }
 

@@ -1,9 +1,8 @@
-use bad_econ_domain::{
-    DemographicRecords, Scenario, commerce, enterprise, finance, railway, research,
-};
+use bad_econ_domain::{DemographicRecords, Scenario, commerce, enterprise, finance, research};
 use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::market::search::{empty::SupplierCacheLayout, exchange};
-use bad_econ_economy::transport::railway::{freight, layout::RAIL_ROUTE_WORDS};
+use bad_econ_economy::transport::TransportRuntime;
+use bad_econ_routing::Modes;
 
 const STATE_COPIES: u64 = 2;
 const TICK_BYTES: u64 = 8;
@@ -58,7 +57,7 @@ impl<'a> MemoryEstimate<'a> {
             + finance
             + research
             + self.market_bytes()
-            + railway_words(self.scenario, actors) * WORD_BYTES
+            + Modes::memory_words(self.scenario, actors) * WORD_BYTES
             + CONTROL_BYTES
             + RUNTIME_RESERVE_BYTES
     }
@@ -91,54 +90,6 @@ impl<'a> MemoryEstimate<'a> {
             as u64
             * self.scenario.actors() as u64;
         (self.market_words() as u64 + cache_words) * WORD_BYTES + portfolio_ticks * TICK_BYTES
-    }
-}
-
-fn railway_words(scenario: &Scenario, actors: u64) -> u64 {
-    let config = scenario.config();
-    match config.railway.companies.as_slice() {
-        [] => 0,
-        companies => {
-            let companies = companies.len() as u64;
-            let stations = config.railway.stations().len() as u64;
-            let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
-            let freight_actors = (actors + growth).next_multiple_of(growth);
-            (freight_actors + scenario.rail_geography().regions.len() as u64)
-                * (freight::FREIGHT_RESOURCE_WORDS + 2) as u64
-                + freight_actors
-                    * (freight::FREIGHT_ACCOUNT_WORDS
-                        + freight::FREIGHT_BOOKING_WORDS
-                        + freight::FREIGHT_QUEUE_WORDS
-                        + 4
-                        + 2 * (freight::FREIGHT_CLAIM_WORDS + freight::FREIGHT_CLAIM_SORT_WORDS))
-                        as u64
-                + match config.railway.route_storage(stations as usize) {
-                    railway::RouteStorage::Indexed => {
-                        let rows = config.railway.route_origins();
-                        (rows as u64 + 1) * stations * RAIL_ROUTE_WORDS as u64
-                            + companies * stations
-                            + rows as u64
-                            + stations
-                    }
-                    railway::RouteStorage::Dense => {
-                        companies * stations.pow(2) * RAIL_ROUTE_WORDS as u64
-                    }
-                }
-                + freight::freight_share_words(
-                    scenario.rail_geography().regions.len() + companies as usize,
-                ) as u64
-                + 4 * stations.pow(2) * scenario.ring() as u64
-                + companies.pow(2)
-                + 2 * companies
-                + 2
-                + stations
-                + 1
-                + 2 * config.railway.segments.len() as u64
-                + freight::FREIGHT_DISPATCH_WORDS as u64
-                + freight::FREIGHT_PROGRESS_WORDS as u64
-                + freight::FREIGHT_FUSED_WORDS as u64
-                + freight::FREIGHT_TALLY_WORDS as u64
-        }
     }
 }
 

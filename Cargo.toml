@@ -18,6 +18,8 @@ bad_econ_economy = { path = "crates/economy" }
 bad_econ_enterprise = { path = "crates/enterprise" }
 bad_econ_finance = { path = "crates/finance" }
 bad_econ_freight = { path = "crates/freight" }
+bad_econ_cartage = { path = "crates/cartage" }
+bad_econ_routing = { path = "crates/routing" }
 bad_econ_markets = { path = "crates/markets" }
 bad_econ_research = { path = "crates/research" }
 bad_econ_simulation = { path = "crates/simulation" }

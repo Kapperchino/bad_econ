@@ -1,8 +1,6 @@
 use super::{FeedbackJournal, FeedbackStages, MarketClearing, MarketContext};
 use crate::runtime::EconomyRuntime;
 use crate::world::World;
-#[cfg(any(test, feature = "testing"))]
-use crate::{parameters::EconomyParameters, transport::railway::freight::FreightLaunch};
 
 pub struct Markets<'a> {
     pub world: &'a mut World,
@@ -62,16 +60,5 @@ impl<'a> MarketsRef<'a> {
 
     pub fn feedback(self) -> FeedbackStages<'a> {
         FeedbackStages::new(self)
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    pub fn freight_launch(self, parameters: &'a EconomyParameters) -> FreightLaunch<'a> {
-        FreightLaunch {
-            spatial: &self.world.economy.spatial,
-            proposals: &self.runtime.market.work.proposals,
-            scratch: &self.runtime.market.work.scratch,
-            control: &self.world.economy.control,
-            parameters,
-        }
     }
 }

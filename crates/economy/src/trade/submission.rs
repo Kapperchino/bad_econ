@@ -1,8 +1,6 @@
 use super::feedback::MarketFeedback;
 use super::settlement::SettlementOrders;
-use super::{
-    BidRequest, CheckoutQueue, FreightExecution, InputOrders, LargeTier, MarketRound, MarketScale,
-};
+use super::{BidRequest, CheckoutQueue, InputOrders, LargeTier, MarketRound, MarketScale};
 use super::{Markets, MarketsRef};
 use crate::{
     EconomyStage,
@@ -14,7 +12,7 @@ use crate::{
     },
     parameters::MarketClock,
     subsystem::Trace,
-    transport::railway::RouteAvailability,
+    transport::{BookingExecution, RouteAvailability},
 };
 use anyhow::Result;
 use bad_econ_compute::capabilities::Backend;
@@ -75,13 +73,13 @@ impl InputActivity {
         let words = ControlWords::read(
             &markets.world.device,
             &markets.world.economy.control,
-            CONSTRUCTED_EVENTS_WORD..=flags::INPUT_RAIL_WORD,
+            CONSTRUCTED_EVENTS_WORD..=flags::NETWORK_BOOKING_WORD,
         )?;
         Ok(Self {
             candidates: words.word(flags::PREPARATION_ACTORS_WORD)? as usize,
             orders: InputOrders {
                 count: words.word(CONSTRUCTED_EVENTS_WORD)? as usize,
-                routing: match words.word(flags::INPUT_RAIL_WORD)? {
+                routing: match words.word(flags::NETWORK_BOOKING_WORD)? {
                     0 => RouteAvailability::Dormant,
                     _ => RouteAvailability::Available,
                 },
@@ -100,14 +98,14 @@ impl OrderSubmission {
         match (
             self.round.market,
             self.round.trace,
-            markets.runtime.modes.freight_execution,
+            markets.runtime.modes.booking_execution,
             markets.world.device.capabilities.backend,
             self.round.scale,
         ) {
             (
                 Market::Input(_),
                 Trace::Discard,
-                FreightExecution::Buffered,
+                BookingExecution::Buffered,
                 Backend::Metal,
                 MarketScale::Large(_),
             ) => match (
@@ -126,13 +124,7 @@ impl OrderSubmission {
         markets: &mut Markets<'_>,
         buyers: MarketBuyers,
     ) -> Result<MarketSubmission> {
-        let routing = markets
-            .world
-            .economy
-            .config
-            .transport
-            .rail
-            .route_availability();
+        let routing = markets.world.economy.config.transport.availability();
         let scope = match (self.scope(markets.shared()), buyers, routing) {
             (SubmissionScope::SingleInput, MarketBuyers::SellerRetries(count), _) => {
                 SubmissionScope::SellerRecovery {
@@ -228,13 +220,7 @@ impl OrderSubmission {
         self.prepare_bounded_input(
             markets,
             capacity,
-            markets
-                .world
-                .economy
-                .config
-                .transport
-                .rail
-                .route_availability(),
+            markets.world.economy.config.transport.availability(),
         )
     }
 

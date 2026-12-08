@@ -417,13 +417,12 @@ impl Listing {
 
     fn delivery_cost(&self, economy: &EconomyView<'_>, destination: u32) -> u64 {
         let config = economy.ledger.config;
-        let freight = cartage::TransportQuote::new(
+        let freight = routing::Shipment::new(
             economy,
-            &railway::DeliveryRequest {
+            &routing::Delivery {
                 buyer: destination,
                 seller: self.seller,
                 trip: economy.actors.distance(destination, self.seller),
-                buyer_access: BuyerLocation::new(&economy.actors, config, destination).access,
             },
         );
         u64::cast_from(freight.payment.buyer_rate)
@@ -454,13 +453,12 @@ impl Listing {
             self.ask,
             trip,
         ) {
-            let shipment = cartage::TransportQuote::new(
+            let shipment = routing::Shipment::new(
                 economy,
-                &railway::DeliveryRequest {
+                &routing::Delivery {
                     buyer: buyer.id,
                     seller: self.seller,
                     trip,
-                    buyer_access: buyer.access,
                 },
             );
             let budget = shipment.budget_price(self.ask);

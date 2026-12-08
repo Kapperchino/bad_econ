@@ -1,9 +1,9 @@
-use crate::buffers::DeviceEconomy;
-
-use crate::*;
 use bad_econ_compute::capabilities::{Platform, SIMDGROUP_WIDTH};
 use bad_econ_compute::storage::codes::field_word;
 use bad_econ_compute::system::{Kernel, Partitioning};
+use bad_econ_world::buffers::DeviceEconomy;
+use bad_econ_world::transport::Route;
+use bad_econ_world::*;
 use burn_wgpu::CubeTensor;
 
 use bad_econ_domain::railway::{CART_BILLABLE_MINUTES_PER_UNIT_DAY, CART_MINUTES_PER_UNIT_DAY};
@@ -31,10 +31,10 @@ impl FreightPayment {
         let ledger = &economy.ledger;
         let household = economy.actors.kind(buyer).is_household();
         let pickup = !household
-            && (crate::firms::distributor(ledger, buyer)
-                || (crate::firms::shop(ledger, buyer)
-                    && !crate::firms::distributor(ledger, seller)));
-        let delivery = !household && !pickup && crate::firms::distributor(ledger, seller);
+            && (bad_econ_world::firms::distributor(ledger, buyer)
+                || (bad_econ_world::firms::shop(ledger, buyer)
+                    && !bad_econ_world::firms::distributor(ledger, seller)));
+        let delivery = !household && !pickup && bad_econ_world::firms::distributor(ledger, seller);
         let fare = trip_rate(ledger.config, distance);
         FreightPayment {
             account: select(
@@ -59,9 +59,9 @@ impl FreightPayment {
         &self,
         trip: u32,
         config: &EconomyConfig,
-        route: &railway::FreightRoute,
+        route: &Route,
     ) -> FreightAllocation {
-        let rail = route.carrier < config.transport.rail.company_count;
+        let networked = route.networked();
         let road_due = select(
             self.account == field_word(Field::CartagePayable),
             trip_rate(config, trip),
@@ -69,12 +69,12 @@ impl FreightPayment {
         );
         FreightAllocation {
             buyer_rate: select(
-                rail,
+                networked,
                 select(self.buyer_rate > 0, route.fee, 0),
                 self.buyer_rate + road_due,
             ),
             seller_rate: select(
-                rail,
+                networked,
                 select(self.buyer_rate > 0, 0, route.fee),
                 self.seller_rate,
             ),
@@ -86,36 +86,6 @@ impl FreightPayment {
 pub struct FreightAllocation {
     pub buyer_rate: u32,
     pub seller_rate: u32,
-}
-
-#[derive(CubeType)]
-pub struct TransportQuote {
-    pub route: railway::FreightRoute,
-    pub payment: FreightAllocation,
-    pub road_deposit: u32,
-}
-
-#[cube]
-impl TransportQuote {
-    pub fn new(economy: &EconomyView<'_>, request: &railway::DeliveryRequest) -> Self {
-        let config = economy.ledger.config;
-        let route = request.quote(config);
-        let road = FreightPayment::new(economy, request.buyer, request.seller, request.trip);
-        let payment = road.allocation(request.trip, config, &route);
-        TransportQuote {
-            route,
-            payment,
-            road_deposit: road.buyer_rate,
-        }
-    }
-
-    pub fn buyer_price(&self, price: u32) -> u32 {
-        price + self.payment.buyer_rate
-    }
-
-    pub fn budget_price(&self, price: u32) -> u32 {
-        price + max(self.road_deposit, self.payment.buyer_rate)
-    }
 }
 
 #[cube]
@@ -130,7 +100,7 @@ pub fn road_price(
 }
 
 #[cube]
-pub(crate) fn waiting_field(config: &EconomyConfig, good: u32, days: u32) -> u32 {
+pub fn waiting_field(config: &EconomyConfig, good: u32, days: u32) -> u32 {
     BASE_FIELDS as u32 + (Good::COUNT as u32 + good - 1) * config.ring + days
 }
 
@@ -365,7 +335,7 @@ fn collect(
     ) * COMMUTE_LEGS;
     if !equal(waiting, zero())
         && time > travel
-        && (comptime!(time_field == Field::CartageCapacity)
+        && (comptime!(time_field == Field::CrewMinutes)
             || economy.ledger.number(Field::Worker, driver) != NO_ACTOR)
     {
         let deposit = economy.ledger.value(Field::DeliveryEscrow, client);
@@ -463,7 +433,7 @@ fn haul_plane(
     let slots = ceildiv(config.actors, count);
     let shift = day % slots;
     let mut working = plane_broadcast(
-        u32::cast_from(economy.ledger.number(Field::CartageCapacity, driver) > 0),
+        u32::cast_from(economy.ledger.number(Field::CrewMinutes, driver) > 0),
         0u32,
     );
     let mut base = 0u32;
@@ -487,11 +457,11 @@ fn haul_plane(
                     driver,
                     first + ((base + next + shift) % slots) * count,
                     day,
-                    comptime!(Field::CartageCapacity),
+                    comptime!(Field::CrewMinutes),
                 );
             }
             working = plane_broadcast(
-                u32::cast_from(economy.ledger.number(Field::CartageCapacity, driver) > 0),
+                u32::cast_from(economy.ledger.number(Field::CrewMinutes, driver) > 0),
                 0u32,
             );
             pending &= pending - 1;
@@ -527,7 +497,7 @@ impl Kernel for Cartage {
                     match comptime!(input.stage) {
                         CartageStage::Fleet | CartageStage::Household => {
                             let time_field = comptime!(match input.stage {
-                                CartageStage::Fleet => Field::CartageCapacity,
+                                CartageStage::Fleet => Field::CrewMinutes,
                                 _ => Field::Time,
                             });
                             let slots = ceildiv(input.config.actors, count);

@@ -1,7 +1,6 @@
 pub mod clearing;
 pub mod context;
 pub mod feedback;
-pub mod freight;
 mod markets;
 mod preparation;
 pub mod provision;
@@ -18,7 +17,7 @@ pub use crate::{
     parameters::{EconomyParameters, MarketClock},
     policy::MATCHING_ROUNDS,
     subsystem::Trace,
-    transport::railway::RouteAvailability,
+    transport::{BookingProgress, RouteAvailability},
 };
 use anyhow::Result;
 use bad_econ_compute::gpu::control::ControlWords;
@@ -27,7 +26,6 @@ pub use bad_econ_domain::{ActorRows, Good, Market, Phase, StoreNetwork, food::Fo
 pub(crate) use clearing::MarketClearing;
 pub(crate) use context::MarketContext;
 pub(crate) use feedback::{FeedbackJournal, FeedbackStages};
-pub use freight::{FreightActivity, FreightExecution};
 pub use markets::{Markets, MarketsRef};
 pub use provision::ProvisionMarket;
 pub use round::MarketRound;
@@ -69,6 +67,15 @@ pub enum MatchingState {
         queue: CheckoutQueue,
     },
     Exhausted,
+}
+
+impl From<BookingProgress> for MatchingState {
+    fn from(progress: BookingProgress) -> Self {
+        match progress {
+            BookingProgress::Searching => Self::Searching,
+            BookingProgress::Exhausted => Self::Exhausted,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,12 +199,6 @@ impl MarketTurn {
 enum CheckoutPool {
     Pooled,
     Separate,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MarketFreight {
-    Railed,
-    Unrailed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

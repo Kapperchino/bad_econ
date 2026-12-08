@@ -1,6 +1,7 @@
 use super::*;
 use bad_econ_compute::system::Partitioning;
 use bad_econ_economy::scratch;
+use bad_econ_freight::transport::railway;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum EmptyPreparation {
@@ -152,7 +153,7 @@ fn plane_empty_bounds_match_scalar_trees_flat_blocks_and_rail_access_on_gpu() ->
     let scenario = Scenario::industrial(8192, 42, Experiment::Transport)?;
     for workgroup in [32, 64, 256] {
         let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
-        bad_econ_economy::transport::railway::run(&simulation.world, railway::RailStage::Access);
+        bad_econ_freight::transport::railway::run(&simulation.world, railway::RailStage::Access);
         simulation.world.economy.config.spatial_side = 1;
         for capacity in [1024, 8192] {
             simulation.world.economy.config.actors = capacity;

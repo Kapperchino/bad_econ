@@ -697,11 +697,10 @@ impl<'a> SupplierMatching<'a> {
             );
         }
         if purchased {
-            let delivery = railway::DeliveryRequest {
+            let delivery = routing::Delivery {
                 buyer: id,
                 seller: search.selection.proposal.peer,
                 trip: search.selection.proposal.trip,
-                buyer_access: search.buyer.access,
             };
             record_purchase(
                 self.config,
@@ -728,17 +727,17 @@ pub fn record_purchase(
     control: &mut [u32],
     parameters: &EconomyParameters,
     id: u32,
-    delivery: &railway::DeliveryRequest,
+    delivery: &routing::Delivery,
     quantity: Ticks,
     #[comptime] collection: OrderCollection,
 ) {
     if comptime!(exchange::brokered(parameters.market))
-        && rail_network::has_routes(&config.transport.rail)
+        && routing::networked(config)
         && !actors.kind(id).is_household()
-        && control[INPUT_RAIL_WORD] == 0
-        && delivery.may_book(config)
+        && control[NETWORK_BOOKING_WORD] == 0
+        && routing::may_book(config, delivery)
     {
-        control[INPUT_RAIL_WORD] = 1;
+        control[NETWORK_BOOKING_WORD] = 1;
     }
     if comptime!(collection != OrderCollection::InputQueue) {
         record_success(config.actors, &*searches, successes, parameters, id);

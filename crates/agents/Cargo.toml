@@ -21,7 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-bad_econ_freight.workspace = true
+bad_econ_routing.workspace = true
 bad_econ_compute = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_world = { workspace = true, features = ["testing"] }

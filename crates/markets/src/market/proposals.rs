@@ -20,8 +20,8 @@ impl MarketProposal {
         let config = economy.ledger.config;
         let mut quote = pricing::posted_price(economy, self.peer, parameters.traded_good());
         if !economy.actors.kind(buyer).is_household() {
-            let request = railway::DeliveryRequest::new(economy, buyer, self.peer, self.trip);
-            let shipment = cartage::TransportQuote::new(economy, &request);
+            let request = routing::Delivery::new(buyer, self.peer, self.trip);
+            let shipment = routing::Shipment::new(economy, &request);
             quote = shipment.buyer_price(quote) + shipment.route.days * config.delivery_penalty;
         }
         let mut expected = self.quantity;

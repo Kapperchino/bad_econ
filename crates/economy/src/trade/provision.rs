@@ -1,8 +1,8 @@
 use super::Markets;
 use super::submission::MarketBuyers;
 use super::{
-    CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MarketTurn,
-    MatchingRound, MatchingState, Provisioning,
+    CheckoutQueue, MarketReplay, MarketRound, MarketTurn, MatchingRound, MatchingState,
+    Provisioning,
 };
 use crate::trade::ConsumerReserves;
 use crate::trade::FoodIncome;
@@ -15,8 +15,9 @@ use crate::{
         feedback::StapleRequests,
         search::exchange::{self, SellerRecovery},
     },
+    routing::Modes,
     subsystem::Trace,
-    transport::railway::{self, RailStage, freight},
+    transport::{HaulBuffers, TradeSession, TransportRuntime, TransportStage},
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -38,31 +39,14 @@ impl ProvisionMarket {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         exchange::begin_day(&*markets.world);
-        crate::transport::railway::refresh_quotes(markets.world);
+        Modes::run(markets.world, TransportStage::Quotes);
         crate::market::search::wholesale::publish(markets.world.gpu());
-        markets.runtime.modes.freight_activity = FreightActivity::measure(markets.shared())?;
-        if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) = (
-            markets.runtime.modes.freight_activity,
-            markets.runtime.modes.freight_execution,
+        let session = TradeSession {
+            execution: markets.runtime.modes.booking_execution,
             trace,
-        ) {
-            freight::reserve_active_market(
-                &markets.world.device,
-                &mut markets.world.economy.config,
-            )?;
-        }
-        let heating = markets.world.economy.config.heating_per_person;
-        let availability = match markets.runtime.modes.freight_activity {
-            FreightActivity::Dormant => railway::RouteAvailability::Dormant,
-            _ => railway::RouteAvailability::Available,
         };
-        let routing = markets
-            .world
-            .economy
-            .config
-            .transport
-            .rail
-            .replace_route_availability(availability);
+        markets.runtime.modes.network_activity = Modes::open_trade(markets.world, session)?;
+        let heating = markets.world.economy.config.heating_per_person;
         let result = Self::sequence(&markets.world.scenario)
             .into_iter()
             .filter(|request| match (request.market, request.provisioning) {
@@ -71,18 +55,7 @@ impl ProvisionMarket {
                 _ => true,
             })
             .try_for_each(|request| request.clear(markets, trace, evidence));
-        if let (FreightExecution::Buffered, Trace::Discard) =
-            (markets.runtime.modes.freight_execution, trace)
-        {
-            crate::transport::railway::run(markets.world, RailStage::DormantDemand);
-        }
-        markets
-            .world
-            .economy
-            .config
-            .transport
-            .rail
-            .replace_route_availability(routing);
+        Modes::close_trade(markets.world, session);
         result?;
         let parameters =
             markets
@@ -93,15 +66,14 @@ impl ProvisionMarket {
             markets.world.metadata.actors.len(),
             &parameters,
         );
-        crate::transport::cartage::dispatch(
-            markets.world.gpu(),
-            &markets.world.economy.control,
-            markets.world.clock.kernel_day()?,
-            markets.world.scenario.config().seed,
-            &markets.runtime.market.searches.requests,
-            &markets.runtime.market.work.proposals,
-        );
-        let [feedback, cartage] = markets.world.device.read_ranges([
+        Modes::haul(
+            markets.world,
+            HaulBuffers {
+                manifest: &markets.runtime.market.searches.requests,
+                roster: &markets.runtime.market.work.proposals,
+            },
+        )?;
+        let [feedback, hauled] = markets.world.device.read_ranges([
             bad_econ_compute::gpu::device::WordRange::prefix(
                 &markets.runtime.market.work.feedback,
                 FAULT_WORD + FAULT_KINDS,
@@ -113,7 +85,7 @@ impl ProvisionMarket {
         ])?;
         markets
             .clearing()
-            .record_market_result(ControlWords::from(cartage).layout()?, evidence)?;
+            .record_market_result(ControlWords::from(hauled).layout()?, evidence)?;
         let mut faults = FaultFlags::read(&feedback)?;
         let capacity = faults.contains(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
         faults.remove(FaultFlags::STAPLE_OBSERVATION_CAPACITY);

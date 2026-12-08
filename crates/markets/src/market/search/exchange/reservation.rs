@@ -326,13 +326,12 @@ impl<'a> BrokerReservations<'a> {
                 &mut self.control,
                 self.parameters,
                 buyer,
-                &railway::DeliveryRequest {
+                &routing::Delivery {
                     buyer,
                     seller,
                     trip: self
                         .proposals
                         .get(at + comptime!(ProposalLayout::DISTANCE as u32)),
-                    buyer_access: BuyerLocation::new(&self.actors, config, buyer).access,
                 },
                 amount,
                 comptime!(self.program.options.collection),

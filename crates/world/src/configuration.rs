@@ -795,6 +795,10 @@ impl Configuration {
         )
     }
 
+    pub fn modes(&self) -> &'static dyn Transport {
+        self.modes
+    }
+
     pub fn updated_for_registry(
         &self,
         device: &Device,

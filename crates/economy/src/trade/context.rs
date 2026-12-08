@@ -1,8 +1,13 @@
 use super::MarketsRef;
-use super::{BidRequest, MarketFreight, MarketTurn, MatchingRound, Provisioning};
+use super::{BidRequest, MarketTurn, MatchingRound, Provisioning};
 use crate::{
-    EconomyStage, buffers::EconomyBuffers, market::producer_bids::SellerDirectory,
-    parameters::EconomyParameters, policy::MATCHING_ROUNDS,
+    EconomyStage,
+    buffers::EconomyBuffers,
+    market::producer_bids::SellerDirectory,
+    parameters::EconomyParameters,
+    policy::MATCHING_ROUNDS,
+    routing::Modes,
+    transport::{BookingPlan, TransportRuntime},
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::parallel;
@@ -182,14 +187,13 @@ impl<'a> MarketContext<'a> {
         }
     }
 
-    pub(super) fn market_freight(&self, market: Market) -> MarketFreight {
-        match (
-            self.markets.world.scenario.config().railway.companies.len(),
-            market,
-        ) {
-            (0, _) | (_, Market::Input(Good::Construction)) => MarketFreight::Unrailed,
-            (_, Market::Input(_)) => MarketFreight::Railed,
-            _ => MarketFreight::Unrailed,
+    pub(super) fn market_booking(&self, market: Market) -> BookingPlan {
+        match (Modes::booking(&self.markets.world.scenario), market) {
+            (BookingPlan::Skipped, _) | (_, Market::Input(Good::Construction)) => {
+                BookingPlan::Skipped
+            }
+            (_, Market::Input(_)) => BookingPlan::Booked,
+            _ => BookingPlan::Skipped,
         }
     }
 }

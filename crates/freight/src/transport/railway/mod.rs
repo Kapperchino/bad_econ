@@ -1,8 +1,7 @@
 use crate::buffers::DeviceEconomy;
 use crate::configuration::Configuration;
-use crate::transport::{Transport, TransportNetworks};
+use crate::transport::{Delivery, Mode, Route, TransportMode, travel_days};
 use crate::world::World;
-use bad_econ_domain::{Scenario, State};
 
 use crate::*;
 use bad_econ_compute::Device;
@@ -26,6 +25,7 @@ pub mod layout;
 pub mod network;
 pub mod operations;
 pub mod rail_network;
+mod railways;
 pub mod regional;
 pub mod routing;
 
@@ -33,13 +33,15 @@ use layout::*;
 use operations::{close, dormant_demand, infrastructure, record_use};
 use regional::RegionalCapacity;
 
+pub use bad_econ_world::transport::RouteAvailability;
 pub use bad_econ_world::transport::rail::{
     CompanyBuffers, CompanyRecord, CompanyRecords, FreightBuffers, Network, RailNetwork,
-    RailNetworkLaunch, RailService, RailTopology, RouteAvailability,
+    RailNetworkLaunch, RailService, RailTopology,
 };
 pub use network::{build, build_with_stations, operating_counts, updated};
-pub use operations::{demand, offer_crew_jobs};
-pub use routing::{DeliveryRequest, FreightRequest, FreightRoute};
+pub use operations::demand;
+pub use railways::Railways;
+pub use routing::{FreightRequest, FreightRoute};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum RailStage {
@@ -215,26 +217,4 @@ pub fn refresh_quotes(world: &World) {
     [RailStage::Access, RailStage::Routes, RailStage::Quotes]
         .into_iter()
         .for_each(|stage| run(world, stage));
-}
-
-pub struct Railways;
-
-impl Transport for Railways {
-    fn networks(&self, device: &Device, scenario: &Scenario, state: &State) -> TransportNetworks {
-        TransportNetworks {
-            rail: build(device, scenario, state),
-        }
-    }
-
-    fn updated(
-        &self,
-        networks: &TransportNetworks,
-        device: &Device,
-        scenario: &Scenario,
-        state: &State,
-    ) -> TransportNetworks {
-        TransportNetworks {
-            rail: updated(&networks.rail, device, scenario, state),
-        }
-    }
 }
