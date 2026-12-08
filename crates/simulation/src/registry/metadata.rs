@@ -1,4 +1,3 @@
-use crate::economy::layout::ActorLayout;
 use bad_econ_compute::system::{ITEM, ITEM_WORD, WORD};
 use bad_econ_compute::{
     Device,
@@ -7,6 +6,7 @@ use bad_econ_compute::{
     system::{Kernel, Partitioning, System, Tiling},
 };
 use bad_econ_domain::{ActorRows, Scenario};
+use bad_econ_economy::layout::ActorLayout;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;

@@ -1,30 +1,8 @@
 use crate::Simulation;
 use anyhow::Result;
-use bad_econ_compute::gpu::snapshot::{
-    AuditedBuffer, RingMaskState, SnapshotCopy, reset_ring_mask,
-};
-use bad_econ_compute::{Device, gpu::tensor};
+use bad_econ_compute::gpu::snapshot::{RingMaskState, reset_ring_mask};
 use bad_econ_domain::{Checkpoint, State};
-
-#[derive(Clone, Copy)]
-pub(crate) enum CopyDirection {
-    Save,
-    Restore,
-}
-
-pub(crate) struct Recovery {
-    pub(crate) audited: AuditedBuffer,
-    pub(crate) snapshot_copy: SnapshotCopy,
-}
-
-impl Recovery {
-    pub(crate) fn new(device: &Device, words: usize) -> Self {
-        Self {
-            audited: AuditedBuffer::default().extended(device, words),
-            snapshot_copy: SnapshotCopy::new(device, words),
-        }
-    }
-}
+use bad_econ_economy::recovery::CopyDirection;
 
 pub(crate) struct StateTransfer<'a> {
     simulation: &'a mut Simulation,
@@ -40,58 +18,44 @@ impl<'a> StateTransfer<'a> {
             CopyDirection::Save => {
                 let mut ticks = Vec::new();
                 self.simulation
+                    .world
                     .device
-                    .read_ticks_into(&self.simulation.economy.state, &mut ticks)?;
+                    .read_ticks_into(&self.simulation.world.economy.state, &mut ticks)?;
                 ticks
             }
-            CopyDirection::Restore => self
-                .simulation
-                .recovery
-                .audited
-                .read_ticks(&self.simulation.device, &self.simulation.economy.state)?,
+            CopyDirection::Restore => self.simulation.world.recovery.audited.read_ticks(
+                &self.simulation.world.device,
+                &self.simulation.world.economy.state,
+            )?,
         };
-        let count = self.simulation.metadata.actors.len();
-        let stride = self.simulation.economy.config.state_stride as usize;
+        let count = self.simulation.world.metadata.actors.len();
+        let stride = self.simulation.world.economy.config.state_stride as usize;
         if stride != count {
-            for field in 1..self.simulation.scenario.fields() {
+            for field in 1..self.simulation.world.scenario.fields() {
                 values.copy_within(field * stride..field * stride + count, field * count);
             }
-            values.truncate(count * self.simulation.scenario.fields());
+            values.truncate(count * self.simulation.world.scenario.fields());
         }
         Ok(values)
     }
 
     pub(crate) fn state_snapshot(&mut self, direction: CopyDirection) -> Result<State> {
         let values = self.read_state(direction)?;
-        let research = self
-            .simulation
-            .runtimes
-            .research
-            .as_ref()
-            .map(|research| match direction {
-                CopyDirection::Save => research.snapshot(&self.simulation.device),
-                CopyDirection::Restore => research.audited_snapshot(&self.simulation.device),
-            })
-            .transpose()?;
-        Ok(State {
-            people: self.simulation.runtimes.demography.download(
-                &self.simulation.device,
-                &self.simulation.metadata,
-                direction,
-            )?,
+        let world = &self.simulation.world;
+        let mut state = State {
             day: match direction {
-                CopyDirection::Save => self.simulation.clock.day,
-                CopyDirection::Restore => self.simulation.clock.audited_day,
+                CopyDirection::Save => world.clock.day,
+                CopyDirection::Restore => world.clock.audited_day,
             },
             values,
-            research,
-            commercial_history: self
-                .simulation
-                .economy
-                .config
-                .commercial_history(&self.simulation.device, direction)?,
-            ..self.simulation.metadata.clone()
-        })
+            ..world.metadata.clone()
+        };
+        self.simulation
+            .subsystems
+            .all()
+            .into_iter()
+            .try_for_each(|subsystem| subsystem.record(world, direction, &mut state))?;
+        Ok(state)
     }
 
     pub(crate) fn download(&mut self) -> Result<State> {
@@ -100,59 +64,35 @@ impl<'a> StateTransfer<'a> {
 
     pub(crate) fn copy_audited(&mut self, direction: CopyDirection) -> Result<()> {
         match direction {
-            CopyDirection::Save => self.simulation.recovery.snapshot_copy.save_state(
-                &self.simulation.device,
-                &self.simulation.economy.state,
-                &self.simulation.recovery.audited,
-                self.simulation.economy.config.state_stride as usize,
-                self.simulation.scenario.layout(),
+            CopyDirection::Save => self.simulation.world.recovery.snapshot_copy.save_state(
+                &self.simulation.world.device,
+                &self.simulation.world.economy.state,
+                &self.simulation.world.recovery.audited,
+                self.simulation.world.economy.config.state_stride as usize,
+                self.simulation.world.scenario.layout(),
             ),
             CopyDirection::Restore => {
-                self.simulation
-                    .recovery
-                    .audited
-                    .restore(&self.simulation.device, &self.simulation.economy.state);
-                if let Some(mask) = self.simulation.recovery.snapshot_copy.ring_mask() {
-                    reset_ring_mask(&self.simulation.device, mask, RingMaskState::Unknown);
+                self.simulation.world.recovery.audited.restore(
+                    &self.simulation.world.device,
+                    &self.simulation.world.economy.state,
+                );
+                if let Some(mask) = self.simulation.world.recovery.snapshot_copy.ring_mask() {
+                    reset_ring_mask(&self.simulation.world.device, mask, RingMaskState::Unknown);
                 }
             }
         }
-        if let (Some(live), Some(audited)) = (
-            self.simulation
-                .economy
-                .config
-                .commercial_buffer(CopyDirection::Save),
-            self.simulation
-                .economy
-                .config
-                .commercial_buffer(CopyDirection::Restore),
-        ) {
-            match direction {
-                CopyDirection::Save => {
-                    tensor::copy_contiguous(&self.simulation.device, &live, &audited)
-                }
-                CopyDirection::Restore => {
-                    tensor::copy_contiguous(&self.simulation.device, &audited, &live);
-                    crate::economy::market::search::exchange::restore_topology(self.simulation);
-                }
-            }
-        }
-        if let Some(research) = &self.simulation.runtimes.research {
-            match direction {
-                CopyDirection::Save => research.save_audited(&self.simulation.device)?,
-                CopyDirection::Restore => research.restore_audited(&self.simulation.device)?,
-            }
-        }
+        let world = &self.simulation.world;
         self.simulation
-            .runtimes
-            .demography
-            .copy(&self.simulation.device, direction);
-        self.simulation.device.sync()?;
+            .subsystems
+            .all()
+            .into_iter()
+            .try_for_each(|subsystem| subsystem.preserve(world, direction))?;
+        self.simulation.world.device.sync()?;
         Ok(())
     }
 
     pub(crate) fn checkpoint(&mut self) -> Result<Checkpoint> {
         let state = self.state_snapshot(CopyDirection::Restore)?;
-        Checkpoint::new(&self.simulation.scenario, &state)
+        Checkpoint::new(&self.simulation.world.scenario, &state)
     }
 }

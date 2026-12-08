@@ -3,7 +3,6 @@ use super::super::{
     request::{KernelRequest, Request},
     views::{ActorColumns, StateWords},
 };
-use crate::economy::buffers::DeviceEconomy;
 use bad_econ_compute::system::{ITEM, ITEM_WORD, WORD};
 use bad_econ_compute::{
     Device,
@@ -17,6 +16,7 @@ use bad_econ_compute::{
     system::{AsBufferArg, Kernel, Partitioning, System, Tiling},
 };
 use bad_econ_domain::{Field, MOVING_FARE};
+use bad_econ_economy::buffers::DeviceEconomy;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;

@@ -1,5 +1,8 @@
 use bad_econ_compute::system::{ITEM, ITEM_WORD, LOAN, LOAN_WORD, OUTCOME_WORD, TICK_WORD, WORD};
 use bad_econ_domain::enumerated;
+use bad_econ_domain::{Phase, PhaseEvidence, ledger::Decision};
+use bad_econ_economy::subsystem::{Slot, Step, Subsystem, Trace};
+use bad_econ_economy::world::World;
 mod bank;
 mod credit;
 mod scan;
@@ -489,4 +492,36 @@ fn read_tick(device: &Device, tensor: &CubeTensor, coordinate: usize) -> Result<
         .into_iter()
         .next()
         .context("missing financial tick")
+}
+
+impl Subsystem for FinanceRuntime {
+    fn step(&mut self, world: &mut World, step: Step, evidence: &mut PhaseEvidence) -> Result<()> {
+        let lend = |stage, evidence: &mut PhaseEvidence| -> Result<()> {
+            evidence.events += self.phase(
+                &world.device,
+                &world.economy.state,
+                world.clock.kernel_day()?,
+                stage,
+            )?;
+            if let Trace::Record = step.trace {
+                evidence.decisions.extend(self.decisions(&world.device)?);
+            }
+            Ok(())
+        };
+        match (step.slot, step.phase) {
+            (Slot::Open, Phase::Opening) => lend(FinanceStage::Opening, evidence),
+            (Slot::Open, Phase::Proposal) => lend(FinanceStage::Lending, evidence),
+            (Slot::Open, Phase::ProvisionPurchase) => {
+                let grants = self.support(&world.device, &world.economy.state)?;
+                evidence.events += grants;
+                if let Trace::Record = step.trace {
+                    evidence
+                        .decisions
+                        .extend(std::iter::repeat_n(Decision::Accepted, grants));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
 }

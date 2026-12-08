@@ -1,20 +1,9 @@
-use crate::{
-    Simulation,
-    economy::{
-        self,
-        layout::{ObservationControlLayout, SummaryLayout},
-    },
-};
+use crate::Simulation;
 use anyhow::Result;
 use bad_econ_compute::{gpu::device::WordRange, storage::flags::FaultFlags};
 use bad_econ_domain::{arithmetic::add, ledger::TickLayout, *};
+use bad_econ_economy::layout::{ObservationControlLayout, SummaryLayout};
 use bad_econ_research as research;
-use burn_wgpu::CubeTensor;
-
-pub(crate) struct ObservationBuffers {
-    pub(crate) summary: CubeTensor,
-    pub(crate) audit: economy::accounting::audit::AuditBuffers,
-}
 
 struct QuoteTotals {
     count: TickLayout,
@@ -49,52 +38,55 @@ impl<'a> Observer<'a> {
     }
 
     pub(crate) fn observe(&self) -> Result<ObservationSnapshot> {
-        self.observe_rings(economy::accounting::audit::RingValidation::All)
+        self.observe_rings(bad_econ_economy::accounting::audit::RingValidation::All)
     }
 
     pub(crate) fn observe_rings(
         &self,
-        rings: economy::accounting::audit::RingValidation<'_>,
+        rings: bad_econ_economy::accounting::audit::RingValidation<'_>,
     ) -> Result<ObservationSnapshot> {
-        self.simulation.faults().clear();
+        self.simulation.world.faults().clear();
         self.observe_with_control(rings)
     }
 
     pub(crate) fn observe_with_control(
         &self,
-        rings: economy::accounting::audit::RingValidation<'_>,
+        rings: bad_econ_economy::accounting::audit::RingValidation<'_>,
     ) -> Result<ObservationSnapshot> {
-        let input = economy::accounting::audit::AuditInput {
-            economy: self.simulation.gpu(),
-            spatial: &self.simulation.economy.spatial,
-            partials: &self.simulation.market.work.events,
-            summary: &self.simulation.observation.summary,
-            control: &self.simulation.economy.control,
-            ring_mask: self.simulation.recovery.snapshot_copy.ring_mask(),
+        let input = bad_econ_economy::accounting::audit::AuditInput {
+            economy: self.simulation.world.gpu(),
+            spatial: &self.simulation.world.economy.spatial,
+            partials: &self.simulation.world.market.work.events,
+            summary: &self.simulation.world.observation.summary,
+            control: &self.simulation.world.economy.control,
+            ring_mask: self.simulation.world.recovery.snapshot_copy.ring_mask(),
             rings,
         };
-        self.simulation.observation.audit.summarize(input)?;
-        let population_buffer = self.simulation.runtimes.demography.observation_totals(
-            &self.simulation.device,
-            &self.simulation.economy.state,
-            &self.simulation.economy.config,
+        self.simulation.world.observation.audit.summarize(input)?;
+        let population_buffer = self.simulation.subsystems.demography.observation_totals(
+            &self.simulation.world.device,
+            &self.simulation.world.economy.state,
+            &self.simulation.world.economy.config,
         )?;
         let population =
             WordRange::prefix(&population_buffer, population_buffer.meta.num_elements());
-        let totals = WordRange::prefix(&self.simulation.observation.summary, SummaryLayout::WORDS);
+        let totals = WordRange::prefix(
+            &self.simulation.world.observation.summary,
+            SummaryLayout::WORDS,
+        );
         let control = WordRange::prefix(
-            &self.simulation.economy.control,
+            &self.simulation.world.economy.control,
             SummaryLayout::CONTROL_WORDS,
         );
         let (totals, control, population, research_summary) =
-            match &self.simulation.runtimes.research {
+            match &self.simulation.subsystems.research {
                 Some(research) => {
                     let buffer = research.observation_buffer(
-                        &self.simulation.device,
-                        &self.simulation.economy.control,
+                        &self.simulation.world.device,
+                        &self.simulation.world.economy.control,
                     )?;
                     let [totals, control, population, summary] =
-                        self.simulation.device.read_ranges([
+                        self.simulation.world.device.read_ranges([
                             totals,
                             control,
                             population,
@@ -110,6 +102,7 @@ impl<'a> Observer<'a> {
                 None => {
                     let [totals, control, population] = self
                         .simulation
+                        .world
                         .device
                         .read_ranges([totals, control, population])?;
                     (totals, control, population, Default::default())
@@ -120,14 +113,14 @@ impl<'a> Observer<'a> {
         FaultFlags::gather(&control.scheduler.faults)?.into_result()?;
         let financial = self
             .simulation
-            .runtimes
+            .subsystems
             .finance
             .as_ref()
             .map(|finance| {
                 finance.observe(
-                    &self.simulation.device,
-                    &self.simulation.economy.state,
-                    self.simulation.clock.kernel_day()?,
+                    &self.simulation.world.device,
+                    &self.simulation.world.economy.state,
+                    self.simulation.world.clock.kernel_day()?,
                 )
             })
             .transpose()?
@@ -154,8 +147,12 @@ impl<'a> Observer<'a> {
                 })
                 .into(),
             },
-            day: self.simulation.clock.day,
-            weather: self.simulation.scenario.weather(self.simulation.clock.day),
+            day: self.simulation.world.clock.day,
+            weather: self
+                .simulation
+                .world
+                .scenario
+                .weather(self.simulation.world.clock.day),
             cash: add(totals.cash.into(), financial.cash()?)?,
             payroll_reserves: totals.payroll_reserves.into(),
             income_tax: totals.income_tax.into(),
@@ -170,15 +167,16 @@ impl<'a> Observer<'a> {
             research: research_summary,
             employed: totals.employed.into(),
             homeless_households: totals.homeless_households.into(),
-            households: (self.simulation.metadata.actors.len()
-                - self.simulation.metadata.actors.firms()) as u64,
+            households: (self.simulation.world.metadata.actors.len()
+                - self.simulation.world.metadata.actors.firms()) as u64,
             shortages: totals.shortages.into(),
-            firms: self.simulation.metadata.actors.firms() as u64,
+            firms: self.simulation.world.metadata.actors.firms() as u64,
             firm_entries: self
                 .simulation
+                .world
                 .metadata
                 .actors
-                .iter_from(self.simulation.scenario.actors())
+                .iter_from(self.simulation.world.scenario.actors())
                 .filter(|actor| actor.kind.is_firm())
                 .count() as u64,
             firm_closures: totals.closures.into(),
@@ -186,7 +184,7 @@ impl<'a> Observer<'a> {
             household_production: totals.household_production.map(u64::from).into(),
             population: self
                 .simulation
-                .runtimes
+                .subsystems
                 .demography
                 .observation_from_words(&population)?,
             inventories: totals.inventories.map(u64::from).into(),
@@ -222,8 +220,8 @@ impl<'a> Observer<'a> {
             regions: control.regions.iter().map(|&n| u64::from(n)).collect(),
         };
         snapshot.audit(
-            self.simulation.metadata.initial_cash,
-            self.simulation.metadata.initial_goods,
+            self.simulation.world.metadata.initial_cash,
+            self.simulation.world.metadata.initial_goods,
         )?;
         Ok(snapshot)
     }

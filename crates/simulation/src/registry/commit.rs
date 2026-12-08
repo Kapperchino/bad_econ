@@ -1,13 +1,10 @@
 use super::{
     self as registry, records::PendingRecord, request::RequestWord, settlement::SettlementBatch,
 };
-use crate::{
-    Simulation, demography,
-    economy::{accounting::audit::RingValidation, buffers::DeviceEconomy},
-    enterprise,
-};
+use crate::Simulation;
 use anyhow::{Context, Result};
 use bad_econ_domain::{NextIdentity, demography::PopulationObservation};
+use bad_econ_economy::{accounting::audit::RingValidation, buffers::DeviceEconomy};
 use burn_wgpu::CubeTensor;
 
 const REBUILD_VALUE_BYTES: u64 = 24;
@@ -68,6 +65,7 @@ impl<'a> EnterpriseCommit<'a> {
 
     pub(crate) fn identity_after_births(&self, newborns: usize) -> Result<NextIdentity> {
         self.simulation
+            .world
             .metadata
             .next_identity
             .advanced(newborns)
@@ -76,48 +74,48 @@ impl<'a> EnterpriseCommit<'a> {
 
     pub(crate) fn observe_grown_population(
         &self,
-        grown: &demography::DemographyRuntime,
+        grown: &bad_econ_demography::DemographyRuntime,
     ) -> Result<PopulationObservation> {
         grown.remap_workers_from(
-            &self.simulation.device,
-            &self.simulation.economy.state,
-            self.simulation.economy.config.state_stride,
-            &self.simulation.runtimes.demography,
+            &self.simulation.world.device,
+            &self.simulation.world.economy.state,
+            self.simulation.world.economy.config.state_stride,
+            &self.simulation.subsystems.demography,
         );
         grown.observation(
-            &self.simulation.device,
-            &self.simulation.economy.state,
-            &self.simulation.economy.config,
+            &self.simulation.world.device,
+            &self.simulation.world.economy.state,
+            &self.simulation.world.economy.config,
         )
     }
 
     pub(crate) fn grow_births(
         &self,
         births: &[PendingRecord],
-    ) -> Result<demography::DemographyRuntime> {
-        self.simulation.runtimes.demography.grow_births(
-            &self.simulation.device,
+    ) -> Result<bad_econ_demography::DemographyRuntime> {
+        self.simulation.subsystems.demography.grow_births(
+            &self.simulation.world.device,
             births,
-            self.simulation.metadata.next_identity,
-            &self.simulation.market.work.scratch,
+            self.simulation.world.metadata.next_identity,
+            &self.simulation.world.market.work.scratch,
         )
     }
 
     pub(crate) fn commit_enterprises(&mut self) -> Result<()> {
         let records = registry::records::RecordBuffers {
-            requests: &self.simulation.runtimes.enterprise_requests,
-            births: self.simulation.runtimes.demography.birth_buffer(),
-            scratch: &self.simulation.market.work.scratch,
+            requests: &self.simulation.enterprise_requests,
+            births: self.simulation.subsystems.demography.birth_buffer(),
+            scratch: &self.simulation.world.market.work.scratch,
         };
-        enterprise::propose(
-            self.simulation.gpu(),
-            &self.simulation.economy.spatial,
+        bad_econ_enterprise::propose(
+            self.simulation.world.gpu(),
+            &self.simulation.world.economy.spatial,
             records,
-            self.simulation.clock.kernel_day()?,
+            self.simulation.world.clock.kernel_day()?,
         );
         let pending = records.read(
-            &self.simulation.device,
-            &self.simulation.market.searches.requests,
+            &self.simulation.world.device,
+            &self.simulation.world.market.searches.requests,
         )?;
         let records = pending.as_slice();
         let count = records
@@ -130,9 +128,9 @@ impl<'a> EnterpriseCommit<'a> {
             (0, _) => RegistryChange::Births,
             _ => {
                 let plan = registry::RegistryPlan::new(
-                    &self.simulation.scenario,
-                    &self.simulation.metadata,
-                    &self.simulation.runtimes.migrations,
+                    &self.simulation.world.scenario,
+                    &self.simulation.world.metadata,
+                    &self.simulation.migrations,
                     records,
                     0,
                 )?;
@@ -140,9 +138,9 @@ impl<'a> EnterpriseCommit<'a> {
                     Some(plan) => RegistryChange::Transitions(plan),
                     None => {
                         let growth = registry::entries::EntryGrowth::new(
-                            &self.simulation.scenario,
-                            &self.simulation.metadata,
-                            &self.simulation.runtimes.migrations,
+                            &self.simulation.world.scenario,
+                            &self.simulation.world.metadata,
+                            &self.simulation.migrations,
                             records,
                         )?;
                         growth.map_or(RegistryChange::Rebuild, RegistryChange::Entries)
@@ -168,10 +166,11 @@ impl<'a> EnterpriseCommit<'a> {
         let grown = self.grow_births(records)?;
         let population = self.observe_grown_population(&grown)?;
         self.simulation
+            .world
             .device
             .admit("person registry capacity while observing growth", 0)?;
-        self.simulation.runtimes.demography = grown;
-        self.simulation.metadata.next_identity = next_identity;
+        self.simulation.subsystems.demography = grown;
+        self.simulation.world.metadata.next_identity = next_identity;
         self.simulation.snapshot.population = population;
         Ok(())
     }
@@ -184,10 +183,11 @@ impl<'a> EnterpriseCommit<'a> {
     ) -> Result<()> {
         let mut state = self.simulation.download()?;
         let estimated = (state.actors.len() + count) as u64
-            * self.simulation.scenario.fields() as u64
+            * self.simulation.world.scenario.fields() as u64
             * REBUILD_VALUE_BYTES
             + (state.people.len() + newborns) as u64 * REBUILD_PERSON_BYTES;
         self.simulation
+            .world
             .device
             .memory_budget
             .admit_estimate("registry rebuild", estimated)?;
@@ -218,14 +218,14 @@ impl<'a> EnterpriseCommit<'a> {
         for record in records {
             requests[record.actor as usize] = record.request;
         }
-        enterprise::enter(&mut state, &self.simulation.scenario, &requests)?;
-        enterprise::transitions(&mut state, &self.simulation.scenario, &requests)?;
+        bad_econ_enterprise::enter(&mut state, &self.simulation.world.scenario, &requests)?;
+        bad_econ_enterprise::transitions(&mut state, &self.simulation.world.scenario, &requests)?;
         let timings = self.simulation.timings.clone();
         let readback = self.simulation.readback_bytes();
         self.simulation
-            .replace(self.simulation.scenario.clone(), state)?;
+            .replace(self.simulation.world.scenario.clone(), state)?;
         self.simulation.timings = timings;
-        self.simulation.device.readbacks.carry(readback);
+        self.simulation.world.device.readbacks.carry(readback);
         Ok(())
     }
 }

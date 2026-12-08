@@ -137,19 +137,19 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
     let mut reference =
         Simulation::from_checkpoint(constrained.checkpoint()?, support::device(64)?)?;
     let before = constrained.memory_usage().reserved_bytes;
-    let budget = MemoryEstimate::of(&constrained.scenario)
+    let budget = MemoryEstimate::of(constrained.scenario())
         .bytes()
         .max(before + 32 * 1024 * 1024);
     let spare = constrained
-        .device
+        .device()
         .empty((budget as usize + 32 * 1024 * 1024) / size_of::<u32>());
-    constrained.device.sync()?;
+    constrained.device().sync()?;
     let inflated = constrained.memory_usage().reserved_bytes;
     drop(spare);
     assert!(inflated > budget);
-    constrained.device.memory_budget = MemoryBudget::Reported {
+    constrained.set_memory_budget(MemoryBudget::Reported {
         available_bytes: budget * 2,
-    };
+    });
     for _ in 0..2 {
         constrained.advance()?;
         reference.advance()?;
@@ -159,8 +159,8 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
     drop(reference);
     let checkpoint = constrained.checkpoint()?;
     constrained.command(SimulationCommand::Restore(checkpoint.into()))?;
-    assert_eq!(constrained.device.memory_budget.bytes(), budget);
-    constrained.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
+    assert_eq!(constrained.device().memory_budget.bytes(), budget);
+    constrained.set_memory_budget(MemoryBudget::Reported { available_bytes: 2 });
     assert!(constrained.advance().is_err());
     assert!(matches!(constrained.status, RuntimeState::Fault { .. }));
     Ok(())
@@ -312,7 +312,7 @@ fn billion_people_advance_as_cohorts() -> Result<()> {
     assert!(state.people.is_empty());
     assert_eq!(
         sim.snapshot,
-        ObservationSnapshot::from_state(&sim.scenario, &state)?
+        ObservationSnapshot::from_state(sim.scenario(), &state)?
     );
     Ok(())
 }

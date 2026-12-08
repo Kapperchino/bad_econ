@@ -1,7 +1,9 @@
-mod demography;
-mod economy;
-mod enterprise;
-mod market;
+#[cfg(test)]
+mod demography_tests;
+#[cfg(test)]
+mod economy_tests;
+#[cfg(test)]
+mod enterprise_tests;
 mod registry;
 pub mod reporting;
 pub mod runtime;
@@ -11,88 +13,75 @@ use anyhow::Result;
 use bad_econ_compute::gpu::profiling::DeviceTimer;
 use bad_econ_compute::gpu::tensor;
 use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
-use bad_econ_compute::{Device, capabilities};
+use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_domain::{
     ActorRows, Checkpoint, Field, Inspection, InspectionRequest, Market, ObservationSnapshot,
     Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
 };
+use bad_econ_economy::buffers::{EconomyTensors, PhaseBuffers};
+use bad_econ_economy::layout::{ActorMetadataRows, ObservationControlLayout, SummaryLayout};
+use bad_econ_economy::spatial::SpatialIndex;
+pub use bad_econ_economy::subsystem::Trace;
+use bad_econ_economy::trade::MarketWork;
+pub(crate) use bad_econ_economy::world::World;
+use bad_econ_economy::{
+    EconomyStage, configuration, market::orders, parameters::EconomyParameters,
+};
+use bad_econ_economy::{
+    accounting::audit::ObservationBuffers,
+    clock::Clock,
+    recovery::{CopyDirection, Recovery},
+    world::ExecutionModes,
+};
+use bad_econ_economy::{runtime::EconomyRuntime, subsystem::Subsystem};
+use bad_econ_enterprise::{
+    management::EnterpriseManagement, ownership::OwnershipRuntime, runtime::EnterpriseRuntime,
+};
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
-use economy::buffers::{DeviceEconomy, EconomyTensors, PhaseBuffers};
-use economy::layout::{ActorMetadataRows, ObservationControlLayout, SummaryLayout};
-use economy::spatial::SpatialIndex;
-use economy::{
-    EconomyStage, configuration, market::orders, parameters::EconomyParameters,
-    transport::railway::RailStage,
-};
-use enterprise::{management::EnterpriseManagement, ownership::OwnershipRuntime};
-use market::{
-    FeedbackJournal, FeedbackStages, FreightActivity, FreightExecution, MarketClearing,
-    MarketContext, MarketReplay, MarketWork,
-};
 use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
-use reporting::observation::{ObservationBuffers, Observer};
-use runtime::checkpoint::{CopyDirection, Recovery, StateTransfer};
-use runtime::clock::Clock;
-use runtime::lifecycle::{FaultControl, Lifecycle};
+use reporting::observation::Observer;
+use runtime::checkpoint::StateTransfer;
+use runtime::lifecycle::Lifecycle;
 pub use runtime::memory::MemoryEstimate;
 
-#[derive(Clone, Copy, Debug)]
-pub enum Trace {
-    Record,
-    Discard,
-}
-
 pub struct Simulation {
-    pub scenario: Scenario,
-    pub device: Device,
     pub status: RuntimeState,
     pub snapshot: ObservationSnapshot,
     pub timings: Vec<PhaseTiming>,
-    metadata: State,
-    clock: Clock,
-    modes: ExecutionModes,
-    economy: EconomyTensors,
-    market: MarketWork,
-    observation: ObservationBuffers,
-    recovery: Recovery,
-    runtimes: Runtimes,
+    world: World,
+    subsystems: Subsystems,
+    migrations: registry::MigrationRegistry,
+    enterprise_requests: CubeTensor,
 }
 
-pub(crate) struct Runtimes {
-    pub(crate) demography: demography::DemographyRuntime,
+pub(crate) struct Subsystems {
+    pub(crate) economy: EconomyRuntime,
+    pub(crate) demography: bad_econ_demography::DemographyRuntime,
+    pub(crate) enterprise: EnterpriseRuntime,
     pub(crate) research: Option<bad_econ_research::ResearchRuntime>,
     pub(crate) finance: Option<bad_econ_finance::FinanceRuntime>,
-    pub(crate) ownership: OwnershipRuntime,
-    pub(crate) management: EnterpriseManagement,
-    pub(crate) migrations: registry::MigrationRegistry,
-    pub(crate) enterprise_requests: CubeTensor,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ExecutionModes {
-    pub(crate) market_replay: MarketReplay,
-    pub(crate) freight_activity: FreightActivity,
-    pub(crate) freight_execution: FreightExecution,
-}
-
-impl ExecutionModes {
-    fn initial() -> Self {
-        Self {
-            market_replay: MarketReplay::Reusable,
-            freight_activity: FreightActivity::Active,
-            freight_execution: FreightExecution::Synchronous,
-        }
+impl Subsystems {
+    pub(crate) fn each(&mut self) -> [&mut dyn Subsystem; 5] {
+        [
+            &mut self.economy,
+            &mut self.demography,
+            &mut self.enterprise,
+            &mut self.research,
+            &mut self.finance,
+        ]
     }
 
-    fn after_registry_growth(self, backend: capabilities::Backend) -> Self {
-        Self {
-            market_replay: match backend {
-                capabilities::Backend::Metal => MarketReplay::Reusable,
-                capabilities::Backend::Wgpu => MarketReplay::RegistryGrowth,
-            },
-            ..self
-        }
+    pub(crate) fn all(&self) -> [&dyn Subsystem; 5] {
+        [
+            &self.economy,
+            &self.demography,
+            &self.enterprise,
+            &self.research,
+            &self.finance,
+        ]
     }
 }
 
@@ -128,7 +117,8 @@ impl Simulation {
         device.reclaim_memory(required)?;
         StateAudit::new(&scenario, &initial)?;
         let snapshot = ObservationSnapshot::default();
-        let demography = demography::DemographyRuntime::new(&device, &scenario, &mut initial)?;
+        let demography =
+            bad_econ_demography::DemographyRuntime::new(&device, &scenario, &mut initial)?;
 
         let mut config = configuration::Configuration::new(&device, &scenario, &initial);
         let count = initial.actors.len();
@@ -208,46 +198,52 @@ impl Simulation {
         let summary = device.empty((scenario.fields() * TICK_WORDS).max(SummaryLayout::WORDS));
         let ownership = OwnershipRuntime::new(&device, &initial)?;
         let enterprise_requests = device.tensor(&vec![0; initial.actors.len()]);
-        let audit = economy::accounting::audit::AuditBuffers::new(&device, &initial.actors);
+        let audit =
+            bad_econ_economy::accounting::audit::AuditBuffers::new(&device, &initial.actors);
         let searches = orders::SearchBuffers::new(&device, &initial.actors);
         let mut simulation = Self {
-            scenario,
-            device,
             status: RuntimeState::Paused,
             snapshot,
             timings: Vec::new(),
-            clock: Clock::opening(initial.day),
-            metadata: initial,
-            modes: ExecutionModes::initial(),
-            economy: EconomyTensors {
-                state,
-                actors,
-                config,
-                spatial,
-                control,
+            world: World {
+                scenario,
+                device,
+                clock: Clock::opening(initial.day),
+                metadata: initial,
+                modes: ExecutionModes::initial(),
+                economy: EconomyTensors {
+                    state,
+                    actors,
+                    config,
+                    spatial,
+                    control,
+                },
+                market: MarketWork::new(work, searches),
+                observation: ObservationBuffers { summary, audit },
+                recovery,
             },
-            market: MarketWork::new(work, searches),
-            observation: ObservationBuffers { summary, audit },
-            recovery,
-            runtimes: Runtimes {
+            subsystems: Subsystems {
+                economy: EconomyRuntime,
                 demography,
+                enterprise: EnterpriseRuntime {
+                    ownership,
+                    management,
+                },
                 research,
                 finance,
-                ownership,
-                management,
-                migrations,
-                enterprise_requests,
             },
+            migrations,
+            enterprise_requests,
         };
         simulation.snapshot = simulation.observe()?;
         simulation.transfer().copy_audited(CopyDirection::Save)?;
-        simulation.device.client.memory_cleanup()?;
-        simulation.device.admit("simulation memory", 0)?;
+        simulation.world.device.client.memory_cleanup()?;
+        simulation.world.device.admit("simulation memory", 0)?;
         Ok(simulation)
     }
 
     pub(crate) fn replace(&mut self, scenario: Scenario, state: State) -> Result<()> {
-        let device = self.device.clone();
+        let device = self.world.device.clone();
         *self = Self::from_state(scenario, state, device)?;
         Ok(())
     }
@@ -266,9 +262,9 @@ impl Simulation {
 
     pub fn benchmark_day(&mut self) -> Result<()> {
         let previous = self.snapshot.produced;
-        let timer = DeviceTimer::day_span(&self.device, self.clock.day + 1)?;
+        let timer = DeviceTimer::day_span(&self.world.device, self.world.clock.day + 1)?;
         let result = self.advance();
-        if let Some(span) = timer.stop(&self.device)? {
+        if let Some(span) = timer.stop(&self.world.device)? {
             let method = span.method();
             let elapsed = span
                 .elapsed()
@@ -276,7 +272,7 @@ impl Simulation {
             let mut output = 0u128;
             for good in bad_econ_domain::Good::ALL {
                 output += u128::from(self.snapshot.produced[good].saturating_sub(previous[good]))
-                    * u128::from(self.scenario.initial_price(good));
+                    * u128::from(self.world.scenario.initial_price(good));
             }
             eprintln!(
                 "DAY_SPAN day={} timing={method} ns={} output={output}",
@@ -302,97 +298,78 @@ impl Simulation {
     pub fn property_snapshot(
         &mut self,
     ) -> Result<Option<bad_econ_domain::property::PropertySnapshot>> {
-        match self.scenario.config().property {
+        match self.world.scenario.config().property {
             None => Ok(None),
             Some(_) => {
                 let state = self.download()?;
-                bad_econ_domain::property::PropertySnapshot::from_state(&self.scenario, &state)
+                bad_econ_domain::property::PropertySnapshot::from_state(
+                    &self.world.scenario,
+                    &state,
+                )
             }
         }
     }
 
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
-        let row = request.row(&self.metadata.actors)?;
+        let row = request.row(&self.world.metadata.actors)?;
         let index = row.0;
         let parameters = EconomyParameters {
             offset: row.word(),
             ..self
+                .world
                 .markets()
                 .phase_parameters(Phase::Audit, Market::Labor, 1)?
         };
-        self.markets().run_stage(
+        self.world.markets().run_stage(
             EconomyStage::Inspect,
-            self.scenario.fields(),
+            self.world.scenario.fields(),
             &parameters,
-            &self.observation.summary,
+            &self.world.observation.summary,
         );
-        let values = decode(&self.device.read_range(
-            &self.observation.summary,
+        let values = decode(&self.world.device.read_range(
+            &self.world.observation.summary,
             0,
-            self.scenario.fields() * TICK_WORDS,
+            self.world.scenario.fields() * TICK_WORDS,
         )?);
         Inspection::from_fields(
-            &self.scenario,
-            &self.metadata,
-            self.clock.day,
-            self.metadata.actors.at(index),
+            &self.world.scenario,
+            &self.world.metadata,
+            self.world.clock.day,
+            self.world.metadata.actors.at(index),
             |field| values[field as usize],
         )
     }
 
-    pub(crate) fn gpu(&self) -> DeviceEconomy<'_> {
-        self.economy.view(&self.device)
-    }
-
     pub fn actors(&self) -> &ActorRows {
-        &self.metadata.actors
+        &self.world.metadata.actors
     }
 
     pub fn memory_usage(&self) -> cubecl::MemoryUsage {
-        self.device.memory_usage()
+        self.world.device.memory_usage()
     }
 
     pub fn readback_bytes(&self) -> u64 {
-        self.device.readbacks.bytes()
+        self.world.device.readbacks.bytes()
     }
 
     pub fn shop_discovery(&self) -> ShopDiscovery {
-        self.metadata.shop_discovery
+        self.world.metadata.shop_discovery
     }
 
     pub fn set_shop_discovery(&mut self, discovery: ShopDiscovery) {
-        self.metadata.shop_discovery = discovery;
-        self.economy.config.shop_discovery = discovery.per_mille();
+        self.world.set_shop_discovery(discovery);
     }
 
-    pub(crate) fn refresh_freight_quotes(&self) {
-        self.railways(RailStage::Access);
-        self.railways(RailStage::Routes);
-        self.railways(RailStage::Quotes);
+    pub fn scenario(&self) -> &Scenario {
+        &self.world.scenario
     }
 
-    pub(crate) fn railways(&self, stage: RailStage) {
-        economy::transport::railway::launch(self.gpu(), &self.economy.control, stage);
+    pub fn device(&self) -> &Device {
+        &self.world.device
     }
 
-    pub(crate) fn markets(&self) -> MarketContext<'_> {
-        MarketContext::new(self)
-    }
-
-    pub(crate) fn clearing(&mut self) -> MarketClearing<'_> {
-        MarketClearing::new(self)
-    }
-
-    pub(crate) fn feedback(&self) -> FeedbackStages<'_> {
-        FeedbackStages::new(self)
-    }
-
-    pub(crate) fn journal(&mut self) -> FeedbackJournal<'_> {
-        FeedbackJournal::new(self)
-    }
-
-    pub(crate) fn faults(&self) -> FaultControl<'_> {
-        FaultControl::new(self)
+    pub fn set_memory_budget(&mut self, budget: MemoryBudget) {
+        self.world.device.memory_budget = budget;
     }
 
     pub(crate) fn transfer(&mut self) -> StateTransfer<'_> {

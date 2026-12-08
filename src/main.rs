@@ -437,16 +437,16 @@ impl RunArgs {
             self.output.as_deref(),
             &RunReport {
                 property,
-                backend: &simulation.device.name,
+                backend: &simulation.device().name,
                 startup_seconds,
                 seconds: start.elapsed().as_secs_f64(),
                 snapshot: &simulation.snapshot,
-                opening: simulation.scenario.opening_totals(),
+                opening: simulation.scenario().opening_totals(),
                 last_day_phases: &simulation.timings,
                 readback_bytes: simulation.readback_bytes(),
                 memory: simulation.memory_usage(),
-                memory_budget_bytes: simulation.device.memory_budget.bytes(),
-                memory_budget: &simulation.device.memory_budget,
+                memory_budget_bytes: simulation.device().memory_budget.bytes(),
+                memory_budget: &simulation.device().memory_budget,
             },
         )?;
         if let Some(path) = &self.checkpoint {
@@ -485,12 +485,12 @@ impl BenchmarkArgs {
         let device_seconds = clock.elapsed().as_secs_f64();
         let clock = Instant::now();
         let mut simulation = launch.simulation(device)?;
-        simulation.device.sync()?;
+        simulation.device().sync()?;
         let simulation_seconds = clock.elapsed().as_secs_f64();
-        let population_rows = simulation.scenario.population_rows();
+        let population_rows = simulation.scenario().population_rows();
         let people = simulation.snapshot.population.living;
-        let scenario_hash = simulation.scenario.fingerprint()?;
-        let estimated_bytes = MemoryEstimate::of(&simulation.scenario).bytes();
+        let scenario_hash = simulation.scenario().fingerprint()?;
+        let estimated_bytes = MemoryEstimate::of(simulation.scenario()).bytes();
         let warmup_seconds = warm_up(&mut simulation, self.warmup)?;
         let starting_day = simulation.snapshot.day;
         let readback_before = simulation.readback_bytes();
@@ -511,10 +511,10 @@ impl BenchmarkArgs {
         let report = serde_json::to_value(BenchmarkReport {
             population_rows,
             people,
-            firms: simulation.scenario.config().firms,
-            scenario: simulation.scenario.config(),
+            firms: simulation.scenario().config().firms,
+            scenario: simulation.scenario().config(),
             scenario_hash,
-            device: &simulation.device.name,
+            device: &simulation.device().name,
             workgroup: self.workgroup,
             days: self.days,
             starting_day,
@@ -532,8 +532,8 @@ impl BenchmarkArgs {
             final_state_hash: final_state_hash.clone(),
             provenance: Provenance::current(),
             estimated_bytes,
-            memory_budget_bytes: simulation.device.memory_budget.bytes(),
-            memory_budget: &simulation.device.memory_budget,
+            memory_budget_bytes: simulation.device().memory_budget.bytes(),
+            memory_budget: &simulation.device().memory_budget,
             daily,
             snapshot: &simulation.snapshot,
         })?;
@@ -563,7 +563,7 @@ impl DayRecord {
     fn measure(simulation: &mut Simulation) -> Result<Self> {
         let start = Instant::now();
         simulation.benchmark_day()?;
-        simulation.device.sync()?;
+        simulation.device().sync()?;
         let seconds = start.elapsed().as_secs_f64();
         Ok(Self {
             day: simulation.snapshot.day,
@@ -613,7 +613,7 @@ fn warm_up(simulation: &mut Simulation, days: u32) -> Result<Option<f64>> {
         let start = Instant::now();
         simulation.advance()?;
         if synchronized.contains(&day) {
-            simulation.device.sync()?;
+            simulation.device().sync()?;
         }
         Ok(first.or_else(|| Some(start.elapsed().as_secs_f64())))
     })

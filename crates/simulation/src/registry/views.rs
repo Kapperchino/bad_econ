@@ -1,4 +1,3 @@
-use crate::economy::layout::ActorLayout;
 use bad_econ_compute::storage::{
     layout::{LOW_WORD, TICK_WORDS},
     tiles::Words,
@@ -6,6 +5,7 @@ use bad_econ_compute::storage::{
 };
 use bad_econ_compute::system::WORD;
 use bad_econ_domain::Field;
+use bad_econ_economy::layout::ActorLayout;
 use cubecl::prelude::*;
 use cubecl::tile::Tile;
 

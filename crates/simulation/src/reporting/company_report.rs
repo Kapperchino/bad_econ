@@ -1,4 +1,4 @@
-use crate::{Simulation, enterprise::acquisitions::CompanyFounders};
+use crate::Simulation;
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::device::WordRange,
@@ -9,6 +9,7 @@ use bad_econ_domain::{
     company::{BusinessLine, CompanySize},
     enterprise::{EnterpriseModel, EnterpriseState},
 };
+use bad_econ_enterprise::acquisitions::CompanyFounders;
 use std::{collections::BTreeMap, ops::Range};
 
 pub struct FirmSite {
@@ -21,11 +22,11 @@ pub struct FirmSite {
 
 impl FirmSite {
     pub fn read_all(simulation: &Simulation) -> Result<Vec<Self>> {
-        let actors = &simulation.metadata.actors;
+        let actors = &simulation.world.metadata.actors;
         let start = actors.firm_indices().next().unwrap_or(actors.len());
         let read = |field: Field| -> Result<Vec<u64>> {
             let range = column_words(simulation, field, start..actors.len());
-            Ok(decode(&simulation.device.read_range(
+            Ok(decode(&simulation.world.device.read_range(
                 range.tensor,
                 range.start,
                 range.words,
@@ -35,7 +36,7 @@ impl FirmSite {
         let models = read(Field::EnterpriseModel)?;
         let opening = read(Field::BusinessOpeningCash)?;
         let closing = read(Field::BusinessClosingCash)?;
-        let founders = CompanyFounders::from(simulation.metadata.company_founders());
+        let founders = CompanyFounders::from(simulation.world.metadata.company_founders());
         actors
             .firm_indices()
             .map(|index| {
@@ -59,8 +60,9 @@ fn column_words(
     rows: Range<usize>,
 ) -> WordRange<'_> {
     WordRange {
-        tensor: &simulation.economy.state,
-        start: (column.into().get() * simulation.economy.config.state_stride as usize + rows.start)
+        tensor: &simulation.world.economy.state,
+        start: (column.into().get() * simulation.world.economy.config.state_stride as usize
+            + rows.start)
             * TICK_WORDS,
         words: rows.len() * TICK_WORDS,
     }

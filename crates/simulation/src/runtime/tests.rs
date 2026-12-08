@@ -51,7 +51,7 @@ fn finance_refuses_days_past_the_kernel_day_range_on_gpu() -> Result<()> {
         support: None,
     });
     let mut simulation = Simulation::new(Scenario::new(config)?, device(64)?)?;
-    simulation.clock.day = u64::from(u32::MAX) + 1;
+    simulation.world.clock.day = u64::from(u32::MAX) + 1;
     let error = simulation
         .observe()
         .err()

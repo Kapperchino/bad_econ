@@ -4,7 +4,6 @@ use super::{
     records::PendingRecord,
     request::{Request, RequestWord},
 };
-use crate::enterprise;
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
@@ -182,7 +181,9 @@ impl SettlementBatch {
             .iter()
             .map(|actor| actor.owner)
             .collect::<Vec<_>>();
-        enterprise::transitions_in_rows(&mut compact, scenario, &actions, |row| selected[row])?;
+        bad_econ_enterprise::transitions_in_rows(&mut compact, scenario, &actions, |row| {
+            selected[row]
+        })?;
         let companies = (compact.companies != metadata.companies).then_some(compact.companies);
         let owners = compact
             .actors
@@ -236,7 +237,7 @@ impl SettlementBatch {
 
     pub fn apply(
         &self,
-        gpu: crate::economy::buffers::DeviceEconomy<'_>,
+        gpu: bad_econ_economy::buffers::DeviceEconomy<'_>,
         requests: &CubeTensor,
         control: &CubeTensor,
         day: u32,
@@ -276,7 +277,7 @@ impl SettlementContext<'_> {
             .find(|&row| self.living.contains(row))
         {
             Some(heir) => Ok(Some(heir)),
-            None => enterprise::nearest_living_household(
+            None => bad_econ_enterprise::nearest_living_household(
                 &self.metadata.actors,
                 self.scenario.config().property.as_ref(),
                 estate,

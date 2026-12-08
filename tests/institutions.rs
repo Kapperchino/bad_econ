@@ -87,7 +87,7 @@ fn bank_credit_funds_real_production_and_support_uses_real_household_cash() -> R
     assert_eq!(simulation.snapshot.cash, 106);
     assert_eq!(
         simulation.snapshot,
-        ObservationSnapshot::from_state(&simulation.scenario, &state)?
+        ObservationSnapshot::from_state(simulation.scenario(), &state)?
     );
     let checkpoint = simulation.checkpoint()?;
     (0..3).try_for_each(|_| simulation.advance())?;
@@ -194,7 +194,7 @@ fn research_adoption_equipment_and_natural_stocks_constrain_real_production() ->
     let expected = simulation.download()?;
     assert_eq!(
         simulation.snapshot,
-        ObservationSnapshot::from_state(&simulation.scenario, &expected)?
+        ObservationSnapshot::from_state(simulation.scenario(), &expected)?
     );
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
     (0..4).try_for_each(|_| simulation.advance())?;
@@ -220,7 +220,7 @@ fn research_snapshot_reads_mixed_width_columns_on_gpu() -> Result<()> {
         .research
         .context("research snapshot")?;
     let research = simulation
-        .scenario
+        .scenario()
         .config()
         .research
         .as_ref()

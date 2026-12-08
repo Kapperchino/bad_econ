@@ -1,12 +1,12 @@
 use super::request::RequestKind;
 use super::views::{ActorColumns, WordSpan};
 use super::*;
-use crate::economy::spatial::{
-    SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments,
-};
 use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use bad_econ_compute::storage::rows::word_layout;
 use bad_econ_compute::system::{Kernel, Partitioning};
+use bad_econ_economy::spatial::{
+    SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments,
+};
 use cubecl::tile::{Tile, TileTensor};
 
 #[derive(CubeType, CubeLaunch)]
@@ -552,8 +552,8 @@ fn migrate_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::economy::layout::ActorMetadataRows;
     use bad_econ_domain::{Experiment, Identity};
+    use bad_econ_economy::layout::ActorMetadataRows;
 
     #[test]
     fn migrating_spatial_growth_matches_complete_indexes_on_gpu() -> Result<()> {

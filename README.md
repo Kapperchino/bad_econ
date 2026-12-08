@@ -48,10 +48,14 @@ The workspace splits into layers. Each crate depends only on crates listed above
 | --- | --- |
 | `bad_econ_domain` | Scenarios, state, checkpoints, observations and deterministic arithmetic. It runs on the CPU only. |
 | `bad_econ_compute` | GPU device, kernel system, parallel primitives, state word layout and audited snapshots. |
-| `bad_econ_analytics`, `bad_econ_finance`, `bad_econ_research` | The analytical solver, credit and research subsystems. |
-| `bad_econ_simulation` | The economy kernels and the `Simulation` that advances each day. |
+| `bad_econ_analytics` | The analytical solver. |
+| `bad_econ_economy` | The `World` every subsystem shares, the `Subsystem` trait, the actor registry protocol and the economy subsystem: markets, households, production, property, settlement and transport. |
+| `bad_econ_demography`, `bad_econ_enterprise`, `bad_econ_finance`, `bad_econ_research` | Subsystems that implement `Subsystem`. |
+| `bad_econ_simulation` | The `Simulation` that owns the world and its subsystems, runs each phase, commits registry growth and reports observations. |
 | `bad_econ_viewer` | The Bevy viewer. |
 | `bad_econ` | The command-line binary, examples and the integration tests in `tests/`. |
+
+Each phase runs its subsystems in four slots: `Prepare`, `Open`, `Main` and `Close`. The simulation clears fault flags between `Prepare` and `Open` and checks them where a phase requires it. Within a slot, subsystems run in a fixed order: economy, demography, enterprise, research and finance. Each subsystem also saves and restores its audited buffers and writes its part of a downloaded `State`.
 
 ## Test and benchmark
 

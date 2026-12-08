@@ -60,7 +60,7 @@ fn graduated_payroll_conserves_fractional_claims_across_checkpoints() -> Result<
         assert_eq!(simulation.snapshot.cash, opening);
         assert_eq!(
             simulation.snapshot,
-            ObservationSnapshot::from_state(&simulation.scenario, &state)?
+            ObservationSnapshot::from_state(simulation.scenario(), &state)?
         );
     }
     let checkpoint = simulation.checkpoint()?;

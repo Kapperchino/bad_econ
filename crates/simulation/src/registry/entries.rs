@@ -3,17 +3,12 @@ use super::request::{Request, RequestWord};
 use super::settlement::{SettlementBatch, SettlementNeed};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
-use crate::enterprise;
 use bad_econ_compute::storage::layout::{TICK_WORDS, encode};
 use bad_econ_compute::system::{Kernel, Partitioning, Tiling};
 use bad_econ_domain::Row;
+use bad_econ_economy::buffers::state_capacity;
 use cubecl::tile::TileTensor;
 use std::collections::BTreeSet;
-
-pub(crate) fn state_capacity(count: usize) -> usize {
-    let growth = (count / 64).next_power_of_two().clamp(64, 16_384);
-    (count + growth).next_multiple_of(growth)
-}
 
 pub(crate) fn registry_stride(
     scenario: &Scenario,
@@ -110,7 +105,7 @@ impl EntryGrowth {
 
 pub(crate) struct EntryBatch {
     pub metadata: State,
-    pub formations: Vec<enterprise::HouseholdFormation>,
+    pub formations: Vec<bad_econ_economy::registry::HouseholdFormation>,
     pub brokers: Vec<u32>,
     indices: CubeTensor,
     values: CubeTensor,
@@ -172,7 +167,7 @@ impl EntryBatch {
                 requests
             },
         );
-        enterprise::enter(&mut compact, scenario, &compact_requests)?;
+        bad_econ_enterprise::enter(&mut compact, scenario, &compact_requests)?;
         let before = metadata.actors.len();
         let global_actor = |index: usize| {
             selected
@@ -180,14 +175,15 @@ impl EntryBatch {
                 .copied()
                 .unwrap_or_else(|| before + index - selected.len())
         };
-        let formations = enterprise::form_households(&mut compact, scenario, &compact_requests)?
-            .into_iter()
-            .map(|formation| enterprise::HouseholdFormation {
-                parent: selected[formation.parent],
-                household: before + formation.household - selected.len(),
-                person: formation.person,
-            })
-            .collect::<Vec<_>>();
+        let formations =
+            bad_econ_enterprise::form_households(&mut compact, scenario, &compact_requests)?
+                .into_iter()
+                .map(|formation| bad_econ_economy::registry::HouseholdFormation {
+                    parent: selected[formation.parent],
+                    household: before + formation.household - selected.len(),
+                    person: formation.person,
+                })
+                .collect::<Vec<_>>();
         plan.migrations
             .extend_households(&metadata.actors, &formations);
         let prepared_actors = match SettlementBatch::need(&entries.transitions) {

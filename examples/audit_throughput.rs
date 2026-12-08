@@ -66,7 +66,7 @@ fn measure(households: u32, args: &Arguments) -> Result<serde_json::Value> {
                 .then_some(())
                 .context("audit snapshot changed across observations")
         })?;
-        simulation.device.sync()
+        simulation.device().sync()
     })
     .collect::<Result<Vec<_>>>()?;
     let after = simulation.download()?.digest();
@@ -77,12 +77,12 @@ fn measure(households: u32, args: &Arguments) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(ObservationReport {
         households,
         firms: expected.firms,
-        device: &simulation.device.name,
+        device: &simulation.device().name,
         workgroup: args.workgroup,
         warmup_days: args.warmup_days,
         repeats_per_trial: args.repeats.get(),
         milliseconds_per_observation: milliseconds,
-        scenario_hash: simulation.scenario.fingerprint()?,
+        scenario_hash: simulation.scenario().fingerprint()?,
         state_hash: after,
         snapshot: expected,
     })?)

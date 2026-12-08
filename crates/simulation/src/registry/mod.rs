@@ -1,12 +1,10 @@
-use crate::economy::buffers::DeviceEconomy;
-use crate::economy::configuration::{Configuration, PropertyModel};
 use bad_econ_compute::system::{ITEM, WORD};
+use bad_econ_economy::buffers::DeviceEconomy;
+use bad_econ_economy::configuration::{Configuration, PropertyModel};
 pub(super) mod commit;
 pub(super) mod entries;
 pub(super) mod growth;
 pub(super) mod metadata;
-pub(super) mod records;
-pub(super) mod request;
 pub(super) mod settlement;
 pub(super) mod spatial;
 mod staging;
@@ -16,7 +14,6 @@ mod tests;
 pub(super) mod transitions;
 mod views;
 use crate::Simulation;
-use crate::economy::layout::ActorLayout as A;
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
@@ -24,6 +21,8 @@ use bad_econ_compute::{
     system::{AsBufferArg, System, Tiling},
 };
 use bad_econ_domain::{ActorRows, Economy, Field, Identity, Position, Scenario, State};
+use bad_econ_economy::layout::ActorLayout as A;
+pub(crate) use bad_econ_economy::registry::{records, request};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use records::PendingRecord;
@@ -68,7 +67,7 @@ impl MigrationRegistry {
     pub fn extend_households(
         &mut self,
         actors: &ActorRows,
-        formations: &[super::enterprise::HouseholdFormation],
+        formations: &[bad_econ_economy::registry::HouseholdFormation],
     ) {
         for formation in formations {
             self.children
@@ -198,8 +197,8 @@ impl RegistryPlan {
         requests: &CubeTensor,
         settlement: Option<&SettlementBatch>,
     ) -> CubeTensor {
-        let device = &simulation.device;
-        let scenario = &simulation.scenario;
+        let device = &simulation.world.device;
+        let scenario = &simulation.world.scenario;
         let patched = match self.transition {
             RegistryTransition::Unchanged => buffer.clone(),
             RegistryTransition::Capacity(CapacityUpdate::Patch) => {
@@ -236,12 +235,12 @@ impl RegistryPlan {
 
     fn migrate_spatial(&self, simulation: &Simulation, current: &ActorRows) -> CubeTensor {
         spatial::migrate(
-            &simulation.device,
-            &simulation.scenario,
+            &simulation.world.device,
+            &simulation.world.scenario,
             spatial::SpatialMigration {
-                spatial: &simulation.economy.spatial,
-                actors: &simulation.economy.actors,
-                previous: &simulation.metadata.actors,
+                spatial: &simulation.world.economy.spatial,
+                actors: &simulation.world.economy.actors,
+                previous: &simulation.world.metadata.actors,
                 current,
                 requests: &self.changes,
             },
@@ -492,7 +491,7 @@ pub(super) fn patch_capacity(
 pub(super) fn extend_actors(
     device: &Device,
     actors: &CubeTensor,
-    additions: &super::economy::layout::ActorMetadataRows,
+    additions: &bad_econ_economy::layout::ActorMetadataRows,
 ) -> CubeTensor {
     let additions = device.tensor(&additions.words());
     let before = actors.meta.num_elements();

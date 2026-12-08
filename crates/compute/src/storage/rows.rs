@@ -42,16 +42,20 @@ pub use crate::tick_layout;
 
 #[macro_export]
 macro_rules! row_layout {
-    ($rows:ident, $record:ident { $first:ident : $first_ty:ty => $first_constant:ident $(, $field:ident : $ty:ty => $constant:ident)* $(,)? }) => {
-        $crate::storage::rows::word_layout!($record {
+    ($rows:ident, $record:ident { $($body:tt)* }) => {
+        $crate::storage::rows::row_layout!(pub(crate) $rows, $record { $($body)* });
+    };
+    ($vis:vis $rows:ident, $record:ident { $first:ident : $first_ty:ty => $first_constant:ident $(, $field:ident : $ty:ty => $constant:ident)* $(,)? }) => {
+        $crate::storage::rows::word_layout!($vis struct $record {
             $first: $first_ty => $first_constant,
             $($field: $ty => $constant),*
         });
         #[derive(Default)]
-        pub(crate) struct $rows {
+        $vis struct $rows {
             $first: Vec<$first_ty>,
             $($field: Vec<$ty>),*
         }
+        #[allow(clippy::len_without_is_empty)]
         impl $rows {
             pub fn len(&self) -> usize {
                 self.$first.len()

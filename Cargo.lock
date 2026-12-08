@@ -841,6 +841,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_econ_demography"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_economy",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+]
+
+[[package]]
 name = "bad_econ_domain"
 version = "0.1.0"
 dependencies = [
@@ -855,12 +871,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_econ_economy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bad_econ_enterprise"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_economy",
+ "burn",
+ "burn-wgpu",
+ "bytemuck",
+ "cubecl",
+ "cubek",
+ "serde",
+]
+
+[[package]]
 name = "bad_econ_finance"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
  "bad_econ_domain",
+ "bad_econ_economy",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
@@ -873,6 +922,7 @@ dependencies = [
  "anyhow",
  "bad_econ_compute",
  "bad_econ_domain",
+ "bad_econ_economy",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
@@ -886,7 +936,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_demography",
  "bad_econ_domain",
+ "bad_econ_economy",
+ "bad_econ_enterprise",
  "bad_econ_finance",
  "bad_econ_research",
  "burn",

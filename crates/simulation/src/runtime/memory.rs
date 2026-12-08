@@ -1,9 +1,9 @@
-use crate::economy::configuration::Configuration;
-use crate::economy::market::search::{empty::SupplierCacheLayout, exchange};
-use crate::economy::transport::railway::{freight, layout::RAIL_ROUTE_WORDS};
 use bad_econ_domain::{
     DemographicRecords, Scenario, commerce, enterprise, finance, railway, research,
 };
+use bad_econ_economy::configuration::Configuration;
+use bad_econ_economy::market::search::{empty::SupplierCacheLayout, exchange};
+use bad_econ_economy::transport::railway::{freight, layout::RAIL_ROUTE_WORDS};
 
 const STATE_COPIES: u64 = 2;
 const TICK_BYTES: u64 = 8;
@@ -159,7 +159,7 @@ mod tests {
             Experiment::Baseline,
         )?;
         let simulation = Simulation::new(scenario.clone(), device(64)?)?;
-        let config = &simulation.economy.config;
+        let config = &simulation.world.economy.config;
         assert!(config.broker_directory.len() > 0);
         assert_eq!(
             super::MemoryEstimate::of(&scenario).market_words(),

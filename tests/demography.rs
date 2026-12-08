@@ -127,17 +127,17 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
     {
         simulation.phase(phase, Trace::Record)?;
     }
-    let prior_budget = simulation.device.memory_budget;
-    simulation.device.memory_budget = MemoryBudget::Reported {
+    let prior_budget = simulation.device().memory_budget;
+    simulation.set_memory_budget(MemoryBudget::Reported {
         available_bytes: simulation.memory_usage().in_use_bytes * 2,
-    };
+    });
     let error = simulation.phase(Phase::Audit, Trace::Record).unwrap_err();
     assert!(
         error
             .to_string()
             .contains("person registry capacity exhausted")
     );
-    simulation.device.memory_budget = prior_budget;
+    simulation.set_memory_budget(prior_budget);
     assert_eq!(simulation.download()?, initial);
     let checkpoint = simulation.checkpoint()?;
     assert_eq!(checkpoint.restore()?.state, initial);

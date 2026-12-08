@@ -146,7 +146,7 @@ fn inspect(
 }
 
 fn compare(simulation: &mut Simulation, publisher: &Publisher<impl Fn()>) -> Result<RunTarget> {
-    let mut config = simulation.scenario.config().clone();
+    let mut config = simulation.scenario().config().clone();
     config.seed = config
         .seed
         .checked_add(1)
@@ -154,7 +154,7 @@ fn compare(simulation: &mut Simulation, publisher: &Publisher<impl Fn()>) -> Res
     let scenario = Scenario::new(config)?;
     let horizon = simulation.snapshot.day;
     let publication = Publication::Comparison {
-        seed: simulation.scenario.config().seed,
+        seed: simulation.scenario().config().seed,
         horizon,
     };
     simulation.command(SimulationCommand::Reset(scenario.into()))?;
@@ -229,7 +229,7 @@ fn publish(
                 }),
                 _ => None,
             };
-            display.map_size = simulation.scenario.config().map_size;
+            display.map_size = simulation.scenario().config().map_size;
             display.history.clear();
             display.revisions.history.advance();
             display.inspection = None;
@@ -251,7 +251,7 @@ fn publish(
             display.history.push_back(display.snapshot.clone());
         }
         display.status = DisplayState::Active(simulation.status.clone());
-        display.seed = simulation.scenario.config().seed;
+        display.seed = simulation.scenario().config().seed;
         display.error = None;
         display.cues.extend(cue);
     });

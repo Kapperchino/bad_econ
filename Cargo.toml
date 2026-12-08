@@ -11,7 +11,10 @@ rust-version = "1.97.1"
 [workspace.dependencies]
 bad_econ_analytics = { path = "crates/analytics" }
 bad_econ_compute = { path = "crates/compute" }
+bad_econ_demography = { path = "crates/demography" }
 bad_econ_domain = { path = "crates/domain" }
+bad_econ_economy = { path = "crates/economy" }
+bad_econ_enterprise = { path = "crates/enterprise" }
 bad_econ_finance = { path = "crates/finance" }
 bad_econ_research = { path = "crates/research" }
 bad_econ_simulation = { path = "crates/simulation" }

@@ -1,5 +1,9 @@
 use bad_econ_compute::gpu::device::WordRange;
 use bad_econ_compute::system::{AsBufferArg, WORD, WORK};
+use bad_econ_domain::PhaseEvidence;
+use bad_econ_economy::recovery::CopyDirection;
+use bad_econ_economy::subsystem::{Slot, Step, Subsystem};
+use bad_econ_economy::world::World;
 mod access;
 mod capacity;
 mod kernels;
@@ -572,6 +576,45 @@ impl ResearchRuntime {
     pub fn restore_audited(&self, device: &Device) -> Result<()> {
         bad_econ_compute::gpu::tensor::copy(device, &self.audited, &self.state);
         self.control.clear(device);
+        Ok(())
+    }
+}
+
+impl Subsystem for ResearchRuntime {
+    fn step(&mut self, world: &mut World, step: Step, _evidence: &mut PhaseEvidence) -> Result<()> {
+        let enqueue = |slot| {
+            self.enqueue_phase(
+                &world.device,
+                &world.economy.state,
+                &world.economy.control,
+                step.phase,
+                slot,
+                world.clock.kernel_day()?,
+            )
+        };
+        match (step.slot, step.phase) {
+            (Slot::Open, _) => enqueue(PhaseSlot::Before),
+            (Slot::Main, Phase::Audit)
+            | (
+                Slot::Close,
+                Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose,
+            ) => enqueue(PhaseSlot::After),
+            _ => Ok(()),
+        }
+    }
+
+    fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
+        match direction {
+            CopyDirection::Save => self.save_audited(&world.device),
+            CopyDirection::Restore => self.restore_audited(&world.device),
+        }
+    }
+
+    fn record(&self, world: &World, direction: CopyDirection, state: &mut State) -> Result<()> {
+        state.research = Some(match direction {
+            CopyDirection::Save => self.snapshot(&world.device),
+            CopyDirection::Restore => self.audited_snapshot(&world.device),
+        }?);
         Ok(())
     }
 }
