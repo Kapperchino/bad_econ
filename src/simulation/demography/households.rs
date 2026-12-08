@@ -3,11 +3,11 @@ use super::*;
 use crate::simulation::enterprise::HouseholdFormation;
 use crate::simulation::storage::tiles::{CellMut, Row, Words};
 use crate::simulation::storage::words::*;
-use crate::simulation::system::{AsBufferArg, HOUSEHOLD, Kernel, PEOPLE, Partitioning, RANGE_WORD};
+use crate::simulation::system::{HOUSEHOLD, Kernel, Partitioning, RANGE_WORD};
 use cubecl::tile::TileTensor;
 
 word_layout!(
-    struct FormationRecord {
+    pub(super) struct FormationRecord {
         parent: u32 => PARENT,
         household: u32 => HOUSEHOLD,
         person: TickLayout => PERSON,
@@ -24,105 +24,19 @@ impl From<&HouseholdFormation> for FormationRecord {
     }
 }
 
-impl DemographyRuntime {
-    pub(crate) fn form_households(
-        &self,
-        device: &Device,
-        formations: &[HouseholdFormation],
-        actors: usize,
-    ) -> Result<Self> {
-        match self.model {
-            PopulationModel::Cohorts => {
-                let mut grown = self.clone();
-                grown.extend_firms(device, actors);
-                Ok(grown)
-            }
-            PopulationModel::Individuals => {
-                self.form_individual_households(device, formations, actors)
-            }
-        }
-    }
-
-    fn form_individual_households(
-        &self,
-        device: &Device,
-        formations: &[HouseholdFormation],
-        actors: usize,
-    ) -> Result<Self> {
-        let required =
-            (self.count.max(1) * PersonLayout::WORDS * 2 + actors * 3) as u64 * WORD_BYTES as u64;
-        device.admit("household formation", required)?;
-        let mut resized = self.range_counts.clone();
-        resized.resize(actors, 0);
-        let range_counts = formations
-            .iter()
-            .try_fold(resized, |mut counts, formation| {
-                counts[formation.parent] = counts[formation.parent]
-                    .checked_sub(1)
-                    .context("household formation requires a person")?;
-                counts[formation.household] = 1;
-                anyhow::Ok(counts)
-            })?;
-        let ranges = HouseholdRange::contiguous(&range_counts);
-        let mut records = formations
-            .iter()
-            .map(FormationRecord::from)
-            .collect::<Vec<_>>();
-        records.sort_by_key(|record| record.parent);
-        let records = device.tensor(bytemuck::cast_slice(&records));
-        let households = self.range_counts.len();
-        let faults = device.tensor(&vec![0; households.max(1)]);
-        let next = self.successor(
-            device,
-            self.count,
-            device.tensor(bytemuck::cast_slice(&ranges)),
-            range_counts,
-            device.tensor(&vec![0; actors]),
-            PersonSnapshot::Dirty,
-        );
-        let people = self.people.meta.num_elements();
-        HouseholdFormationSystem::launch_tiled(
-            device,
-            Tiling::over(HOUSEHOLD, actors.max(households), device.workgroup())
-                .axis(RANGE_WORD, HouseholdRange::WORDS)
-                .axis(PEOPLE, people),
-            |binder| FormationInputLaunch {
-                source: binder.bind(&self.people, &[PEOPLE], &[people]),
-                target: binder.bind(&next.people, &[PEOPLE], &[people]),
-                previous: self.bind_ranges(binder),
-                ranges: next.bind_ranges(binder),
-                formations: records.buffer_arg(),
-                faults: binder.bind(&faults, &[HOUSEHOLD], &[households]),
-                count: households as u32,
-                formations_count: formations.len() as u32,
-            },
-        );
-        match device
-            .read_range(&faults, 0, households)?
-            .into_iter()
-            .fold(0, |bits, word| bits | word)
-        {
-            0 => Ok(next),
-            _ => Err(anyhow::anyhow!(
-                "household formation requires a living household member"
-            )),
-        }
-    }
-}
-
 #[derive(CubeType, CubeLaunch)]
-struct FormationInput {
-    source: TileTensor<'static>,
-    target: TileTensor<'static>,
-    previous: TileTensor<'static>,
-    ranges: TileTensor<'static>,
-    formations: Words,
-    faults: TileTensor<'static>,
-    count: u32,
-    formations_count: u32,
+pub(super) struct FormationInput {
+    pub(super) source: TileTensor<'static>,
+    pub(super) target: TileTensor<'static>,
+    pub(super) previous: TileTensor<'static>,
+    pub(super) ranges: TileTensor<'static>,
+    pub(super) formations: Words,
+    pub(super) faults: TileTensor<'static>,
+    pub(super) count: u32,
+    pub(super) formations_count: u32,
 }
 
-struct HouseholdFormationSystem;
+pub(super) struct HouseholdFormationSystem;
 
 #[derive(CubeType)]
 struct Formation {

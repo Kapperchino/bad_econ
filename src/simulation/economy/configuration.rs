@@ -241,13 +241,15 @@ impl FoodConfig {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, Clone)]
+#[expand(derive(Clone))]
 pub struct CommercialTables {
     pub portfolios: Box<[u32]>,
     pub brokers: Box<[u32]>,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, Clone)]
+#[expand(derive(Clone))]
 pub struct MarketTables {
     pub price_table: Box<[u32]>,
     opening: Box<[u32]>,
@@ -1235,7 +1237,9 @@ mod tests {
         assert_eq!(simulation.snapshot.transit, PerGood::default());
         simulation.economy.config.enable_ring_occupancy(&device);
         simulation.advance()?;
-        let tracked = simulation.observe_rings(RingValidation::Occupied)?;
+        let tracked = simulation
+            .observer()
+            .observe_rings(RingValidation::Occupied)?;
         let tracked_mask = device.read(
             simulation
                 .recovery

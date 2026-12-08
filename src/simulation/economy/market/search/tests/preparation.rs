@@ -5,7 +5,6 @@ use crate::simulation::economy::{flags, scratch};
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD, FaultFlags};
 use crate::simulation::system::Tiling;
-use std::fmt::Arguments;
 
 #[derive(Debug, PartialEq, Eq)]
 struct PreparedRequests {
@@ -14,55 +13,6 @@ struct PreparedRequests {
     candidates: Vec<u32>,
     statuses: Vec<u32>,
     faults: u32,
-}
-
-impl SearchProbe {
-    fn first_round(&self, sparse: &SearchProbe, context: Arguments) -> Result<PreparedInputs> {
-        let start = MarketStart::ResetCandidatesAndOrders;
-        self.matches(
-            sparse,
-            start,
-            SearchStage::Prepare(PreparationRound::Capture),
-            context,
-        )
-    }
-
-    fn next_round(&self, sparse: &SearchProbe, context: Arguments) -> Result<PreparedInputs> {
-        let start = MarketStart::ResetOrders;
-        self.matches(
-            sparse,
-            start,
-            SearchStage::Prepare(PreparationRound::Selected),
-            context,
-        )
-    }
-
-    fn matches(
-        &self,
-        sparse: &SearchProbe,
-        start: MarketStart,
-        stage: SearchStage,
-        context: Arguments,
-    ) -> Result<PreparedInputs> {
-        let expected =
-            self.prepared_inputs(start, SearchStage::Prepare(PreparationRound::First))?;
-        assert_eq!(sparse.prepared_inputs(start, stage)?, expected, "{context}");
-        Ok(expected)
-    }
-
-    fn candidates(&self) -> Result<Vec<u32>> {
-        let simulation = &self.simulation;
-        let count = self.state.actors.len();
-        let control = simulation.device.read(&simulation.economy.control)?;
-        let requests = simulation
-            .device
-            .read(&simulation.market.searches.requests)?;
-        let mut candidates = requests
-            [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
-            .to_vec();
-        candidates.sort_unstable();
-        Ok(candidates)
-    }
 }
 
 #[test]
@@ -134,7 +84,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
         let mut expected = Vec::new();
         let cached = (good.consumption_interval() > 1).then_some(ConsumerReserves::Capture);
         for reserves in [ConsumerReserves::Ledger].into_iter().chain(cached) {
-            let parameters = simulation.first_round_parameters(
+            let parameters = simulation.markets().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Consumer(good),
                 count,
@@ -186,14 +136,18 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     _ => reserves,
                 };
                 MarketSearch::launch_tiled(&device, dispatch, |_| {
-                    simulation.search_input(
+                    SearchLaunch::new(&simulation).search_input(
                         simulation.economy.config.tables(),
                         parameters,
                         StatusReset::Full,
                         program,
                     )
                 });
-                simulation.search_followups(parameters, StatusReset::Full, program);
+                SearchLaunch::new(&simulation).search_followups(
+                    parameters,
+                    StatusReset::Full,
+                    program,
+                );
                 assert_eq!(
                     device.read_range(&simulation.market.searches.successes, 0, resets)?,
                     vec![0; resets],
@@ -584,7 +538,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
             for firm in households..state.actors.len() {
                 state.set(Field::inventory(good), firm, 1_000);
             }
-            let parameters = simulation.first_round_parameters(
+            let parameters = simulation.markets().first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Consumer(good),
                 state.actors.len(),

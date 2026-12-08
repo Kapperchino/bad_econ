@@ -1,9 +1,9 @@
 use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::configuration::{Configuration, PropertyModel};
 use crate::simulation::system::{ITEM, WORD};
-mod commit;
+pub(super) mod commit;
 pub(super) mod entries;
-mod growth;
+pub(super) mod growth;
 pub(super) mod metadata;
 pub(super) mod records;
 pub(super) mod request;
@@ -13,9 +13,10 @@ mod staging;
 mod systems;
 #[cfg(test)]
 mod tests;
-mod transitions;
+pub(super) mod transitions;
 mod views;
 use crate::domain::{ActorRows, Economy, Field, Identity, Position, Scenario, State};
+use crate::simulation::Simulation;
 use crate::simulation::{
     Device,
     economy::layout::ActorLayout as A,
@@ -27,6 +28,7 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use records::PendingRecord;
 use request::{KernelRequest, Request, RequestKind};
+use settlement::SettlementBatch;
 use std::collections::BTreeMap;
 use systems::*;
 use views::{ActorColumns, StateWords};
@@ -171,6 +173,79 @@ impl RegistryPlan {
                 })
             })
             .transpose()
+    }
+
+    fn changed_rentals<'a>(
+        &'a self,
+        settlement: Option<&'a SettlementBatch>,
+    ) -> impl Iterator<Item = usize> + 'a {
+        self.changes
+            .iter()
+            .filter(|record| matches!(record.request.decode(), Request::Arrive))
+            .map(|record| record.actor as usize)
+            .chain(
+                settlement
+                    .into_iter()
+                    .flat_map(|batch| batch.owners.iter().map(|change| change.firm)),
+            )
+    }
+
+    fn patch_actors(
+        &self,
+        simulation: &Simulation,
+        buffer: &CubeTensor,
+        rows: &ActorRows,
+        requests: &CubeTensor,
+        settlement: Option<&SettlementBatch>,
+    ) -> CubeTensor {
+        let device = &simulation.device;
+        let scenario = &simulation.scenario;
+        let patched = match self.transition {
+            RegistryTransition::Unchanged => buffer.clone(),
+            RegistryTransition::Capacity(CapacityUpdate::Patch) => {
+                patch_capacity(device, buffer, requests)
+            }
+            RegistryTransition::Capacity(CapacityUpdate::Rebuild)
+            | RegistryTransition::Migration => metadata::patch_actors(
+                device,
+                scenario,
+                buffer,
+                rows,
+                self.changes
+                    .iter()
+                    .filter(|record| {
+                        matches!(
+                            record.request.decode(),
+                            Request::Arrive | Request::Expand(_)
+                        )
+                    })
+                    .map(|record| record.actor as usize),
+            ),
+        };
+        match settlement.filter(|batch| !batch.owners.is_empty()) {
+            Some(batch) => metadata::patch_actors(
+                device,
+                scenario,
+                &patched,
+                rows,
+                batch.owners.iter().map(|change| change.firm),
+            ),
+            None => patched,
+        }
+    }
+
+    fn migrate_spatial(&self, simulation: &Simulation, current: &ActorRows) -> CubeTensor {
+        spatial::migrate(
+            &simulation.device,
+            &simulation.scenario,
+            spatial::SpatialMigration {
+                spatial: &simulation.economy.spatial,
+                actors: &simulation.economy.actors,
+                previous: &simulation.metadata.actors,
+                current,
+                requests: &self.changes,
+            },
+        )
     }
 }
 

@@ -1,17 +1,17 @@
 use super::{
-    Scenario, ScenarioConfig, ScenarioFeature, SourceActor, SourceIndex, generated_firm_identity,
+    ScenarioConfig, ScenarioFeature, SourceActor, SourceIndex, generated_firm_identity,
     generated_good,
 };
 use crate::{
     arithmetic::{DrawKey, DrawPurpose, add},
     domain::{
         Actor, ActorKind, ActorRows, Economy, Experiment, Good, Identity, InitialTotals, PerGood,
-        Position, Row, StateLayout, cohorts, employment, enterprise, finance, prices, railway,
-        research, resources, supply,
+        Position, Row, StateLayout, cohorts, employment, enterprise, prices, railway, resources,
+        supply,
     },
 };
 use anyhow::{Context, Result};
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GrainMarkets {
@@ -63,7 +63,7 @@ pub(crate) struct ScenarioBasis {
 }
 
 impl ScenarioBasis {
-    fn new(config: ScenarioConfig) -> Result<Self> {
+    pub(super) fn new(config: ScenarioConfig) -> Result<Self> {
         let merchants = config
             .merchants()
             .cloned()
@@ -86,7 +86,10 @@ impl ScenarioBasis {
         })
     }
 
-    fn opening_totals(&self, cohorts: Option<&cohorts::CohortLayout>) -> Result<InitialTotals> {
+    pub(super) fn opening_totals(
+        &self,
+        cohorts: Option<&cohorts::CohortLayout>,
+    ) -> Result<InitialTotals> {
         let totals = match &self.config.population {
             Some(population) => population.totals()?,
             None => self.generated_totals()?,
@@ -256,13 +259,13 @@ pub(super) fn row_of(cohorts: Option<&cohorts::CohortLayout>, source: SourceInde
     cohorts.map_or(Some(Row(source.0)), |layout| layout.row(source))
 }
 
-struct RailNetwork {
-    config: railway::RailwayConfig,
-    geography: railway::RailGeography,
+pub(super) struct RailNetwork {
+    pub(super) config: railway::RailwayConfig,
+    pub(super) geography: railway::RailGeography,
 }
 
 impl RailNetwork {
-    fn new(
+    pub(super) fn new(
         railway: railway::RailwayConfig,
         config: &ScenarioConfig,
         actors: &ActorRows,
@@ -274,95 +277,11 @@ impl RailNetwork {
         })
     }
 
-    fn layout(&self, config: &ScenarioConfig, actors: usize) -> StateLayout {
+    pub(super) fn layout(&self, config: &ScenarioConfig, actors: usize) -> StateLayout {
         StateLayout::new(
             config.ring(),
             config.commercial_networks.fields()
                 + self.geography.blocks(actors) * railway::RailCapacityField::COUNT,
         )
-    }
-}
-
-impl Scenario {
-    pub fn new(config: ScenarioConfig) -> Result<Self> {
-        let basis = ScenarioBasis::new(config.normalized()?)?;
-        let cohorts = basis
-            .config
-            .people
-            .map(|_| cohorts::CohortLayout::new(&basis).map(Arc::new))
-            .transpose()?;
-        let totals = basis.opening_totals(cohorts.as_deref())?;
-        let population_rows = cohorts
-            .as_ref()
-            .map_or(basis.config.population_size() as usize, |layout| {
-                layout.rows.len()
-            });
-        let initial_actors = (0..population_rows + basis.config.firms as usize)
-            .map(|row| basis.generated_actor(cohorts.as_deref(), Row(row)))
-            .collect::<ActorRows>();
-        let research = basis
-            .config
-            .research
-            .clone()
-            .map(|config| research::ResearchConfig::new(config, &initial_actors))
-            .transpose()?;
-        let finance = basis
-            .config
-            .finance
-            .clone()
-            .map(|config| {
-                let identities = initial_actors
-                    .iter()
-                    .map(|actor| actor.identity)
-                    .collect::<Vec<_>>();
-                finance::FinanceConfig::new(config, &identities, &identities[..population_rows])
-            })
-            .transpose()?;
-        let totals = match &finance {
-            Some(finance) => InitialTotals {
-                cash: add(totals.cash, finance.initial_cash()?)?,
-                ..totals
-            },
-            None => totals,
-        };
-        let network =
-            RailNetwork::new(basis.config.railway.clone(), &basis.config, &initial_actors)?;
-        let layout = network.layout(&basis.config, initial_actors.len());
-        let side = basis.config.map_size.div_ceil(basis.config.search_radius);
-        (side <= 256 && layout.ring() <= 65)
-            .then_some(())
-            .context("scenario exceeds transit or spatial capacity")?;
-        Ok(Self {
-            basis: ScenarioBasis {
-                config: ScenarioConfig {
-                    research,
-                    finance,
-                    railway: network.config,
-                    ..basis.config
-                },
-                ..basis
-            },
-            totals,
-            rail_geography: network.geography,
-            layout,
-            initial_actors: Arc::new(initial_actors),
-            cohorts,
-        })
-    }
-
-    pub(super) fn with_railway(self, railway: railway::RailwayConfig) -> Result<Self> {
-        let network = RailNetwork::new(railway, &self.basis.config, &self.initial_actors)?;
-        Ok(Self {
-            layout: network.layout(&self.basis.config, self.initial_actors.len()),
-            rail_geography: network.geography,
-            basis: ScenarioBasis {
-                config: ScenarioConfig {
-                    railway: network.config,
-                    ..self.basis.config
-                },
-                ..self.basis
-            },
-            ..self
-        })
     }
 }

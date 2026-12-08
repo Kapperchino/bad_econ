@@ -4,7 +4,7 @@ use bad_econ::simulation::system::{PROBE, WORD};
 use bad_econ::{
     domain::*,
     simulation::{
-        MemoryBudget, Simulation,
+        MemoryBudget, MemoryEstimate, Simulation,
         system::{Kernel, Partitioning, System, Tiling},
     },
 };
@@ -90,7 +90,7 @@ fn gpu_buffer_larger_than_two_gib_preserves_distant_writes() -> Result<()> {
 #[test]
 fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     let scenario = Scenario::baseline(1_000_000, 42, Experiment::Transport)?;
-    assert!(scenario.memory_estimate() > 4 * 1024 * 1024 * 1024);
+    assert!(MemoryEstimate::of(&scenario).bytes() > 4 * 1024 * 1024 * 1024);
     let mut device = support::device(64)?;
     #[cfg(target_os = "macos")]
     assert_eq!(
@@ -104,7 +104,7 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     ));
     assert!(device.memory_budget.bytes() > 0);
     device.memory_budget = MemoryBudget::Reported {
-        available_bytes: (scenario.memory_estimate() - 1) * 2,
+        available_bytes: (MemoryEstimate::of(&scenario).bytes() - 1) * 2,
     };
     let client = device.client.clone();
     let reserved = client
@@ -138,9 +138,8 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
     let mut reference =
         Simulation::from_checkpoint(constrained.checkpoint()?, support::device(64)?)?;
     let before = constrained.memory_usage().reserved_bytes;
-    let budget = constrained
-        .scenario
-        .memory_estimate()
+    let budget = MemoryEstimate::of(&constrained.scenario)
+        .bytes()
         .max(before + 32 * 1024 * 1024);
     let spare = constrained
         .device

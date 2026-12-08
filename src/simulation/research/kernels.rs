@@ -1,4 +1,6 @@
-use super::{access::ResearchView, layout::KernelResearchConfig};
+use super::{
+    capacity::Capacity, layout::KernelResearchConfig, monitor::Monitor, projects::Laboratories,
+};
 use crate::domain::{codes::word_codes, research::RESEARCH_SCALE};
 use crate::simulation::system::WORK;
 use crate::simulation::{
@@ -123,29 +125,32 @@ pub(super) struct ResearchSystem;
 impl Kernel for ResearchSystem {
     type Input = ResearchInput;
 
-    fn execute(input: ResearchInput, space: &Partitioning) {
+    fn execute(mut input: ResearchInput, space: &Partitioning) {
         let stage = comptime!(input.stage);
-        let mut research = ResearchView::new(input, space);
+        let mut laboratories = Laboratories::new(&mut input, space);
+        let mut capacity = Capacity::new(&mut input, space);
+        let mut monitor = Monitor::new(&mut input, space);
+        let control: &mut [u32] = &mut input.control;
         for group in space {
             for unit in &group {
                 let id = unit.origin(WORK);
                 match stage {
                     ResearchStage::Opening => {
-                        research.select_method(id);
-                        research.open_machine(id);
-                        research.open_stock(id);
-                        research.open_project(id);
+                        laboratories.select_method(id);
+                        capacity.open_machine(id);
+                        capacity.open_stock(id);
+                        laboratories.open_project(id);
                     }
-                    ResearchStage::ProductionReadiness => research.production_readiness(id),
-                    ResearchStage::MachineCapacity => research.machine_capacity(id),
-                    ResearchStage::StockCapacity => research.stock_capacity(id),
-                    ResearchStage::Strike => research.strike(id),
-                    ResearchStage::Maintenance => research.maintain(id),
-                    ResearchStage::Attempt => research.research(id),
-                    ResearchStage::MachineClose => research.close_machine(id),
-                    ResearchStage::StockClose => research.close_stock(id),
-                    ResearchStage::Summary => research.summarize(id),
-                    ResearchStage::Audit => research.audit(id),
+                    ResearchStage::ProductionReadiness => laboratories.production_readiness(id),
+                    ResearchStage::MachineCapacity => capacity.machine_capacity(id),
+                    ResearchStage::StockCapacity => capacity.stock_capacity(id),
+                    ResearchStage::Strike => laboratories.strike(id),
+                    ResearchStage::Maintenance => capacity.maintain(id, control),
+                    ResearchStage::Attempt => laboratories.research(id, control),
+                    ResearchStage::MachineClose => capacity.close_machine(id, control),
+                    ResearchStage::StockClose => capacity.close_stock(id, control),
+                    ResearchStage::Summary => monitor.summarize(id, control),
+                    ResearchStage::Audit => monitor.audit(id, control),
                 }
             }
         }

@@ -450,7 +450,7 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
             device,
             Tiling::whole(ITEMS, (buyers + groups as usize) * 32, 32),
             |_| {
-                simulation.search_input(
+                SearchLaunch::new(&simulation).search_input(
                     simulation.economy.config.commercial_tables(),
                     EconomyParameters {
                         scan,

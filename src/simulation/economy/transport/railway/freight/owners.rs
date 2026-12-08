@@ -1,5 +1,7 @@
-use super::super::routing::{RouteEvent, RouteWalk, TrackAccess};
+use super::booking::{BookingQueue, Bookings};
 use super::capacity::WordBalance;
+use super::capacity::{AccountTable, ResourceTable};
+use super::compaction::RetryQueue;
 use super::*;
 
 const SHARE_SPAN: u32 = 8;
@@ -63,15 +65,15 @@ pub(super) fn accrue_demand(words: &mut [u32], index: usize, overflow: usize, to
 }
 
 #[derive(CubeType)]
-struct ShareLane {
-    chunk: u32,
-    unit: u32,
-    width: u32,
+pub(super) struct ShareLane {
+    pub(super) chunk: u32,
+    pub(super) unit: u32,
+    pub(super) width: u32,
 }
 
 #[cube]
 impl ShareLane {
-    fn owns(&self, key: u32) -> bool {
+    pub(super) fn owns(&self, key: u32) -> bool {
         key % self.width == self.unit
     }
 }
@@ -96,13 +98,13 @@ enum ShareKey { Region = 0 => REGION, Company = 1 => COMPANY, Idle = 2 }
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum RegionShare {
+pub(super) enum RegionShare {
     Preferred,
     Claimed,
 }
 
 impl RegionShare {
-    const fn word(self) -> usize {
+    pub(super) const fn word(self) -> usize {
         match self {
             Self::Preferred => ShareWords::PRIMARY,
             Self::Claimed => ShareWords::SECONDARY,
@@ -110,40 +112,73 @@ impl RegionShare {
     }
 }
 
+#[derive(CubeType)]
+pub(super) struct ShareTable {
+    queue: Words,
+    progress: Box<[u32]>,
+    start: u32,
+    keys: u32,
+    chunks: u32,
+    #[cube(comptime)]
+    scan: parallel::ScanMode,
+}
+
 #[cube]
-impl FreightSettlementInput {
-    fn share_keys(&self) -> u32 {
-        self.config.railway.region_count + self.config.railway.company_count
+impl ShareTable {
+    pub(super) fn of(input: &FreightSettlementInput) -> ShareTable {
+        ShareTable {
+            queue: input.queue.clone(),
+            progress: input.progress.clone(),
+            start: input.share_start,
+            keys: input.config.railway.region_count + input.config.railway.company_count,
+            chunks: input.share_chunks,
+            scan: comptime!(input.parameters.scan),
+        }
     }
 
-    fn share_word(&self, chunk: u32, key: u32, #[comptime] word: usize) -> u32 {
-        self.share_start
-            + (chunk * self.share_keys() + key) * ShareWords::WORDS as u32
-            + word as u32
+    pub(super) fn group_sum(&self, value: u32, members: &Members) -> u32 {
+        parallel::scan_prefix(value, comptime!(self.scan), members).total
     }
 
-    fn share(&mut self, lane: &ShareLane, key: u32, #[comptime] word: usize, amount: Ticks) {
+    pub(super) fn span(&self, active: u32) -> u32 {
+        share_span(active, self.chunks)
+    }
+
+    pub(super) fn used_chunks(&self, active: u32) -> u32 {
+        used_share_chunks(active, self.chunks)
+    }
+
+    fn word(&self, chunk: u32, key: u32, #[comptime] word: usize) -> u32 {
+        self.start + (chunk * self.keys + key) * ShareWords::WORDS as u32 + word as u32
+    }
+
+    pub(super) fn add(
+        &mut self,
+        lane: &ShareLane,
+        key: u32,
+        #[comptime] word: usize,
+        amount: Ticks,
+    ) {
         if lane.owns(key) {
-            let offset = self.share_word(lane.chunk, key, word);
+            let offset = self.word(lane.chunk, key, word);
             let mut total = ShareTotal::load(&self.queue, offset);
             total.add(amount);
             total.store(&mut self.queue, offset);
         }
     }
 
-    fn count_share(&mut self, lane: &ShareLane, key: u32) {
+    pub(super) fn count(&mut self, lane: &ShareLane, key: u32) {
         if lane.owns(key) {
-            let offset = self.share_word(lane.chunk, key, ShareWords::COUNT);
+            let offset = self.word(lane.chunk, key, ShareWords::COUNT);
             let count = self.queue.get(offset);
             self.queue.set(offset, count + 1);
         }
     }
 
-    fn clear_shares(&mut self, lane: &ShareLane) {
-        let keys = self.share_keys();
+    pub(super) fn clear(&mut self, lane: &ShareLane) {
         let mut key = lane.unit;
-        while key < keys {
-            let offset = self.share_word(lane.chunk, key, 0usize);
+        while key < self.keys {
+            let offset = self.word(lane.chunk, key, 0usize);
             for word in 0..ShareWords::WORDS as u32 {
                 self.queue.set(offset + word, 0u32);
             }
@@ -151,247 +186,137 @@ impl FreightSettlementInput {
         }
     }
 
-    fn slot_buyer(&self, slot: u32) -> u32 {
-        self.booking_buyer(self.booking_priority(slot))
-    }
-
-    fn region_shares(
-        &mut self,
-        lane: &ShareLane,
-        path: &FreightRoute,
-        amount: Ticks,
-        #[comptime] share: RegionShare,
-    ) {
-        let mut walk = RouteWalk::new(path);
-        let mut record = walk.next_region(&self.config.railway);
-        while record < self.config.railway.region_count {
-            self.share(lane, record, comptime!(share.word()), amount);
-            if comptime!(share == RegionShare::Claimed) {
-                self.count_share(lane, record);
-            }
-            record = walk.next_region(&self.config.railway);
-        }
-    }
-
-    fn claim_shares(&mut self, lane: &ShareLane, buyer: u32) {
-        let request = FreightRequest::new(&self.actors, &self.config, buyer, self.seller(buyer));
-        let amount = self.quantity(buyer);
-        let preferred = self.record_word(buyer, BookingWords::PREFERRED);
-        if preferred < self.config.railway.company_count {
-            let path = request.candidate(&self.config, preferred);
-            self.region_shares(lane, &path, amount, comptime!(RegionShare::Preferred));
-        }
-        let claimed = self.booking(buyer).is(BookingState::Ready) && !equal(amount, zero());
-        if claimed {
-            let path =
-                request.candidate(&self.config, self.record_word(buyer, BookingWords::CARRIER));
-            self.region_shares(lane, &path, amount, comptime!(RegionShare::Claimed));
-        }
-    }
-
-    fn toll_share(
-        &mut self,
-        lane: &ShareLane,
-        carrier: u32,
-        access: &TrackAccess,
-        quantity: Ticks,
-    ) {
-        let key = self.config.railway.region_count + access.owner;
-        let fee = access.fare(&self.config.railway, carrier);
-        if fee > 0 && lane.owns(key) {
-            let toll = times(quantity, fee).record(&mut self.control);
-            self.share(lane, key, ShareWords::SECONDARY, toll);
-        }
-    }
-
-    fn commit_shares(&mut self, lane: &ShareLane, buyer: u32) {
-        if self.record_word(buyer, BookingWords::COMMITTED) == 1 {
-            let request =
-                FreightRequest::new(&self.actors, &self.config, buyer, self.seller(buyer));
-            let path =
-                request.candidate(&self.config, self.record_word(buyer, BookingWords::CARRIER));
-            let amount = self.quantity(buyer);
-            let regions = self.config.railway.region_count;
-            let mut units = 0u32;
-            let mut walk = RouteWalk::new(&path);
-            let mut event = walk.step(&self.config.railway);
-            while event != RouteEvent::DONE {
-                if event == RouteEvent::REGION {
-                    let record = walk.record;
-                    self.share(lane, record, ShareWords::PRIMARY, amount);
-                    let owner = self.config.railway.region(record, RegionRecord::COMPANY);
-                    self.share(lane, regions + owner, ShareWords::PRIMARY, amount);
-                    units += 1;
-                }
-                if event == RouteEvent::TOLL {
-                    self.toll_share(lane, path.carrier, &walk.closed, amount);
-                }
-                event = walk.step(&self.config.railway);
-            }
-            let carrier = regions + path.carrier;
-            if lane.owns(carrier) {
-                let total = times(amount, units).value;
-                let rate = self
-                    .config
-                    .railway
-                    .company(path.carrier, CompanyRecord::FREIGHT_RATE);
-                let revenue = times(total, rate).record(&mut self.control);
-                self.share(lane, carrier, ShareWords::SECONDARY, revenue);
-            }
-        }
-    }
-
-    pub(super) fn chunk_bookings(&mut self, #[comptime] phase: SharePhase, members: &Members) {
-        let chunks = self.used_chunks();
-        if members.item == 0 {
-            self.open_retries();
-        }
-        if members.group < chunks {
-            let active = self.active_bookings();
-            let span = self.share_span();
-            let start = min(members.group * span, active);
-            let end = min(start + span, active);
-            let mut retries = 0u32;
-            let mut shared = 0u32;
-            let mut slot = start + members.unit;
-            while slot < end {
-                let queued = self.process_booking(slot);
-                retries += self.stage_retry(slot, queued);
-                shared += u32::cast_from(self.shares_booking(phase, self.slot_buyer(slot)));
-                slot += members.width;
-            }
-            self.count_retries(retries, members);
-            let tally = self.group_sum(shared, members);
-            if members.unit == 0 {
-                let word = self.tally_word(members.group);
-                self.progress[word] = tally;
-            }
-            if tally > 0 {
-                sync_storage();
-                sync_cube();
-                let lane = ShareLane {
-                    chunk: members.group,
-                    unit: members.unit,
-                    width: members.width,
-                };
-                self.clear_shares(&lane);
-                for slot in start..end {
-                    let buyer = self.slot_buyer(slot);
-                    match comptime!(phase) {
-                        SharePhase::Claims => self.claim_shares(&lane, buyer),
-                        SharePhase::Commit => self.commit_shares(&lane, buyer),
-                    }
-                }
-            }
-        }
-    }
-
-    fn shares_booking(&self, #[comptime] phase: SharePhase, buyer: u32) -> bool {
-        match comptime!(phase) {
-            SharePhase::Claims => {
-                self.record_word(buyer, BookingWords::PREFERRED) < self.config.railway.company_count
-                    || self.booking(buyer).is(BookingState::Ready)
-            }
-            SharePhase::Commit => self.record_word(buyer, BookingWords::COMMITTED) == 1,
-        }
-    }
-
     fn tally_word(&self, chunk: u32) -> usize {
         (comptime!(FreightProgress::TALLIES as u32) + chunk) as usize
     }
 
-    fn chunk_tally(&self, chunk: u32) -> u32 {
+    fn tally(&self, chunk: u32) -> u32 {
         self.progress[self.tally_word(chunk)]
     }
 
-    pub(super) fn shared_bookings(&self, members: &Members) -> u32 {
-        let chunks = self.used_chunks();
+    pub(super) fn set_tally(&mut self, chunk: u32, tally: u32) {
+        let word = self.tally_word(chunk);
+        self.progress[word] = tally;
+    }
+
+    pub(super) fn shared(&self, active: u32, members: &Members) -> u32 {
+        let chunks = self.used_chunks(active);
         let mut total = 0u32;
         let mut chunk = members.unit;
         while chunk < chunks {
-            total += self.chunk_tally(chunk);
+            total += self.tally(chunk);
             chunk += members.width;
         }
         self.group_sum(total, members)
     }
 
-    pub(super) fn fold_chunks(&mut self, #[comptime] phase: SharePhase, members: &Members) {
-        let keys = ceildiv(max(self.share_keys(), 1), members.width);
-        let shared = self.shared_bookings(members) > 0;
-        let chunk = max(members.group, keys) - keys;
-        let sellers = members.group >= keys && chunk < self.used_chunks();
-        if shared && members.group < keys {
-            self.fold_shares(phase, members.item);
-        }
-        if shared && sellers {
-            self.chunk_sellers(phase, chunk, members);
-        }
-        if sellers {
-            self.scatter_retries(chunk, members);
-        }
-    }
-
-    fn chunk_sellers(&mut self, #[comptime] phase: SharePhase, chunk: u32, members: &Members) {
-        let active = self.active_bookings();
-        let span = self.share_span();
-        let start = min(chunk * span, active);
-        let end = min(start + span, active);
-        let mut slot = start + members.unit;
-        while slot < end {
-            self.seller_totals(phase, slot);
-            slot += members.width;
-        }
-    }
-
-    fn share_totals(&self, key: u32) -> ShareTotals {
+    fn totals(&self, key: u32, active: u32) -> ShareTotals {
         let mut totals = ShareTotals {
             primary: ShareTotal::empty(),
             secondary: ShareTotal::empty(),
             count: 0u32,
         };
-        let chunks = self.used_chunks();
+        let chunks = self.used_chunks(active);
         let mut chunk = 0u32;
         while chunk < chunks {
-            if self.chunk_tally(chunk) > 0 {
+            if self.tally(chunk) > 0 {
                 totals.primary.merge(&ShareTotal::load(
                     &self.queue,
-                    self.share_word(chunk, key, ShareWords::PRIMARY),
+                    self.word(chunk, key, ShareWords::PRIMARY),
                 ));
                 totals.secondary.merge(&ShareTotal::load(
                     &self.queue,
-                    self.share_word(chunk, key, ShareWords::SECONDARY),
+                    self.word(chunk, key, ShareWords::SECONDARY),
                 ));
-                totals.count += self
-                    .queue
-                    .get(self.share_word(chunk, key, ShareWords::COUNT));
+                totals.count += self.queue.get(self.word(chunk, key, ShareWords::COUNT));
             }
             chunk += 1;
         }
         totals
     }
+}
+
+#[derive(CubeType)]
+pub(super) struct ShareFold<'a> {
+    config: &'a EconomyConfig,
+    control: Box<[u32]>,
+    queue: BookingQueue,
+    retries: RetryQueue,
+    bookings: Bookings,
+    resources: ResourceTable,
+    accounts: AccountTable,
+    shares: ShareTable,
+}
+
+#[cube]
+impl<'a> ShareFold<'a> {
+    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+        ShareFold::<'a> {
+            config: &input.config,
+            control: input.control.clone(),
+            queue: BookingQueue::of(input),
+            retries: RetryQueue::of(input),
+            bookings: Bookings::of(input),
+            resources: ResourceTable::of(input),
+            accounts: AccountTable::of(input),
+            shares: ShareTable::of(input),
+        }
+    }
+
+    pub(super) fn run(&mut self, #[comptime] phase: SharePhase, members: &Members) {
+        let active = self.queue.active();
+        let keys = ceildiv(max(self.shares.keys, 1), members.width);
+        let shared = self.shares.shared(active, members) > 0;
+        let chunk = max(members.group, keys) - keys;
+        let chunks = self.shares.used_chunks(active);
+        let sellers = members.group >= keys && chunk < chunks;
+        if shared && members.group < keys {
+            self.fold(phase, members.item, active);
+        }
+        if shared && sellers {
+            self.chunk_sellers(phase, chunk, active, members);
+        }
+        if sellers {
+            let span = self.shares.span(active);
+            self.retries.scatter(chunk, span, chunks, members);
+        }
+    }
+
+    fn fold(&mut self, #[comptime] phase: SharePhase, key: u32, active: u32) {
+        let regions = self.config.railway.region_count;
+        let kind = select(
+            key < regions,
+            code_word::<ShareKey>(ShareKey::Region),
+            select(
+                key < self.shares.keys,
+                code_word::<ShareKey>(ShareKey::Company),
+                code_word::<ShareKey>(ShareKey::Idle),
+            ),
+        );
+        match kind {
+            ShareKey::REGION => {
+                let totals = self.shares.totals(key, active);
+                self.settle_region(phase, key, &totals);
+            }
+            ShareKey::COMPANY => {
+                let totals = self.shares.totals(key, active);
+                self.settle_company(phase, key - regions, &totals);
+            }
+            _ => {}
+        }
+    }
 
     fn settle_region(&mut self, #[comptime] phase: SharePhase, record: u32, totals: &ShareTotals) {
-        let base = (self.config.actors + record) as usize * RESOURCE_WORDS;
+        let resource = self.config.actors + record;
         match comptime!(phase) {
             SharePhase::Claims => {
-                accrue_demand(
-                    &mut self.resources,
-                    base + ResourceWords::PREFERRED,
-                    base + ResourceWords::PREFERRED_OVERFLOW,
-                    &totals.primary,
-                );
-                accrue_demand(
-                    &mut self.resources,
-                    base + ResourceWords::REQUESTED,
-                    base + ResourceWords::REQUEST_OVERFLOW,
-                    &totals.secondary,
-                );
-                let claims = self.resources[base + ResourceWords::CLAIMS];
-                self.resources[base + ResourceWords::CLAIMS] = claims + totals.count;
+                self.resources.accrue_preferred(resource, &totals.primary);
+                self.resources.accrue_requested(resource, &totals.secondary);
+                self.resources.add_claims(resource, totals.count);
             }
             SharePhase::Commit => {
-                WordBalance::at(&mut self.resources, base + ResourceWords::CONSUMED)
-                    .accrue(&totals.primary, &mut self.control);
+                self.resources
+                    .accrue_consumed(resource, &totals.primary, &mut self.control);
             }
         }
     }
@@ -404,48 +329,40 @@ impl FreightSettlementInput {
     ) {
         if comptime!(phase == SharePhase::Commit) {
             let firm = self.config.railway.company(company, CompanyRecord::FIRM);
-            let base = firm as usize * ACCOUNT_WORDS;
-            WordBalance::at(&mut self.accounts, base + AccountWords::SOLD)
-                .accrue(&totals.primary, &mut self.control);
-            WordBalance::at(&mut self.accounts, base + AccountWords::REVENUE)
-                .accrue(&totals.secondary, &mut self.control);
+            self.accounts.accrue(
+                firm,
+                comptime!(AccountWords::SOLD),
+                &totals.primary,
+                &mut self.control,
+            );
+            self.accounts.accrue(
+                firm,
+                comptime!(AccountWords::REVENUE),
+                &totals.secondary,
+                &mut self.control,
+            );
         }
     }
 
-    pub(super) fn fold_shares(&mut self, #[comptime] phase: SharePhase, key: u32) {
-        let regions = self.config.railway.region_count;
-        let kind = select(
-            key < regions,
-            code_word::<ShareKey>(ShareKey::Region),
-            select(
-                key < self.share_keys(),
-                code_word::<ShareKey>(ShareKey::Company),
-                code_word::<ShareKey>(ShareKey::Idle),
-            ),
-        );
-        match kind {
-            ShareKey::REGION => {
-                let totals = self.share_totals(key);
-                self.settle_region(phase, key, &totals);
-            }
-            ShareKey::COMPANY => {
-                let totals = self.share_totals(key);
-                self.settle_company(phase, key - regions, &totals);
-            }
-            _ => {}
+    fn chunk_sellers(
+        &mut self,
+        #[comptime] phase: SharePhase,
+        chunk: u32,
+        active: u32,
+        members: &Members,
+    ) {
+        let span = self.shares.span(active);
+        let start = min(chunk * span, active);
+        let end = min(start + span, active);
+        let mut slot = start + members.unit;
+        while slot < end {
+            self.seller_totals(phase, slot, active);
+            slot += members.width;
         }
-    }
-
-    pub(super) fn share_span(&self) -> u32 {
-        share_span(self.active_bookings(), self.share_chunks)
-    }
-
-    pub(super) fn used_chunks(&self) -> u32 {
-        used_share_chunks(self.active_bookings(), self.share_chunks)
     }
 
     fn slot_seller(&self, slot: u32) -> u32 {
-        self.seller(self.slot_buyer(slot))
+        self.bookings.orders.seller(self.queue.slot_buyer(slot))
     }
 
     fn seller_run(&self, slot: u32, seller: u32, active: u32) -> bool {
@@ -464,7 +381,10 @@ impl FreightSettlementInput {
         };
         let mut slot = start;
         while self.seller_run(slot, seller, active) {
-            let claim = self.record_amount(self.slot_buyer(slot), BookingWords::CLAIM);
+            let claim = self
+                .bookings
+                .records
+                .amount(self.queue.slot_buyer(slot), BookingWords::CLAIM);
             totals.primary.add(claim);
             totals.count += u32::cast_from(!equal(claim, zero()));
             slot += 1;
@@ -480,14 +400,16 @@ impl FreightSettlementInput {
         };
         let mut slot = start;
         while self.seller_run(slot, seller, active) {
-            let buyer = self.slot_buyer(slot);
-            totals.due.add(self.record_amount(buyer, BookingWords::DUE));
+            let buyer = self.queue.slot_buyer(slot);
+            totals
+                .due
+                .add(self.bookings.records.amount(buyer, BookingWords::DUE));
             totals
                 .refund
-                .add(self.record_amount(buyer, BookingWords::REFUND));
+                .add(self.bookings.records.amount(buyer, BookingWords::REFUND));
             totals
                 .used
-                .add(self.record_amount(buyer, BookingWords::USED));
+                .add(self.bookings.records.amount(buyer, BookingWords::USED));
             slot += 1;
         }
         totals
@@ -500,36 +422,39 @@ impl FreightSettlementInput {
         seller: u32,
         active: u32,
     ) {
-        let resource = seller as usize * RESOURCE_WORDS;
-        let account = seller as usize * ACCOUNT_WORDS;
         match comptime!(phase) {
             SharePhase::Claims => {
                 let totals = self.claim_run(slot, seller, active);
-                accrue_demand(
-                    &mut self.resources,
-                    resource + ResourceWords::REQUESTED,
-                    resource + ResourceWords::REQUEST_OVERFLOW,
-                    &totals.primary,
-                );
-                let claims = self.resources[resource + ResourceWords::CLAIMS];
-                self.resources[resource + ResourceWords::CLAIMS] = claims + totals.count;
+                self.resources.accrue_requested(seller, &totals.primary);
+                self.resources.add_claims(seller, totals.count);
             }
             SharePhase::Commit => {
                 let totals = self.commit_run(slot, seller, active);
-                WordBalance::at(&mut self.resources, resource + ResourceWords::CONSUMED)
-                    .accrue(&totals.due, &mut self.control);
-                WordBalance::at(&mut self.accounts, account + AccountWords::COST)
-                    .accrue(&totals.due, &mut self.control);
-                WordBalance::at(&mut self.accounts, account + AccountWords::REFUND)
-                    .accrue(&totals.refund, &mut self.control);
-                WordBalance::at(&mut self.accounts, account + AccountWords::USED)
-                    .accrue(&totals.used, &mut self.control);
+                self.resources
+                    .accrue_consumed(seller, &totals.due, &mut self.control);
+                self.accounts.accrue(
+                    seller,
+                    comptime!(AccountWords::COST),
+                    &totals.due,
+                    &mut self.control,
+                );
+                self.accounts.accrue(
+                    seller,
+                    comptime!(AccountWords::REFUND),
+                    &totals.refund,
+                    &mut self.control,
+                );
+                self.accounts.accrue(
+                    seller,
+                    comptime!(AccountWords::USED),
+                    &totals.used,
+                    &mut self.control,
+                );
             }
         }
     }
 
-    pub(super) fn seller_totals(&mut self, #[comptime] phase: SharePhase, slot: u32) {
-        let active = self.active_bookings();
+    fn seller_totals(&mut self, #[comptime] phase: SharePhase, slot: u32, active: u32) {
         if slot < active {
             let seller = self.slot_seller(slot);
             if self.seller_head(slot, seller) {

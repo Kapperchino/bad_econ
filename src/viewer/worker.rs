@@ -3,6 +3,7 @@ use super::{
     ComparisonRun, Control, Display, DisplayState, Publication, RunTarget, SharedDisplay, Speed,
     WorkerState, companies::CompanyReport,
 };
+use crate::simulation::reporting::company_report::FirmSite;
 use crate::{
     domain::{Identity, InspectionRequest, Scenario, enterprise::EnterpriseState},
     runtime::{RuntimeState, SimulationCommand},
@@ -264,7 +265,7 @@ struct ObservationUpdate {
 
 impl ObservationUpdate {
     fn new(simulation: &mut Simulation) -> Result<Self> {
-        let report = CompanyReport::new(simulation.firm_sites()?)?;
+        let report = CompanyReport::new(FirmSite::read_all(simulation)?)?;
         let mut open = report.firms.iter().peekable();
         let identities = simulation
             .actors()

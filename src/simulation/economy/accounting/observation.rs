@@ -1,4 +1,4 @@
-use crate::simulation::economy::{state::LedgerExpand, *};
+use crate::simulation::economy::*;
 
 #[cube]
 pub(crate) fn wealth_bin<L: ReadLedger>(ledger: &L, actor: u32, members: u32) -> u32 {
@@ -18,13 +18,4 @@ pub(crate) fn histogram_region(actors: &ActorTable, config: &EconomyConfig, acto
     let x = actors.x(actor) * side / config.map_size;
     let y = actors.y(actor) * side / config.map_size;
     y * side + x
-}
-
-#[cube]
-impl<'a> Ledger<'a> {
-    pub(crate) fn inspect(&self, proposals: &mut Words, parameters: &EconomyParameters, id: u32) {
-        if id < self.config.fields {
-            store(proposals, id, self.value_at(id, parameters.offset));
-        }
-    }
 }

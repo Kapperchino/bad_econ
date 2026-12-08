@@ -1448,7 +1448,7 @@ mod tests {
         let Row(seller) = scenario.row_of(Identity(3)).expect("seeded producer");
         let simulation = Simulation::new(scenario, device.clone())?;
         let count = simulation.scenario.actors();
-        let parameters = simulation.first_round_parameters(
+        let parameters = simulation.markets().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Tools),
             count,

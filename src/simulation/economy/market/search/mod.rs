@@ -62,7 +62,20 @@ pub(crate) use index::SupplySource;
 pub(crate) mod quotes;
 pub(crate) mod regions;
 pub(crate) mod road;
+use append::AppendLists;
+use bread::BreadCheckout;
+use exchange::{BrokerReservations, ExchangeRequests, QuoteExchange};
+use filter::OrderFilter;
+use fuel::FuelMatching;
+use grain::GrainSupply;
+use index::SupplyIndex;
+use local::{LocalSearch, LocalShops};
+use matching::SupplierMatching;
+use prepare::BuyerPreparation;
+use queue::CheckoutTiles;
 use quotes::QuoteSource;
+use road::RoadCandidates;
+use wholesale::WholesaleOffers;
 
 use crate::simulation::economy::flags::{
     BREAD_INDEX_WORD, GRAIN_FIRMS_WORD, INPUT_RAIL_WORD, MINIMUM_QUOTE_WORD, UNMATCHED_WORD,
@@ -70,7 +83,7 @@ use crate::simulation::economy::flags::{
 pub(crate) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) fn empty_bounds_invocations(members: usize, mode: parallel::ScanMode) -> usize {
     let lanes = match mode {
@@ -102,6 +115,12 @@ pub(crate) struct SearchInput {
     pub program: SearchProgram,
 }
 
+impl<'a> From<&'a mut SearchInputExpand> for &'a SearchInputExpand {
+    fn from(input: &'a mut SearchInputExpand) -> Self {
+        input
+    }
+}
+
 pub(crate) struct MarketSearch;
 
 #[cube]
@@ -131,23 +150,27 @@ impl Kernel for MarketSearch {
                     match comptime!(input.program.stage) {
                         SearchStage::Supply(step) => input.index_supply(step, &members),
                         SearchStage::Prepare(round) => input.prepare_buyers(round, &members),
-                        SearchStage::Match(plan) => input.match_suppliers(plan, &members),
-                        SearchStage::Fuel => input.match_fuel(&members),
+                        SearchStage::Match(plan) => {
+                            SupplierMatching::new(&input).match_suppliers(plan, &members)
+                        }
+                        SearchStage::Fuel => FuelMatching::new(&input).match_fuel(&members),
                         SearchStage::BreadOffers => {
-                            if bread::indexed(&input) {
-                                bread::search(&mut input, &members);
+                            if BreadCheckout::new(&input).indexed() {
+                                BreadCheckout::new(&input).search(&members);
                             } else {
-                                input.match_fuel(&members);
+                                FuelMatching::new(&input).match_fuel(&members);
                             }
                         }
                         SearchStage::Collect(collection) => {
-                            input.collect_local(collection, &members)
+                            LocalSearch::new(&input).collect_local(collection, &members)
                         }
                         SearchStage::Checkout(step) => input.checkout(step, &members),
                         SearchStage::Exchange(step) => input.exchange_step(step, &members),
                         SearchStage::Filter(step) => input.filter_orders(step, &members),
                         SearchStage::Compact => input.compact_orders(&members),
-                        SearchStage::Append(set) => input.append_step(set, &members),
+                        SearchStage::Append(set) => {
+                            AppendLists::of(&input).append_step(set, &members)
+                        }
                     }
                 }
             }
@@ -223,7 +246,7 @@ impl SearchInput {
 
     fn index_supply(&mut self, #[comptime] step: SupplyStep, members: &Members) {
         match comptime!(step) {
-            SupplyStep::Index => self.build_supplier_index(members),
+            SupplyStep::Index => SupplyIndex::new(self).build_supplier_index(members),
             SupplyStep::QuoteMasks => {
                 let firms = SpatialView::single_cell(&self.spatial, &self.config).firm_count();
                 quotes::index_quote_masks(
@@ -250,19 +273,19 @@ impl SearchInput {
                 comptime!(self.parameters.scan),
                 members,
             ),
-            SupplyStep::RefreshGrain => grain::refresh_supply(self, members),
-            SupplyStep::GrainFirms => grain::collect_firms(self, members),
+            SupplyStep::RefreshGrain => GrainSupply::new(self).refresh_supply(members),
+            SupplyStep::GrainFirms => GrainSupply::new(self).collect_firms(members),
             SupplyStep::ListInputOffers => {
-                wholesale::refresh_offers(self, members);
-                self.list_input_offers(members);
+                WholesaleOffers::new(self).refresh_offers(members);
+                SupplyIndex::new(self).list_input_offers(members);
             }
-            SupplyStep::IndexLocalShops => local::index_pickups(self, members),
+            SupplyStep::IndexLocalShops => LocalShops::new(self).index_pickups(members),
             SupplyStep::IndexStapleShops => {
-                wholesale::refresh_offers(self, members);
-                local::index_staple_shops(self, members);
+                WholesaleOffers::new(self).refresh_offers(members);
+                LocalShops::new(self).index_staple_shops(members);
             }
-            SupplyStep::FoldQuotes => self.fold_quotes(members),
-            SupplyStep::RoadCandidates => road::prepare(self, members),
+            SupplyStep::FoldQuotes => SupplyIndex::new(self).fold_quotes(members),
+            SupplyStep::RoadCandidates => RoadCandidates::new(self).prepare(members),
         }
     }
 
@@ -284,9 +307,9 @@ impl SearchInput {
         span: u32,
         members: &Members,
     ) {
-        let prepared = self.prepare_buyer(members.item, span, round);
+        let prepared = BuyerPreparation::new(self).prepare_buyer(members.item, span, round);
         let actors = self.config.actors;
-        self.append_item(
+        AppendLists::of(self).append_item(
             comptime!(AppendList::Jobs),
             comptime!(round.append_block()),
             members.item,
@@ -295,7 +318,7 @@ impl SearchInput {
             members,
         );
         if comptime!(round == PreparationRound::Capture) {
-            self.append_item(
+            AppendLists::of(self).append_item(
                 comptime!(AppendList::Candidates),
                 comptime!(AppendBlock::Group),
                 members.item,
@@ -308,21 +331,21 @@ impl SearchInput {
 
     fn checkout(&mut self, #[comptime] step: CheckoutStep, members: &Members) {
         match comptime!(step) {
-            CheckoutStep::OrderShops => bread::order_shops(self, members),
-            CheckoutStep::RefreshOffers => bread::refresh(self, members),
+            CheckoutStep::OrderShops => BreadCheckout::new(self).order_shops(members),
+            CheckoutStep::RefreshOffers => BreadCheckout::new(self).refresh(members),
             CheckoutStep::ListOffers => {
-                bread::list_offers(self, comptime!(OfferListing::Indexed), members)
+                BreadCheckout::new(self).list_offers(comptime!(OfferListing::Indexed), members)
             }
-            CheckoutStep::Place => bread::place(self, members),
+            CheckoutStep::Place => BreadCheckout::new(self).place(members),
             CheckoutStep::SortTiles => {
-                queue::sort(self, comptime!(queue::TileRanges::Deferred), members)
+                CheckoutTiles::new(self).sort(comptime!(queue::TileRanges::Deferred), members)
             }
             CheckoutStep::SortRanged => {
-                queue::sort(self, comptime!(queue::TileRanges::InTile), members)
+                CheckoutTiles::new(self).sort(comptime!(queue::TileRanges::InTile), members)
             }
-            CheckoutStep::MergeTiles => queue::merge(self, members),
-            CheckoutStep::Fill => bread::fill(self, members),
-            CheckoutStep::Post => bread::post(self, members),
+            CheckoutStep::MergeTiles => CheckoutTiles::new(self).merge(members),
+            CheckoutStep::Fill => BreadCheckout::new(self).fill(members),
+            CheckoutStep::Post => BreadCheckout::new(self).post(members),
         }
     }
 
@@ -330,34 +353,36 @@ impl SearchInput {
         match comptime!(step) {
             ExchangeStep::Reset => {
                 if comptime!(self.program.options.input_offers == SupplySource::Exchange) {
-                    wholesale::refresh_offers(self, members);
+                    WholesaleOffers::new(self).refresh_offers(members);
                 }
-                exchange::reset(self, members);
+                QuoteExchange::new(self).reset(members);
             }
             ExchangeStep::List => match comptime!(self.program.lanes) {
-                BrokerLanes::Serial => exchange::list(self, members),
-                BrokerLanes::Plane => exchange::list_plane(self, members),
+                BrokerLanes::Serial => QuoteExchange::new(self).list(members),
+                BrokerLanes::Plane => QuoteExchange::new(self).list_plane(members),
             },
             ExchangeStep::Share(propagation) => match comptime!(self.program.lanes) {
-                BrokerLanes::Serial => exchange::share(self, propagation, members),
-                BrokerLanes::Plane => exchange::share_plane(self, propagation, members),
+                BrokerLanes::Serial => QuoteExchange::new(self).share(propagation, members),
+                BrokerLanes::Plane => QuoteExchange::new(self).share_plane(propagation, members),
             },
-            ExchangeStep::Request => exchange::request(self, members),
-            ExchangeStep::Enqueue => exchange::enqueue(self, members),
-            ExchangeStep::QueueShortfalls => exchange::queue_shortfalls(self, members),
-            ExchangeStep::RetryCapacity => exchange::retry_capacity(self, members),
-            ExchangeStep::Discover(buyers) => exchange::discover(self, buyers, members),
-            ExchangeStep::Publish => exchange::publish(self, members),
-            ExchangeStep::Reserve => exchange::reserve(self, members),
+            ExchangeStep::Request => ExchangeRequests::new(self).request(members),
+            ExchangeStep::Enqueue => ExchangeRequests::new(self).enqueue(members),
+            ExchangeStep::QueueShortfalls => {
+                BrokerReservations::new(self).queue_shortfalls(members)
+            }
+            ExchangeStep::RetryCapacity => BrokerReservations::new(self).retry_capacity(members),
+            ExchangeStep::Discover(buyers) => ExchangeRequests::new(self).discover(buyers, members),
+            ExchangeStep::Publish => BrokerReservations::new(self).publish(members),
+            ExchangeStep::Reserve => BrokerReservations::new(self).reserve(members),
         }
     }
 
     fn filter_orders(&mut self, #[comptime] step: FilterStep, members: &Members) {
         match comptime!(step) {
-            FilterStep::StockLimits => filter::stock_limits(self, members),
-            FilterStep::Buyers => filter::buyers(self, members),
-            FilterStep::Orders => filter::orders(self, members),
-            FilterStep::Finish => filter::finish(self, members),
+            FilterStep::StockLimits => OrderFilter::new(self).stock_limits(members),
+            FilterStep::Buyers => OrderFilter::new(self).buyers(members),
+            FilterStep::Orders => OrderFilter::new(self).orders(members),
+            FilterStep::Finish => OrderFilter::new(self).finish(members),
             FilterStep::Fold => filter::fold_finished(
                 &self.config,
                 &self.spatial,
@@ -370,7 +395,6 @@ impl SearchInput {
     }
 
     fn compact_orders(&mut self, members: &Members) {
-        let mut economy = EconomyView::new(&self.state, &self.actors, &self.config);
         if KernelFaults::load(&self.control).is_empty() {
             compact(
                 &self.proposals,
@@ -385,57 +409,60 @@ impl SearchInput {
                 self.parameters.market,
                 MarketFlag::Consumer(_) | MarketFlag::Household
             )) {
-                let job = members.item;
-                if job < self.control[SEARCHES_WORD] {
-                    let actor = Columns::<SearchColumn>::new(&self.searches, self.config.actors)
-                        .get(SearchColumn::Jobs, job);
-                    let peer = self.proposals.get(
-                        actor * comptime!(ProposalLayout::WORDS as u32)
-                            + comptime!(ProposalLayout::ACTOR as u32),
-                    );
-                    if peer != NO_ACTOR {
-                        let mut status = clearing::buyer_settlement(
-                            &mut self.tables,
-                            &mut economy,
-                            &mut self.proposals,
-                            &mut self.control,
-                            &self.parameters,
-                            actor,
-                            peer,
-                            comptime!(Posting::CheckActor),
-                        );
-                        if comptime!(self.parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
-                            let position = SettlementRotation::new(
-                                self.parameters.settlement_rotation,
-                                self.parameters.count,
-                            )
-                            .position(actor);
-                            let kept = SuccessBitmap::new(
-                                &self.successes,
-                                self.parameters.count,
-                                self.config.actors,
-                            )
-                            .flag(position);
-                            if kept == 0 {
-                                status.replace(clearing::empty_seller_settlement(
-                                    &mut economy,
-                                    &self.proposals,
-                                    &mut self.control,
-                                    &self.parameters,
-                                    actor,
-                                    peer,
-                                    &status,
-                                ));
-                            }
-                        }
-                        status.store(
-                            &mut self.scratch,
-                            scratch_slot(ScratchRegion::Statuses, self.parameters.count, actor),
-                        );
-                    }
-                }
+                self.settle_compacted(members.item);
             }
         }
+    }
+
+    fn settle_compacted(&mut self, job: u32) {
+        if job < self.control[SEARCHES_WORD] {
+            let actor = Columns::<SearchColumn>::new(&self.searches, self.config.actors)
+                .get(SearchColumn::Jobs, job);
+            let peer = self.proposals.get(
+                actor * comptime!(ProposalLayout::WORDS as u32)
+                    + comptime!(ProposalLayout::ACTOR as u32),
+            );
+            if peer != NO_ACTOR {
+                self.settle_buyer(actor, peer);
+            }
+        }
+    }
+
+    fn settle_buyer(&mut self, actor: u32, peer: u32) {
+        let mut economy = EconomyView::new(&self.state, &self.actors, &self.config);
+        let mut status = clearing::buyer_settlement(
+            &mut self.tables,
+            &mut economy,
+            &mut self.proposals,
+            &mut self.control,
+            &self.parameters,
+            actor,
+            peer,
+            comptime!(Posting::CheckActor),
+        );
+        if comptime!(self.parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
+            let position =
+                SettlementRotation::new(self.parameters.settlement_rotation, self.parameters.count)
+                    .position(actor);
+            let kept =
+                SuccessBitmap::new(&self.successes, self.parameters.count, self.config.actors)
+                    .flag(position);
+            if kept == 0 {
+                status.replace(clearing::empty_seller_settlement(
+                    &mut economy,
+                    &self.proposals,
+                    &mut self.control,
+                    &self.parameters,
+                    actor,
+                    peer,
+                    &status,
+                ));
+            }
+        }
+        status.store(
+            &mut self.scratch,
+            scratch_slot(ScratchRegion::Statuses, self.parameters.count, actor),
+        );
     }
 }
 

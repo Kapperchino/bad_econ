@@ -2,7 +2,6 @@ pub(crate) mod opening;
 
 use crate::domain::{Economy, codes::word_codes};
 use crate::simulation::economy::*;
-use crate::simulation::storage::codes::CodeExpand;
 
 const CONSTRUCTION_KIND: u32 = Good::Construction as u32;
 
@@ -13,19 +12,6 @@ word_codes! {
         Rentals = 1 => RENTALS_WORD,
         Railway = 2 => RAILWAY_WORD,
         Merchant = 3 => MERCHANT_WORD,
-    }
-}
-
-#[cube]
-impl Code<ActorKind> {
-    pub(crate) fn is_trading_firm(&self) -> bool {
-        !self.is_household()
-            && self.is_not(comptime!(ActorKind::Firm(Good::Housing)))
-            && self.is_not(comptime!(ActorKind::Firm(Good::Railway)))
-    }
-
-    fn produces_staple(&self) -> bool {
-        self.produces(Good::Grain) || self.produces(Good::Flour) || self.produces(Good::Bread)
     }
 }
 

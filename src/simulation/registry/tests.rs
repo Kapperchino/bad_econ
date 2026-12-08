@@ -137,8 +137,8 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
         .context("loading unclaimed estates")?;
     let mut replay = Simulation::from_checkpoint(original.checkpoint()?, device(64)?)
         .context("restoring unclaimed estates")?;
-    original.commit_enterprises()?;
-    replay.commit_enterprises()?;
+    original.enterprises().commit_enterprises()?;
+    replay.enterprises().commit_enterprises()?;
     observed(&mut original)?;
     observed(&mut replay)?;
     let waiting = original.download()?;
@@ -152,7 +152,7 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
     );
     for simulation in [&mut original, &mut replay] {
         simulation.clock.day = 30;
-        simulation.commit_enterprises()?;
+        simulation.enterprises().commit_enterprises()?;
         observed(simulation)?;
     }
     let settled = original.download()?;
@@ -237,7 +237,7 @@ fn gpu_estate_settlement_preserves_the_owner_of_the_heirs_migration_destination(
     requests[1] = RequestWord::targeting(RequestKind::Move, destination);
     let pending = pending_requests(&gpu, &requests)?;
     let plan = registry_plan(&scenario, &gpu, &pending)?.context("sparse settlement")?;
-    gpu.commit_registry(plan, &pending)?;
+    gpu.transitions().commit_registry(plan, &pending)?;
     observed(&mut gpu)?;
     let settled = gpu.download()?;
     assert_eq!(settled.actors.at(destination).owner, Row(3));
@@ -260,7 +260,7 @@ fn gpu_unfunded_dense_migration_records_an_overflow_fault() -> Result<()> {
     requests[1] = RequestWord::targeting(RequestKind::Move, scenario.population_rows());
     let pending = pending_requests(&gpu, &requests)?;
     let plan = registry_plan(&scenario, &gpu, &pending)?.context("dense migration")?;
-    assert!(gpu.commit_registry(plan, &[]).is_err());
+    assert!(gpu.transitions().commit_registry(plan, &[]).is_err());
     let faults = FaultFlags::read(&gpu.device.read(&gpu.economy.control)?)?;
     assert!(faults.contains(FaultFlags::ARITHMETIC_OVERFLOW));
     Ok(())
@@ -326,7 +326,7 @@ fn gpu_food_migration_pays_living_suppliers_and_skips_estates() -> Result<()> {
         initial.set(Field::Shortage, 1, 1);
         initial.set(Field::FoodAccess, 1, FoodAccess::MissingSupply as u64);
         let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
-        gpu.commit_enterprises()?;
+        gpu.enterprises().commit_enterprises()?;
         observed(&mut gpu)?;
         let settled = gpu.download()?;
         match deceased {
@@ -358,7 +358,7 @@ fn gpu_estates_retain_assets_without_a_surviving_household() -> Result<()> {
     let scenario = Scenario::baseline(3, 42, Experiment::Concentrated)?;
     let initial = estate_fixture(&scenario, 29, &[0, 1, 2])?;
     let mut gpu = Simulation::from_state(scenario, initial.clone(), device(64)?)?;
-    gpu.commit_enterprises()?;
+    gpu.enterprises().commit_enterprises()?;
     observed(&mut gpu)?;
     let settled = gpu.download()?;
     assert_eq!(settled.ownership, initial.ownership);
@@ -404,7 +404,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
         .as_ref()
         .context("finance runtime")?
         .phase(&gpu.device, &gpu.economy.state, 29, FinanceStage::Lending)?;
-    gpu.commit_enterprises()?;
+    gpu.enterprises().commit_enterprises()?;
     observed(&mut gpu)?;
     let waiting = gpu.download()?;
     assert_eq!(
@@ -423,7 +423,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
         .as_ref()
         .context("finance runtime")?
         .phase(&gpu.device, &gpu.economy.state, 60, FinanceStage::Opening)?;
-    gpu.commit_enterprises()?;
+    gpu.enterprises().commit_enterprises()?;
     observed(&mut gpu)?;
     let settled = gpu.download()?;
     assert_eq!(
@@ -564,11 +564,11 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
             &gpu.runtimes.migrations,
             &pending,
         )? {
-            Some(growth) => gpu.commit_entries(growth, &pending)?,
+            Some(growth) => gpu.entries().commit_entries(growth, &pending)?,
             None => {
                 let plan = registry_plan(&scenario, &gpu, &pending)?
                     .context("parent estates must use sparse GPU settlement")?;
-                gpu.commit_registry(plan, &pending)?;
+                gpu.transitions().commit_registry(plan, &pending)?;
             }
         }
         assert!(gpu.readback_bytes() - before < initial.values.len() as u64);
@@ -686,7 +686,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
         &pending,
     )?
     .context("household growth should use the GPU")?;
-    gpu.commit_entries(growth, &pending)?;
+    gpu.entries().commit_entries(growth, &pending)?;
     let mut expected = reference.download()?;
     let people = reference
         .runtimes
@@ -710,7 +710,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
         .context("reference household rebuild")?;
     assert_eq!(gpu.download()?, reference.download()?);
     assert_eq!(gpu.snapshot, reference.snapshot);
-    gpu.copy_audited(CopyDirection::Save)?;
+    gpu.transfer().copy_audited(CopyDirection::Save)?;
     let checkpoint = gpu.checkpoint().context("grown household checkpoint")?;
     let restored = Simulation::from_checkpoint(checkpoint, device(64)?)?;
     for simulation in [&gpu, &restored] {
@@ -850,7 +850,7 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
             let before = gpu.download()?;
             let budget = gpu.device.memory_budget;
             gpu.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
-            assert!(gpu.commit_entries(growth, &pending).is_err());
+            assert!(gpu.entries().commit_entries(growth, &pending).is_err());
             gpu.device.memory_budget = budget;
             assert_eq!(gpu.download()?, before);
         }
@@ -864,7 +864,9 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
         let previous_state = gpu.economy.state.clone();
         let previous_audited = gpu.recovery.audited.clone();
         let previous_stride = gpu.economy.config.state_stride;
-        gpu.commit_entries(growth, &pending).context("GPU growth")?;
+        gpu.entries()
+            .commit_entries(growth, &pending)
+            .context("GPU growth")?;
         if gpu.actors().len() <= previous_stride as usize {
             assert!(tensor::same_buffer(&previous_state, &gpu.economy.state));
         }
@@ -899,7 +901,7 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
         }
         assert_eq!(grown, reference.download()?, "growth {day}");
         assert_eq!(gpu.snapshot, reference.snapshot, "growth {day}");
-        gpu.copy_audited(CopyDirection::Save)?;
+        gpu.transfer().copy_audited(CopyDirection::Save)?;
         gpu.advance()?;
         reference.advance()?;
         assert_eq!(gpu.download()?, reference.download()?, "day {day}");
@@ -986,18 +988,18 @@ fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment
         let plan = registry_plan(&scenario, &gpu, &pending)?.context("sparse settlements")?;
         let budget = gpu.device.memory_budget;
         gpu.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
-        assert!(gpu.commit_registry(plan, &pending).is_err());
+        assert!(gpu.transitions().commit_registry(plan, &pending).is_err());
         gpu.device.memory_budget = budget;
         assert_eq!(gpu.download()?, initial);
         let plan = registry_plan(&scenario, &gpu, &pending)?.context("sparse settlements")?;
         let readback = gpu.readback_bytes();
-        gpu.commit_registry(plan, &pending)?;
+        gpu.transitions().commit_registry(plan, &pending)?;
         assert!(gpu.readback_bytes() - readback < 20 * scenario.fields() as u64 * 8);
         enterprise::transitions(&mut initial, &scenario, &requests)?;
         let mut reference = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
         assert_eq!(gpu.download()?, reference.download()?);
         assert_eq!(gpu.snapshot, reference.snapshot);
-        gpu.copy_audited(CopyDirection::Save)?;
+        gpu.transfer().copy_audited(CopyDirection::Save)?;
         for _ in 0..3 {
             gpu.advance()?;
             reference.advance()?;
@@ -1043,7 +1045,7 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
     requests[9] = RequestWord::bare(RequestKind::Close);
     let pending = pending_requests(&gpu, &requests)?;
     let plan = registry_plan(&scenario, &gpu, &pending)?.context("company settlement")?;
-    gpu.commit_registry(plan, &pending)?;
+    gpu.transitions().commit_registry(plan, &pending)?;
     observed(&mut gpu)?;
     enterprise::transitions(&mut expected, &scenario, &requests)?;
     let actual = gpu.download()?;
@@ -1073,7 +1075,7 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
         actual.get(Field::EnterpriseStatus, 9),
         EnterpriseState::Closed as u64
     );
-    gpu.copy_audited(CopyDirection::Save)?;
+    gpu.transfer().copy_audited(CopyDirection::Save)?;
     gpu.checkpoint()?.restore()?;
     Ok(())
 }
@@ -1113,10 +1115,17 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
         };
         let budget = simulation.device.memory_budget;
         simulation.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
-        assert!(simulation.commit_registry(plan(&simulation)?, &[]).is_err());
+        let rejected = plan(&simulation)?;
+        assert!(
+            simulation
+                .transitions()
+                .commit_registry(rejected, &[])
+                .is_err()
+        );
         simulation.device.memory_budget = budget;
         assert_eq!(simulation.download()?, expected);
-        simulation.commit_registry(plan(&simulation)?, &[])?;
+        let accepted = plan(&simulation)?;
+        simulation.transitions().commit_registry(accepted, &[])?;
         observed(&mut simulation)?;
         enterprise::transitions(&mut expected, &scenario, &requests)?;
         assert_eq!(simulation.download()?, expected);

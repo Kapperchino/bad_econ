@@ -1,9 +1,12 @@
 use super::submission::MarketBuyers;
 use super::{
     CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MarketTurn,
-    MatchingRound, MatchingState, ProvisionMarket, Provisioning,
+    MatchingRound, MatchingState, Provisioning,
 };
+use crate::domain::Scenario;
 use crate::domain::{Good, Market, Phase, PhaseEvidence};
+use crate::simulation::market::ConsumerReserves;
+use crate::simulation::market::FoodIncome;
 use crate::simulation::{
     Simulation, Trace,
     economy::{
@@ -22,7 +25,142 @@ use crate::simulation::{
 };
 use anyhow::Result;
 
+pub(crate) struct ProvisionMarket {
+    market: Market,
+    provisioning: Provisioning,
+}
+
 impl ProvisionMarket {
+    pub(crate) fn provision(
+        simulation: &mut Simulation,
+        trace: Trace,
+        evidence: &mut PhaseEvidence,
+    ) -> Result<()> {
+        exchange::begin_day(simulation);
+        simulation.refresh_freight_quotes();
+        economy::market::search::wholesale::publish(simulation.gpu());
+        simulation.modes.freight_activity = FreightActivity::measure(simulation)?;
+        if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) = (
+            simulation.modes.freight_activity,
+            simulation.modes.freight_execution,
+            trace,
+        ) {
+            freight::reserve_active_market(&simulation.device, &mut simulation.economy.config)?;
+        }
+        let heating = simulation.economy.config.heating_per_person;
+        let availability = match simulation.modes.freight_activity {
+            FreightActivity::Dormant => railway::RouteAvailability::Dormant,
+            _ => railway::RouteAvailability::Available,
+        };
+        let routing = simulation
+            .economy
+            .config
+            .railway
+            .replace_route_availability(availability);
+        let result = Self::sequence(&simulation.scenario)
+            .into_iter()
+            .filter(|request| match (request.market, request.provisioning) {
+                (Market::Consumer(Good::Coal | Good::Wood), Provisioning::Minimum) => heating > 2,
+                (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
+                _ => true,
+            })
+            .try_for_each(|request| request.clear(simulation, trace, evidence));
+        if let (FreightExecution::Buffered, Trace::Discard) =
+            (simulation.modes.freight_execution, trace)
+        {
+            simulation.railways(RailStage::DormantDemand);
+        }
+        simulation
+            .economy
+            .config
+            .railway
+            .replace_route_availability(routing);
+        result?;
+        let parameters = simulation.markets().phase_parameters(
+            Phase::ProvisionPurchase,
+            Market::Household,
+            0,
+        )?;
+        simulation.feedback().feedback_operation(
+            EconomyStage::ApplyFeedback,
+            simulation.metadata.actors.len(),
+            &parameters,
+        );
+        economy::transport::cartage::dispatch(
+            simulation.gpu(),
+            &simulation.economy.control,
+            simulation.clock.kernel_day()?,
+            simulation.scenario.config().seed,
+            &simulation.market.searches.requests,
+            &simulation.market.work.proposals,
+        );
+        let [feedback, cartage] = simulation.device.read_ranges([
+            crate::simulation::gpu::device::WordRange::prefix(
+                &simulation.market.work.feedback,
+                FAULT_WORD + FAULT_KINDS,
+            ),
+            crate::simulation::gpu::device::WordRange::prefix(
+                &simulation.economy.control,
+                CONTROL_WORDS,
+            ),
+        ])?;
+        simulation
+            .clearing()
+            .record_market_result(ControlWords::from(cartage).layout()?, evidence)?;
+        let mut faults = FaultFlags::read(&feedback)?;
+        let capacity = faults.contains(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
+        faults.remove(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
+        faults.into_result()?;
+        (!capacity).then_some(()).ok_or(StapleCapacityDemand)?;
+        simulation.modes.market_replay = MarketReplay::Reusable;
+        Ok(())
+    }
+
+    fn sequence(scenario: &Scenario) -> Vec<Self> {
+        let markets = scenario.goods_markets();
+        let standard = |market| Self {
+            market,
+            provisioning: Provisioning::Standard,
+        };
+        match scenario.config().food.map(|food| food.income) {
+            Some(FoodIncome::PurchasingPower) => {
+                let inputs = markets
+                    .iter()
+                    .copied()
+                    .filter(|market| matches!(market, Market::Input(_)))
+                    .map(standard);
+                let necessities = [Provisioning::Minimum, Provisioning::Choice]
+                    .into_iter()
+                    .flat_map(|provisioning| {
+                        [
+                            Market::Household,
+                            Market::Consumer(Good::Coal),
+                            Market::Consumer(Good::Wood),
+                        ]
+                        .into_iter()
+                        .map(move |market| Self {
+                            market,
+                            provisioning,
+                        })
+                    });
+                let consumers = markets.iter().copied()
+                    .filter(|market| matches!(market, Market::Consumer(good) if !matches!(good, Good::Coal | Good::Wood)))
+                    .enumerate()
+                    .map(|(index, market)| Self {
+                        market,
+                        provisioning: Provisioning::Nonfuel {
+                            reserves: match index {
+                                0 => ConsumerReserves::Capture,
+                                _ => ConsumerReserves::Cached,
+                            },
+                        },
+                    });
+                inputs.chain(necessities).chain(consumers).collect()
+            }
+            _ => markets.into_iter().map(standard).collect(),
+        }
+    }
+
     fn clear(
         self,
         simulation: &mut Simulation,
@@ -30,18 +168,16 @@ impl ProvisionMarket {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         let market = self.market;
-        let observes = simulation.staple_requests(market);
+        let observes = simulation.feedback().staple_requests(market);
         if let (
             StapleRequests::Observed,
             Provisioning::Standard | Provisioning::Minimum | Provisioning::Nonfuel { .. },
         ) = (observes, self.provisioning)
         {
-            simulation.clear_staple_observations();
+            simulation.feedback().clear_staple_observations();
         }
         let last = match market {
-            Market::Household => {
-                simulation.clear_bread_orders(trace, self.provisioning, evidence)?
-            }
+            Market::Household => self.clear_bread_orders(simulation, trace, evidence)?,
             _ => self.clear_rounds(simulation, trace, evidence)?,
         };
         if let (
@@ -49,20 +185,22 @@ impl ProvisionMarket {
             Provisioning::Standard | Provisioning::Choice | Provisioning::Nonfuel { .. },
         ) = (observes, self.provisioning)
         {
-            simulation.publish_staple_observations();
+            simulation.feedback().publish_staple_observations();
         }
-        simulation.retail_feedback(market, last, self.provisioning)?;
+        simulation
+            .feedback()
+            .retail_feedback(market, last, self.provisioning)?;
         if let (Market::Household, Some(_), Provisioning::Standard | Provisioning::Choice) =
             (market, simulation.scenario.config().rent, self.provisioning)
         {
-            let parameters = simulation.parameters(
+            let parameters = simulation.markets().parameters(
                 Phase::ProvisionPurchase,
                 market,
                 simulation.metadata.actors.len(),
                 MatchingRound::LAST,
                 self.provisioning,
             )?;
-            simulation.run_stage(
+            simulation.markets().run_stage(
                 EconomyStage::HouseholdRent,
                 simulation.metadata.actors.len(),
                 &parameters,
@@ -79,7 +217,9 @@ impl ProvisionMarket {
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingRound> {
         let market = self.market;
-        let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
+        let rounds = self
+            .provisioning
+            .rounds(simulation.markets().matching_rounds(market));
         let turn = |round| MarketTurn::provision(market, trace, round, self.provisioning);
         let (_, last) = (0..rounds).map(MatchingRound::new).try_fold(
             (MatchingState::Searching, MatchingRound::FIRST),
@@ -95,10 +235,16 @@ impl ProvisionMarket {
                     Provisioning::Standard,
                     Market::Consumer(Good::Coal | Good::Wood),
                     true,
-                ) => Ok((simulation.run_market(turn(round), evidence)?, round)),
-                (MatchingState::DeviceInput { capacity }, _, _, _) => {
-                    Ok((simulation.continue_input(turn(round), capacity)?, round))
-                }
+                ) => Ok((
+                    simulation.clearing().run_market(turn(round), evidence)?,
+                    round,
+                )),
+                (MatchingState::DeviceInput { capacity }, _, _, _) => Ok((
+                    simulation
+                        .clearing()
+                        .continue_input(turn(round), capacity)?,
+                    round,
+                )),
                 _ => Ok::<_, anyhow::Error>((MatchingState::Exhausted, last)),
             },
         )?;
@@ -115,7 +261,7 @@ impl ProvisionMarket {
             0 => Ok(last),
             buyers => {
                 let round = MatchingRound::new(rounds);
-                simulation.clear_device_market(
+                simulation.clearing().clear_device_market(
                     turn(round),
                     evidence,
                     MarketBuyers::SellerRetries(buyers),
@@ -124,32 +270,33 @@ impl ProvisionMarket {
             }
         }
     }
-}
 
-impl Simulation {
     fn clear_bread_orders(
-        &mut self,
+        &self,
+        simulation: &mut Simulation,
         trace: Trace,
-        provisioning: Provisioning,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingRound> {
         let mut round = MatchingRound::FIRST;
         let mut matching = MatchingState::Searching;
         while !matches!(matching, MatchingState::Exhausted) {
-            let turn = MarketTurn::provision(Market::Household, trace, round, provisioning);
+            let turn = MarketTurn::provision(Market::Household, trace, round, self.provisioning);
             (matching, round) = match matching {
                 MatchingState::BreadOrders { capacity, queue } => (
-                    self.continue_checkout(turn, capacity, queue)?,
+                    Self::continue_checkout(simulation, turn, capacity, queue)?,
                     round.after(CHECKOUT_BATCH_ROUNDS),
                 ),
-                _ => (self.device_market(turn, evidence)?, round.next()),
+                _ => (
+                    simulation.clearing().device_market(turn, evidence)?,
+                    round.next(),
+                ),
             };
         }
         Ok(round)
     }
 
     fn continue_checkout(
-        &mut self,
+        simulation: &mut Simulation,
         turn: MarketTurn,
         capacity: usize,
         queue: CheckoutQueue,
@@ -158,7 +305,7 @@ impl Simulation {
             configuration::CHECKOUT_CLOCK_START, market::CheckoutClock, parameters::MarketClock,
         };
         let mut round = MarketRound::new(
-            self,
+            simulation,
             MarketTurn {
                 trace: Trace::Discard,
                 ..turn
@@ -171,7 +318,8 @@ impl Simulation {
             rotations: Default::default(),
         };
         for (offset, rotation) in clock.rotations.iter_mut().enumerate() {
-            *rotation = self
+            *rotation = simulation
+                .markets()
                 .parameters(
                     Phase::ProvisionPurchase,
                     Market::Household,
@@ -182,16 +330,20 @@ impl Simulation {
                 .settlement_rotation;
         }
         let table = word_slice(
-            &self.economy.config.market_table,
+            &simulation.economy.config.market_table,
             CHECKOUT_CLOCK_START,
             CheckoutClock::WORDS,
         );
-        self.device.write(&table, bytemuck::cast_slice(&[clock]));
-        round.submit_checkout_continuation(self, queue)?;
+        simulation
+            .device
+            .write(&table, bytemuck::cast_slice(&[clock]));
+        round
+            .submission()
+            .submit_checkout_continuation(simulation, queue)?;
         Ok(
             match ControlWords::single(
-                &self.device,
-                &self.economy.control,
+                &simulation.device,
+                &simulation.economy.control,
                 flags::BREAD_FILLED_WORD,
             )? {
                 0 => MatchingState::Exhausted,
@@ -199,86 +351,7 @@ impl Simulation {
             },
         )
     }
-
-    pub(crate) fn provision(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
-        exchange::begin_day(self);
-        self.refresh_freight_quotes();
-        economy::market::search::wholesale::publish(self.gpu());
-        self.modes.freight_activity = self.measure_freight_activity()?;
-        if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) = (
-            self.modes.freight_activity,
-            self.modes.freight_execution,
-            trace,
-        ) {
-            freight::reserve_active_market(&self.device, &mut self.economy.config)?;
-        }
-        let heating = self.economy.config.heating_per_person;
-        let availability = match self.modes.freight_activity {
-            FreightActivity::Dormant => railway::RouteAvailability::Dormant,
-            _ => railway::RouteAvailability::Available,
-        };
-        let routing = self
-            .economy
-            .config
-            .railway
-            .replace_route_availability(availability);
-        let result = ProvisionMarket::sequence(&self.scenario)
-            .into_iter()
-            .filter(|request| match (request.market, request.provisioning) {
-                (Market::Consumer(Good::Coal | Good::Wood), Provisioning::Minimum) => heating > 2,
-                (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
-                _ => true,
-            })
-            .try_for_each(|request| request.clear(self, trace, evidence));
-        if let (FreightExecution::Buffered, Trace::Discard) = (self.modes.freight_execution, trace)
-        {
-            self.railways(RailStage::DormantDemand);
-        }
-        self.economy
-            .config
-            .railway
-            .replace_route_availability(routing);
-        result?;
-        let parameters = self.phase_parameters(Phase::ProvisionPurchase, Market::Household, 0)?;
-        self.feedback_operation(
-            EconomyStage::ApplyFeedback,
-            self.metadata.actors.len(),
-            &parameters,
-        );
-        economy::transport::cartage::dispatch(
-            self.gpu(),
-            &self.economy.control,
-            self.clock.kernel_day()?,
-            self.scenario.config().seed,
-            &self.market.searches.requests,
-            &self.market.work.proposals,
-        );
-        let [feedback, cartage] = self.device.read_ranges([
-            crate::simulation::gpu::device::WordRange::prefix(
-                &self.market.work.feedback,
-                FAULT_WORD + FAULT_KINDS,
-            ),
-            crate::simulation::gpu::device::WordRange::prefix(&self.economy.control, CONTROL_WORDS),
-        ])?;
-        self.record_market_result(ControlWords::from(cartage).layout()?, evidence)?;
-        let mut faults = FaultFlags::read(&feedback)?;
-        let capacity = faults.contains(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
-        faults.remove(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
-        faults.into_result()?;
-        (!capacity).then_some(()).ok_or(StapleCapacityDemand)?;
-        self.modes.market_replay = MarketReplay::Reusable;
-        Ok(())
-    }
-    fn measure_freight_activity(&mut self) -> Result<FreightActivity> {
-        Ok(match self.scenario.config().railway.companies.len() {
-            0 => FreightActivity::Dormant,
-            _ => FreightActivity::observed(
-                self.economy.config.railway.operating_counts(&self.device)?,
-            ),
-        })
-    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,7 +454,7 @@ mod tests {
         );
         upload(&simulation, initial);
         simulation.clock.day = day;
-        simulation.device_market(
+        simulation.clearing().device_market(
             crate::simulation::market::MarketTurn::standard(
                 Market::Input(Good::Tools),
                 Phase::ProvisionPurchase,
@@ -913,7 +986,7 @@ mod seller_feedback_canary {
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
             for trace in [Trace::Discard, Trace::Record] {
                 let mut first = fixture(&device, case)?;
-                let matching = first.device_market(
+                let matching = first.clearing().device_market(
                     crate::simulation::market::MarketTurn {
                         provisioning: Provisioning::Choice,
                         ..crate::simulation::market::MarketTurn::standard(
@@ -967,7 +1040,7 @@ mod seller_feedback_canary {
                     provisioning: Provisioning::Choice,
                 }
                 .clear(&mut full, trace, &mut PhaseEvidence::default())?;
-                full.fault_check()?;
+                full.faults().check()?;
                 let records = full.download()?;
                 let order_field = full.scenario.layout().column(LayoutColumn::Retail {
                     account: RetailAccount::Orders,
@@ -1047,7 +1120,7 @@ mod seller_feedback_canary {
                 provisioning: Provisioning::Standard,
             }
             .clear(&mut simulation, trace, &mut PhaseEvidence::default())?;
-            simulation.fault_check()?;
+            simulation.faults().check()?;
             let state = simulation.download()?;
             let mut purchases = [0, 1, 2].map(|buyer| state.get(Field::Flour, buyer));
             purchases.sort();
@@ -1146,7 +1219,7 @@ mod continuation {
         let feedback = vec![0; simulation.market.work.feedback.meta.num_elements()];
         device.write(&simulation.market.work.feedback, &feedback);
         for round in 1..simulation.economy.config.grain_rounds {
-            simulation.continue_input(
+            simulation.clearing().continue_input(
                 crate::simulation::market::MarketTurn::standard(
                     crate::domain::Market::Input(Good::Grain),
                     Phase::ProvisionPurchase,
@@ -1256,7 +1329,7 @@ mod shop_knowledge {
             provisioning: Provisioning::Choice,
         }
         .clear(&mut simulation, trace, &mut PhaseEvidence::default())?;
-        simulation.fault_check()?;
+        simulation.faults().check()?;
         simulation.download()
     }
 

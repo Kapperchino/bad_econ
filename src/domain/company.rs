@@ -173,27 +173,3 @@ impl<'a> CompanyRegistry<'a> {
         })
     }
 }
-
-impl State {
-    pub(crate) fn company_founders(&self) -> BTreeMap<Identity, Identity> {
-        self.companies
-            .iter()
-            .flat_map(|company| company.sites.iter().map(|&id| (id, company.identity)))
-            .collect()
-    }
-
-    pub fn company(&self, site: Identity) -> Option<&Company> {
-        self.companies
-            .iter()
-            .find(|company| company.sites.contains(&site))
-    }
-
-    pub fn company_identity(&self, site: Identity) -> Identity {
-        self.company(site).map_or(site, |company| company.identity)
-    }
-
-    pub fn company_sites(&self, site: Identity) -> Vec<Identity> {
-        self.company(site)
-            .map_or_else(|| vec![site], |company| company.sites.clone())
-    }
-}

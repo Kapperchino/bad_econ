@@ -2,49 +2,10 @@ mod topology;
 
 use super::*;
 use crate::domain::{Identity, Row};
-use crate::simulation::storage::tiles::Words;
 use crate::simulation::system::AsBufferArg;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use topology::NetworkTopology;
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum RailService {
-    Absent,
-    Operating,
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub struct RailNetwork {
-    #[cube(comptime)]
-    pub service: RailService,
-    #[cube(comptime)]
-    pub indexing: RouteStorage,
-    pub route_nodes: u32,
-    pub nodes: u32,
-    pub route_index: u32,
-    pub route_rows: u32,
-    pub company_count: u32,
-    pub segment_count: u32,
-    pub speed_multiplier: u32,
-    pub length_unit: u32,
-    pub stations: Words,
-    pub access: Words,
-    pub companies: Words,
-    pub station_companies: Words,
-    pub access_rights: Words,
-    pub segments: Words,
-    pub materials: Words,
-    pub routes: Words,
-    pub quotes: Words,
-    pub regions: Words,
-    pub segment_regions: Words,
-    pub region_count: u32,
-    pub region_base: u32,
-    pub region_blocks: u32,
-    pub initial_actors: u32,
-    pub units_per_level: u32,
-}
 
 #[derive(Clone)]
 pub(super) struct RailTopology {

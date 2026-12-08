@@ -19,22 +19,13 @@ pub(crate) struct FirmSite {
     pub profit: i128,
 }
 
-impl Simulation {
-    fn column_words(&self, column: impl Into<ColumnIndex>, rows: Range<usize>) -> WordRange<'_> {
-        WordRange {
-            tensor: &self.economy.state,
-            start: (column.into().get() * self.economy.config.state_stride as usize + rows.start)
-                * TICK_WORDS,
-            words: rows.len() * TICK_WORDS,
-        }
-    }
-
-    pub(crate) fn firm_sites(&mut self) -> Result<Vec<FirmSite>> {
-        let actors = &self.metadata.actors;
+impl FirmSite {
+    pub(crate) fn read_all(simulation: &Simulation) -> Result<Vec<Self>> {
+        let actors = &simulation.metadata.actors;
         let start = actors.firm_indices().next().unwrap_or(actors.len());
         let read = |field: Field| -> Result<Vec<u64>> {
-            let range = self.column_words(field, start..actors.len());
-            Ok(decode(&self.device.read_range(
+            let range = column_words(simulation, field, start..actors.len());
+            Ok(decode(&simulation.device.read_range(
                 range.tensor,
                 range.start,
                 range.words,
@@ -44,13 +35,13 @@ impl Simulation {
         let models = read(Field::EnterpriseModel)?;
         let opening = read(Field::BusinessOpeningCash)?;
         let closing = read(Field::BusinessClosingCash)?;
-        let founders = CompanyFounders::from(self.metadata.company_founders());
+        let founders = CompanyFounders::from(simulation.metadata.company_founders());
         actors
             .firm_indices()
             .map(|index| {
                 let actor = actors.at(index);
                 let row = index - start;
-                Ok(FirmSite {
+                Ok(Self {
                     company: founders.company(actor.identity),
                     state: EnterpriseState::try_from(statuses[row])?,
                     model: EnterpriseModel::try_from(models[row])?,
@@ -59,5 +50,18 @@ impl Simulation {
                 })
             })
             .collect()
+    }
+}
+
+fn column_words(
+    simulation: &Simulation,
+    column: impl Into<ColumnIndex>,
+    rows: Range<usize>,
+) -> WordRange<'_> {
+    WordRange {
+        tensor: &simulation.economy.state,
+        start: (column.into().get() * simulation.economy.config.state_stride as usize + rows.start)
+            * TICK_WORDS,
+        words: rows.len() * TICK_WORDS,
     }
 }

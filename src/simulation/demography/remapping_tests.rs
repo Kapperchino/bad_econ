@@ -105,7 +105,7 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
         );
     }
     assert_ne!(workers[1], previous.get(Field::Worker, 1));
-    simulation.copy_audited(CopyDirection::Restore)?;
+    simulation.transfer().copy_audited(CopyDirection::Restore)?;
     assert_eq!(simulation.download()?, previous);
     assert_eq!(simulation.checkpoint()?, checkpoint);
     simulation.device.memory_budget =

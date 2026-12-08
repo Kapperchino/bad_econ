@@ -3,7 +3,7 @@ use bad_econ::{
     arithmetic,
     domain::{property::PropertySnapshot, *},
     runtime::PhaseTiming,
-    simulation::{Device, MemoryBudget, Simulation, analytics::AnalysisRequest},
+    simulation::{Device, MemoryBudget, MemoryEstimate, Simulation, analytics::AnalysisRequest},
 };
 use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser};
 use cubecl::MemoryUsage;
@@ -492,7 +492,7 @@ impl BenchmarkArgs {
         let population_rows = simulation.scenario.population_rows();
         let people = simulation.snapshot.population.living;
         let scenario_hash = simulation.scenario.fingerprint()?;
-        let estimated_bytes = simulation.scenario.memory_estimate();
+        let estimated_bytes = MemoryEstimate::of(&simulation.scenario).bytes();
         let warmup_seconds = warm_up(&mut simulation, self.warmup)?;
         let starting_day = simulation.snapshot.day;
         let readback_before = simulation.readback_bytes();

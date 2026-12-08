@@ -6,7 +6,6 @@ pub(super) mod flags;
 pub(super) mod households;
 pub(super) mod layout;
 pub(super) mod market;
-pub(super) mod movements;
 pub(super) mod parameters;
 pub(super) mod phases;
 pub(super) mod policy;

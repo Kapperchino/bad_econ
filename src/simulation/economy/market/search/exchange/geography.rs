@@ -408,7 +408,7 @@ pub(crate) fn locate_customers(
 ) -> anyhow::Result<()> {
     use crate::simulation::gpu::tensor::word_slice;
     let keys = simulation.economy.config.broker_directory.len() * CUSTOMER_ZONES;
-    simulation.reserve_journal(tally_words(keys, 1))?;
+    simulation.journal().reserve_journal(tally_words(keys, 1))?;
     let device = &simulation.device;
     let config = &simulation.economy.config;
     let journal = &simulation.market.work.journal;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::economy::search::exchange::directory::DirectoryIndex;
 
 const KNOWN_VENUE_MINUTES: u32 = 15;
 
@@ -329,127 +330,489 @@ impl DirectWinner {
     }
 }
 
+#[derive(CubeType)]
+struct ListingOffers {
+    best: RequestChoice,
+    direct: RequestChoice,
+    reliable: bool,
+}
+
 #[cube]
-pub(crate) fn request(input: &mut SearchInput, members: &Members) {
-    let plane = comptime!(input.program.lanes == BrokerLanes::Plane);
-    let slot = if plane { members.group } else { members.item };
-    let count = input.control[SEARCHES_WORD];
-    if slot < count {
-        let actor = queued_buyer(
-            &input.searches,
-            input.config.actors,
-            slot,
-            JobQueue::Searches,
-        );
-        if actor >= input.config.first_firm && actor < input.config.actors {
-            request_listings(input, actor, members);
-        }
-        if comptime!(plane) {
-            sync_storage();
-        }
-        if !plane || members.unit == 0 {
-            plan_discovery(input, slot, actor);
+impl ListingOffers {
+    fn consider_direct(
+        &mut self,
+        tables: &mut MarketTables,
+        economy: &EconomyView<'_>,
+        control: &mut [u32],
+        parameters: &EconomyParameters,
+        buyer: &MatchingBuyer,
+        peer: u32,
+        volume: Vector<u32, Const<2>>,
+    ) {
+        let config = economy.ledger.config;
+        let actor = buyer.id;
+        let good = parameters.traded_good();
+        let supply = congestion::supply(tables, economy, peer, good);
+        let offer = buyer
+            .request(peer, economy.actors.distance(actor, peer))
+            .with_supply(tables, economy, control, parameters, &supply);
+        if offer.eligible
+            && (lt(offer.score, self.direct.score)
+                || (equal(offer.score, self.direct.score) && peer < self.direct.seller))
+        {
+            self.direct.seller = peer;
+            self.direct.amount = offer.quantity;
+            self.direct.score = offer.score;
+            self.reliable = !lt(
+                congestion::expected(
+                    offer.quantity,
+                    congestion::risk(config, tables, actor, peer),
+                ),
+                buyer.demand.wanted,
+            ) && !lt(
+                recent_volume(config, tables, actor, peer, good, parameters.day, volume),
+                buyer.demand.wanted,
+            );
         }
     }
 }
 
+#[derive(CubeType)]
+pub(crate) struct ExchangeRequests<'a> {
+    state: Words,
+    actors: ActorTable,
+    config: &'a EconomyConfig,
+    tables: MarketTables,
+    searches: Words,
+    control: Box<[u32]>,
+    parameters: &'a EconomyParameters,
+    #[cube(comptime)]
+    program: SearchProgram,
+    directory: DirectoryIndex<'a>,
+}
+
 #[cube]
-fn request_listings(input: &mut SearchInput, actor: u32, members: &Members) {
-    let lanes = comptime!(input.program.lanes);
-    let plane = comptime!(lanes == BrokerLanes::Plane);
-    let config = &input.config;
-    let cells = FirmCells::of(config, actor);
-    let tables = &mut input.tables;
-    let control: &mut [u32] = &mut input.control;
-    let request_parameters = &input.parameters;
-    let searches = &input.searches;
-    let state = &input.state;
-    let actor_table = &input.actors;
-    let economy = EconomyView::new(state, actor_table, config);
-    let good = request_parameters.traded_good();
-    let buyer = buyer(&economy, searches, request_parameters, actor);
-    let mut best = RequestChoice::empty();
-    let mut direct = RequestChoice::empty();
-    let mut reliable = false;
-    let mut slots = SetBits::new(request_slots(
-        config,
-        tables,
-        actor,
-        good,
-        comptime!(lanes),
-        members,
-    ));
-    while slots.any() {
-        let index = slots.next();
-        let relation = Relationship::at(config, tables, actor, request_parameters.day, index, good);
-        let peer = relation.peer;
-        if relation.code == good && (peer < config.first_firm || operating(&economy.ledger, peer)) {
-            let supply = congestion::supply(tables, &economy, peer, good);
-            let offer = buyer
-                .request(peer, economy.actors.distance(actor, peer))
-                .with_supply(tables, &economy, control, request_parameters, &supply);
-            if offer.eligible
-                && (lt(offer.score, direct.score)
-                    || (equal(offer.score, direct.score) && peer < direct.seller))
+impl<'a> ExchangeRequests<'a> {
+    pub(crate) fn new(input: &'a SearchInput) -> Self {
+        ExchangeRequests::<'a> {
+            state: input.state.clone(),
+            actors: input.actors.clone(),
+            config: &input.config,
+            tables: input.tables.clone(),
+            searches: input.searches.clone(),
+            control: input.control.clone(),
+            parameters: &input.parameters,
+            program: comptime!(input.program),
+            directory: DirectoryIndex::of(input),
+        }
+    }
+
+    pub(crate) fn request(&mut self, members: &Members) {
+        let plane = comptime!(self.program.lanes == BrokerLanes::Plane);
+        let slot = if plane { members.group } else { members.item };
+        let count = self.control[SEARCHES_WORD];
+        if slot < count {
+            let actor = queued_buyer(&self.searches, self.config.actors, slot, JobQueue::Searches);
+            if actor >= self.config.first_firm && actor < self.config.actors {
+                self.request_listings(actor, members);
+            }
+            if comptime!(plane) {
+                sync_storage();
+            }
+            if !plane || members.unit == 0 {
+                self.plan_discovery(slot, actor);
+            }
+        }
+    }
+
+    fn request_listings(&mut self, actor: u32, members: &Members) {
+        let buyer = self.buyer_of(actor);
+        let mut offers = ListingOffers {
+            best: RequestChoice::empty(),
+            direct: RequestChoice::empty(),
+            reliable: false,
+        };
+        self.visit_relationships(actor, &buyer, &mut offers, members);
+        if comptime!(self.program.lanes == BrokerLanes::Plane) {
+            let chosen = plane_choice(&offers.best);
+            offers.best.venue = chosen.venue;
+            offers.best.seller = chosen.seller;
+            offers.best.slot = chosen.slot;
+            offers.best.ask = chosen.ask;
+            offers.best.amount = chosen.amount;
+            offers.best.score = chosen.score;
+        }
+        let winner = DirectWinner::select(&offers.direct, comptime!(self.program.lanes), members);
+        self.record_direct(actor, &offers, &winner, members);
+        self.remember_venue(actor, &buyer, &offers.best, &winner);
+    }
+
+    fn buyer_of(&self, actor: u32) -> MatchingBuyer {
+        let economy = EconomyView::new(&self.state, &self.actors, self.config);
+        buyer(&economy, &self.searches, self.parameters, actor)
+    }
+
+    fn visit_relationships(
+        &mut self,
+        actor: u32,
+        buyer: &MatchingBuyer,
+        offers: &mut ListingOffers,
+        members: &Members,
+    ) {
+        let lanes = comptime!(self.program.lanes);
+        let config = self.config;
+        let parameters = self.parameters;
+        let tables = &mut self.tables;
+        let control: &mut [u32] = &mut self.control;
+        let economy = EconomyView::new(&self.state, &self.actors, config);
+        let good = parameters.traded_good();
+        let mut slots = SetBits::new(request_slots(
+            config,
+            tables,
+            actor,
+            good,
+            comptime!(lanes),
+            members,
+        ));
+        while slots.any() {
+            let index = slots.next();
+            let relation = Relationship::at(config, tables, actor, parameters.day, index, good);
+            let peer = relation.peer;
+            if relation.code == good
+                && (peer < config.first_firm || operating(&economy.ledger, peer))
             {
-                direct.seller = peer;
-                direct.amount = offer.quantity;
-                direct.score = offer.score;
-                reliable = !lt(
-                    congestion::expected(
-                        offer.quantity,
-                        congestion::risk(config, tables, actor, peer),
-                    ),
-                    buyer.demand.wanted,
-                ) && !lt(
-                    recent_volume(
-                        config,
-                        tables,
-                        actor,
-                        peer,
-                        good,
-                        request_parameters.day,
-                        relation.volume,
-                    ),
-                    buyer.demand.wanted,
+                offers.consider_direct(
+                    tables,
+                    &economy,
+                    control,
+                    parameters,
+                    buyer,
+                    peer,
+                    relation.volume,
+                );
+            }
+            if relation.code == relationships::code(good, comptime!(Connection::Broker))
+                && peer >= config.first_firm
+            {
+                offers
+                    .best
+                    .visit(tables, &economy, control, parameters, buyer, peer);
+            }
+        }
+    }
+
+    fn record_direct(
+        &mut self,
+        actor: u32,
+        offers: &ListingOffers,
+        winner: &DirectWinner,
+        members: &Members,
+    ) {
+        let cells = FirmCells::of(self.config, actor);
+        let tables = &mut self.tables;
+        if members.unit == winner.lane && offers.direct.seller != NO_ACTOR {
+            cells.set(
+                tables,
+                comptime!(Column::DirectSeller),
+                offers.direct.seller,
+            );
+            cells.set_wide(
+                tables,
+                comptime!(WideColumn::DirectQuantity),
+                offers.direct.amount,
+            );
+            cells.set_wide(
+                tables,
+                comptime!(WideColumn::DirectScore),
+                offers.direct.score,
+            );
+            cells.set(
+                tables,
+                comptime!(Column::DirectReliable),
+                u32::cast_from(offers.reliable),
+            );
+        }
+    }
+
+    fn remember_venue(
+        &mut self,
+        actor: u32,
+        buyer: &MatchingBuyer,
+        best: &RequestChoice,
+        winner: &DirectWinner,
+    ) {
+        let config = self.config;
+        let tables = &mut self.tables;
+        if best.venue < config.actors && lt(best.score, winner.score) {
+            remember(config, tables, self.parameters.traded_good(), buyer, best);
+            FirmCells::of(config, actor).set(tables, comptime!(Column::KnownVenue), best.venue);
+        }
+    }
+
+    fn discovery_plan(&mut self, actor: u32) -> u32 {
+        let config = self.config;
+        let cells = FirmCells::of(config, actor);
+        let tables = &mut self.tables;
+        let economy = EconomyView::new(&self.state, &self.actors, config);
+        let buyer = buyer(&economy, &self.searches, self.parameters, actor);
+        let direct = cells.get_wide(tables, comptime!(WideColumn::DirectScore));
+        let offer = quoted_score(config, tables, actor);
+        let known = lt(offer, direct);
+        let chosen = minimum(offer, direct);
+        let mut amount = zero();
+        let mut reliable = false;
+        if known {
+            amount = cells.get_wide(tables, comptime!(WideColumn::Quantity));
+            reliable = reliable_quote(config, tables, actor, buyer.demand.wanted);
+        } else if cells.get(tables, comptime!(Column::DirectSeller)) < config.actors {
+            amount = cells.get_wide(tables, comptime!(WideColumn::DirectQuantity));
+            reliable = cells.get(tables, comptime!(Column::DirectReliable)) == 1;
+        }
+        let mut plan = code_word::<DiscoveryPlan>(DiscoveryPlan::Fill);
+        if reliable && !lt(amount, buyer.demand.wanted) && self.parameters.matching_round == 0 {
+            let venue = select(
+                known,
+                cells.get(tables, comptime!(Column::Venue)),
+                no_actor(),
+            );
+            plan = select(
+                explore(
+                    &economy,
+                    self.parameters,
+                    &buyer,
+                    chosen.extract(LOW_WORD),
+                    venue,
+                ),
+                code_word::<DiscoveryPlan>(DiscoveryPlan::Compare),
+                code_word::<DiscoveryPlan>(DiscoveryPlan::Skip),
+            );
+        }
+        cells.set(tables, comptime!(Column::DiscoveryPlan), plan);
+        select(
+            plan != code_word::<DiscoveryPlan>(DiscoveryPlan::Skip),
+            actor,
+            NO_ACTOR,
+        )
+    }
+
+    fn plan_discovery(&mut self, slot: u32, actor: u32) {
+        let mut discovered = no_actor();
+        if actor >= self.config.first_firm && actor < self.config.actors {
+            discovered = self.discovery_plan(actor);
+        }
+        let config = self.config;
+        if comptime!(config.commercial_networks != CommercialNetworks::Relationships) {
+            self.tables.price_table[PriceTable::new(config).discoveries() + slot as usize] =
+                discovered;
+        }
+    }
+
+    pub(crate) fn enqueue(&mut self, members: &Members) {
+        if comptime!(matches!(
+            self.config.commercial_networks,
+            CommercialNetworks::Enabled | CommercialNetworks::Information
+        )) {
+            self.directory.index(members);
+        }
+        self.queue_discoveries(members);
+    }
+
+    fn queue_discoveries(&mut self, members: &Members) {
+        let config = self.config;
+        let tables = &mut self.tables;
+        if comptime!(config.commercial_networks != CommercialNetworks::Relationships) {
+            let count = self.control[SEARCHES_WORD];
+            let entries = PriceTable::new(config).discoveries();
+            let span = members.width * comptime!(QUEUE_RUN);
+            let chunk = max(members.group, 1) - 1;
+            let start = chunk * span;
+            if members.group > 0 && start < max(count, 1) {
+                let end = min(start + span, count);
+                let listed =
+                    discovered_before(tables, entries, start, self.parameters.scan, members);
+                let first = start + members.unit * comptime!(QUEUE_RUN);
+                let mut own = 0u32;
+                #[unroll]
+                for offset in 0..QUEUE_RUN {
+                    let slot = first + offset;
+                    own += u32::cast_from(
+                        slot < end
+                            && tables.price_table[entries + min(slot, max(end, 1) - 1) as usize]
+                                != NO_ACTOR,
+                    );
+                }
+                let prefix = parallel::scan_prefix(own, comptime!(self.parameters.scan), members);
+                let mut at = listed + prefix.inclusive - own;
+                #[unroll]
+                for offset in 0..QUEUE_RUN {
+                    let slot = first + offset;
+                    let actor = tables.price_table[entries + min(slot, max(end, 1) - 1) as usize];
+                    if comptime!(config.commercial_networks != CommercialNetworks::Relationships)
+                        && slot < end
+                        && actor != NO_ACTOR
+                    {
+                        tables.price_table[queue(config) + at as usize] = actor;
+                    }
+                    at += u32::cast_from(slot < end && actor != NO_ACTOR);
+                }
+                if members.unit == 0 && chunk == max(ceildiv(count, span), 1) - 1 {
+                    tables.price_table[counter(config, comptime!(Counter::Discoveries))] =
+                        listed + prefix.total;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn discover(&mut self, #[comptime] buyers: SearchBuyers, members: &Members) {
+        let slot = members.group;
+        let count = match comptime!(buyers) {
+            SearchBuyers::BrokerRetries => retries(self.config, &self.tables),
+            SearchBuyers::Prepared => discoveries(self.config, &self.tables),
+        };
+        let actor = queued(self.config, &self.tables, min(slot, max(count, 1) - 1));
+        if slot < count {
+            self.discover_buyer(actor, buyers, members);
+        }
+    }
+
+    fn discover_buyer(&mut self, actor: u32, #[comptime] buyers: SearchBuyers, members: &Members) {
+        let buyer = self.buyer_of(actor);
+        let incumbent = self.incumbent(actor, buyers);
+        let mut best = RequestChoice::empty();
+        best.score = incumbent;
+        if comptime!(buyers == SearchBuyers::BrokerRetries) {
+            self.visit_brokers(actor, &buyer, &mut best, members);
+        }
+        self.visit_regions(actor, &buyer, &mut best, buyers, members);
+        if self.won(&best, members) && best.venue < self.config.actors && lt(best.score, incumbent)
+        {
+            let config = self.config;
+            let tables = &mut self.tables;
+            remember(config, tables, self.parameters.traded_good(), &buyer, &best);
+        }
+        sync_cube();
+    }
+
+    fn incumbent(&self, actor: u32, #[comptime] buyers: SearchBuyers) -> Ticks {
+        let config = self.config;
+        let tables = &self.tables;
+        if comptime!(buyers == SearchBuyers::BrokerRetries) {
+            minimum(
+                fallback_score(config, tables, actor),
+                held_score(config, tables, actor),
+            )
+        } else {
+            minimum(
+                FirmCells::of(config, actor).get_wide(tables, comptime!(WideColumn::DirectScore)),
+                quoted_score(config, tables, actor),
+            )
+        }
+    }
+
+    fn visit_brokers(
+        &mut self,
+        actor: u32,
+        buyer: &MatchingBuyer,
+        best: &mut RequestChoice,
+        members: &Members,
+    ) {
+        let config = self.config;
+        let cells = FirmCells::of(config, actor);
+        let tables = &mut self.tables;
+        let economy = EconomyView::new(&self.state, &self.actors, config);
+        let held = cells.held(tables, comptime!(Column::Venue));
+        let good = self.parameters.traded_good();
+        let code = relationships::code(good, comptime!(Connection::Broker));
+        let mut peers = SetBits::new(cells.topology(tables, code));
+        while peers.any() {
+            let index = peers.next();
+            let member = Relationship::at(config, tables, actor, self.parameters.day, index, good);
+            if member.code == code
+                && member.peer >= config.first_firm
+                && member.peer != held
+                && broker_index(config, tables, member.peer) % 32 == members.unit
+            {
+                best.visit(
+                    tables,
+                    &economy,
+                    &mut self.control,
+                    self.parameters,
+                    buyer,
+                    member.peer,
                 );
             }
         }
-        if relation.code == relationships::code(good, comptime!(Connection::Broker))
-            && peer >= config.first_firm
-        {
-            best.visit(tables, &economy, control, request_parameters, &buyer, peer);
+    }
+
+    fn visit_regions(
+        &mut self,
+        actor: u32,
+        buyer: &MatchingBuyer,
+        best: &mut RequestChoice,
+        #[comptime] buyers: SearchBuyers,
+        members: &Members,
+    ) {
+        let retry = comptime!(buyers == SearchBuyers::BrokerRetries);
+        let config = self.config;
+        let cells = FirmCells::of(config, actor);
+        let tables = &mut self.tables;
+        let economy = EconomyView::new(&self.state, &self.actors, config);
+        let region = observation::histogram_region(&economy.actors, config, actor);
+        let side = comptime!(regions::SIDE as u32);
+        let x = region % side;
+        let y = region / side;
+        let known = cells.get(tables, comptime!(Column::KnownVenue));
+        let held = cells.held(tables, comptime!(Column::Venue));
+        let class = listing_class(&economy, self.parameters, actor);
+        for row_y in max(y, 1) - 1..min(y + 2, side) {
+            let first = (row_y * side + max(x, 1) - 1) as usize;
+            let past = (row_y * side + min(x + 2, side)) as usize;
+            let offsets = BrokerTable::new(config).region_offsets();
+            let start = tables.commercial().brokers[offsets + first];
+            let end = tables.commercial().brokers[offsets + past];
+            let mut entry = start + members.unit;
+            while entry < end {
+                let broker = tables.commercial().brokers
+                    [BrokerTable::new(config).members() + entry as usize];
+                let available = !retry
+                    || Broker::of(config, tables, broker)
+                        .get(tables, comptime!(BrokerField::QuotedUnits))
+                        > 0;
+                let eligible =
+                    tables.commercial().brokers[BrokerTable::new(config).masks() + entry as usize];
+                let mask = class_listings(eligible, class);
+                if available && broker != actor && broker != known && (!retry || broker != held) {
+                    let offered = BrokerListings { broker, mask };
+                    best.visit_listings(
+                        tables,
+                        &economy,
+                        &mut self.control,
+                        self.parameters,
+                        buyer,
+                        &offered,
+                    );
+                }
+                entry += members.width;
+            }
         }
     }
-    if comptime!(plane) {
-        let chosen = plane_choice(&best);
-        best.venue = chosen.venue;
-        best.seller = chosen.seller;
-        best.slot = chosen.slot;
-        best.ask = chosen.ask;
-        best.amount = chosen.amount;
-        best.score = chosen.score;
-    }
-    let winner = DirectWinner::select(&direct, comptime!(lanes), members);
-    if members.unit == winner.lane && direct.seller != NO_ACTOR {
-        cells.set(tables, comptime!(Column::DirectSeller), direct.seller);
-        cells.set_wide(tables, comptime!(WideColumn::DirectQuantity), direct.amount);
-        cells.set_wide(tables, comptime!(WideColumn::DirectScore), direct.score);
-        cells.set(
-            tables,
-            comptime!(Column::DirectReliable),
-            u32::cast_from(reliable),
-        );
-    }
-    if best.venue < config.actors && lt(best.score, winner.score) {
-        remember(
-            config,
-            tables,
-            request_parameters.traded_good(),
-            &buyer,
-            &best,
-        );
-        cells.set(tables, comptime!(Column::KnownVenue), best.venue);
+
+    fn won(&self, best: &RequestChoice, members: &Members) -> bool {
+        let score = native(best.score);
+        if comptime!(self.parameters.scan == parallel::ScanMode::Plane)
+            && members.width <= PLANE_DIM
+        {
+            plane_best(best.score, best.venue, best.seller).chosen
+        } else {
+            let lowest = parallel::reduce::<u64>(score, comptime!(Reduction::Minimum), members);
+            let route = pack_pair(best.venue, best.seller);
+            let preferred = parallel::reduce::<u64>(
+                select(score == lowest, route, u64::MAX),
+                comptime!(Reduction::Minimum),
+                members,
+            );
+            score == lowest && route == preferred
+        }
     }
 }
 
@@ -467,118 +830,6 @@ fn reliable_quote(
     );
     let proven = ticks(cells.get(tables, comptime!(Column::Proven)), 0);
     !lt(minimum(predicted, proven), wanted)
-}
-
-#[cube]
-fn discovery_plan(input: &mut SearchInput, actor: u32) -> u32 {
-    let config = &input.config;
-    let cells = FirmCells::of(config, actor);
-    let tables = &mut input.tables;
-    let economy = EconomyView::new(&input.state, &input.actors, config);
-    let buyer = buyer(&economy, &input.searches, &input.parameters, actor);
-    let direct = cells.get_wide(tables, comptime!(WideColumn::DirectScore));
-    let offer = quoted_score(config, tables, actor);
-    let known = lt(offer, direct);
-    let chosen = minimum(offer, direct);
-    let mut amount = zero();
-    let mut reliable = false;
-    if known {
-        amount = cells.get_wide(tables, comptime!(WideColumn::Quantity));
-        reliable = reliable_quote(config, tables, actor, buyer.demand.wanted);
-    } else if cells.get(tables, comptime!(Column::DirectSeller)) < config.actors {
-        amount = cells.get_wide(tables, comptime!(WideColumn::DirectQuantity));
-        reliable = cells.get(tables, comptime!(Column::DirectReliable)) == 1;
-    }
-    let mut plan = code_word::<DiscoveryPlan>(DiscoveryPlan::Fill);
-    if reliable && !lt(amount, buyer.demand.wanted) && input.parameters.matching_round == 0 {
-        let venue = select(
-            known,
-            cells.get(tables, comptime!(Column::Venue)),
-            no_actor(),
-        );
-        plan = select(
-            explore(
-                &economy,
-                &input.parameters,
-                &buyer,
-                chosen.extract(LOW_WORD),
-                venue,
-            ),
-            code_word::<DiscoveryPlan>(DiscoveryPlan::Compare),
-            code_word::<DiscoveryPlan>(DiscoveryPlan::Skip),
-        );
-    }
-    cells.set(tables, comptime!(Column::DiscoveryPlan), plan);
-    select(
-        plan != code_word::<DiscoveryPlan>(DiscoveryPlan::Skip),
-        actor,
-        NO_ACTOR,
-    )
-}
-
-#[cube]
-fn plan_discovery(input: &mut SearchInput, slot: u32, actor: u32) {
-    let mut discovered = no_actor();
-    if actor >= input.config.first_firm && actor < input.config.actors {
-        discovered = discovery_plan(input, actor);
-    }
-    let config = &input.config;
-    if comptime!(config.commercial_networks != CommercialNetworks::Relationships) {
-        input.tables.price_table[PriceTable::new(config).discoveries() + slot as usize] =
-            discovered;
-    }
-}
-
-#[cube]
-pub(crate) fn enqueue(input: &mut SearchInput, members: &Members) {
-    if comptime!(matches!(
-        input.config.commercial_networks,
-        CommercialNetworks::Enabled | CommercialNetworks::Information
-    )) {
-        directory::index(input, members);
-    }
-    let config = &input.config;
-    let tables = &mut input.tables;
-    if comptime!(config.commercial_networks != CommercialNetworks::Relationships) {
-        let count = input.control[SEARCHES_WORD];
-        let entries = PriceTable::new(config).discoveries();
-        let span = members.width * comptime!(QUEUE_RUN);
-        let chunk = max(members.group, 1) - 1;
-        let start = chunk * span;
-        if members.group > 0 && start < max(count, 1) {
-            let end = min(start + span, count);
-            let listed = discovered_before(tables, entries, start, input.parameters.scan, members);
-            let first = start + members.unit * comptime!(QUEUE_RUN);
-            let mut own = 0u32;
-            #[unroll]
-            for offset in 0..QUEUE_RUN {
-                let slot = first + offset;
-                own += u32::cast_from(
-                    slot < end
-                        && tables.price_table[entries + min(slot, max(end, 1) - 1) as usize]
-                            != NO_ACTOR,
-                );
-            }
-            let prefix = parallel::scan_prefix(own, comptime!(input.parameters.scan), members);
-            let mut at = listed + prefix.inclusive - own;
-            #[unroll]
-            for offset in 0..QUEUE_RUN {
-                let slot = first + offset;
-                let actor = tables.price_table[entries + min(slot, max(end, 1) - 1) as usize];
-                if comptime!(config.commercial_networks != CommercialNetworks::Relationships)
-                    && slot < end
-                    && actor != NO_ACTOR
-                {
-                    tables.price_table[queue(config) + at as usize] = actor;
-                }
-                at += u32::cast_from(slot < end && actor != NO_ACTOR);
-            }
-            if members.unit == 0 && chunk == max(ceildiv(count, span), 1) - 1 {
-                tables.price_table[counter(config, comptime!(Counter::Discoveries))] =
-                    listed + prefix.total;
-            }
-        }
-    }
 }
 
 #[cube]
@@ -618,137 +869,6 @@ pub(crate) fn retries(config: &EconomyConfig, tables: &MarketTables) -> u32 {
 #[cube]
 pub(crate) fn discoveries(config: &EconomyConfig, tables: &MarketTables) -> u32 {
     tables.price_table[counter(config, comptime!(Counter::Discoveries))]
-}
-
-#[cube]
-pub(crate) fn discover(
-    input: &mut SearchInput,
-    #[comptime] buyers: SearchBuyers,
-    members: &Members,
-) {
-    let slot = members.group;
-    let count = match comptime!(buyers) {
-        SearchBuyers::BrokerRetries => retries(&input.config, &input.tables),
-        SearchBuyers::Prepared => discoveries(&input.config, &input.tables),
-    };
-    let actor = queued(&input.config, &input.tables, min(slot, max(count, 1) - 1));
-    if slot < count {
-        discover_buyer(input, actor, buyers, members);
-    }
-}
-
-#[cube]
-fn discover_buyer(
-    input: &mut SearchInput,
-    actor: u32,
-    #[comptime] buyers: SearchBuyers,
-    members: &Members,
-) {
-    let config = &input.config;
-    let cells = FirmCells::of(config, actor);
-    let tables = &mut input.tables;
-    let retry = comptime!(buyers == SearchBuyers::BrokerRetries);
-    let economy = EconomyView::new(&input.state, &input.actors, config);
-    let buyer = buyer(&economy, &input.searches, &input.parameters, actor);
-    let region = observation::histogram_region(&economy.actors, config, actor);
-    let incumbent = if retry {
-        minimum(
-            fallback_score(config, tables, actor),
-            held_score(config, tables, actor),
-        )
-    } else {
-        minimum(
-            cells.get_wide(tables, comptime!(WideColumn::DirectScore)),
-            quoted_score(config, tables, actor),
-        )
-    };
-    let mut best = RequestChoice::empty();
-    best.score = incumbent;
-    let side = comptime!(regions::SIDE as u32);
-    let x = region % side;
-    let y = region / side;
-    let known = cells.get(tables, comptime!(Column::KnownVenue));
-    let held = cells.held(tables, comptime!(Column::Venue));
-    if retry {
-        let good = input.parameters.traded_good();
-        let code = relationships::code(good, comptime!(Connection::Broker));
-        let mut peers = SetBits::new(cells.topology(tables, code));
-        while peers.any() {
-            let index = peers.next();
-            let member = Relationship::at(config, tables, actor, input.parameters.day, index, good);
-            if member.code == code
-                && member.peer >= config.first_firm
-                && member.peer != held
-                && broker_index(config, tables, member.peer) % 32 == members.unit
-            {
-                best.visit(
-                    tables,
-                    &economy,
-                    &mut input.control,
-                    &input.parameters,
-                    &buyer,
-                    member.peer,
-                );
-            }
-        }
-    }
-    let class = listing_class(&economy, &input.parameters, actor);
-    for row_y in max(y, 1) - 1..min(y + 2, side) {
-        let first = (row_y * side + max(x, 1) - 1) as usize;
-        let past = (row_y * side + min(x + 2, side)) as usize;
-        let offsets = BrokerTable::new(config).region_offsets();
-        let start = tables.commercial().brokers[offsets + first];
-        let end = tables.commercial().brokers[offsets + past];
-        let mut entry = start + members.unit;
-        while entry < end {
-            let broker =
-                tables.commercial().brokers[BrokerTable::new(config).members() + entry as usize];
-            let available = !retry
-                || Broker::of(config, tables, broker)
-                    .get(tables, comptime!(BrokerField::QuotedUnits))
-                    > 0;
-            let eligible =
-                tables.commercial().brokers[BrokerTable::new(config).masks() + entry as usize];
-            let mask = class_listings(eligible, class);
-            if available && broker != actor && broker != known && (!retry || broker != held) {
-                let offered = BrokerListings { broker, mask };
-                best.visit_listings(
-                    tables,
-                    &economy,
-                    &mut input.control,
-                    &input.parameters,
-                    &buyer,
-                    &offered,
-                );
-            }
-            entry += members.width;
-        }
-    }
-    let score = native(best.score);
-    let winner = if comptime!(input.parameters.scan == parallel::ScanMode::Plane)
-        && members.width <= PLANE_DIM
-    {
-        plane_best(best.score, best.venue, best.seller).chosen
-    } else {
-        let lowest = parallel::reduce::<u64>(score, comptime!(Reduction::Minimum), members);
-        let route = pack_pair(best.venue, best.seller);
-        let preferred = parallel::reduce::<u64>(
-            select(score == lowest, route, u64::MAX),
-            comptime!(Reduction::Minimum),
-            members,
-        );
-        score == lowest && route == preferred
-    };
-    if winner && best.venue < config.actors && lt(best.score, incumbent) {
-        remember(
-            config,
-            tables,
-            input.parameters.traded_good(),
-            &buyer,
-            &best,
-        );
-    }
-    sync_cube();
 }
 
 #[derive(CubeType)]

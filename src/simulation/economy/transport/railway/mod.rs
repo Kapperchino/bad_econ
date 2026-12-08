@@ -23,18 +23,19 @@ const ROUTE_PLANE: u32 = SIMDGROUP_WIDTH;
 pub(crate) mod layout;
 mod network;
 mod operations;
+mod rail_network;
 mod regional;
-mod route_table;
 mod routing;
 
 use layout::*;
-use network::{RailNetworkExpand, RailService};
 use operations::{close, dormant_demand, infrastructure, record_use};
+use rail_network::{RailNetworkLaunch, RailService};
 use regional::RegionalCapacity;
 
+pub use network::Network;
 pub(crate) use network::RouteAvailability;
-pub use network::{Network, RailNetwork};
 pub(crate) use operations::{demand, offer_crew_jobs};
+pub use rail_network::RailNetwork;
 pub(crate) use routing::{DeliveryRequest, FreightRequest, FreightRoute};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

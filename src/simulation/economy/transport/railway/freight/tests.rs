@@ -96,14 +96,16 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
         .freight
         .buffers()
         .map(Clone::clone);
-    reused.commit_entries(growth, &pending)?;
+    reused.entries().commit_entries(growth, &pending)?;
     for (before, after) in buffers
         .iter()
         .zip(reused.economy.config.railway.freight.buffers())
     {
         assert!(crate::simulation::gpu::tensor::same_buffer(before, after));
     }
-    reused.copy_audited(crate::simulation::runtime::checkpoint::CopyDirection::Save)?;
+    reused
+        .transfer()
+        .copy_audited(crate::simulation::runtime::checkpoint::CopyDirection::Save)?;
     let mut expected = rebuilt.download()?;
     enterprise::enter(&mut expected, &scenario, &requests)?;
     rebuilt.replace(scenario.clone(), expected)?;
@@ -453,7 +455,7 @@ impl FitFixture {
         for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
             simulation.railways(stage);
         }
-        let parameters = simulation.first_round_parameters(
+        let parameters = simulation.markets().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Bread),
             state.actors.len(),
@@ -976,7 +978,7 @@ impl FreightFixture {
                 state.values[coordinate] = amount;
             }
         }
-        let mut parameters = simulation.first_round_parameters(
+        let mut parameters = simulation.markets().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(good),
             count,
@@ -1314,7 +1316,7 @@ fn freight_execution(
 
 #[test]
 fn carrier_revenue_overflow_disables_the_retry_wave_on_gpu() -> Result<()> {
-    let mut fixture =
+    let fixture =
         FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Constrained, 389, 64)?;
     let device = fixture.device.clone();
     let freight = &fixture.simulation.economy.config.railway.freight;
@@ -1367,7 +1369,8 @@ fn carrier_revenue_overflow_disables_the_retry_wave_on_gpu() -> Result<()> {
     assert_eq!(device.read(&fixture.simulation.economy.state)?, committed);
     let error = fixture
         .simulation
-        .fault_check()
+        .faults()
+        .check()
         .expect_err("the carrier revenue overflow must fault");
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
     assert!(
@@ -1496,7 +1499,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
     let capacity = buffers.claim_capacity as u64;
-    let parameters = simulation.first_round_parameters(
+    let parameters = simulation.markets().first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
         simulation.economy.config.actors as usize,
@@ -1591,7 +1594,8 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
         assert_eq!(device.read(&buffers.dispatches)?, dispatches);
     }
     let error = simulation
-        .fault_check()
+        .faults()
+        .check()
         .expect_err("the genuine compute fault must prevail");
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
     assert!(
@@ -1612,7 +1616,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
     device.write(&buffers.dispatches, &[0; DISPATCH_WORDS]);
-    let parameters = simulation.first_round_parameters(
+    let parameters = simulation.markets().first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
         simulation.economy.config.actors as usize,
@@ -1787,8 +1791,8 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
             &pending,
         )?
         .expect("funded bakery entry");
-        simulation.commit_entries(growth, &pending)?;
-        simulation.copy_audited(CopyDirection::Save)
+        simulation.entries().commit_entries(growth, &pending)?;
+        simulation.transfer().copy_audited(CopyDirection::Save)
     }
 
     let mut config: crate::domain::ScenarioConfig =

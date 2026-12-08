@@ -27,6 +27,8 @@ For complex or underspecified problems:
 - Code you write should be as simple as possible, avoid complications.
 - Do not use booleans in function parameters, use enums or use two functions, simplify states as much as possible.
 - Do not have multiple if conditions, instead encapsulate them into states, rust has enums for a reason.
+- All the impl blocks for a type, inherent and trait impls alike, need to be in the same file as the type.
+- If that file gets too big, split the type into multiple smaller types instead of spreading its impls across files.
 
 ## Git
 - DO NOT add your co-sign in the commit message

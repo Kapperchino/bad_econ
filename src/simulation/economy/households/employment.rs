@@ -401,15 +401,18 @@ mod tests {
         initial.set(Field::RentArrears, mill, arrears);
         let mut sim =
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
-        let posting =
-            sim.first_round_parameters(Phase::Proposal, Market::Labor, initial.actors.len())?;
-        sim.run_stage(
+        let posting = sim.markets().first_round_parameters(
+            Phase::Proposal,
+            Market::Labor,
+            initial.actors.len(),
+        )?;
+        sim.markets().run_stage(
             EconomyStage::Local,
             initial.actors.len(),
             &posting,
             &sim.market.work.proposals,
         );
-        sim.fault_check()?;
+        sim.faults().check()?;
         let mut stressed = sim.download()?;
         assert_eq!(stressed.get(Field::Wage, mill), 5);
         assert_eq!(stressed.get(Field::UncappedWage, mill), 17);
@@ -418,13 +421,13 @@ mod tests {
         stressed.set(Field::Slots, mill, 0);
         let saved = serde_json::to_vec(&Checkpoint::new(&scenario, &stressed)?)?;
         let mut restored = Simulation::from_checkpoint(serde_json::from_slice(&saved)?, device)?;
-        restored.run_stage(
+        restored.markets().run_stage(
             EconomyStage::Local,
             initial.actors.len(),
             &posting,
             &restored.market.work.proposals,
         );
-        restored.fault_check()?;
+        restored.faults().check()?;
         let recovered = restored.download()?;
         assert_eq!(recovered.get(Field::Wage, mill), 17);
         assert_eq!(recovered.get(Field::UncappedWage, mill), 0);
@@ -442,7 +445,7 @@ mod tests {
             config.forecast_weight = crate::domain::PerMille::ZERO;
             let scenario = Scenario::new(config)?;
             let opening = scenario.initial()?;
-            let mut sim =
+            let sim =
                 Simulation::from_checkpoint(Checkpoint::new(&scenario, &opening)?, device.clone())?;
             let funded = WageCase {
                 decision: WageDecision::Hiring,
@@ -567,11 +570,13 @@ mod tests {
                 sim.device
                     .write(&sim.economy.state, bytemuck::cast_slice(&values));
                 let params = match case.decision {
-                    WageDecision::Hiring => {
-                        sim.first_round_parameters(Phase::Proposal, Market::Labor, rows)?
-                    }
+                    WageDecision::Hiring => sim.markets().first_round_parameters(
+                        Phase::Proposal,
+                        Market::Labor,
+                        rows,
+                    )?,
                     WageDecision::Review { days_late } => {
-                        let mut params = sim.first_round_parameters(
+                        let mut params = sim.markets().first_round_parameters(
                             Phase::AccountsDecisions,
                             Market::Labor,
                             rows,
@@ -580,13 +585,13 @@ mod tests {
                         params
                     }
                 };
-                sim.run_stage(
+                sim.markets().run_stage(
                     EconomyStage::Local,
                     rows,
                     &params,
                     &sim.market.work.proposals,
                 );
-                sim.fault_check()?;
+                sim.faults().check()?;
                 let word = (Field::Wage as usize * stride + firm) * TICK_WORDS + LOW_WORD;
                 assert_eq!(
                     sim.device.read_range(&sim.economy.state, word, 1)?[0],

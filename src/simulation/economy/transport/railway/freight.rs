@@ -1,7 +1,6 @@
 use super::*;
 use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::parameters::{MarketClock, MarketClockLayout, clock_word};
-use crate::simulation::system::{Kernel, Partitioning};
 
 use crate::domain::codes::word_codes;
 use crate::ledger::TickLayout;
@@ -151,14 +150,20 @@ mod tests;
 
 use super::layout::{CompanyRecord, ROAD, RegionRecord, RouteCell};
 use crate::simulation::storage::codes::code_word;
-use capacity::{CapacityRequest, WordBalance};
+use booking::BookingRound;
+#[cfg(test)]
+use capacity::CapacityRequest;
+use capacity::{AccountSettlement, BalanceSnapshot, Initialization, Release, WordBalance};
+use claims::{ClaimCount, ClaimEmission, Resolution};
+use compaction::QueueScatter;
 #[cfg(test)]
 pub use dispatch::launch;
 use dispatch::{
-    AdmissionTerms, AdmissionTermsLaunch, FreightParticipants, SettleFreight, admit_bookings,
-    admit_claims, queue_bookings,
+    AdmissionTerms, AdmissionTermsLaunch, FreightParticipants, admit_bookings, admit_claims,
+    queue_bookings,
 };
 pub use dispatch::{FreightLaunch, ResourceSelection, launch_buffered};
+use owners::ShareFold;
 #[cfg(test)]
 pub use storage::prepare_claims;
 pub use storage::{
@@ -405,47 +410,14 @@ struct FreightSettlementInput {
     execution: Execution,
 }
 
-#[cube]
-impl Kernel for SettleFreight {
-    type Input = FreightSettlementInput;
-
-    fn execute(mut input: FreightSettlementInput, space: &Partitioning) {
-        input.parameters.refresh(&input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
-                    input.settle_freight(members.item, &members);
-                }
-                input.settle_fused(&members);
-            }
-        }
+impl<'a> From<&'a mut FreightSettlementInputExpand> for &'a FreightSettlementInputExpand {
+    fn from(input: &'a mut FreightSettlementInputExpand) -> Self {
+        input
     }
 }
 
 #[cube]
 impl FreightSettlementInput {
-    fn tally_claims(&mut self, invocation: u32, members: &Members) {
-        let shared = self.shared_bookings(members) > 0;
-        if shared && self.claims_counted() {
-            self.total_claims(members);
-        }
-        if shared {
-            self.count_emissions(invocation, members);
-        }
-    }
-
-    fn claims_counted(&self) -> bool {
-        match comptime!(self.fusion) {
-            DispatchFusion::Deferred => true.runtime(),
-            DispatchFusion::Fused => self.active_bookings() > 0,
-        }
-    }
-
-    #[allow(
-        clippy::collapsible_match,
-        reason = "the match selects comptime stages; cubecl cannot guard it with a runtime condition"
-    )]
     fn settle_fused(&mut self, members: &Members) {
         match comptime!((self.stage, self.fusion, self.execution.wave())) {
             (KernelStage::ClaimTotal, DispatchFusion::Fused, _) => {
@@ -459,7 +431,7 @@ impl FreightSettlementInput {
                 }
             }
             (KernelStage::Queue, DispatchFusion::Fused, _) => {
-                if self.queue_writer(members) {
+                if QueueScatter::new(self).writer(members) {
                     queue_bookings(
                         &mut self.progress,
                         &self.control,
@@ -484,81 +456,24 @@ impl FreightSettlementInput {
         }
     }
 
-    fn settle_freight(&mut self, invocation: u32, members: &Members) {
+    fn settle_freight(&self, invocation: u32, members: &Members) {
         match comptime!(self.stage) {
-            KernelStage::Snapshot => {
-                let id = self.resource(invocation);
-                let actors = self.config.actors;
-                let base = id as usize * RESOURCE_WORDS + ResourceWords::BALANCE;
-                if invocation == 0 {
-                    self.progress[comptime!(Wave::Initial.progress())] = 0;
-                    self.progress[comptime!(Wave::Retry.progress())] = 0;
-                }
-                if id < actors {
-                    WordBalance::at(&mut self.resources, base)
-                        .store(Ledger::new(&self.state, &self.config).value(Field::Cash, id));
-                }
+            KernelStage::Snapshot => BalanceSnapshot::new(self).run(invocation),
+            KernelStage::Initialize => Initialization::new(self).run(invocation, members),
+            KernelStage::Propose => {
+                BookingRound::new(self).run(comptime!(SharePhase::Claims), members)
             }
-            KernelStage::Initialize => {
-                let id = self.resource(invocation);
-                let actors = self.config.actors;
-                let resources = actors + self.config.railway.region_count;
-                let base = id as usize * RESOURCE_WORDS + ResourceWords::BALANCE;
-                self.reset_resource(id);
-                if id < actors {
-                    let cash = Ledger::new(&self.state, &self.config).value(Field::Cash, id);
-                    let available = minimum(cash, self.budget(id));
-                    WordBalance::at(&mut self.resources, base).store(available);
-                    for field in 0..ACCOUNT_WORDS {
-                        self.accounts[id as usize * ACCOUNT_WORDS + field] = 0;
-                    }
-                }
-                let queued = self.initialize_booking(invocation);
-                if id >= actors && id < resources {
-                    let capacity = RegionalCapacity::new(&self.config.railway, id - actors);
-                    let stock = capacity.value(
-                        &Ledger::new(&self.state, &self.config),
-                        comptime!(RailCapacityField::Available),
-                    );
-                    WordBalance::at(&mut self.resources, base).store(stock);
-                }
-                self.count_queue(invocation, queued, members);
+            KernelStage::Commit => {
+                BookingRound::new(self).run(comptime!(SharePhase::Commit), members)
             }
-            KernelStage::Propose => self.chunk_bookings(comptime!(SharePhase::Claims), members),
-            KernelStage::Commit => self.chunk_bookings(comptime!(SharePhase::Commit), members),
-            KernelStage::EmitClaims => self.emit_booking(invocation, members),
-            KernelStage::CountClaims => {
-                let id = self.resource(invocation);
-                let resources = self.config.actors + self.config.railway.region_count;
-                let base = id as usize * RESOURCE_WORDS;
-                let mut count = 0u64;
-                if id < resources {
-                    count = u64::cast_from(select(
-                        self.contested(id),
-                        self.resources[base + ResourceWords::CLAIMS],
-                        0,
-                    ));
-                }
-                self.publish_claim_count(count, members);
-            }
-            KernelStage::ClaimTotal => self.tally_claims(invocation, members),
-            KernelStage::Queue => self.queue_stage(members),
-            KernelStage::Fold(phase) => self.fold_chunks(phase, members),
-            KernelStage::Resolve => {
-                let id = self.resource(invocation);
-                let resources = self.config.actors + self.config.railway.region_count;
-                if id < resources {
-                    self.resolve_claims(id);
-                }
-            }
-            KernelStage::Release => {
-                let id = self.resource(invocation);
-                self.release_resource(id);
-            }
-            KernelStage::Accounts => {
-                let id = self.resource(invocation);
-                self.settle_account(id);
-            }
+            KernelStage::EmitClaims => ClaimEmission::new(self).emit(invocation, members),
+            KernelStage::CountClaims => ClaimCount::new(self).run(invocation, members),
+            KernelStage::ClaimTotal => ClaimEmission::new(self).tally(invocation, members),
+            KernelStage::Queue => QueueScatter::new(self).run(members),
+            KernelStage::Fold(phase) => ShareFold::new(self).run(phase, members),
+            KernelStage::Resolve => Resolution::new(self).run(invocation),
+            KernelStage::Release => Release::new(self).run(invocation),
+            KernelStage::Accounts => AccountSettlement::new(self).run(invocation),
         }
     }
 }

@@ -1,6 +1,13 @@
-use crate::domain::{Good, MillModel};
+use super::access::{ResearchParameters, ResearchParametersLaunch};
+use super::actor_index;
+use crate::domain::{
+    Good, MillModel, ProductionMethod, Scenario, State,
+    codes::WordCode,
+    research::{Equipment, NaturalStock, ResearchProject, ResearchSummary, StrikePolicy},
+};
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::{row_layout, word_layout};
+use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
@@ -29,6 +36,7 @@ pub enum ResearchTable {
 
 #[repr(C)]
 #[derive(CubeType, CubeLaunch, Clone, Copy, Pod, Zeroable)]
+#[expand(derive(Clone))]
 pub struct ResearchTables {
     pub lab_count: u32,
     pub project_count: u32,
@@ -93,13 +101,6 @@ impl Header {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub struct ResearchParameters {
-    #[cube(comptime)]
-    pub mills: MillModel,
-    pub state_stride: u32,
-    pub tables: ResearchTables,
-}
 #[derive(CubeType, CubeLaunch)]
 pub struct KernelResearchConfig {
     pub parameters: ResearchParameters,
@@ -211,6 +212,19 @@ word_layout!(SummaryLayout {
     striking: TickLayout => STRIKING,
 });
 
+impl SummaryLayout {
+    pub fn research_summary(&self) -> ResearchSummary {
+        ResearchSummary {
+            consumed: self.consumed.map(u64::from).into(),
+            attempts: self.attempts.into(),
+            discoveries: self.discoveries.into(),
+            remaining_service: self.remaining_service.into(),
+            natural_stock: self.natural_stock.into(),
+            striking: self.striking.into(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SnapshotTable {
     offset: usize,
@@ -258,3 +272,98 @@ row_layout!(MethodLayoutRows, MethodLayout {
     first_input: u32 => FIRST_INPUT,
     second_input: u32 => SECOND_INPUT,
 });
+
+impl MethodLayout {
+    pub(super) fn configured(
+        scenario: &Scenario,
+        method: ProductionMethod,
+        good: Good,
+        firm: usize,
+    ) -> Self {
+        let recipe = crate::domain::food::configured_upgrade(
+            scenario.config(),
+            method,
+            good,
+            scenario.configured_technique(firm),
+        );
+        Self {
+            identity: method.word(),
+            requirements: method.technology().word(),
+            labor_minutes: recipe.technique.labor_minutes,
+            input_ticks: recipe.technique.input_ticks,
+            output_ticks: recipe.technique.output_ticks,
+            first_input: recipe.inputs[0].map_or(0, Good::word),
+            second_input: recipe.inputs[1].map_or(0, Good::word),
+        }
+    }
+}
+
+impl From<&ResearchProject> for ProjectLayout {
+    fn from(project: &ResearchProject) -> Self {
+        Self {
+            prerequisites: project.prerequisites,
+            outcomes: project.outcomes,
+            inputs: project.inputs,
+            labor_minutes: project.labor_minutes,
+            minimum_effort: project.minimum_effort,
+            pioneer_effort: project.pioneer_effort,
+            capacity: project.capacity,
+            relatedness: project.relatedness,
+            shape: project.shape,
+            signal: project.exposure_signal,
+        }
+    }
+}
+
+impl MachineLayout {
+    pub(super) fn configured(
+        machine: &Equipment,
+        scenario: &Scenario,
+        initial: &State,
+    ) -> Result<Self> {
+        let firm = actor_index(scenario, machine.firm)?;
+        Ok(Self {
+            firm: firm as u32,
+            initial_service: machine.remaining_service.into(),
+            maximum_packets: initial.actors.at(firm).capacity,
+            nameplate: machine.nameplate,
+            downtime: machine.downtime,
+            wear: machine.wear_per_packet,
+            maintenance_good: machine.maintenance_good.word(),
+            maintenance_ticks: machine.maintenance_ticks,
+            restoration: machine.restoration_per_tick,
+        })
+    }
+}
+
+impl StockLayout {
+    pub(super) fn configured(
+        stock: &NaturalStock,
+        scenario: &Scenario,
+        initial: &State,
+    ) -> Result<Self> {
+        let firm = actor_index(scenario, stock.firm)?;
+        Ok(Self {
+            firm: firm as u32,
+            maximum_packets: initial.actors.at(firm).capacity,
+            capacity: stock.capacity,
+            renewal: stock.renewal_rate,
+            extraction: stock.extraction_per_packet,
+        })
+    }
+}
+
+impl StrikeLayout {
+    pub(super) fn configured(strike: &StrikePolicy, scenario: &Scenario) -> Result<Self> {
+        Ok(Self {
+            household: actor_index(scenario, strike.household)? as u32,
+            grievance: strike.grievance,
+            solidarity: strike.solidarity,
+            trust: strike.trust,
+            efficacy: strike.efficacy,
+            peers: strike.peers,
+            cost: strike.cost,
+            risk: strike.risk,
+        })
+    }
+}

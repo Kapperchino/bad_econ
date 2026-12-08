@@ -7,7 +7,6 @@ use crate::domain::{
 use crate::simulation::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
 use crate::simulation::parallel::workgroup::Reduction;
 use crate::simulation::parallel::workgroup::WorkgroupTree;
-use crate::simulation::storage::codes::CodeExpand;
 use crate::simulation::system::{Kernel, Partitioning};
 use bytemuck::{Pod, Zeroable};
 
@@ -295,14 +294,6 @@ word_codes! {
         PricedFirm = 16 => PRICED_FIRM,
         RuralEmployed = 17 => RURAL_EMPLOYED,
         TransportEmployment = 18 => TRANSPORT_EMPLOYMENT,
-    }
-}
-
-#[cube]
-impl Code<EnterpriseState> {
-    fn is_trading(&self) -> bool {
-        self.bits() > code_word::<EnterpriseState>(EnterpriseState::Forming)
-            && self.before(EnterpriseState::Liquidating)
     }
 }
 

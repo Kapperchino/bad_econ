@@ -723,7 +723,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
         state.set(Field::BusinessOpeningCash, 4, 60);
         state.set(Field::BusinessClosingCash, 4, 50);
         let mut sim = Simulation::from_state(scenario, state, device.clone())?;
-        sim.commit_enterprises()?;
+        sim.enterprises().commit_enterprises()?;
         observed(&mut sim)?;
         let actual = sim.download()?;
         assert_eq!(
@@ -746,7 +746,10 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
         );
         #[cfg(feature = "viewer")]
         {
-            let rows = crate::viewer::companies::CompanyReport::new(sim.firm_sites()?)?.companies;
+            let rows = crate::viewer::companies::CompanyReport::new(
+                crate::simulation::reporting::company_report::FirmSite::read_all(&sim)?,
+            )?
+            .companies;
             assert_eq!(rows.len(), if sold { 1 } else { 2 });
             let owner = rows
                 .iter()
@@ -759,7 +762,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
                 i128::from(closing) - i128::from(opening) - if sold { 10 } else { 0 }
             );
         }
-        sim.copy_audited(CopyDirection::Save)?;
+        sim.transfer().copy_audited(CopyDirection::Save)?;
         let mut replay = Simulation::from_checkpoint(sim.checkpoint()?, device.clone())?;
         assert_eq!(actual, replay.download()?);
     }
@@ -844,7 +847,7 @@ fn company_purchases_prefer_familiar_lines_and_require_scale_to_diversify_on_gpu
         let scenario = Scenario::new(config)?;
         let initial = monthly_review_state(&scenario)?;
         let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
-        simulation.commit_enterprises()?;
+        simulation.enterprises().commit_enterprises()?;
         observed(&mut simulation)?;
         let state = simulation.download()?;
         let bought = [6, 7]

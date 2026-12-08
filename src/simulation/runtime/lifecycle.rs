@@ -9,7 +9,7 @@ use crate::simulation::{
         transport::railway::freight,
     },
     finance,
-    market::{FreightExecution, MarketTurn, MatchingRound},
+    market::{FreightExecution, MarketTurn, MatchingRound, ProvisionMarket},
     research::PhaseSlot,
     runtime::checkpoint::CopyDirection,
     storage::{
@@ -126,27 +126,42 @@ impl DayReplay {
     }
 }
 
-impl Simulation {
-    pub(crate) fn clear_control(&self) {
-        self.device.clear(&self.economy.control);
+pub(crate) struct FaultControl<'a> {
+    simulation: &'a Simulation,
+}
+
+impl<'a> FaultControl<'a> {
+    pub(crate) fn new(simulation: &'a Simulation) -> Self {
+        Self { simulation }
     }
 
-    pub(crate) fn fault_check(&mut self) -> Result<()> {
-        let faults =
-            self.device
-                .read_range(&self.economy.control, flags::FAULT_WORD, flags::FAULT_KINDS)?;
-        self.fault_result(FaultFlags::gather(&faults)?)
+    pub(crate) fn clear(&self) {
+        self.simulation
+            .device
+            .clear(&self.simulation.economy.control);
     }
-    pub(crate) fn fault_result(&mut self, faults: FaultFlags) -> Result<()> {
+
+    pub(crate) fn check(&self) -> Result<()> {
+        let faults = self.simulation.device.read_range(
+            &self.simulation.economy.control,
+            flags::FAULT_WORD,
+            flags::FAULT_KINDS,
+        )?;
+        self.result(FaultFlags::gather(&faults)?)
+    }
+
+    pub(crate) fn result(&self, faults: FaultFlags) -> Result<()> {
         let mut faults = faults;
         let capacity = faults.contains(FaultFlags::CLAIM_CAPACITY);
         faults.remove(FaultFlags::CLAIM_CAPACITY);
         faults.into_result()?;
         match capacity {
             true => {
-                let words =
-                    self.device
-                        .read_range(&self.economy.control, CLAIM_CAPACITY_LOW_WORD, 2)?;
+                let words = self.simulation.device.read_range(
+                    &self.simulation.economy.control,
+                    CLAIM_CAPACITY_LOW_WORD,
+                    2,
+                )?;
                 let records =
                     std::num::NonZeroU64::new(u64::from(words[0]) | (u64::from(words[1]) << 32))
                         .context("freight capacity demand is empty")?;
@@ -155,15 +170,25 @@ impl Simulation {
             false => Ok(()),
         }
     }
+}
 
-    pub fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
-        self.status.operational()?;
-        self.clock.expect(phase)?;
-        self.with_replay(|simulation| simulation.catch_up(phase, trace))
+pub(crate) struct Lifecycle<'a> {
+    simulation: &'a mut Simulation,
+}
+
+impl<'a> Lifecycle<'a> {
+    pub(crate) fn new(simulation: &'a mut Simulation) -> Self {
+        Self { simulation }
+    }
+
+    pub(crate) fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
+        self.simulation.status.operational()?;
+        self.simulation.clock.expect(phase)?;
+        self.with_replay(|lifecycle| lifecycle.catch_up(phase, trace))
     }
 
     fn catch_up(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
-        let start = self.clock.next_phase;
+        let start = self.simulation.clock.next_phase;
         Phase::ALL
             .into_iter()
             .skip_while(|&pending| pending != start)
@@ -180,83 +205,96 @@ impl Simulation {
         trace: Trace,
         checks: PhaseChecks,
     ) -> Result<PhaseEvidence> {
-        self.status.operational()?;
-        self.clock.expect(phase)?;
-        let previous = (phase == Phase::Audit).then(|| self.snapshot.clone());
-        self.status = RuntimeState::Advancing(phase);
+        self.simulation.status.operational()?;
+        self.simulation.clock.expect(phase)?;
+        let previous = (phase == Phase::Audit).then(|| self.simulation.snapshot.clone());
+        self.simulation.status = RuntimeState::Advancing(phase);
         let result = self
+            .simulation
             .device
             .reclaim_memory(0)
             .and_then(|_| self.execute_phase(phase, trace, checks))
             .and_then(|evidence| {
-                self.device
+                self.simulation
+                    .device
                     .admit(format_args!("simulation memory during {phase:?}"), 0)?;
                 Ok(evidence)
             });
         match result {
             Ok(evidence) => {
                 if let Phase::Audit = phase {
-                    self.copy_audited(CopyDirection::Save)?;
-                    self.status = RuntimeState::Running;
+                    self.simulation
+                        .transfer()
+                        .copy_audited(CopyDirection::Save)?;
+                    self.simulation.status = RuntimeState::Running;
                 }
-                self.clock.complete(phase);
+                self.simulation.clock.complete(phase);
                 Ok(evidence)
             }
             Err(error) => {
-                self.clock.rewind();
+                self.simulation.clock.rewind();
                 if let Some(snapshot) = previous {
-                    self.snapshot = snapshot;
+                    self.simulation.snapshot = snapshot;
                 }
-                self.status = RuntimeState::Fault {
-                    last_audited_day: self.clock.audited_day,
+                self.simulation.status = RuntimeState::Fault {
+                    last_audited_day: self.simulation.clock.audited_day,
                     message: error.to_string(),
                 };
-                Err(match self.copy_audited(CopyDirection::Restore) {
-                    Ok(()) => error,
-                    Err(restore) => {
-                        error.context(format!("restoring the audited state failed: {restore:#}"))
-                    }
-                })
+                Err(
+                    match self
+                        .simulation
+                        .transfer()
+                        .copy_audited(CopyDirection::Restore)
+                    {
+                        Ok(()) => error,
+                        Err(restore) => error
+                            .context(format!("restoring the audited state failed: {restore:#}")),
+                    },
+                )
             }
         }
     }
+
     fn execute_phase(
         &mut self,
         phase: Phase,
         trace: Trace,
         checks: PhaseChecks,
     ) -> Result<PhaseEvidence> {
-        self.economy.config.heating_per_person =
-            crate::domain::calendar::Weather::on_day(self.clock.day).heating_units_per_person;
-        economy::market::construction::refresh(self.gpu());
-        self.runtimes.demography.before(
-            self.gpu(),
-            &self.economy.control,
+        self.simulation.economy.config.heating_per_person =
+            crate::domain::calendar::Weather::on_day(self.simulation.clock.day)
+                .heating_units_per_person;
+        economy::market::construction::refresh(self.simulation.gpu());
+        self.simulation.runtimes.demography.before(
+            self.simulation.gpu(),
+            &self.simulation.economy.control,
             phase,
-            self.clock.day,
+            self.simulation.clock.day,
         )?;
         if let Phase::Observation = phase {
-            self.runtimes.management.assign(
-                &self.device,
-                &self.economy.state,
-                &self.economy.config,
-                self.clock.kernel_day()?,
+            self.simulation.runtimes.management.assign(
+                &self.simulation.device,
+                &self.simulation.economy.state,
+                &self.simulation.economy.config,
+                self.simulation.clock.kernel_day()?,
             );
         }
         let mut evidence = PhaseEvidence::default();
         if checks.carries_faults(phase) {
-            self.device.clear_except_fault(&self.economy.control);
+            self.simulation
+                .device
+                .clear_except_fault(&self.simulation.economy.control);
         } else {
-            self.clear_control();
+            self.simulation.faults().clear();
         }
-        if let Some(research) = &self.runtimes.research {
+        if let Some(research) = &self.simulation.runtimes.research {
             research.enqueue_phase(
-                &self.device,
-                &self.economy.state,
-                &self.economy.control,
+                &self.simulation.device,
+                &self.simulation.economy.state,
+                &self.simulation.economy.control,
                 phase,
                 PhaseSlot::Before,
-                self.clock.kernel_day()?,
+                self.simulation.clock.kernel_day()?,
             )?;
         }
         self.finance_phase(phase, trace, &mut evidence)?;
@@ -265,57 +303,65 @@ impl Simulation {
                 std::iter::once(policy::RETAINED_LABOR_ROUND)
                     .chain(0..MATCHING_ROUNDS)
                     .try_for_each(|round| {
-                        self.run_market(
-                            MarketTurn::standard(
-                                Market::Labor,
-                                phase,
-                                trace,
-                                MatchingRound::new(round),
-                            ),
-                            &mut evidence,
-                        )
-                        .map(|_| ())
+                        self.simulation
+                            .clearing()
+                            .run_market(
+                                MarketTurn::standard(
+                                    Market::Labor,
+                                    phase,
+                                    trace,
+                                    MatchingRound::new(round),
+                                ),
+                                &mut evidence,
+                            )
+                            .map(|_| ())
                     })?;
-                self.market_result(&mut evidence)
+                self.simulation.clearing().market_result(&mut evidence)
             }
             Phase::WorkPayment => {
-                self.run_market(
+                self.simulation.clearing().run_market(
                     MarketTurn::standard(Market::Payroll, phase, trace, MatchingRound::LAST),
                     &mut evidence,
                 )?;
                 self.local(phase)?;
-                self.market_result(&mut evidence)
+                self.simulation.clearing().market_result(&mut evidence)
             }
-            Phase::ProvisionPurchase => self.provision(trace, &mut evidence),
+            Phase::ProvisionPurchase => {
+                ProvisionMarket::provision(self.simulation, trace, &mut evidence)
+            }
             Phase::AccountsDecisions => {
                 self.local(phase)?;
-                self.runtimes
+                self.simulation
+                    .runtimes
                     .ownership
-                    .distribute(self.gpu(), &self.economy.control);
-                self.fault_check()
+                    .distribute(self.simulation.gpu(), &self.simulation.economy.control);
+                self.simulation.faults().check()
             }
             Phase::Audit => self.audit_day(),
             _ => self.local(phase),
         }?;
-        self.runtimes
-            .demography
-            .after(self.gpu(), &self.economy.control, phase, self.clock.day)?;
+        self.simulation.runtimes.demography.after(
+            self.simulation.gpu(),
+            &self.simulation.economy.control,
+            phase,
+            self.simulation.clock.day,
+        )?;
         if matches!(
             phase,
             Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose
         ) {
-            if let Some(research) = &self.runtimes.research {
+            if let Some(research) = &self.simulation.runtimes.research {
                 research.enqueue_phase(
-                    &self.device,
-                    &self.economy.state,
-                    &self.economy.control,
+                    &self.simulation.device,
+                    &self.simulation.economy.state,
+                    &self.simulation.economy.control,
                     phase,
                     PhaseSlot::After,
-                    self.clock.kernel_day()?,
+                    self.simulation.clock.kernel_day()?,
                 )?;
             }
             if checks == PhaseChecks::Immediate {
-                self.fault_check()?;
+                self.simulation.faults().check()?;
             }
         }
         Ok(evidence)
@@ -327,7 +373,7 @@ impl Simulation {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        if let Some(finance) = &self.runtimes.finance {
+        if let Some(finance) = &self.simulation.runtimes.finance {
             match phase {
                 Phase::Opening | Phase::Proposal => {
                     let stage = match phase {
@@ -335,18 +381,19 @@ impl Simulation {
                         _ => finance::FinanceStage::Lending,
                     };
                     evidence.events += finance.phase(
-                        &self.device,
-                        &self.economy.state,
-                        self.clock.kernel_day()?,
+                        &self.simulation.device,
+                        &self.simulation.economy.state,
+                        self.simulation.clock.kernel_day()?,
                         stage,
                     )?;
                     if let Trace::Record = trace {
-                        let decisions = finance.decisions(&self.device)?;
+                        let decisions = finance.decisions(&self.simulation.device)?;
                         evidence.decisions.extend(decisions);
                     }
                 }
                 Phase::ProvisionPurchase => {
-                    let grants = finance.support(&self.device, &self.economy.state)?;
+                    let grants =
+                        finance.support(&self.simulation.device, &self.simulation.economy.state)?;
                     evidence.events += grants;
                     if let Trace::Record = trace {
                         evidence.decisions.extend(std::iter::repeat_n(
@@ -362,28 +409,36 @@ impl Simulation {
     }
 
     fn audit_day(&mut self) -> Result<()> {
-        self.railways(economy::transport::railway::RailStage::Close);
-        if let Some(research) = &self.runtimes.research {
+        self.simulation
+            .railways(economy::transport::railway::RailStage::Close);
+        if let Some(research) = &self.simulation.runtimes.research {
             research.enqueue_phase(
-                &self.device,
-                &self.economy.state,
-                &self.economy.control,
+                &self.simulation.device,
+                &self.simulation.economy.state,
+                &self.simulation.economy.control,
                 Phase::Audit,
                 PhaseSlot::After,
-                self.clock.kernel_day()?,
+                self.simulation.clock.kernel_day()?,
             )?;
         }
-        self.snapshot =
-            self.observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
-        self.clock.day = add(self.clock.day, 1)?;
-        self.snapshot.day = self.clock.day;
-        self.snapshot.weather = self.scenario.weather(self.clock.day);
-        self.commit_enterprises()?;
+        self.simulation.snapshot = self
+            .simulation
+            .observer()
+            .observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
+        self.simulation.clock.day = add(self.simulation.clock.day, 1)?;
+        self.simulation.snapshot.day = self.simulation.clock.day;
+        self.simulation.snapshot.weather =
+            self.simulation.scenario.weather(self.simulation.clock.day);
+        self.simulation.enterprises().commit_enterprises()?;
         Ok(())
     }
 
     fn local(&mut self, phase: Phase) -> Result<()> {
-        let parameters = self.phase_parameters(phase, Market::Labor, self.metadata.actors.len())?;
+        let parameters = self.simulation.markets().phase_parameters(
+            phase,
+            Market::Labor,
+            self.simulation.metadata.actors.len(),
+        )?;
         LocalStep::plan(phase)
             .iter()
             .try_for_each(|&step| self.local_step(step, phase, &parameters))
@@ -396,140 +451,147 @@ impl Simulation {
         parameters: &economy::parameters::EconomyParameters,
     ) -> Result<()> {
         match step {
-            LocalStep::FreightQuotes => self.refresh_freight_quotes(),
+            LocalStep::FreightQuotes => self.simulation.refresh_freight_quotes(),
             LocalStep::InputQuotes => {
-                let quotes = (self.economy.config.actors - self.economy.config.first_firm) as usize
+                let quotes = (self.simulation.economy.config.actors
+                    - self.simulation.economy.config.first_firm)
+                    as usize
                     * REPLACEMENT_QUOTES;
-                let (stage, threads) = match self.device.capabilities.plane_width() {
+                let (stage, threads) = match self.simulation.device.capabilities.plane_width() {
                     PlaneWidth::Fixed(32) => (
                         EconomyStage::InputQuotePlanes,
                         quotes * SEARCH_PLANE as usize,
                     ),
                     _ => (EconomyStage::InputQuotes, quotes),
                 };
-                self.run_stage(stage, threads, parameters, &self.market.work.scratch);
-                self.run_stage(
+                self.simulation.markets().run_stage(
+                    stage,
+                    threads,
+                    parameters,
+                    &self.simulation.market.work.scratch,
+                );
+                self.simulation.markets().run_stage(
                     EconomyStage::ApplyInputQuotes,
                     quotes,
                     parameters,
-                    &self.market.work.scratch,
+                    &self.simulation.market.work.scratch,
                 );
             }
-            LocalStep::ClearFeedback => self.feedback_operation(
+            LocalStep::ClearFeedback => self.simulation.feedback().feedback_operation(
                 EconomyStage::ClearFeedback,
-                match self.economy.config.store_network {
-                    StoreNetwork::Separate => feedback::fixed_words(self.metadata.actors.len()),
+                match self.simulation.economy.config.store_network {
+                    StoreNetwork::Separate => {
+                        feedback::fixed_words(self.simulation.metadata.actors.len())
+                    }
                     StoreNetwork::Combined => {
-                        CONTROL_WORDS + self.metadata.actors.len() * TICK_WORDS
+                        CONTROL_WORDS + self.simulation.metadata.actors.len() * TICK_WORDS
                     }
                 },
                 parameters,
             ),
-            LocalStep::Economy => self.run_stage(
+            LocalStep::Economy => self.simulation.markets().run_stage(
                 EconomyStage::Local,
-                self.metadata.actors.len(),
+                self.simulation.metadata.actors.len(),
                 parameters,
-                &self.market.work.proposals,
+                &self.simulation.market.work.proposals,
             ),
             LocalStep::FirmRent => {
-                if self.scenario.config().rent.is_some() {
-                    self.run_stage(
+                if self.simulation.scenario.config().rent.is_some() {
+                    self.simulation.markets().run_stage(
                         EconomyStage::FirmRent,
-                        self.metadata.actors.len(),
+                        self.simulation.metadata.actors.len(),
                         parameters,
-                        &self.market.work.proposals,
+                        &self.simulation.market.work.proposals,
                     )
                 }
             }
-            LocalStep::RailInfrastructure => {
-                self.railways(economy::transport::railway::RailStage::Infrastructure)
-            }
+            LocalStep::RailInfrastructure => self
+                .simulation
+                .railways(economy::transport::railway::RailStage::Infrastructure),
             LocalStep::Property => {
                 economy::property::launch(
-                    self.gpu(),
-                    &self.economy.spatial,
-                    &self.economy.control,
+                    self.simulation.gpu(),
+                    &self.simulation.economy.spatial,
+                    &self.simulation.economy.control,
                     phase,
                 );
-                economy::property::landlords::launch(self.gpu(), &self.economy.control, phase);
+                economy::property::landlords::launch(
+                    self.simulation.gpu(),
+                    &self.simulation.economy.control,
+                    phase,
+                );
             }
         }
         Ok(())
     }
-    pub(crate) fn refresh_freight_quotes(&self) {
-        use economy::transport::railway::RailStage;
-        self.railways(RailStage::Access);
-        self.railways(RailStage::Routes);
-        self.railways(RailStage::Quotes);
-    }
 
-    pub(crate) fn railways(&self, stage: economy::transport::railway::RailStage) {
-        economy::transport::railway::launch(self.gpu(), &self.economy.control, stage);
-    }
-
-    pub fn advance(&mut self) -> Result<()> {
-        self.status.operational()?;
-        match self.clock.next_phase {
+    pub(crate) fn advance(&mut self) -> Result<()> {
+        self.simulation.status.operational()?;
+        match self.simulation.clock.next_phase {
             Phase::Opening => Ok(()),
             _ => Err(anyhow!(
                 "finish the current diagnostic day before advancing"
             )),
         }?;
-        let previous_execution = self.modes.freight_execution;
-        self.modes.freight_execution = FreightExecution::Buffered;
+        let previous_execution = self.simulation.modes.freight_execution;
+        self.simulation.modes.freight_execution = FreightExecution::Buffered;
         let result = self.with_replay(Self::run_day);
-        self.modes.freight_execution = previous_execution;
+        self.simulation.modes.freight_execution = previous_execution;
         result
     }
 
     fn with_replay<T>(&mut self, mut attempt: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
-        let previous_status = self.status.clone();
+        let previous_status = self.simulation.status.clone();
         let mut result = attempt(self);
         while let Some(replay) = result.as_ref().err().and_then(DayReplay::from_error) {
             match replay {
                 DayReplay::Freight(records) => freight::reserve_claims_for_replay(
-                    &self.device,
-                    &mut self.economy.config,
+                    &self.simulation.device,
+                    &mut self.simulation.economy.config,
                     records,
                 ),
                 DayReplay::StapleObservations => self.grow_staple_observations(),
             }
             .inspect_err(|error| {
-                self.status = RuntimeState::Fault {
-                    last_audited_day: self.clock.audited_day,
+                self.simulation.status = RuntimeState::Fault {
+                    last_audited_day: self.simulation.clock.audited_day,
                     message: error.to_string(),
                 };
             })?;
-            self.status = previous_status.clone();
+            self.simulation.status = previous_status.clone();
             result = attempt(self);
         }
         result
     }
 
     fn grow_staple_observations(&mut self) -> Result<()> {
-        let actors = self.metadata.actors.len();
+        let actors = self.simulation.metadata.actors.len();
         let fixed = feedback::fixed_words(actors) + actors + 1;
-        let current = self.market.work.feedback.meta.num_elements();
+        let current = self.simulation.market.work.feedback.meta.num_elements();
         let words = current
             .checked_add(current - fixed)
             .filter(|&words| words <= u32::MAX as usize)
             .context("seller demand observation address space exhausted")?;
-        self.device
+        self.simulation
+            .device
             .admit("seller demand observations", (words * WORD_BYTES) as u64)?;
-        self.market.work.feedback = self.device.empty(words);
+        self.simulation.market.work.feedback = self.simulation.device.empty(words);
         Ok(())
     }
 
     fn run_day(&mut self) -> Result<()> {
-        self.timings.clear();
-        let checks = match (&self.runtimes.finance, self.modes.freight_execution) {
+        self.simulation.timings.clear();
+        let checks = match (
+            &self.simulation.runtimes.finance,
+            self.simulation.modes.freight_execution,
+        ) {
             (None, FreightExecution::Buffered) => PhaseChecks::Batched,
             _ => PhaseChecks::Immediate,
         };
         Phase::ALL.into_iter().try_for_each(|phase| -> Result<()> {
             let start = Instant::now();
             let evidence = self.advance_phase(phase, Trace::Discard, checks)?;
-            self.timings.push(PhaseTiming {
+            self.simulation.timings.push(PhaseTiming {
                 phase,
                 milliseconds: start.elapsed().as_secs_f64() * MILLISECONDS_PER_SECOND,
                 events: evidence.events,
@@ -539,32 +601,32 @@ impl Simulation {
         })
     }
 
-    pub fn command(&mut self, command: SimulationCommand) -> Result<()> {
+    pub(crate) fn command(&mut self, command: SimulationCommand) -> Result<()> {
         match command {
             SimulationCommand::Pause => {
-                match self.status {
+                match self.simulation.status {
                     RuntimeState::Fault { .. } => (),
-                    _ => self.status = RuntimeState::Paused,
+                    _ => self.simulation.status = RuntimeState::Paused,
                 };
                 Ok(())
             }
             SimulationCommand::Resume => {
-                self.status.operational()?;
-                self.status = RuntimeState::Running;
+                self.simulation.status.operational()?;
+                self.simulation.status = RuntimeState::Running;
                 Ok(())
             }
             SimulationCommand::AdvanceDay => {
                 self.advance()?;
-                self.status = RuntimeState::Paused;
+                self.simulation.status = RuntimeState::Paused;
                 Ok(())
             }
             SimulationCommand::Reset(scenario) => {
                 let initial = scenario.initial()?;
-                self.replace(*scenario, initial)
+                self.simulation.replace(*scenario, initial)
             }
             SimulationCommand::Restore(checkpoint) => {
                 let restored = checkpoint.restore()?;
-                self.replace(restored.scenario, restored.state)
+                self.simulation.replace(restored.scenario, restored.state)
             }
         }
     }

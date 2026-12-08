@@ -3,11 +3,34 @@ use crate::domain::{ActorRows, State, enterprise::EnterpriseModel};
 use crate::simulation::parallel::bits::SetBits;
 use std::sync::Arc;
 
+#[derive(CubeType)]
+pub(crate) struct DirectoryIndex<'a> {
+    config: &'a EconomyConfig,
+    tables: MarketTables,
+    parameters: &'a EconomyParameters,
+}
+
 #[cube]
-pub(super) fn index(input: &mut SearchInput, members: &Members) {
-    let config = &input.config;
-    let tables = &mut input.tables;
-    if members.group == 0 && config.brokers > 0 {
+impl<'a> DirectoryIndex<'a> {
+    pub(crate) fn of(input: &'a SearchInput) -> Self {
+        DirectoryIndex::<'a> {
+            config: &input.config,
+            tables: input.tables.clone(),
+            parameters: &input.parameters,
+        }
+    }
+
+    pub(super) fn index(&mut self, members: &Members) {
+        if members.group == 0 && self.config.brokers > 0 {
+            let total = self.rank_brokers(members);
+            sync_storage();
+            self.offset_regions(total, members);
+        }
+    }
+
+    fn rank_brokers(&mut self, members: &Members) -> u32 {
+        let config = self.config;
+        let tables = &mut self.tables;
         let table = BrokerTable::new(config);
         let words = ceildiv(config.brokers, u32::BITS);
         let ranks = table.ranks();
@@ -21,7 +44,7 @@ pub(super) fn index(input: &mut SearchInput, members: &Members) {
                 mask = active_mask(config, tables, word);
             }
             let count = mask.count_ones();
-            let scan = parallel::scan_prefix(count, comptime!(input.parameters.scan), members);
+            let scan = parallel::scan_prefix(count, comptime!(self.parameters.scan), members);
             let mut rank = total + scan.inclusive - count;
             if word < words {
                 tables.commercial_mut().brokers[ranks + word as usize] = rank;
@@ -40,7 +63,14 @@ pub(super) fn index(input: &mut SearchInput, members: &Members) {
             block += members.width;
             sync_cube();
         }
-        sync_storage();
+        total
+    }
+
+    fn offset_regions(&mut self, total: u32, members: &Members) {
+        let config = self.config;
+        let tables = &mut self.tables;
+        let table = BrokerTable::new(config);
+        let ranks = table.ranks();
         let mut region = members.unit;
         while region <= comptime!(REGIONS as u32) {
             let end = tables.commercial().brokers[table.region_starts() + region as usize];

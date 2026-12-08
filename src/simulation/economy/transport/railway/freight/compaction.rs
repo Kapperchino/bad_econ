@@ -1,59 +1,212 @@
-use super::claims::ClaimPass;
-use super::owners::ShareTotal;
+use super::booking::BookingQueue;
 use super::*;
 use crate::simulation::economy::scratch::{TailSlot, block_slot, tail_slot};
-use crate::simulation::storage::layout::TICK_WORDS;
 
 const QUEUE_RUN: u32 = 16;
 
+#[derive(CubeType)]
+pub(super) struct Staging {
+    scratch: Words,
+    progress: Box<[u32]>,
+    actors: u32,
+    count: u32,
+    #[cube(comptime)]
+    scan: parallel::ScanMode,
+}
+
 #[cube]
-impl FreightSettlementInput {
+impl Staging {
+    pub(super) fn of(input: &FreightSettlementInput) -> Staging {
+        Staging {
+            scratch: input.scratch.clone(),
+            progress: input.progress.clone(),
+            actors: input.config.actors,
+            count: input.parameters.count,
+            scan: comptime!(input.parameters.scan),
+        }
+    }
+
     pub(super) fn group_sum(&self, value: u32, members: &Members) -> u32 {
-        parallel::scan_prefix(value, comptime!(self.parameters.scan), members).total
+        parallel::scan_prefix(value, comptime!(self.scan), members).total
     }
 
-    fn staging_slot(&self, item: u32) -> u32 {
-        scratch_slot(ScratchRegion::StagingA, self.parameters.count, item)
+    fn slot(&self, item: u32) -> u32 {
+        scratch_slot(ScratchRegion::StagingA, self.count, item)
     }
 
-    fn staged_queue(&self, item: u32, domain: u32) -> u32 {
+    fn staged(&self, item: u32, domain: u32) -> u32 {
         let mut value = max_word();
         if item < domain {
-            value = self.scratch.get(self.staging_slot(item));
+            value = self.scratch.get(self.slot(item));
         }
         value
     }
 
-    fn queue_domain(&self) -> u32 {
-        self.parameters.active(&self.control)
+    fn stage(&mut self, item: u32, value: u32) {
+        let slot = self.slot(item);
+        self.scratch.set(slot, value);
     }
 
-    pub(super) fn count_queue(&mut self, item: u32, value: u32, members: &Members) {
-        let limit = self.queue_domain();
+    fn block_total(&self, block: u32) -> u32 {
+        self.scratch.get(block_slot(0u32, self.count, block))
+    }
+
+    fn set_block_total(&mut self, block: u32, total: u32) {
+        self.scratch.set(block_slot(0u32, self.count, block), total);
+    }
+
+    fn blocks_before(&self, block: u32, members: &Members) -> u32 {
+        let mut before = 0u32;
+        let mut previous = members.unit;
+        while previous < block {
+            before += self.block_total(previous);
+            previous += members.width;
+        }
+        before
+    }
+
+    pub(super) fn tail(&self, #[comptime] slot: TailSlot) -> u32 {
+        self.scratch.get(tail_slot(self.actors, slot))
+    }
+
+    pub(super) fn set_tail(&mut self, #[comptime] slot: TailSlot, value: u32) {
+        self.scratch.set(tail_slot(self.actors, slot), value);
+    }
+
+    pub(super) fn emission(&self, group: u32) -> u32 {
+        self.scratch.get(self.emission_slot(group))
+    }
+
+    pub(super) fn set_emission(&mut self, group: u32, total: u32) {
+        let slot = self.emission_slot(group);
+        self.scratch.set(slot, total);
+    }
+
+    fn emission_slot(&self, group: u32) -> u32 {
+        scratch_slot(ScratchRegion::StagingB, self.count, group)
+    }
+
+    pub(super) fn count_queue(&mut self, item: u32, value: u32, limit: u32, members: &Members) {
         if members.item == 0 {
-            self.scratch.set(
-                tail_slot(self.config.actors, comptime!(Wave::Initial.origin())),
+            self.set_tail(
+                comptime!(Wave::Initial.origin()),
                 self.progress[comptime!(Wave::Initial.progress())],
             );
         }
         if item < limit {
-            let slot = self.staging_slot(item);
-            self.scratch.set(slot, value);
+            self.stage(item, value);
         }
         let present = u32::cast_from(item < limit && value != u32::MAX);
         let total = self.group_sum(present, members);
         if members.unit == 0 {
-            self.scratch.set(
-                block_slot(0u32, self.parameters.count, members.group),
-                total,
+            self.set_block_total(members.group, total);
+        }
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct RetryQueue {
+    staging: Staging,
+    queue: BookingQueue,
+    progress: Box<[u32]>,
+    #[cube(comptime)]
+    role: RetryRole,
+}
+
+#[cube]
+impl RetryQueue {
+    pub(super) fn of(input: &FreightSettlementInput) -> RetryQueue {
+        RetryQueue {
+            staging: Staging::of(input),
+            queue: BookingQueue::of(input),
+            progress: input.progress.clone(),
+            role: comptime!(input.stage.retry_role(input.execution)),
+        }
+    }
+
+    pub(super) fn open(&mut self) {
+        if comptime!(self.role == RetryRole::Stage) {
+            self.staging.set_tail(
+                comptime!(Wave::Retry.origin()),
+                self.progress[comptime!(Wave::Retry.progress())],
             );
         }
     }
 
-    pub(super) fn queue_stage(&mut self, members: &Members) {
-        if members.group < self.initialized_groups() {
-            self.queue_scatter(members.group, members);
+    pub(super) fn stage(&mut self, slot: u32, queued: u32) -> u32 {
+        let mut staged = 0u32;
+        if comptime!(self.role == RetryRole::Stage) {
+            self.staging.stage(slot, queued);
+            staged = u32::cast_from(queued != u32::MAX);
         }
+        staged
+    }
+
+    pub(super) fn count(&mut self, retries: u32, members: &Members) {
+        if comptime!(self.role == RetryRole::Stage) {
+            let total = self.staging.group_sum(retries, members);
+            if members.unit == 0 {
+                self.staging.set_block_total(members.group, total);
+            }
+        }
+    }
+
+    pub(super) fn scatter(&mut self, chunk: u32, span: u32, chunks: u32, members: &Members) {
+        if comptime!(self.role == RetryRole::Scatter) {
+            let active = self.queue.active();
+            let start = min(chunk * span, active);
+            let end = min(start + span, active);
+            let before = self.staging.blocks_before(chunk, members);
+            let origin = self.staging.tail(comptime!(Wave::Retry.origin()));
+            let mut base = origin + self.staging.group_sum(before, members);
+            let mut step = start;
+            while step < end {
+                let slot = step + members.unit;
+                let value = self.staging.staged(slot, end);
+                let present = u32::cast_from(value != u32::MAX);
+                let prefix = parallel::scan_prefix(present, comptime!(self.staging.scan), members);
+                if present != 0 {
+                    self.queue
+                        .enqueue(comptime!(Wave::Retry), base + prefix.inclusive - 1, value);
+                }
+                base += prefix.total;
+                step += members.width;
+                sync_cube();
+            }
+            let writer = members.unit == 0 && chunk + 1 == chunks;
+            if writer {
+                self.progress[comptime!(Wave::Retry.progress())] = base;
+            }
+        }
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct QueueScatter<'a> {
+    parameters: &'a FreightParameters,
+    control: Box<[u32]>,
+    progress: Box<[u32]>,
+    staging: Staging,
+    queue: BookingQueue,
+    #[cube(comptime)]
+    fusion: DispatchFusion,
+}
+
+#[cube]
+impl<'a> QueueScatter<'a> {
+    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+        QueueScatter::<'a> {
+            parameters: &input.parameters,
+            control: input.control.clone(),
+            progress: input.progress.clone(),
+            staging: Staging::of(input),
+            queue: BookingQueue::of(input),
+            fusion: comptime!(input.fusion),
+        }
+    }
+
+    fn domain(&self) -> u32 {
+        self.parameters.active(&self.control)
     }
 
     fn initialized_groups(&self) -> u32 {
@@ -67,226 +220,51 @@ impl FreightSettlementInput {
         }
     }
 
-    pub(super) fn queue_writer(&self, members: &Members) -> bool {
+    pub(super) fn run(&mut self, members: &Members) {
+        if members.group < self.initialized_groups() {
+            self.scatter(members.group, members);
+        }
+    }
+
+    pub(super) fn writer(&self, members: &Members) -> bool {
         let span = members.width * QUEUE_RUN;
-        let last = max(ceildiv(self.queue_domain(), span), 1) - 1;
+        let last = max(ceildiv(self.domain(), span), 1) - 1;
         members.unit == 0 && members.group == select(self.initialized_groups() > 0, last, 0u32)
     }
 
-    pub(super) fn queue_scatter(&mut self, chunk: u32, members: &Members) {
-        let domain = self.queue_domain();
+    fn scatter(&mut self, chunk: u32, members: &Members) {
+        let domain = self.domain();
         let span = members.width * QUEUE_RUN;
         let start = min(chunk * span, domain);
         let end = min(start + span, domain);
         if start < end {
-            self.scatter_queue(start, end, domain, members);
+            self.scatter_range(start, end, domain, members);
         }
     }
 
-    fn scatter_queue(&mut self, start: u32, end: u32, domain: u32, members: &Members) {
-        let count = self.parameters.count;
-        let blocks = start / members.width;
-        let mut before = 0u32;
-        let mut block = members.unit;
-        while block < blocks {
-            before += self.scratch.get(block_slot(0u32, count, block));
-            block += members.width;
-        }
-        let origin = self.scratch.get(tail_slot(
-            self.config.actors,
-            comptime!(Wave::Initial.origin()),
-        ));
-        let base = origin + self.group_sum(before, members);
+    fn scatter_range(&mut self, start: u32, end: u32, domain: u32, members: &Members) {
+        let before = self.staging.blocks_before(start / members.width, members);
+        let origin = self.staging.tail(comptime!(Wave::Initial.origin()));
+        let base = origin + self.staging.group_sum(before, members);
         let first = start + members.unit * QUEUE_RUN;
         let mut present = 0u32;
         #[unroll]
         for offset in 0..QUEUE_RUN {
-            present += u32::cast_from(self.staged_queue(first + offset, end) != u32::MAX);
+            present += u32::cast_from(self.staging.staged(first + offset, end) != u32::MAX);
         }
         let prefix = parallel::scan_prefix(present, comptime!(self.parameters.scan), members);
         let mut slot = base + prefix.inclusive - present;
         #[unroll]
         for offset in 0..QUEUE_RUN {
-            let value = self.staged_queue(first + offset, end);
+            let value = self.staging.staged(first + offset, end);
             if value != u32::MAX {
-                let word = self.queue_word(comptime!(Wave::Initial), slot);
-                self.queue.set(word, value);
+                self.queue.enqueue(comptime!(Wave::Initial), slot, value);
                 slot += 1;
             }
         }
         let writer = members.unit == 0 && end == domain;
         if writer {
             self.progress[comptime!(Wave::Initial.progress())] = base + prefix.total;
-        }
-    }
-
-    pub(super) fn open_retries(&mut self) {
-        if comptime!(self.stage.retry_role(self.execution) == RetryRole::Stage) {
-            self.scratch.set(
-                tail_slot(self.config.actors, comptime!(Wave::Retry.origin())),
-                self.progress[comptime!(Wave::Retry.progress())],
-            );
-        }
-    }
-
-    pub(super) fn stage_retry(&mut self, slot: u32, queued: u32) -> u32 {
-        let mut staged = 0u32;
-        if comptime!(self.stage.retry_role(self.execution) == RetryRole::Stage) {
-            let at = self.staging_slot(slot);
-            self.scratch.set(at, queued);
-            staged = u32::cast_from(queued != u32::MAX);
-        }
-        staged
-    }
-
-    pub(super) fn count_retries(&mut self, retries: u32, members: &Members) {
-        if comptime!(self.stage.retry_role(self.execution) == RetryRole::Stage) {
-            let total = self.group_sum(retries, members);
-            if members.unit == 0 {
-                self.scratch.set(
-                    block_slot(0u32, self.parameters.count, members.group),
-                    total,
-                );
-            }
-        }
-    }
-
-    pub(super) fn scatter_retries(&mut self, chunk: u32, members: &Members) {
-        if comptime!(self.stage.retry_role(self.execution) == RetryRole::Scatter) {
-            let count = self.parameters.count;
-            let active = self.active_bookings();
-            let span = self.share_span();
-            let start = min(chunk * span, active);
-            let end = min(start + span, active);
-            let mut before = 0u32;
-            let mut previous = members.unit;
-            while previous < chunk {
-                before += self.scratch.get(block_slot(0u32, count, previous));
-                previous += members.width;
-            }
-            let origin = self.scratch.get(tail_slot(
-                self.config.actors,
-                comptime!(Wave::Retry.origin()),
-            ));
-            let mut base = origin + self.group_sum(before, members);
-            let mut step = start;
-            while step < end {
-                let slot = step + members.unit;
-                let value = self.staged_queue(slot, end);
-                let present = u32::cast_from(value != u32::MAX);
-                let prefix =
-                    parallel::scan_prefix(present, comptime!(self.parameters.scan), members);
-                if present != 0 {
-                    let word = self.queue_word(comptime!(Wave::Retry), base + prefix.inclusive - 1);
-                    self.queue.set(word, value);
-                }
-                base += prefix.total;
-                step += members.width;
-                sync_cube();
-            }
-            let writer = members.unit == 0 && chunk + 1 == self.used_chunks();
-            if writer {
-                self.progress[comptime!(Wave::Retry.progress())] = base;
-            }
-        }
-    }
-
-    pub(super) fn publish_claim_count(&mut self, count: u64, members: &Members) {
-        let total = parallel::reduce::<u64>(count, comptime!(Reduction::Sum), members);
-        let slot = CLAIM_TALLIES + members.group as usize * TICK_WORDS;
-        if members.unit == 0 && slot + 1 < self.progress.len() {
-            self.progress[slot] = u32::cast_from(total);
-            self.progress[slot + 1] = u32::cast_from(total >> 32);
-        }
-    }
-
-    pub(super) fn total_claims(&mut self, members: &Members) {
-        if members.group == 0 {
-            let active = self.parameters.active(&self.control);
-            let layout = FreightParticipants::new(
-                &self.config,
-                &self.spatial,
-                self.parameters.good,
-                active,
-                comptime!(self.resource_selection),
-            );
-            let resources = layout.sellers + layout.carriers + self.config.railway.region_count;
-            let groups = ceildiv(max(resources, 1), members.width);
-            let mut total = 0u64;
-            let mut group = members.unit;
-            while group < groups {
-                let slot = CLAIM_TALLIES + group as usize * TICK_WORDS;
-                total += u64::cast_from(self.progress[slot])
-                    | (u64::cast_from(self.progress[slot + 1]) << 32);
-                group += members.width;
-            }
-            let total = parallel::reduce::<u64>(total, comptime!(Reduction::Sum), members);
-            if members.unit == 0 {
-                let mut claims = ShareTotal::empty();
-                claims.add(ticks(u32::cast_from(total), u32::cast_from(total >> 32)));
-                WordBalance::at(&mut self.progress, CLAIM_COUNT).accrue(&claims, &mut self.control);
-            }
-        }
-    }
-
-    fn booking_emissions(&mut self, invocation: u32) -> u32 {
-        let mut emitted = 0u32;
-        if invocation < self.active_bookings() {
-            let priority = self.booking_priority(invocation);
-            let buyer = self.booking_buyer(priority);
-            if self.booking(buyer).is(BookingState::Ready) {
-                let booking = self.ready_booking(buyer, priority);
-                emitted = self.walk_claims(&booking, 0u32, comptime!(ClaimPass::Count));
-            }
-        }
-        emitted
-    }
-
-    pub(super) fn count_emissions(&mut self, invocation: u32, members: &Members) {
-        if members.item == 0 {
-            self.scratch.set(
-                tail_slot(self.config.actors, TailSlot::Claims),
-                self.progress[CLAIM_CURSOR],
-            );
-        }
-        let emitted = self.booking_emissions(invocation);
-        let total = self.group_sum(emitted, members);
-        if members.unit == 0 {
-            let slot = self.emission_slot(members.group);
-            self.scratch.set(slot, total);
-        }
-    }
-
-    fn emission_slot(&self, group: u32) -> u32 {
-        scratch_slot(ScratchRegion::StagingB, self.parameters.count, group)
-    }
-
-    pub(super) fn emit_booking(&mut self, invocation: u32, members: &Members) {
-        let mut before = 0u32;
-        let mut block = members.unit;
-        while block < members.group {
-            before += self.scratch.get(self.emission_slot(block));
-            block += members.width;
-        }
-        let origin = self
-            .scratch
-            .get(tail_slot(self.config.actors, TailSlot::Claims));
-        let base = origin + self.group_sum(before, members);
-        let emitted = self.booking_emissions(invocation);
-        let prefix = parallel::scan_prefix(emitted, comptime!(self.parameters.scan), members);
-        if emitted > 0 {
-            let priority = self.booking_priority(invocation);
-            let buyer = self.booking_buyer(priority);
-            let booking = self.ready_booking(buyer, priority);
-            self.walk_claims(
-                &booking,
-                base + prefix.inclusive - emitted,
-                comptime!(ClaimPass::Emit),
-            );
-        }
-        let last = ceildiv(self.active_bookings(), members.width);
-        if members.unit == 0 && members.group + 1 == last {
-            self.progress[CLAIM_CURSOR] = base + prefix.total;
         }
     }
 }

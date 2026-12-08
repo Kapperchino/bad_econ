@@ -13,58 +13,121 @@ fn base(config: &EconomyConfig, tile: u32) -> u32 {
         + tile * comptime!(RECORD)
 }
 
+#[derive(CubeType)]
+struct RoadArea {
+    x: u32,
+    y: u32,
+    last_x: u32,
+    last_y: u32,
+}
+
 #[cube]
-pub(super) fn prepare(input: &mut SearchInput, members: &Members) {
-    let tile = members.group;
-    let radius = input.config.search_radius;
-    let map = input.config.map_size;
-    let sellers = SpatialView::single_cell(&input.spatial, &input.config);
-    let count = sellers.seller_count();
-    let start = base(&input.config, tile);
-    let active = count > 0
-        && count <= empty::LIMIT
-        && input.control[SEARCHES_WORD] > input.config.actors / 16
-        && empty::EmptySuppliers::new(&input.config, &input.spatial, &input.scratch, count)
-            .stocked_count()
-            <= STOCKED_LIMIT;
-    if members.unit == 0 {
-        input.searches.set(start, u32::MAX);
-    }
-    if active {
+impl RoadArea {
+    fn of(config: &EconomyConfig, tile: u32) -> RoadArea {
+        let map = config.map_size;
         let span = ceildiv(map, comptime!(SIDE));
         let x = (tile % comptime!(SIDE)) * span;
         let y = (tile / comptime!(SIDE)) * span;
-        let last_x = min(x + span - 1, map - 1);
-        let last_y = min(y + span - 1, map - 1);
+        RoadArea {
+            x,
+            y,
+            last_x: min(x + span - 1, map - 1),
+            last_y: min(y + span - 1, map - 1),
+        }
+    }
+}
+
+#[derive(CubeType)]
+pub(crate) struct RoadCandidates<'a> {
+    actors: ActorTable,
+    config: &'a EconomyConfig,
+    spatial: Words,
+    searches: Words,
+    scratch: Words,
+    control: Box<[u32]>,
+}
+
+#[cube]
+impl<'a> RoadCandidates<'a> {
+    pub(crate) fn new(input: &'a SearchInput) -> Self {
+        RoadCandidates::<'a> {
+            actors: input.actors.clone(),
+            config: &input.config,
+            spatial: input.spatial.clone(),
+            searches: input.searches.clone(),
+            scratch: input.scratch.clone(),
+            control: input.control.clone(),
+        }
+    }
+
+    pub(super) fn prepare(&mut self, members: &Members) {
+        let tile = members.group;
+        let start = base(self.config, tile);
+        let active = self.active();
+        if members.unit == 0 {
+            self.searches.set(start, u32::MAX);
+        }
+        if active {
+            let area = RoadArea::of(self.config, tile);
+            let bound = self.price_bound(&area, members);
+            let stored = self.store_candidates(&area, bound, start, members);
+            if members.unit == 0 {
+                self.searches.set(start, stored);
+            }
+        }
+    }
+
+    fn active(&self) -> bool {
+        let count = SpatialView::single_cell(&self.spatial, self.config).seller_count();
+        count > 0
+            && count <= empty::LIMIT
+            && self.control[SEARCHES_WORD] > self.config.actors / 16
+            && empty::EmptySuppliers::new(self.config, &self.spatial, &self.scratch, count)
+                .stocked_count()
+                <= STOCKED_LIMIT
+    }
+
+    fn price_bound(&self, area: &RoadArea, members: &Members) -> u32 {
+        let sellers = SpatialView::single_cell(&self.spatial, self.config);
+        let count = sellers.seller_count();
         let mut best = max_word();
         let mut member = members.unit;
         while member < count {
-            let supply = index::Supply::load(&input.scratch, member);
+            let supply = index::Supply::load(&self.scratch, member);
             if supply.empty_listing() {
                 let seller = sellers.seller(member);
-                let sx = input.actors.x(seller);
-                let sy = input.actors.y(seller);
-                let far = geometry::farthest(x, last_x, sx) + geometry::farthest(y, last_y, sy);
-                if far <= radius {
+                let far = geometry::farthest(area.x, area.last_x, self.actors.x(seller))
+                    + geometry::farthest(area.y, area.last_y, self.actors.y(seller));
+                if far <= self.config.search_radius {
                     best = min(best, supply.quote);
                 }
             }
             member += members.width;
         }
-        let bound = parallel::reduce::<u32>(best, comptime!(Reduction::Minimum), members);
+        parallel::reduce::<u32>(best, comptime!(Reduction::Minimum), members)
+    }
+
+    fn store_candidates(
+        &mut self,
+        area: &RoadArea,
+        bound: u32,
+        start: u32,
+        members: &Members,
+    ) -> u32 {
+        let sellers = SpatialView::single_cell(&self.spatial, self.config);
+        let count = sellers.seller_count();
         let mut stored = 0u32;
         let mut block = 0u32;
         while block < count {
             let member = block + members.unit;
             let mut candidate = false;
             if member < count {
-                let supply = index::Supply::load(&input.scratch, member);
+                let supply = index::Supply::load(&self.scratch, member);
                 if supply.empty_listing() {
                     let seller = sellers.seller(member);
-                    let sx = input.actors.x(seller);
-                    let sy = input.actors.y(seller);
-                    let near = geometry::nearest(x, last_x, sx) + geometry::nearest(y, last_y, sy);
-                    candidate = near <= radius && supply.quote <= bound;
+                    let near = geometry::nearest(area.x, area.last_x, self.actors.x(seller))
+                        + geometry::nearest(area.y, area.last_y, self.actors.y(seller));
+                    candidate = near <= self.config.search_radius && supply.quote <= bound;
                 }
             }
             let prefix = parallel::scan_prefix(
@@ -74,14 +137,12 @@ pub(super) fn prepare(input: &mut SearchInput, members: &Members) {
             );
             let slot = stored + prefix.inclusive;
             if candidate && slot <= comptime!(CAPACITY) {
-                input.searches.set(start + slot, member);
+                self.searches.set(start + slot, member);
             }
             stored += prefix.total;
             block += members.width;
         }
-        if members.unit == 0 {
-            input.searches.set(start, stored);
-        }
+        stored
     }
 }
 

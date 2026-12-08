@@ -235,59 +235,6 @@ fn bitonic_empty_sort_matches_across_scan_modes_and_preserves_stocked_order_on_g
     Ok(())
 }
 
-impl SearchProbe {
-    fn place(
-        &mut self,
-        actors: std::ops::Range<usize>,
-        at: impl Fn(usize) -> Position,
-    ) -> Result<()> {
-        let device = &self.simulation.device;
-        let count = self.state.actors.len();
-        let mut table = device.read(&self.simulation.economy.actors)?;
-        for actor in actors {
-            let mut record = self.state.actors.at(actor);
-            record.position = at(actor);
-            table[ActorLayout::X * count + actor] = record.position.x;
-            table[ActorLayout::Y * count + actor] = record.position.y;
-            self.state.actors.set(actor, record);
-        }
-        device.write(&self.simulation.economy.actors, &table);
-        Ok(())
-    }
-
-    fn sorted_shops(&self, directory: ShopDirectory) -> Result<Vec<u32>> {
-        let simulation = &self.simulation;
-        let device = &simulation.device;
-        let config = &simulation.economy.config;
-        let count = self.state.actors.len();
-        let stage = SearchStage::Supply(SupplyStep::EmptySort);
-        MarketSearch::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, count, device.workgroup()),
-            |_| {
-                simulation.search_input(
-                    config.tables(),
-                    self.parameters,
-                    StatusReset::Full,
-                    stage.configured(
-                        config,
-                        ProgramOptions {
-                            directory,
-                            ..ProgramOptions::default()
-                        },
-                        BrokerLanes::Serial,
-                    ),
-                )
-            },
-        );
-        device.read_range(
-            &simulation.market.work.scratch,
-            scratch::ScratchRegion::SORTED_MEMBERS.start(count),
-            SUPPLIERS as usize,
-        )
-    }
-}
-
 #[test]
 fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -> Result<()> {
     for good in [Good::Coal, Good::Linen] {

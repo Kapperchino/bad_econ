@@ -1,7 +1,10 @@
+use super::market::MarketStart;
 use super::*;
 use crate::domain::Identity;
+use crate::simulation::economy::{flags, scratch};
 use crate::simulation::storage::flags::FaultFlags;
 use crate::simulation::system::Tiling;
+use std::fmt::Arguments;
 
 pub(super) const SUPPLIERS: u32 = 385;
 
@@ -199,7 +202,7 @@ impl SearchProbe {
             }
         }
         let simulation = Simulation::new(scenario, device(64)?)?;
-        let mut parameters = simulation.first_round_parameters(
+        let mut parameters = simulation.markets().first_round_parameters(
             Phase::ProvisionPurchase,
             market,
             state.actors.len(),
@@ -320,7 +323,7 @@ impl SearchProbe {
                     device.workgroup(),
                 ),
                 |_| {
-                    simulation.search_input(
+                    SearchLaunch::new(&simulation).search_input(
                         config.tables(),
                         parameters,
                         StatusReset::Full,
@@ -328,7 +331,7 @@ impl SearchProbe {
                     )
                 },
             );
-            simulation.search_followups(
+            SearchLaunch::new(&simulation).search_followups(
                 parameters,
                 StatusReset::Full,
                 SearchStage::Supply(SupplyStep::Index).program(config),
@@ -348,7 +351,7 @@ impl SearchProbe {
                         device,
                         Tiling::whole(ITEMS, invocations, device.workgroup()),
                         |_| {
-                            simulation.search_input(
+                            SearchLaunch::new(&simulation).search_input(
                                 config.tables(),
                                 parameters,
                                 StatusReset::Full,
@@ -364,7 +367,7 @@ impl SearchProbe {
                 device,
                 Tiling::whole(ITEMS, count, device.workgroup()),
                 |_| {
-                    simulation.search_input(
+                    SearchLaunch::new(&simulation).search_input(
                         config.tables(),
                         parameters,
                         StatusReset::Full,
@@ -372,7 +375,7 @@ impl SearchProbe {
                     )
                 },
             );
-            simulation.search_followups(
+            SearchLaunch::new(&simulation).search_followups(
                 parameters,
                 StatusReset::Full,
                 SearchStage::Supply(SupplyStep::GrainFirms).program(config),
@@ -405,7 +408,7 @@ impl SearchProbe {
                 _ => Tiling::whole(ITEMS, workgroup as usize, workgroup),
             },
             |_| {
-                simulation.search_input(
+                SearchLaunch::new(&simulation).search_input(
                     config.commercial_tables(),
                     parameters,
                     StatusReset::Full,
@@ -413,7 +416,11 @@ impl SearchProbe {
                 )
             },
         );
-        simulation.search_followups(parameters, StatusReset::Full, stage.program(config));
+        SearchLaunch::new(&simulation).search_followups(
+            parameters,
+            StatusReset::Full,
+            stage.program(config),
+        );
         let proposals = device.read(&simulation.market.work.proposals)?;
         let mut proposal =
             proposals[buyer * ProposalLayout::WORDS..(buyer + 1) * ProposalLayout::WORDS].to_vec();
@@ -466,7 +473,7 @@ impl SearchProbe {
             &simulation.economy.state,
             bytemuck::cast_slice(&encode(&self.state.values)),
         );
-        initialization.launch(simulation.market_buffers(), &self.parameters);
+        initialization.launch(simulation.markets().market_buffers(), &self.parameters);
         let dispatch = match stage {
             SearchStage::Prepare(PreparationRound::Selected) => Tiling::whole(
                 ITEMS,
@@ -480,14 +487,14 @@ impl SearchProbe {
             _ => Tiling::whole(ITEMS, count, device.workgroup()),
         };
         MarketSearch::launch_tiled(device, dispatch, |_| {
-            simulation.search_input(
+            SearchLaunch::new(&simulation).search_input(
                 simulation.economy.config.tables(),
                 self.parameters,
                 StatusReset::Active,
                 stage.program(&simulation.economy.config),
             )
         });
-        simulation.search_followups(
+        SearchLaunch::new(&simulation).search_followups(
             self.parameters,
             StatusReset::Active,
             stage.program(&simulation.economy.config),
@@ -509,17 +516,131 @@ impl SearchProbe {
             faults: FaultFlags::read(&control)?.bits(),
         })
     }
+
+    pub(super) fn first_round(
+        &self,
+        sparse: &SearchProbe,
+        context: Arguments,
+    ) -> Result<PreparedInputs> {
+        let start = MarketStart::ResetCandidatesAndOrders;
+        self.matches(
+            sparse,
+            start,
+            SearchStage::Prepare(PreparationRound::Capture),
+            context,
+        )
+    }
+
+    pub(super) fn next_round(
+        &self,
+        sparse: &SearchProbe,
+        context: Arguments,
+    ) -> Result<PreparedInputs> {
+        let start = MarketStart::ResetOrders;
+        self.matches(
+            sparse,
+            start,
+            SearchStage::Prepare(PreparationRound::Selected),
+            context,
+        )
+    }
+
+    pub(super) fn matches(
+        &self,
+        sparse: &SearchProbe,
+        start: MarketStart,
+        stage: SearchStage,
+        context: Arguments,
+    ) -> Result<PreparedInputs> {
+        let expected =
+            self.prepared_inputs(start, SearchStage::Prepare(PreparationRound::First))?;
+        assert_eq!(sparse.prepared_inputs(start, stage)?, expected, "{context}");
+        Ok(expected)
+    }
+
+    pub(super) fn candidates(&self) -> Result<Vec<u32>> {
+        let simulation = &self.simulation;
+        let count = self.state.actors.len();
+        let control = simulation.device.read(&simulation.economy.control)?;
+        let requests = simulation
+            .device
+            .read(&simulation.market.searches.requests)?;
+        let mut candidates = requests
+            [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
+            .to_vec();
+        candidates.sort_unstable();
+        Ok(candidates)
+    }
+
+    pub(super) fn place(
+        &mut self,
+        actors: std::ops::Range<usize>,
+        at: impl Fn(usize) -> Position,
+    ) -> Result<()> {
+        let device = &self.simulation.device;
+        let count = self.state.actors.len();
+        let mut table = device.read(&self.simulation.economy.actors)?;
+        for actor in actors {
+            let mut record = self.state.actors.at(actor);
+            record.position = at(actor);
+            table[ActorLayout::X * count + actor] = record.position.x;
+            table[ActorLayout::Y * count + actor] = record.position.y;
+            self.state.actors.set(actor, record);
+        }
+        device.write(&self.simulation.economy.actors, &table);
+        Ok(())
+    }
+
+    pub(super) fn sorted_shops(&self, directory: ShopDirectory) -> Result<Vec<u32>> {
+        let simulation = &self.simulation;
+        let device = &simulation.device;
+        let config = &simulation.economy.config;
+        let count = self.state.actors.len();
+        let stage = SearchStage::Supply(SupplyStep::EmptySort);
+        MarketSearch::launch_tiled(
+            device,
+            Tiling::whole(ITEMS, count, device.workgroup()),
+            |_| {
+                SearchLaunch::new(&simulation).search_input(
+                    config.tables(),
+                    self.parameters,
+                    StatusReset::Full,
+                    stage.configured(
+                        config,
+                        ProgramOptions {
+                            directory,
+                            ..ProgramOptions::default()
+                        },
+                        BrokerLanes::Serial,
+                    ),
+                )
+            },
+        );
+        device.read_range(
+            &simulation.market.work.scratch,
+            scratch::ScratchRegion::SORTED_MEMBERS.start(count),
+            SUPPLIERS as usize,
+        )
+    }
 }
 
-impl Simulation {
+pub(crate) struct SearchLaunch<'a> {
+    simulation: &'a Simulation,
+}
+
+impl<'a> SearchLaunch<'a> {
+    pub(crate) fn new(simulation: &'a Simulation) -> Self {
+        Self { simulation }
+    }
+
     pub(crate) fn search_followups(
         &self,
         parameters: EconomyParameters,
         status_reset: StatusReset,
         program: SearchProgram,
     ) {
-        let device = &self.device;
-        let config = &self.economy.config;
+        let device = &self.simulation.device;
+        let config = &self.simulation.economy.config;
         program
             .stage
             .followups(program.options.collection, program.options.buyers)
@@ -564,16 +685,16 @@ impl Simulation {
         program: SearchProgram,
     ) -> SearchInputLaunch {
         SearchInputLaunch {
-            state: self.economy.state.buffer_arg(),
-            actors: self.economy.actors.buffer_arg(),
-            config: self.economy.config.launch(),
+            state: self.simulation.economy.state.buffer_arg(),
+            actors: self.simulation.economy.actors.buffer_arg(),
+            config: self.simulation.economy.config.launch(),
             tables,
-            spatial: self.economy.spatial.buffer_arg(),
-            proposals: self.market.work.proposals.buffer_arg(),
-            searches: self.market.searches.requests.buffer_arg(),
-            successes: self.market.searches.successes.buffer_arg(),
-            scratch: self.market.work.scratch.buffer_arg(),
-            control: self.economy.control.buffer_arg(),
+            spatial: self.simulation.economy.spatial.buffer_arg(),
+            proposals: self.simulation.market.work.proposals.buffer_arg(),
+            searches: self.simulation.market.searches.requests.buffer_arg(),
+            successes: self.simulation.market.searches.successes.buffer_arg(),
+            scratch: self.simulation.market.work.scratch.buffer_arg(),
+            control: self.simulation.economy.control.buffer_arg(),
             parameters: parameters.launch(),
             status_reset,
             program,

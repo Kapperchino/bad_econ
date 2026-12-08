@@ -1,5 +1,4 @@
 use super::{ranking::MatchSelection, *};
-use crate::simulation::economy::proposals::MarketProposalExpand;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 
 const SAMPLED_MARKET_ACTORS: u32 = 4096;
@@ -485,23 +484,6 @@ impl OfferPrice {
         self.budget = price.budget;
         self.seller_fare = price.seller_fare;
         self.days = price.days;
-    }
-}
-
-#[cube]
-impl MarketProposal {
-    pub(crate) fn none() -> MarketProposal {
-        MarketProposal {
-            peer: NO_ACTOR,
-            quantity: zero(),
-            trip: 0,
-        }
-    }
-
-    pub(super) fn assign(&mut self, other: &MarketProposal) {
-        self.peer = other.peer;
-        self.quantity = other.quantity;
-        self.trip = other.trip;
     }
 }
 

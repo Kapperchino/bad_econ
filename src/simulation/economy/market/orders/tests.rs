@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::economy::scratch::scratch_words;
+use crate::simulation::economy::search::tests::fixture::SearchLaunch;
 use crate::simulation::gpu::control::ControlWords;
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::system::{ITEMS, Members, Partitioning, Tiling};
@@ -96,8 +97,11 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
     let simulation = Simulation::new(scenario, crate::tests::support::device(64)?)?;
     let count = simulation.metadata.actors.len();
-    let mut parameters =
-        simulation.first_round_parameters(Phase::Commitment, Market::Input(Good::Grain), count)?;
+    let mut parameters = simulation.markets().first_round_parameters(
+        Phase::Commitment,
+        Market::Input(Good::Grain),
+        count,
+    )?;
     parameters.settlement_rotation = 0;
     let mut control = vec![0; simulation.economy.control.meta.num_elements()];
     control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
@@ -131,14 +135,19 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
         Ok(())
     };
     for stage in [EconomyStage::GroupCompactFill, EconomyStage::GroupRanges] {
-        simulation.run_stage(stage, count, &parameters, &simulation.market.work.proposals);
+        simulation.markets().run_stage(
+            stage,
+            count,
+            &parameters,
+            &simulation.market.work.proposals,
+        );
         preserved()?;
     }
     search::MarketSearch::launch_tiled(
         &simulation.device,
         Tiling::whole(ITEMS, count, simulation.device.workgroup()),
         |_| {
-            simulation.search_input(
+            SearchLaunch::new(&simulation).search_input(
                 simulation.economy.config.tables(),
                 parameters,
                 search::StatusReset::Full,
@@ -170,8 +179,11 @@ fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
     let mut simulation = Simulation::new(scenario, crate::tests::support::device(64)?)?;
     let count = initial.actors.len();
     let firm = 97;
-    let mut parameters =
-        simulation.first_round_parameters(Phase::ProvisionPurchase, Market::Household, count)?;
+    let mut parameters = simulation.markets().first_round_parameters(
+        Phase::ProvisionPurchase,
+        Market::Household,
+        count,
+    )?;
     parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
     parameters.sort_source = ScratchRegion::AlternatePeers.start(count) as u32;
     let mut proposals = vec![0; simulation.market.work.proposals.meta.num_elements()];
@@ -223,7 +235,7 @@ fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
         simulation
             .device
             .write(&simulation.market.work.scratch, &scratch);
-        simulation.record_feedback(
+        simulation.journal().record_feedback(
             count,
             &parameters,
             FeedbackOrigin::Boundary(FeedbackSource::Constructed),
@@ -259,14 +271,17 @@ fn undersized_feedback_journal_grows_once_and_keeps_feedback_on_gpu() -> Result<
     let count = scenario.initial()?.actors.len();
     let device = crate::tests::support::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
-    let mut parameters =
-        simulation.first_round_parameters(Phase::ProvisionPurchase, Market::Household, count)?;
+    let mut parameters = simulation.markets().first_round_parameters(
+        Phase::ProvisionPurchase,
+        Market::Household,
+        count,
+    )?;
     parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
     let words = FeedbackTile::of(FeedbackOrder::of(&parameters), device.workgroup()).words(count);
     let opening = device.read(&simulation.market.work.feedback)?;
     let record = |simulation: &mut Simulation| -> Result<Vec<u32>> {
         device.write(&simulation.market.work.feedback, &opening);
-        simulation.record_feedback(
+        simulation.journal().record_feedback(
             count,
             &parameters,
             FeedbackOrigin::Boundary(FeedbackSource::Constructed),

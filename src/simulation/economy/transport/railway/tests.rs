@@ -618,7 +618,7 @@ fn cached_quotes_match_exhaustive_carriers_on_gpu() -> Result<()> {
     ];
     for scenario in scenarios {
         let device = crate::tests::support::device(64)?;
-        let mut simulation = Simulation::new(scenario, device.clone())?;
+        let simulation = Simulation::new(scenario, device.clone())?;
         for _ in 0..2 {
             for stage in [
                 RailStage::Infrastructure,
@@ -628,7 +628,7 @@ fn cached_quotes_match_exhaustive_carriers_on_gpu() -> Result<()> {
             ] {
                 simulation.railways(stage);
             }
-            simulation.fault_check()?;
+            simulation.faults().check()?;
             let mismatches = device.tensor(&[0]);
             let count = simulation.metadata.actors.len();
             QuoteCheck::launch_tiled(
@@ -669,7 +669,7 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
         initial.set(Field::Bread, 0, 0);
         let simulation = Simulation::new(scenario, device.clone())?;
         let count = initial.actors.len();
-        let parameters = simulation.first_round_parameters(
+        let parameters = simulation.markets().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Bread),
             count,
@@ -681,7 +681,7 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
         let mut control = vec![0; simulation.economy.control.meta.num_elements()];
         device.write(&simulation.economy.control, &control);
         market::MarketStart::ResetCandidatesAndOrders
-            .launch(simulation.market_buffers(), &parameters);
+            .launch(simulation.markets().market_buffers(), &parameters);
         let clean_statuses =
             device.read_range(&simulation.market.work.scratch, 4 * count, count)?;
         let cells = (simulation.economy.config.spatial_side
@@ -708,7 +708,7 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
             &simulation.market.work.scratch,
             &vec![sentinel; simulation.market.work.scratch.meta.num_elements()],
         );
-        market::MarketStart::ResetOrders.launch(simulation.market_buffers(), &parameters);
+        market::MarketStart::ResetOrders.launch(simulation.markets().market_buffers(), &parameters);
         let expected_statuses = match case {
             ResetCase::Fault => vec![sentinel; count],
             _ => clean_statuses,

@@ -12,7 +12,7 @@ use burn_wgpu::CubeTensor;
 
 mod consumers;
 mod delivery;
-mod fixture;
+pub(crate) mod fixture;
 mod matching;
 mod preparation;
 mod suppliers;

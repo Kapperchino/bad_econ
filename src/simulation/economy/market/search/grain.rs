@@ -1,40 +1,65 @@
 use super::*;
+use crate::simulation::economy::search::index::SupplierListings;
 use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 
-#[cube]
-pub(super) fn collect_firms(input: &mut SearchInput, members: &Members) {
-    let member = members.item;
-    let sellers = SpatialView::single_cell(&input.spatial, &input.config);
-    let count = sellers.seller_count();
-    let mut firm = no_actor();
-    let mut quote = max_word();
-    if member < count {
-        input.refresh_supply(&sellers, member, good_word(Good::Grain));
-        let actor = sellers.seller(member);
-        let household = input.actors.kind(actor).is_household();
-        firm = select(household, NO_ACTOR, member);
-        quote = select(
-            household,
-            Ledger::new(&input.state, &input.config).number(Field::GrainQuote, actor),
-            max_word(),
-        );
-    }
-    input.append_item(
-        comptime!(AppendList::GrainFirms),
-        comptime!(AppendBlock::Group),
-        member,
-        count,
-        firm,
-        members,
-    );
-    input.append_quote(quote, members);
+#[derive(CubeType)]
+pub(crate) struct GrainSupply<'a> {
+    state: Words,
+    actors: ActorTable,
+    config: &'a EconomyConfig,
+    spatial: Words,
+    listings: SupplierListings<'a>,
+    appender: AppendLists<'a>,
 }
 
 #[cube]
-pub(super) fn refresh_supply(input: &mut SearchInput, members: &Members) {
-    let sellers = SpatialView::single_cell(&input.spatial, &input.config);
-    if members.item < sellers.seller_count() {
-        input.refresh_supply(&sellers, members.item, good_word(Good::Grain));
+impl<'a> GrainSupply<'a> {
+    pub(crate) fn new(input: &'a SearchInput) -> Self {
+        GrainSupply::<'a> {
+            state: input.state.clone(),
+            actors: input.actors.clone(),
+            config: &input.config,
+            spatial: input.spatial.clone(),
+            listings: SupplierListings::of(input),
+            appender: AppendLists::of(input),
+        }
+    }
+
+    pub(super) fn collect_firms(&mut self, members: &Members) {
+        let member = members.item;
+        let sellers = SpatialView::single_cell(&self.spatial, self.config);
+        let count = sellers.seller_count();
+        let mut firm = no_actor();
+        let mut quote = max_word();
+        if member < count {
+            self.listings
+                .refresh_supply(&sellers, member, good_word(Good::Grain));
+            let actor = sellers.seller(member);
+            let household = self.actors.kind(actor).is_household();
+            firm = select(household, NO_ACTOR, member);
+            quote = select(
+                household,
+                Ledger::new(&self.state, self.config).number(Field::GrainQuote, actor),
+                max_word(),
+            );
+        }
+        self.appender.append_item(
+            comptime!(AppendList::GrainFirms),
+            comptime!(AppendBlock::Group),
+            member,
+            count,
+            firm,
+            members,
+        );
+        self.appender.append_quote(quote, members);
+    }
+
+    pub(super) fn refresh_supply(&mut self, members: &Members) {
+        let sellers = SpatialView::single_cell(&self.spatial, self.config);
+        if members.item < sellers.seller_count() {
+            self.listings
+                .refresh_supply(&sellers, members.item, good_word(Good::Grain));
+        }
     }
 }
 

@@ -88,6 +88,11 @@ impl Code<EnterpriseState> {
     pub fn at_least(&self, #[comptime] code: EnterpriseState) -> bool {
         self.bits >= comptime!(code.word())
     }
+
+    pub fn is_trading(&self) -> bool {
+        self.bits > code_word::<EnterpriseState>(EnterpriseState::Forming)
+            && self.before(EnterpriseState::Liquidating)
+    }
 }
 
 pub type KernelActorKind = Code<ActorKind>;
@@ -100,6 +105,16 @@ impl Code<ActorKind> {
 
     pub fn produces(&self, #[comptime] good: Good) -> bool {
         self.bits == comptime!(good.word())
+    }
+
+    pub fn is_trading_firm(&self) -> bool {
+        !self.is_household()
+            && self.is_not(comptime!(ActorKind::Firm(Good::Housing)))
+            && self.is_not(comptime!(ActorKind::Firm(Good::Railway)))
+    }
+
+    pub fn produces_staple(&self) -> bool {
+        self.produces(Good::Grain) || self.produces(Good::Flour) || self.produces(Good::Bread)
     }
 }
 

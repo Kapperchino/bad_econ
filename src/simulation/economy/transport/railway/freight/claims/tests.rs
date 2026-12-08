@@ -230,7 +230,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             ClaimWork::Empty
         ));
         let buffers = &simulation.economy.config.railway.freight;
-        let parameters = simulation.first_round_parameters(
+        let parameters = simulation.markets().first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Steel),
             actors as usize,

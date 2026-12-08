@@ -1,9 +1,6 @@
 use super::cohorts;
 use super::tiles::*;
-use super::{
-    DemographyParameters, DemographyParametersExpand, LIVING, NO_WORKER, PersonLayout as P,
-    PopulationModel, Stage,
-};
+use super::{LIVING, NO_WORKER, PersonLayout as P, PopulationModel, Stage};
 use crate::simulation::economy::{
     configuration::{EconomyConfig, HouseholdMembers},
     households::{
@@ -77,17 +74,6 @@ fn band(age: u32) -> u32 {
 }
 
 #[cube]
-impl DemographyParameters {
-    pub(super) fn is_working_age(&self, age: u32) -> bool {
-        age >= self.minimum_age && age < self.retirement_age
-    }
-
-    pub(super) fn is_dependent(&self, age: u32) -> bool {
-        age < self.minimum_age || age >= self.retirement_age
-    }
-}
-
-#[cube]
 fn daily_capacity(config: &EconomyConfig, fatigue: u32) -> u32 {
     min(
         config.work_cap * (POLICY_SCALE - fatigue) / POLICY_SCALE,
@@ -123,7 +109,7 @@ pub(super) fn freezing_need(config: &EconomyConfig, living: u32) -> u32 {
 }
 
 #[cube]
-fn probability_draw(high: f32, low: f32) -> Ticks {
+pub(super) fn probability_draw(high: f32, low: f32) -> Ticks {
     let high = u64::cast_from(high * DRAW_SCALE) * comptime!(PROBABILITY_SCALE);
     let low = u64::cast_from(low * DRAW_SCALE) * comptime!(PROBABILITY_SCALE);
     let value = (high >> 24) + ((((high & 0xffffffu64) << 24) + low) >> 48);
@@ -286,33 +272,6 @@ pub(super) fn cold_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> Ti
         risk = ratio_fixed(duration, vulnerability, POLICY_SCALE).value;
     }
     risk
-}
-
-#[cube]
-impl PolicyTables {
-    pub(super) fn household_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
-        OccupationalExposure::unprotected(minutes, fatigue).risk(
-            self.occupational_good(Good::Grain),
-            self.parameters.reference_minutes,
-        )
-    }
-
-    pub(super) fn cartage_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
-        OccupationalExposure::unprotected(minutes, fatigue).risk(
-            self.occupational_good(Good::Railway),
-            self.parameters.reference_minutes,
-        )
-    }
-}
-
-#[cube]
-impl Samples {
-    fn draw(&self, person: u32, #[comptime] draw: usize) -> Ticks {
-        probability_draw(
-            self.person(person, draw),
-            self.person(person, comptime!(draw + 1)),
-        )
-    }
 }
 
 #[derive(CubeType)]

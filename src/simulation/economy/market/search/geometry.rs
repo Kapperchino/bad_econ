@@ -49,7 +49,8 @@ impl Bounds {
     }
 }
 
-#[derive(CubeType)]
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub(super) struct BuyerLocation {
     pub x: u32,
     pub y: u32,

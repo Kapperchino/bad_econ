@@ -18,7 +18,20 @@ pub(crate) enum FreightActivity {
 }
 
 impl FreightActivity {
-    pub(super) fn observed(counts: Vec<u32>) -> Self {
+    pub(super) fn measure(simulation: &Simulation) -> Result<Self> {
+        Ok(match simulation.scenario.config().railway.companies.len() {
+            0 => Self::Dormant,
+            _ => Self::observed(
+                simulation
+                    .economy
+                    .config
+                    .railway
+                    .operating_counts(&simulation.device)?,
+            ),
+        })
+    }
+
+    fn observed(counts: Vec<u32>) -> Self {
         counts
             .into_iter()
             .find(|&count| count != 0)
@@ -40,18 +53,23 @@ impl FreightExecution {
         }
     }
 }
-impl MarketRound {
+#[derive(Clone, Copy)]
+pub(super) struct FreightBooking {
+    pub(super) round: MarketRound,
+}
+
+impl FreightBooking {
     pub(super) fn freight_settlement(
         &self,
         simulation: &Simulation,
         observed: Option<&InputOrders>,
     ) -> Option<Execution> {
         match (
-            self.freight,
+            self.round.freight,
             observed.map(|orders| orders.routing),
             simulation.modes.freight_activity,
             simulation.modes.freight_execution,
-            self.trace,
+            self.round.trace,
         ) {
             (MarketFreight::Unrailed, _, _, _, _)
             | (_, Some(RouteAvailability::Dormant), _, _, _)
@@ -73,12 +91,12 @@ impl MarketRound {
                 proposals: &simulation.market.work.proposals,
                 scratch: &simulation.market.work.scratch,
                 control: &simulation.economy.control,
-                parameters: &self.parameters,
+                parameters: &self.round.parameters,
             },
             stage,
             execution,
             match execution {
-                Execution::Buffered(_) => self.resources,
+                Execution::Buffered(_) => self.round.resources,
                 Execution::Immediate(_) => ResourceSelection::AllFirms,
             },
         );
@@ -101,7 +119,7 @@ impl MarketRound {
 
     pub(super) fn finish_freight(&self, simulation: &mut Simulation) -> Result<MatchingState> {
         let matching = match (
-            self.trace,
+            self.round.trace,
             simulation.modes.freight_activity,
             simulation.modes.freight_execution,
         ) {
@@ -118,7 +136,7 @@ impl MarketRound {
         self.launch_freight(
             simulation,
             Stage::Accounts,
-            simulation.modes.freight_execution.initial(self.trace),
+            simulation.modes.freight_execution.initial(self.round.trace),
         );
         Ok(matching)
     }

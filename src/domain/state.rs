@@ -1,4 +1,5 @@
 use super::codes::StateCode;
+use super::company::Company;
 use super::{
     ActorRows, AssignedRow, Good, Identity, PerGood, company, demography, enterprise, industry,
     research,
@@ -10,6 +11,7 @@ use crate::{
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v43";
 pub const USED_FIELDS: usize = Field::BreadShop as usize + 1;
@@ -778,5 +780,27 @@ impl State {
             }
         }
         hex(&hash.finalize())
+    }
+
+    pub(crate) fn company_founders(&self) -> BTreeMap<Identity, Identity> {
+        self.companies
+            .iter()
+            .flat_map(|company| company.sites.iter().map(|&id| (id, company.identity)))
+            .collect()
+    }
+
+    pub fn company(&self, site: Identity) -> Option<&Company> {
+        self.companies
+            .iter()
+            .find(|company| company.sites.contains(&site))
+    }
+
+    pub fn company_identity(&self, site: Identity) -> Identity {
+        self.company(site).map_or(site, |company| company.identity)
+    }
+
+    pub fn company_sites(&self, site: Identity) -> Vec<Identity> {
+        self.company(site)
+            .map_or_else(|| vec![site], |company| company.sites.clone())
     }
 }

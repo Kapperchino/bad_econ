@@ -49,17 +49,14 @@ use lists::*;
 pub(crate) use masks::restore_topology;
 use masks::*;
 pub(crate) use quotes::Propagation;
-pub(super) use quotes::{list, list_plane, reset, share, share_plane};
+pub(super) use quotes::QuoteExchange;
 use relationships::{Connection, Relationship, Trade};
 use requests::*;
 pub(super) use requests::{
-    consider, discover, discoveries, enqueue, introduction, list_request, mark, queued, request,
-    retries,
+    ExchangeRequests, consider, discoveries, introduction, list_request, mark, queued, retries,
 };
 use reservation::*;
-pub(super) use reservation::{
-    fallback_score, publish, queue_shortfalls, reserve, retry_capacity, save_fallback,
-};
+pub(super) use reservation::{BrokerReservations, fallback_score, save_fallback};
 use routes::*;
 
 pub(crate) fn words(networks: CommercialNetworks, firms: usize, households: usize) -> usize {

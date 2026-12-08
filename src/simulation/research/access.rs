@@ -1,7 +1,7 @@
 use super::{kernels::ResearchInput, layout::*};
 use crate::simulation::system::WORD;
 use crate::{
-    domain::{Field, Good, GoodAccount},
+    domain::{Field, Good, GoodAccount, MillModel},
     simulation::{
         economy::state::good_column,
         storage::{
@@ -103,61 +103,18 @@ impl ActorWords {
         let total = plus(self.value(field, actor), amount).record(control);
         self.set(field, actor, total);
     }
-}
 
-#[derive(CubeType)]
-pub(super) struct ResearchView {
-    pub main: ActorWords,
-    pub state: ResearchWords,
-    pub parameters: ResearchParameters,
-    pub records: ResearchWords,
-    pub table: Words,
-    pub samples: Words,
-    pub output: Words,
-    pub shards: u32,
-    pub control: Box<[u32]>,
-}
-
-#[cube]
-impl ResearchView {
-    pub fn new(mut input: ResearchInput, space: &Partitioning) -> Self {
-        ResearchView {
-            main: ActorWords::new(
-                Words::of(&input.main.tile_mut(space), WORD),
-                input.config.parameters.state_stride,
-            ),
-            state: ResearchWords::new(Words::of(&input.state.tile_mut(space), WORD)),
-            records: ResearchWords::new(Words::of(&input.config.records.tile(space), WORD)),
-            table: Words::of(&input.table.tile(space), WORD),
-            samples: Words::of(&input.samples.tile(space), WORD),
-            output: Words::of(&input.output.tile_mut(space), WORD),
-            shards: input.shards,
-            parameters: input.config.parameters,
-            control: input.control,
-        }
-    }
-
-    pub fn sample(&self, id: usize) -> f32 {
-        f32::reinterpret(self.samples.get(id as u32))
+    pub fn main(input: &mut ResearchInput, space: &Partitioning) -> ActorWords {
+        ActorWords::new(
+            Words::of(&input.main.tile_mut(space), WORD),
+            input.config.parameters.state_stride,
+        )
     }
 
     pub fn cap_plan(&mut self, firm: u32, capacity: Ticks) {
-        let capped = minimum(self.main.value(Field::Plan, firm), capacity);
-        self.main.set(Field::Plan, firm, capped);
-        self.main.set(Field::Slots, firm, capped);
-    }
-
-    pub fn executed_packets(&mut self, firm: u32) -> Ticks {
-        let plan = self.main.value(Field::Plan, firm);
-        let slots = self.main.value(Field::Slots, firm);
-        if lt(plan, slots) {
-            self.record_mismatch();
-        }
-        positive(plan, slots)
-    }
-
-    pub fn record_mismatch(&mut self) {
-        KernelFaults::new(comptime!(FaultFlags::RESEARCH_MISMATCH)).record(&mut self.control);
+        let capped = minimum(self.value(Field::Plan, firm), capacity);
+        self.set(Field::Plan, firm, capped);
+        self.set(Field::Slots, firm, capped);
     }
 }
 
@@ -175,6 +132,15 @@ impl ResearchRow {
             saved: RowIndex::new(state as usize, count as usize, id),
         }
     }
+}
+
+#[derive(CubeType, CubeLaunch, Clone)]
+#[expand(derive(Clone))]
+pub struct ResearchParameters {
+    #[cube(comptime)]
+    pub mills: MillModel,
+    pub state_stride: u32,
+    pub tables: ResearchTables,
 }
 
 #[cube]
@@ -244,6 +210,11 @@ impl ResearchParameters {
             id as usize,
         )
     }
+}
+
+#[cube]
+pub(super) fn record_mismatch(control: &mut [u32]) {
+    KernelFaults::new(comptime!(FaultFlags::RESEARCH_MISMATCH)).record(control);
 }
 
 #[derive(CubeType, Clone)]
@@ -318,5 +289,13 @@ impl ResearchWords {
             | (mastered & self.number(lab, LabState::PERMITTED));
         self.set_number(lab, LabState::MASTERED, mastered);
         self.set_number(lab, LabState::ADOPTED, adopted);
+    }
+
+    pub fn state(input: &mut ResearchInput, space: &Partitioning) -> ResearchWords {
+        ResearchWords::new(Words::of(&input.state.tile_mut(space), WORD))
+    }
+
+    pub fn records(config: &KernelResearchConfig, space: &Partitioning) -> ResearchWords {
+        ResearchWords::new(Words::of(&config.records.tile(space), WORD))
     }
 }

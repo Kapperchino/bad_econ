@@ -171,7 +171,9 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
             &simulation.economy.state,
             bytemuck::cast_slice(&encode(&state.values)),
         );
-        let sparse = simulation.observe_rings(RingValidation::Selected(&indices));
+        let sparse = simulation
+            .observer()
+            .observe_rings(RingValidation::Selected(&indices));
         let summary = simulation.device.read_range(
             &simulation.observation.summary,
             0,
@@ -193,10 +195,12 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
             simulation.device.read(&simulation.economy.control)?
         );
         assert_eq!(FaultFlags::read(&control)?, expected);
-        let combined = simulation.observe_rings(RingValidation::Changed {
-            entries: &entries,
-            settlements: &indices,
-        });
+        let combined = simulation
+            .observer()
+            .observe_rings(RingValidation::Changed {
+                entries: &entries,
+                settlements: &indices,
+            });
         assert_eq!(combined.is_ok(), full.is_ok());
         assert_eq!(
             control,
@@ -213,7 +217,12 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
         if let (Ok(sparse), Ok(full), Ok(combined)) = (sparse, full, combined) {
             assert_eq!(sparse, full);
             assert_eq!(combined, full);
-            assert_eq!(simulation.observe_rings(RingValidation::Unchanged)?, full);
+            assert_eq!(
+                simulation
+                    .observer()
+                    .observe_rings(RingValidation::Unchanged)?,
+                full
+            );
         }
     }
     Ok(())
@@ -276,7 +285,7 @@ fn registry_snapshots_match_full_audits_for_births_estates_and_migration_on_gpu(
             0,
         )?
         .expect("supported registry changes");
-        simulation.commit_registry(plan, &records)?;
+        simulation.transitions().commit_registry(plan, &records)?;
         match case {
             RegistryCase::Capacity | RegistryCase::Estate => {
                 assert_eq!(simulation.snapshot.economy.household_cash, before);
@@ -317,6 +326,7 @@ fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()>
         .write(&simulation.economy.control, &control);
     let actors = simulation.metadata.actors.clone();
     let error = simulation
+        .transitions()
         .commit_registry(plan, &records)
         .expect_err("the existing GPU fault must propagate");
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));

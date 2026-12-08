@@ -618,47 +618,68 @@ impl WarehouseOffers {
     }
 }
 
+#[derive(CubeType)]
+pub(crate) struct WholesaleOffers<'a> {
+    state: Words,
+    actors: ActorTable,
+    config: &'a EconomyConfig,
+    market_table: Words,
+    parameters: &'a EconomyParameters,
+}
+
 #[cube]
-pub(super) fn refresh_offers(input: &mut SearchInput, members: &Members) {
-    let good = input.parameters.traded_good();
-    let base = start(input.config.actors);
-    let index = good - 1;
-    let slot = members.item;
-    let count = input
-        .config
-        .market_table
-        .get(base + comptime!(OFFER_COUNTS as u32) + index);
-    if input
-        .config
-        .market_table
-        .get(base + comptime!(LOWEST_ASKS as u32) + index)
-        > 0
-        && slot < count
-    {
-        let offset = index * comptime!(REGIONS as u32);
-        let region = input
+impl<'a> WholesaleOffers<'a> {
+    pub(crate) fn new(input: &'a SearchInput) -> Self {
+        WholesaleOffers::<'a> {
+            state: input.state.clone(),
+            actors: input.actors.clone(),
+            config: &input.config,
+            market_table: input.config.market_table.clone(),
+            parameters: &input.parameters,
+        }
+    }
+
+    pub(super) fn refresh_offers(&mut self, members: &Members) {
+        let good = self.parameters.traded_good();
+        let base = start(self.config.actors);
+        let index = good - 1;
+        let slot = members.item;
+        let count = self
             .config
             .market_table
-            .get(base + comptime!(OFFER_REGIONS as u32) + offset + slot);
-        let dir = RegionDirectory::new(base, input.config.actors - input.config.first_firm);
-        let cell = offset + region;
-        let mut tail = base + comptime!(LIVE_HEADS as u32) + cell;
-        let mut link = input.config.market_table.get(tail);
-        while link != 0 {
-            let seller = input.config.first_firm + link - 1;
-            let record = dir.listing(&input.config, index, seller);
-            let next = input.config.market_table.get(record);
-            let available = can_sell(
-                &EconomyView::new(&input.state, &input.actors, &input.config),
-                seller,
-                good,
-            );
-            if available {
-                tail = record;
-            } else {
-                input.config.market_table.set(tail, next);
+            .get(base + comptime!(OFFER_COUNTS as u32) + index);
+        if self
+            .config
+            .market_table
+            .get(base + comptime!(LOWEST_ASKS as u32) + index)
+            > 0
+            && slot < count
+        {
+            let offset = index * comptime!(REGIONS as u32);
+            let region = self
+                .config
+                .market_table
+                .get(base + comptime!(OFFER_REGIONS as u32) + offset + slot);
+            let dir = RegionDirectory::new(base, self.config.actors - self.config.first_firm);
+            let cell = offset + region;
+            let mut tail = base + comptime!(LIVE_HEADS as u32) + cell;
+            let mut link = self.market_table.get(tail);
+            while link != 0 {
+                let seller = self.config.first_firm + link - 1;
+                let record = dir.listing(self.config, index, seller);
+                let next = self.market_table.get(record);
+                let available = can_sell(
+                    &EconomyView::new(&self.state, &self.actors, self.config),
+                    seller,
+                    good,
+                );
+                if available {
+                    tail = record;
+                } else {
+                    self.market_table.set(tail, next);
+                }
+                link = next;
             }
-            link = next;
         }
     }
 }

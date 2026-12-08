@@ -1,3 +1,4 @@
+use super::kernels::{OccupationalExposure, probability_draw};
 use super::{
     DemographyParameters, DemographyPolicy, HouseholdRange, LIVING, NO_WORKER, PERSON_DRAWS,
     PersonLayout as P,
@@ -192,6 +193,13 @@ impl Samples {
     pub fn person(&self, person: u32, #[comptime] draw: usize) -> f32 {
         self.value(person * comptime!(PERSON_DRAWS as u32) + comptime!(draw as u32))
     }
+
+    pub fn draw(&self, person: u32, #[comptime] draw: usize) -> Ticks {
+        probability_draw(
+            self.person(person, draw),
+            self.person(person, comptime!(draw + 1)),
+        )
+    }
 }
 
 #[derive(CubeType, Clone)]
@@ -245,6 +253,20 @@ impl PolicyTables {
 
     pub fn cold_vulnerability(&self, band: u32) -> u32 {
         table_entry(&self.cold_vulnerability, band)
+    }
+
+    pub(super) fn household_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
+        OccupationalExposure::unprotected(minutes, fatigue).risk(
+            self.occupational_good(Good::Grain),
+            self.parameters.reference_minutes,
+        )
+    }
+
+    pub(super) fn cartage_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
+        OccupationalExposure::unprotected(minutes, fatigue).risk(
+            self.occupational_good(Good::Railway),
+            self.parameters.reference_minutes,
+        )
     }
 }
 

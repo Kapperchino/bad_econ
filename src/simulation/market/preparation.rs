@@ -107,14 +107,19 @@ impl Preparation {
     }
 }
 
-impl MarketRound {
+#[derive(Clone, Copy)]
+pub(super) struct OrderPreparation {
+    pub(super) round: MarketRound,
+}
+
+impl OrderPreparation {
     pub(super) fn order_collection(&self, simulation: &Simulation) -> OrderCollection {
         let capabilities = simulation.device.capabilities;
         match (
-            self.market,
-            self.trace,
+            self.round.market,
+            self.round.trace,
             capabilities.platform,
-            self.parameters.scan,
+            self.round.parameters.scan,
         ) {
             (
                 Market::Consumer(
@@ -133,12 +138,12 @@ impl MarketRound {
         simulation: &mut Simulation,
         collection: OrderCollection,
     ) -> Result<()> {
-        let search = OrderSearch::new(self, simulation, collection);
-        let preparation = Preparation::new(self.market, self.round.index());
+        let search = OrderSearch::new(self.round, simulation, collection);
+        let preparation = Preparation::new(self.round.market, self.round.round.index());
         search.refresh_index(simulation, preparation);
         let grain = search.grain_search(simulation);
         search.prepare_suppliers(simulation, grain);
-        let boundary = match self.market {
+        let boundary = match self.round.market {
             Market::Labor | Market::Payroll => {
                 self.prepare_proposals(simulation, preparation);
                 Boundary::Pending
@@ -147,36 +152,40 @@ impl MarketRound {
         };
         match boundary {
             Boundary::Prepared => (),
-            Boundary::Pending => self.launch_market_boundary(simulation),
+            Boundary::Pending => self.round.launch_market_boundary(simulation),
         }
         Ok(())
     }
 
     pub(super) fn checkout_tile(mut self, simulation: &Simulation) -> u32 {
-        self.parameters.sort_source =
-            scratch::ScratchRegion::AlternatePeers.start(self.count) as u32;
-        let search = OrderSearch::new(self, simulation, OrderCollection::Bitmap);
+        self.round.parameters.sort_source =
+            scratch::ScratchRegion::AlternatePeers.start(self.round.count) as u32;
+        let search = OrderSearch::new(self.round, simulation, OrderCollection::Bitmap);
         for step in [CheckoutStep::RefreshOffers, CheckoutStep::Place] {
             search.launch(simulation, SearchStage::Checkout(step));
         }
-        self.sort_tiles(simulation, &search, self.parameters.sort_count as usize);
+        self.sort_tiles(
+            simulation,
+            &search,
+            self.round.parameters.sort_count as usize,
+        );
         search.launch(simulation, SearchStage::Checkout(CheckoutStep::Fill));
         search.launch(simulation, SearchStage::Checkout(CheckoutStep::Post));
-        self.parameters.sort_source
+        self.round.parameters.sort_source
     }
 
     pub(super) fn fill_checkout(self, simulation: &Simulation) {
-        OrderSearch::new(self, simulation, OrderCollection::Bitmap)
+        OrderSearch::new(self.round, simulation, OrderCollection::Bitmap)
             .launch(simulation, SearchStage::Checkout(CheckoutStep::Fill));
     }
 
     pub(super) fn sort_input_queue(mut self, simulation: &Simulation, limit: usize) -> u32 {
-        self.parameters.sort_count = limit as u32;
-        let search = OrderSearch::new(self, simulation, OrderCollection::InputQueue);
-        self.parameters.sort_source =
-            scratch::ScratchRegion::AlternatePeers.start(self.count) as u32;
+        self.round.parameters.sort_count = limit as u32;
+        let search = OrderSearch::new(self.round, simulation, OrderCollection::InputQueue);
+        self.round.parameters.sort_source =
+            scratch::ScratchRegion::AlternatePeers.start(self.round.count) as u32;
         self.sort_tiles(simulation, &search, limit);
-        self.parameters.sort_source
+        self.round.parameters.sort_source
     }
 
     fn sort_tiles(&self, simulation: &Simulation, search: &OrderSearch, limit: usize) {
@@ -187,7 +196,8 @@ impl MarketRound {
             TileSort::Merged => {
                 search.launch(simulation, SearchStage::Checkout(CheckoutStep::SortTiles));
                 search.launch(simulation, SearchStage::Checkout(CheckoutStep::MergeTiles));
-                self.launch_stage(simulation, EconomyStage::QueueRanges, limit);
+                self.round
+                    .launch_stage(simulation, EconomyStage::QueueRanges, limit);
             }
         }
     }
@@ -197,23 +207,25 @@ impl MarketRound {
             Preparation::RetainedLabor => EconomyStage::ProposeRetainedCompact,
             _ => EconomyStage::ProposeCompact,
         };
-        self.launch_stage(simulation, stage, self.count);
+        self.round.launch_stage(simulation, stage, self.round.count);
         parallel::scan(
             &simulation.device,
             &simulation.market.work.scratch,
-            scratch::ScratchRegion::Totals.start(self.count),
-            self.count.div_ceil(simulation.device.workgroup() as usize),
+            scratch::ScratchRegion::Totals.start(self.round.count),
+            self.round
+                .count
+                .div_ceil(simulation.device.workgroup() as usize),
         );
-        self.launch_stage(simulation, EconomyStage::GroupCompactFill, self.count);
+        self.round
+            .launch_stage(simulation, EconomyStage::GroupCompactFill, self.round.count);
     }
 
     pub(super) fn compact_sparse_input(self, simulation: &Simulation) {
-        let search = OrderSearch::new(self, simulation, OrderCollection::Bitmap);
+        let search = OrderSearch::new(self.round, simulation, OrderCollection::Bitmap);
         search.scan_successes(simulation);
         search.launch(simulation, SearchStage::Compact);
     }
 }
-
 impl OrderSearch {
     fn new(round: MarketRound, simulation: &Simulation, collection: OrderCollection) -> Self {
         let members = match (round.market, simulation.economy.config.home_production) {
@@ -432,7 +444,7 @@ impl OrderSearch {
             self.round.market,
             self.round.checkout,
             self.round.round.index(),
-            simulation.matching_rounds(self.round.market),
+            simulation.markets().matching_rounds(self.round.market),
             self.round.trace,
         ) {
             (Market::Household, CheckoutPool::Pooled, 0, _, _) => PreparationRound::Capture,

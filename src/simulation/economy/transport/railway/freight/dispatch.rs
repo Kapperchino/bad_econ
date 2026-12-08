@@ -222,6 +222,24 @@ pub(super) struct AdmissionTerms {
 
 pub(super) struct SettleFreight;
 
+#[cube]
+impl Kernel for SettleFreight {
+    type Input = FreightSettlementInput;
+
+    fn execute(mut input: FreightSettlementInput, space: &Partitioning) {
+        input.parameters.refresh(&input.config);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
+                    input.settle_freight(members.item, &members);
+                }
+                input.settle_fused(&members);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct FreightLaunch<'a> {
     pub spatial: &'a CubeTensor,
@@ -531,8 +549,32 @@ impl Kernel for FreightAdmission {
     }
 }
 
+#[derive(CubeType)]
+pub(super) struct ResourceIndex<'a> {
+    actors: ActorTable,
+    spatial: Words,
+    config: &'a EconomyConfig,
+    scratch: Words,
+    control: Box<[u32]>,
+    parameters: &'a FreightParameters,
+    #[cube(comptime)]
+    resource_selection: ResourceSelection,
+}
+
 #[cube]
-impl FreightSettlementInput {
+impl<'a> ResourceIndex<'a> {
+    pub(super) fn of(input: &'a FreightSettlementInput) -> Self {
+        ResourceIndex::<'a> {
+            actors: input.actors.clone(),
+            spatial: input.spatial.clone(),
+            config: &input.config,
+            scratch: input.scratch.clone(),
+            control: input.control.clone(),
+            parameters: &input.parameters,
+            resource_selection: comptime!(input.resource_selection),
+        }
+    }
+
     pub(super) fn resource(&self, index: u32) -> u32 {
         let actors = &self.actors;
         let segments = SpatialSegments::new(
@@ -541,7 +583,7 @@ impl FreightSettlementInput {
         );
         let active = self.parameters.active(&self.control);
         let layout = FreightParticipants::new(
-            &self.config,
+            self.config,
             &self.spatial,
             self.parameters.good,
             active,

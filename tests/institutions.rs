@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use bad_econ::{
     domain::{finance::*, research::*, *},
     runtime::SimulationCommand,
-    simulation::{Simulation, Trace},
+    simulation::{Simulation, Trace, research::SnapshotReader},
 };
 
 fn configuration() -> Result<ScenarioConfig> {
@@ -226,15 +226,19 @@ fn research_snapshot_reads_mixed_width_columns_on_gpu() -> Result<()> {
         .research
         .as_ref()
         .context("research configuration")?;
-    assert_eq!(snapshot.lab(research, 0)?.permitted, 1);
-    assert_eq!(snapshot.project(research, 0, 0)?.exposure, 0);
-    assert_eq!(snapshot.project(research, 0, 1)?.exposure, 73);
-    assert_eq!(snapshot.equipment(research, 0)?.remaining_service, service);
-    assert_eq!(snapshot.stock(research, 0)?.stock, 4);
-    assert_eq!(snapshot.strike(research, 0)?.probability, 0);
+    let reader = SnapshotReader::new(research, &snapshot);
+    assert_eq!(reader.lab(0)?.permitted, 1);
+    assert_eq!(reader.project(0, 0)?.exposure, 0);
+    assert_eq!(reader.project(0, 1)?.exposure, 73);
+    assert_eq!(reader.equipment(0)?.remaining_service, service);
+    assert_eq!(reader.stock(0)?.stock, 4);
+    assert_eq!(reader.strike(0)?.probability, 0);
     snapshot.words.pop();
     assert_eq!(
-        snapshot.strike(research, 0).unwrap_err().to_string(),
+        SnapshotReader::new(research, &snapshot)
+            .strike(0)
+            .unwrap_err()
+            .to_string(),
         "incomplete research observation"
     );
     Ok(())

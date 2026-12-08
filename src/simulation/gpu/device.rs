@@ -1,5 +1,6 @@
 use super::{
     capabilities::{Backend, Capabilities},
+    clear::{ClearScope, clear_words},
     memory::MemoryBudget,
     system::word_count,
 };
@@ -473,6 +474,14 @@ impl Device {
 
     pub(crate) fn has_room(&self, bytes: u64) -> bool {
         self.memory_usage().reserved_bytes.saturating_add(bytes) <= self.memory_budget.bytes()
+    }
+
+    pub(crate) fn clear_except_fault(&self, tensor: &CubeTensor) {
+        clear_words(self, tensor, ClearScope::ExceptFault);
+    }
+
+    pub(crate) fn clear(&self, tensor: &CubeTensor) {
+        clear_words(self, tensor, ClearScope::Everything);
     }
 }
 

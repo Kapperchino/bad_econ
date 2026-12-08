@@ -1,4 +1,4 @@
-use crate::simulation::{Device, Simulation};
+use crate::simulation::Device;
 use anyhow::Result;
 use cubecl::{
     client::ProfileWindow,
@@ -18,7 +18,7 @@ impl DeviceTimer {
         })
     }
 
-    fn day_span(device: &Device, day: u64) -> Result<Self> {
+    pub(crate) fn day_span(device: &Device, day: u64) -> Result<Self> {
         match span_days().contains(&day) {
             true => Self::device(device),
             false => Ok(Self::Silent),
@@ -64,29 +64,4 @@ fn span_days() -> &'static [u64] {
             .collect(),
         None => Vec::new(),
     })
-}
-
-impl Simulation {
-    pub fn benchmark_day(&mut self) -> Result<()> {
-        let previous = self.snapshot.produced;
-        let timer = DeviceTimer::day_span(&self.device, self.clock.day + 1)?;
-        let result = self.advance();
-        if let Some(span) = timer.stop(&self.device)? {
-            let method = span.method();
-            let elapsed = span
-                .elapsed()
-                .ok_or_else(|| anyhow::anyhow!("benchmark day timing unavailable"))?;
-            let mut output = 0u128;
-            for good in crate::domain::Good::ALL {
-                output += u128::from(self.snapshot.produced[good].saturating_sub(previous[good]))
-                    * u128::from(self.scenario.initial_price(good));
-            }
-            eprintln!(
-                "DAY_SPAN day={} timing={method} ns={} output={output}",
-                self.snapshot.day,
-                elapsed.as_nanos()
-            );
-        }
-        result
-    }
 }

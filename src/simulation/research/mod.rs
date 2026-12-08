@@ -7,6 +7,7 @@ mod layout;
 mod monitor;
 mod nonlinear;
 mod projects;
+mod snapshot;
 
 use self::{
     kernels::{ResearchInputLaunch, ResearchStage, ResearchSystem, StageOutput},
@@ -19,185 +20,17 @@ use super::{
     system::{System, Tiling, word_count},
 };
 use crate::arithmetic::hex;
-use crate::domain::{
-    Good, Identity, MillModel, Phase, ProductionMethod, Row, Scenario, State, codes::WordCode,
-    research::*,
-};
+use crate::domain::{Identity, MillModel, Phase, Row, Scenario, State, research::*};
 use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
-use kernels::StrikeScore;
 pub use kernels::{AttemptOutcome, StrikeParticipation};
 use sha2::{Digest, Sha256};
+pub use snapshot::{
+    EquipmentObservation, LabObservation, ProjectObservation, SnapshotReader, StockObservation,
+    StrikeObservation,
+};
 use std::sync::Arc;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EquipmentObservation {
-    pub remaining_service: u64,
-    pub condition: u32,
-    pub maintenance_consumed: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LabObservation {
-    pub discovered: u32,
-    pub mastered: u32,
-    pub permitted: u32,
-    pub adopted: u32,
-    pub consumed: [u64; Good::COUNT],
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectObservation {
-    pub attempts: u64,
-    pub discoveries: u64,
-    pub exposure: u32,
-    pub outcome: AttemptOutcome,
-    pub probability: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StockObservation {
-    pub stock: u32,
-    pub extracted: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StrikeObservation {
-    pub score: i32,
-    pub probability: u32,
-    pub participation: StrikeParticipation,
-}
-
-impl From<&SummaryLayout> for ResearchSummary {
-    fn from(summary: &SummaryLayout) -> Self {
-        Self {
-            consumed: summary.consumed.map(u64::from).into(),
-            attempts: summary.attempts.into(),
-            discoveries: summary.discoveries.into(),
-            remaining_service: summary.remaining_service.into(),
-            natural_stock: summary.natural_stock.into(),
-            striking: summary.striking.into(),
-        }
-    }
-}
-
-struct SnapshotLayout {
-    labs: SnapshotTable,
-    projects: SnapshotTable,
-    machines: SnapshotTable,
-    stocks: SnapshotTable,
-    strikes: SnapshotTable,
-}
-
-impl SnapshotLayout {
-    fn new(config: &ResearchConfig) -> Self {
-        let labs = SnapshotTable::new(0, config.labs.len());
-        let projects = SnapshotTable::new(
-            labs.end::<LabState>(),
-            config.labs.iter().map(|lab| lab.projects.len()).sum(),
-        );
-        let machines = SnapshotTable::new(projects.end::<ProjectState>(), config.equipment.len());
-        let stocks =
-            SnapshotTable::new(machines.end::<MachineState>(), config.natural_stocks.len());
-        let strikes = SnapshotTable::new(stocks.end::<StockState>(), config.strikes.len());
-        Self {
-            labs,
-            projects,
-            machines,
-            stocks,
-            strikes,
-        }
-    }
-
-    fn project(&self, config: &ResearchConfig, lab: usize, project: usize) -> Option<SnapshotRow> {
-        let preceding = config
-            .labs
-            .get(..lab)?
-            .iter()
-            .map(|lab| lab.projects.len())
-            .sum::<usize>();
-        config
-            .labs
-            .get(lab)
-            .filter(|lab| project < lab.projects.len())
-            .and_then(|_| self.projects.row(preceding + project))
-    }
-}
-
-impl ResearchSnapshot {
-    pub fn lab(&self, config: &ResearchConfig, index: usize) -> Result<LabObservation> {
-        let row = SnapshotLayout::new(config)
-            .labs
-            .row(index)
-            .context("unknown lab observation")?;
-        let state = LabState::read(&self.words, row)?;
-        Ok(LabObservation {
-            discovered: state.discovered,
-            mastered: state.mastered,
-            permitted: state.permitted,
-            adopted: state.adopted,
-            consumed: state.consumed.map(u64::from),
-        })
-    }
-
-    pub fn project(
-        &self,
-        config: &ResearchConfig,
-        lab: usize,
-        project: usize,
-    ) -> Result<ProjectObservation> {
-        let row = SnapshotLayout::new(config)
-            .project(config, lab, project)
-            .context("unknown project observation")?;
-        let state = ProjectState::read(&self.words, row)?;
-        Ok(ProjectObservation {
-            attempts: state.attempts.into(),
-            discoveries: state.discoveries.into(),
-            exposure: state.exposure,
-            outcome: AttemptOutcome::decode(state.outcome)?,
-            probability: state.probability,
-        })
-    }
-
-    pub fn stock(&self, config: &ResearchConfig, index: usize) -> Result<StockObservation> {
-        let row = SnapshotLayout::new(config)
-            .stocks
-            .row(index)
-            .context("unknown stock observation")?;
-        let state = StockState::read(&self.words, row)?;
-        Ok(StockObservation {
-            stock: state.stock,
-            extracted: state.extracted.into(),
-        })
-    }
-
-    pub fn strike(&self, config: &ResearchConfig, index: usize) -> Result<StrikeObservation> {
-        let row = SnapshotLayout::new(config)
-            .strikes
-            .row(index)
-            .context("unknown strike observation")?;
-        let state = StrikeState::read(&self.words, row)?;
-        Ok(StrikeObservation {
-            score: StrikeScore::stored(state.score).signed(),
-            probability: state.probability,
-            participation: StrikeParticipation::decode(state.participation)?,
-        })
-    }
-
-    pub fn equipment(&self, config: &ResearchConfig, index: usize) -> Result<EquipmentObservation> {
-        let row = SnapshotLayout::new(config)
-            .machines
-            .row(index)
-            .context("unknown equipment observation")?;
-        let state = MachineState::read(&self.words, row)?;
-        Ok(EquipmentObservation {
-            remaining_service: state.remaining.into(),
-            condition: state.condition,
-            maintenance_consumed: state.consumed.into(),
-        })
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum PhaseSlot {
@@ -232,43 +65,6 @@ fn actor_index(scenario: &Scenario, identity: Identity) -> Result<usize> {
         .row_of(identity)
         .map(|Row(row)| row)
         .context("unknown research actor")
-}
-
-impl MethodLayout {
-    fn configured(scenario: &Scenario, method: ProductionMethod, good: Good, firm: usize) -> Self {
-        let recipe = crate::domain::food::configured_upgrade(
-            scenario.config(),
-            method,
-            good,
-            scenario.configured_technique(firm),
-        );
-        Self {
-            identity: method.word(),
-            requirements: method.technology().word(),
-            labor_minutes: recipe.technique.labor_minutes,
-            input_ticks: recipe.technique.input_ticks,
-            output_ticks: recipe.technique.output_ticks,
-            first_input: recipe.inputs[0].map_or(0, Good::word),
-            second_input: recipe.inputs[1].map_or(0, Good::word),
-        }
-    }
-}
-
-impl From<&ResearchProject> for ProjectLayout {
-    fn from(project: &ResearchProject) -> Self {
-        Self {
-            prerequisites: project.prerequisites,
-            outcomes: project.outcomes,
-            inputs: project.inputs,
-            labor_minutes: project.labor_minutes,
-            minimum_effort: project.minimum_effort,
-            pioneer_effort: project.pioneer_effort,
-            capacity: project.capacity,
-            relatedness: project.relatedness,
-            shape: project.shape,
-            signal: project.exposure_signal,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -330,51 +126,6 @@ impl LabTables {
                 ..ProjectState::zeroed()
             }));
         Ok(self)
-    }
-}
-
-impl MachineLayout {
-    fn configured(machine: &Equipment, scenario: &Scenario, initial: &State) -> Result<Self> {
-        let firm = actor_index(scenario, machine.firm)?;
-        Ok(Self {
-            firm: firm as u32,
-            initial_service: machine.remaining_service.into(),
-            maximum_packets: initial.actors.at(firm).capacity,
-            nameplate: machine.nameplate,
-            downtime: machine.downtime,
-            wear: machine.wear_per_packet,
-            maintenance_good: machine.maintenance_good.word(),
-            maintenance_ticks: machine.maintenance_ticks,
-            restoration: machine.restoration_per_tick,
-        })
-    }
-}
-
-impl StockLayout {
-    fn configured(stock: &NaturalStock, scenario: &Scenario, initial: &State) -> Result<Self> {
-        let firm = actor_index(scenario, stock.firm)?;
-        Ok(Self {
-            firm: firm as u32,
-            maximum_packets: initial.actors.at(firm).capacity,
-            capacity: stock.capacity,
-            renewal: stock.renewal_rate,
-            extraction: stock.extraction_per_packet,
-        })
-    }
-}
-
-impl StrikeLayout {
-    fn configured(strike: &StrikePolicy, scenario: &Scenario) -> Result<Self> {
-        Ok(Self {
-            household: actor_index(scenario, strike.household)? as u32,
-            grievance: strike.grievance,
-            solidarity: strike.solidarity,
-            trust: strike.trust,
-            efficacy: strike.efficacy,
-            peers: strike.peers,
-            cost: strike.cost,
-            risk: strike.risk,
-        })
     }
 }
 
@@ -790,7 +541,7 @@ impl ResearchRuntime {
 
     pub(super) fn decode_summary(words: &[u32]) -> ResearchSummary {
         let summary: SummaryLayout = bytemuck::pod_read_unaligned(bytemuck::cast_slice(words));
-        (&summary).into()
+        summary.research_summary()
     }
 
     pub fn summary(&self, device: &Device) -> Result<ResearchSummary> {
@@ -832,7 +583,7 @@ impl ResearchRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Experiment;
+    use crate::domain::{Experiment, Good};
 
     #[test]
     fn research_growth_preserves_capacity_constraints_without_gpu_readback() -> Result<()> {

@@ -1,6 +1,10 @@
 use super::super::routing::RouteWalk;
+use super::booking::{BookingQueue, BookingRecords};
+use super::compaction::Staging;
+use super::dispatch::ResourceIndex;
 use super::owners::ShareTotal;
 use super::*;
+use crate::simulation::economy::railway::freight::owners::accrue_demand;
 
 #[derive(CubeType)]
 pub(super) struct WordBalance<'a> {
@@ -236,8 +240,19 @@ impl<'a> CapacityRequest<'a> {
         allowed
     }
 }
+#[derive(CubeType)]
+pub(super) struct ResourceTable {
+    resources: Box<[u32]>,
+}
+
 #[cube]
-impl FreightSettlementInput {
+impl ResourceTable {
+    pub(super) fn of(input: &FreightSettlementInput) -> ResourceTable {
+        ResourceTable {
+            resources: input.resources.clone(),
+        }
+    }
+
     pub(super) fn budget(&self, resource: u32) -> Ticks {
         load_tick_pair(
             &self.resources,
@@ -246,56 +261,319 @@ impl FreightSettlementInput {
         )
     }
 
-    pub(super) fn reset_resource(&mut self, id: u32) {
-        if id < self.config.actors + self.config.railway.region_count {
+    fn consumed(&self, resource: u32) -> Ticks {
+        load_tick_pair(
+            &self.resources,
+            resource as usize * RESOURCE_WORDS,
+            comptime!(ResourceWords::CONSUMED),
+        )
+    }
+
+    pub(super) fn contested(&self, resource: u32) -> bool {
+        let base = resource as usize * RESOURCE_WORDS;
+        self.resources[base + ResourceWords::REQUEST_OVERFLOW] != 0
+            || lt(
+                self.budget(resource),
+                load_tick_pair(&self.resources, base, comptime!(ResourceWords::REQUESTED)),
+            )
+    }
+
+    pub(super) fn claims(&self, resource: u32) -> u32 {
+        self.resources[resource as usize * RESOURCE_WORDS + ResourceWords::CLAIMS]
+    }
+
+    fn demand(&self, resource: u32) -> Ticks {
+        let base = resource as usize * RESOURCE_WORDS;
+        maximum(
+            claims::demand(
+                &self.resources,
+                base + ResourceWords::REQUESTED,
+                base + ResourceWords::REQUEST_OVERFLOW,
+            ),
+            claims::demand(
+                &self.resources,
+                base + ResourceWords::PREFERRED,
+                base + ResourceWords::PREFERRED_OVERFLOW,
+            ),
+        )
+    }
+
+    pub(super) fn reset(&mut self, resource: u32, resources: u32) {
+        if resource < resources {
             for offset in ResourceWords::REQUESTED..RESOURCE_WORDS {
-                self.resources[id as usize * RESOURCE_WORDS + offset] = 0;
+                self.resources[resource as usize * RESOURCE_WORDS + offset] = 0;
             }
         }
     }
 
-    pub(super) fn release_resource(&mut self, id: u32) {
+    pub(super) fn store_balance(&mut self, resource: u32, balance: Ticks) {
+        WordBalance::at(
+            &mut self.resources,
+            resource as usize * RESOURCE_WORDS + ResourceWords::BALANCE,
+        )
+        .store(balance);
+    }
+
+    pub(super) fn accrue_requested(&mut self, resource: u32, total: &ShareTotal) {
+        let base = resource as usize * RESOURCE_WORDS;
+        accrue_demand(
+            &mut self.resources,
+            base + ResourceWords::REQUESTED,
+            base + ResourceWords::REQUEST_OVERFLOW,
+            total,
+        );
+    }
+
+    pub(super) fn accrue_preferred(&mut self, resource: u32, total: &ShareTotal) {
+        let base = resource as usize * RESOURCE_WORDS;
+        accrue_demand(
+            &mut self.resources,
+            base + ResourceWords::PREFERRED,
+            base + ResourceWords::PREFERRED_OVERFLOW,
+            total,
+        );
+    }
+
+    pub(super) fn add_claims(&mut self, resource: u32, count: u32) {
+        let word = resource as usize * RESOURCE_WORDS + ResourceWords::CLAIMS;
+        let claims = self.resources[word];
+        self.resources[word] = claims + count;
+    }
+
+    pub(super) fn accrue_consumed(
+        &mut self,
+        resource: u32,
+        total: &ShareTotal,
+        control: &mut [u32],
+    ) {
+        WordBalance::at(
+            &mut self.resources,
+            resource as usize * RESOURCE_WORDS + ResourceWords::CONSUMED,
+        )
+        .accrue(total, control);
+    }
+
+    pub(super) fn fits(
+        &self,
+        config: &EconomyConfig,
+        path: &FreightRoute,
+        quantity: Ticks,
+        sender: u32,
+        deposit: Ticks,
+        control: &mut [u32],
+    ) -> bool {
+        CapacityRequest::new(config, &self.resources, path, quantity, sender, deposit).fits(control)
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct AccountTable {
+    accounts: Box<[u32]>,
+}
+
+#[cube]
+impl AccountTable {
+    pub(super) fn of(input: &FreightSettlementInput) -> AccountTable {
+        AccountTable {
+            accounts: input.accounts.clone(),
+        }
+    }
+
+    pub(super) fn allowed(&self, buyer: u32) -> bool {
+        self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED] == 0
+    }
+
+    pub(super) fn allow(&mut self, buyer: u32) {
+        self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED] = 0;
+    }
+
+    pub(super) fn deny(&mut self, buyer: u32) {
+        self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED] |= 1;
+    }
+
+    fn clear(&mut self, actor: u32) {
+        for field in 0..ACCOUNT_WORDS {
+            self.accounts[actor as usize * ACCOUNT_WORDS + field] = 0;
+        }
+    }
+
+    fn amount(&self, actor: u32, #[comptime] word: usize) -> Ticks {
+        load_tick_pair(&self.accounts, actor as usize * ACCOUNT_WORDS, word)
+    }
+
+    pub(super) fn accrue(
+        &mut self,
+        actor: u32,
+        #[comptime] word: usize,
+        total: &ShareTotal,
+        control: &mut [u32],
+    ) {
+        WordBalance::at(&mut self.accounts, actor as usize * ACCOUNT_WORDS + word)
+            .accrue(total, control);
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct BalanceSnapshot<'a> {
+    config: &'a EconomyConfig,
+    state: Words,
+    progress: Box<[u32]>,
+    index: ResourceIndex<'a>,
+    resources: ResourceTable,
+}
+
+#[cube]
+impl<'a> BalanceSnapshot<'a> {
+    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+        BalanceSnapshot::<'a> {
+            config: &input.config,
+            state: input.state.clone(),
+            progress: input.progress.clone(),
+            index: ResourceIndex::of(input),
+            resources: ResourceTable::of(input),
+        }
+    }
+
+    pub(super) fn run(&mut self, invocation: u32) {
+        let id = self.index.resource(invocation);
+        if invocation == 0 {
+            self.progress[comptime!(Wave::Initial.progress())] = 0;
+            self.progress[comptime!(Wave::Retry.progress())] = 0;
+        }
+        if id < self.config.actors {
+            self.resources.store_balance(
+                id,
+                Ledger::new(&self.state, self.config).value(Field::Cash, id),
+            );
+        }
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct Initialization<'a> {
+    config: &'a EconomyConfig,
+    parameters: &'a FreightParameters,
+    control: Box<[u32]>,
+    state: Words,
+    actors: ActorTable,
+    statuses: Words,
+    index: ResourceIndex<'a>,
+    resources: ResourceTable,
+    accounts: AccountTable,
+    records: BookingRecords,
+    queue: BookingQueue,
+    staging: Staging,
+}
+
+#[cube]
+impl<'a> Initialization<'a> {
+    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+        Initialization::<'a> {
+            config: &input.config,
+            parameters: &input.parameters,
+            control: input.control.clone(),
+            state: input.state.clone(),
+            actors: input.actors.clone(),
+            statuses: input.scratch.clone(),
+            index: ResourceIndex::of(input),
+            resources: ResourceTable::of(input),
+            accounts: AccountTable::of(input),
+            records: BookingRecords::of(input),
+            queue: BookingQueue::of(input),
+            staging: Staging::of(input),
+        }
+    }
+
+    pub(super) fn run(&mut self, invocation: u32, members: &Members) {
+        let id = self.index.resource(invocation);
         let actors = self.config.actors;
         let resources = actors + self.config.railway.region_count;
-        let base = id as usize * RESOURCE_WORDS;
+        self.resources.reset(id, resources);
+        if id < actors {
+            let cash = Ledger::new(&self.state, self.config).value(Field::Cash, id);
+            let available = minimum(cash, self.resources.budget(id));
+            self.resources.store_balance(id, available);
+            self.accounts.clear(id);
+        }
+        let queued = self.open_booking(invocation);
+        if id >= actors && id < resources {
+            let capacity = RegionalCapacity::new(&self.config.railway, id - actors);
+            let stock = capacity.value(
+                &Ledger::new(&self.state, self.config),
+                comptime!(RailCapacityField::Available),
+            );
+            self.resources.store_balance(id, stock);
+        }
+        let limit = self.parameters.active(&self.control);
+        self.staging.count_queue(invocation, queued, limit, members);
+    }
+
+    fn open_booking(&mut self, invocation: u32) -> u32 {
+        let mut queued = max_word();
+        if invocation < self.parameters.active(&self.control) {
+            let buyer = self.queue.buyer(invocation);
+            let status = KernelEventStatus::load(
+                &self.statuses,
+                scratch_slot(ScratchRegion::Statuses, self.parameters.count, buyer),
+            );
+            let shipment = status.contains(comptime!(EventStatus::Accepted))
+                && !self.actors.kind(buyer).is_household();
+            self.records.set_state(
+                buyer,
+                Code::select(
+                    shipment,
+                    Code::of(BookingState::Pending),
+                    Code::of(BookingState::Complete),
+                ),
+            );
+            queued = select(shipment, invocation, u32::MAX);
+        }
+        queued
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct Release<'a> {
+    config: &'a EconomyConfig,
+    state: Words,
+    index: ResourceIndex<'a>,
+    resources: ResourceTable,
+}
+
+#[cube]
+impl<'a> Release<'a> {
+    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+        Release::<'a> {
+            config: &input.config,
+            state: input.state.clone(),
+            index: ResourceIndex::of(input),
+            resources: ResourceTable::of(input),
+        }
+    }
+
+    pub(super) fn run(&mut self, invocation: u32) {
+        let id = self.index.resource(invocation);
+        let actors = self.config.actors;
+        let resources = actors + self.config.railway.region_count;
         if id < resources {
-            let available = self.budget(id);
-            let used = load_tick_pair(&self.resources, base, comptime!(ResourceWords::CONSUMED));
-            WordBalance::at(&mut self.resources, base + ResourceWords::BALANCE)
-                .store(minus(available, used));
+            let available = self.resources.budget(id);
+            let used = self.resources.consumed(id);
+            self.resources.store_balance(id, minus(available, used));
         }
         if id >= actors && id < resources {
             let region = id - actors;
             let capacity = RegionalCapacity::new(&self.config.railway, region);
-            let available = self.budget(id);
-            let mut ledger = Ledger::new(&self.state, &self.config);
+            let available = self.resources.budget(id);
+            let mut ledger = Ledger::new(&self.state, self.config);
             capacity.set(
                 &mut ledger,
                 comptime!(RailCapacityField::Available),
                 available,
             );
             let level = capacity.level(&ledger);
-            let before = plus(
-                available,
-                load_tick_pair(&self.resources, base, comptime!(ResourceWords::CONSUMED)),
-            )
-            .value;
+            let before = plus(available, self.resources.consumed(id)).value;
             let used = minus(times32(level, self.config.railway.units_per_level), before);
-            let wanted = claims::saturated_sum(
-                used,
-                maximum(
-                    claims::demand(
-                        &self.resources,
-                        base + ResourceWords::REQUESTED,
-                        base + ResourceWords::REQUEST_OVERFLOW,
-                    ),
-                    claims::demand(
-                        &self.resources,
-                        base + ResourceWords::PREFERRED,
-                        base + ResourceWords::PREFERRED_OVERFLOW,
-                    ),
-                ),
-            );
+            let wanted = claims::saturated_sum(used, self.resources.demand(id));
             let previous = capacity.value(&ledger, comptime!(RailCapacityField::Demand));
             capacity.set(
                 &mut ledger,
@@ -303,6 +581,55 @@ impl FreightSettlementInput {
                 maximum(previous, wanted),
             );
         }
-        self.reset_resource(id);
+        self.resources.reset(id, resources);
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct AccountSettlement<'a> {
+    config: &'a EconomyConfig,
+    control: Box<[u32]>,
+    state: Words,
+    index: ResourceIndex<'a>,
+    accounts: AccountTable,
+}
+
+#[cube]
+impl<'a> AccountSettlement<'a> {
+    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+        AccountSettlement::<'a> {
+            config: &input.config,
+            control: input.control.clone(),
+            state: input.state.clone(),
+            index: ResourceIndex::of(input),
+            accounts: AccountTable::of(input),
+        }
+    }
+
+    pub(super) fn run(&mut self, invocation: u32) {
+        let id = self.index.resource(invocation);
+        let mut ledger = Ledger::new(&self.state, self.config);
+        if id < self.config.actors {
+            let cost = self.accounts.amount(id, comptime!(AccountWords::COST));
+            let revenue = self.accounts.amount(id, comptime!(AccountWords::REVENUE));
+            let used = self.accounts.amount(id, comptime!(AccountWords::USED));
+            let sold = self.accounts.amount(id, comptime!(AccountWords::SOLD));
+            let cash = ledger.value(Field::Cash, id);
+            let refund = self.accounts.amount(id, comptime!(AccountWords::REFUND));
+            let cash = plus(
+                minus(cash, cost),
+                plus(revenue, refund).record(&mut self.control),
+            )
+            .record(&mut self.control);
+            ledger.set(Field::Cash, id, cash);
+            let freight =
+                plus(ledger.value(Field::OutboundFreight, id), cost).record(&mut self.control);
+            ledger.set(Field::OutboundFreight, id, minus(freight, refund));
+            ledger.increase(&mut self.control, Field::RailRevenue, id, revenue);
+            record_use(&mut ledger, &mut self.control, id, used);
+            let stock = ledger.value(Field::Railway, id);
+            ledger.set(Field::Railway, id, minus(stock, sold));
+            ledger.increase(&mut self.control, Field::Sales, id, sold);
+        }
     }
 }

@@ -5,18 +5,23 @@ mod setup;
 mod version;
 
 use crate::{
-    arithmetic::hex,
+    arithmetic::{add, hex},
     domain::{
-        Actor, ActorKind, ActorRows, Economy, Good, Identity, InitialTotals, Market, NextIdentity,
-        Position, ProductionMethod, ProductionSite, Row, State, StateLayout, Technique, calendar,
-        cohorts, enterprise, finance, food, industry, landlords, railway,
+        Actor, ActorKind, ActorRows, CohortSizes, Economy, Good, Identity, InitialTotals, Market,
+        NextIdentity, PerGood, Position, ProductionMethod, ProductionSite, Row, State, StateLayout,
+        Technique, calendar, cohorts, enterprise, finance, food, industry, landlords, railway,
+        research,
     },
 };
 use anyhow::{Context, Result, anyhow};
 pub use config::{Experiment, MillModel, ScenarioConfig, StoreNetwork};
+use generation::IndustrialPopulation;
 pub(super) use generation::{generated_firm_identity, generated_good};
+use opening::Opening;
+use setup::RailNetwork;
 pub(crate) use setup::ScenarioBasis;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 pub use version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +52,144 @@ pub struct Scenario {
     cohorts: Option<std::sync::Arc<cohorts::CohortLayout>>,
 }
 impl Scenario {
+    pub fn new(config: ScenarioConfig) -> Result<Self> {
+        let basis = ScenarioBasis::new(config.normalized()?)?;
+        let cohorts = basis
+            .config
+            .people
+            .map(|_| cohorts::CohortLayout::new(&basis).map(Arc::new))
+            .transpose()?;
+        let totals = basis.opening_totals(cohorts.as_deref())?;
+        let population_rows = cohorts
+            .as_ref()
+            .map_or(basis.config.population_size() as usize, |layout| {
+                layout.rows.len()
+            });
+        let initial_actors = (0..population_rows + basis.config.firms as usize)
+            .map(|row| basis.generated_actor(cohorts.as_deref(), Row(row)))
+            .collect::<ActorRows>();
+        let research = basis
+            .config
+            .research
+            .clone()
+            .map(|config| research::ResearchConfig::new(config, &initial_actors))
+            .transpose()?;
+        let finance = basis
+            .config
+            .finance
+            .clone()
+            .map(|config| {
+                let identities = initial_actors
+                    .iter()
+                    .map(|actor| actor.identity)
+                    .collect::<Vec<_>>();
+                finance::FinanceConfig::new(config, &identities, &identities[..population_rows])
+            })
+            .transpose()?;
+        let totals = match &finance {
+            Some(finance) => InitialTotals {
+                cash: add(totals.cash, finance.initial_cash()?)?,
+                ..totals
+            },
+            None => totals,
+        };
+        let network =
+            RailNetwork::new(basis.config.railway.clone(), &basis.config, &initial_actors)?;
+        let layout = network.layout(&basis.config, initial_actors.len());
+        let side = basis.config.map_size.div_ceil(basis.config.search_radius);
+        (side <= 256 && layout.ring() <= 65)
+            .then_some(())
+            .context("scenario exceeds transit or spatial capacity")?;
+        Ok(Self {
+            basis: ScenarioBasis {
+                config: ScenarioConfig {
+                    research,
+                    finance,
+                    railway: network.config,
+                    ..basis.config
+                },
+                ..basis
+            },
+            totals,
+            rail_geography: network.geography,
+            layout,
+            initial_actors: Arc::new(initial_actors),
+            cohorts,
+        })
+    }
+
+    fn with_railway(self, railway: railway::RailwayConfig) -> Result<Self> {
+        let network = RailNetwork::new(railway, &self.basis.config, &self.initial_actors)?;
+        Ok(Self {
+            layout: network.layout(&self.basis.config, self.initial_actors.len()),
+            rail_geography: network.geography,
+            basis: ScenarioBasis {
+                config: ScenarioConfig {
+                    railway: network.config,
+                    ..self.basis.config
+                },
+                ..self.basis
+            },
+            ..self
+        })
+    }
+
+    pub fn industrial(households: u32, seed: u64, experiment: Experiment) -> Result<Self> {
+        IndustrialPopulation {
+            households,
+            seed,
+            experiment,
+            cohorts: None,
+        }
+        .scenario()
+    }
+
+    pub fn for_people(
+        people: u32,
+        sizes: CohortSizes,
+        economy: Economy,
+        seed: u64,
+        experiment: Experiment,
+    ) -> Result<Self> {
+        match economy {
+            Economy::Industrial => IndustrialPopulation {
+                households: people,
+                seed,
+                experiment,
+                cohorts: Some(sizes),
+            }
+            .scenario(),
+            Economy::Agrarian => {
+                let mut config = ScenarioConfig::baseline(people, seed, experiment)?;
+                config.people = Some(people);
+                config.cohort_sizes = sizes;
+                Self::new(config)
+            }
+        }
+    }
+
+    pub fn initial(&self) -> Result<State> {
+        Opening::new(self).state()
+    }
+
+    pub(crate) fn empty_opening_state(&self, next_identity: NextIdentity) -> State {
+        State {
+            day: 0,
+            next_identity,
+            actors: self.initial_actors.as_ref().clone(),
+            values: vec![0; self.fields() * self.actors()],
+            initial_cash: 0,
+            initial_goods: PerGood::default(),
+            research: None,
+            people: Vec::new(),
+            initial_population: 0,
+            ownership: Vec::new(),
+            companies: Vec::new(),
+            commercial_history: Vec::new(),
+            shop_discovery: self.basis.config.behavior.shop_discovery,
+        }
+    }
+
     fn agrarian_inputs(&self) -> std::collections::BTreeSet<Good> {
         let mut inputs =
             std::collections::BTreeSet::from([Good::Bread, Good::Tools, Good::Wood, Good::Coal]);

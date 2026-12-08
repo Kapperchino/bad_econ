@@ -29,7 +29,6 @@ pub(super) use crate::simulation::{
             LATCH_WORD, MarketFlag, RANGE_SLOTS_WORD,
         },
         layout::*,
-        movements::indexed_good_column,
         scratch::{ScratchRegion, SortedOrders, scratch_slot},
         spatial::*,
         state::*,

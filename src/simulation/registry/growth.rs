@@ -73,7 +73,15 @@ impl StateStride {
     }
 }
 
-impl Simulation {
+pub(crate) struct EntryCommit<'a> {
+    simulation: &'a mut Simulation,
+}
+
+impl<'a> EntryCommit<'a> {
+    pub(crate) fn new(simulation: &'a mut Simulation) -> Self {
+        Self { simulation }
+    }
+
     pub(crate) fn commit_entries(
         &mut self,
         growth: registry::entries::EntryGrowth,
@@ -84,33 +92,36 @@ impl Simulation {
             mut plan,
         } = growth;
         let newborns = newborn_count(births);
-        let next_identity = self.identity_after_births(newborns)?;
+        let next_identity = self
+            .simulation
+            .enterprises()
+            .identity_after_births(newborns)?;
         let batch = registry::entries::EntryBatch::new(
-            &self.device,
-            &self.scenario,
-            &self.metadata,
-            &self.economy.state,
+            &self.simulation.device,
+            &self.simulation.scenario,
+            &self.simulation.metadata,
+            &self.simulation.economy.state,
             &entries,
             &mut plan,
             next_identity,
         )?;
         let ring_indices = batch.indices().clone();
         let count = batch.metadata.actors.len();
-        let allocation = StateStride::allocate(self, &batch.metadata.actors)?;
+        let allocation = StateStride::allocate(self.simulation, &batch.metadata.actors)?;
         let stride = allocation.rows();
         let state = batch.grow(
-            &self.device,
-            &self.economy.state,
-            self.scenario.fields(),
+            &self.simulation.device,
+            &self.simulation.economy.state,
+            self.simulation.scenario.fields(),
             allocation,
         );
         let mut settlement = registry::settlement::SettlementBatch::new(
-            &self.device,
-            &self.scenario,
+            &self.simulation.device,
+            &self.simulation.scenario,
             &batch.metadata,
             &state,
             &entries.transitions,
-            self.clock.day,
+            self.simulation.clock.day,
             &plan.migrations,
         )?;
         let mut metadata = batch.metadata;
@@ -131,12 +142,17 @@ impl Simulation {
             .changed_rentals(settlement.as_ref())
             .collect::<Vec<_>>();
         let (mut config, runtimes) = std::thread::scope(|scope| {
-            let runtimes =
-                scope.spawn(|| RegistryRuntimes::new(&self.device, &self.scenario, &metadata));
-            let config = self.economy.config.updated_for_registry(
-                &self.device,
-                &self.scenario,
-                &self.metadata.actors,
+            let runtimes = scope.spawn(|| {
+                RegistryRuntimes::new(
+                    &self.simulation.device,
+                    &self.simulation.scenario,
+                    &metadata,
+                )
+            });
+            let config = self.simulation.economy.config.updated_for_registry(
+                &self.simulation.device,
+                &self.simulation.scenario,
+                &self.simulation.metadata.actors,
                 &metadata,
                 &rental_changes,
                 &batch.brokers,
@@ -149,80 +165,99 @@ impl Simulation {
             audit,
             scenario,
         } = runtimes?;
-        config.set_state_stride(&self.device, stride as u32);
+        config.set_state_stride(&self.simulation.device, stride as u32);
         let additions = metadata
             .actors
-            .iter_from(self.metadata.actors.len())
+            .iter_from(self.simulation.metadata.actors.len())
             .collect::<ActorRows>();
         let rows = ActorMetadataRows::appended(
-            &self.scenario,
+            &self.simulation.scenario,
             &metadata.actors,
-            self.metadata.actors.len(),
+            self.simulation.metadata.actors.len(),
         );
-        let previous_actors = registry::extend_actors(&self.device, &self.economy.actors, &rows);
-        let enterprise_requests =
-            registry::records::upload_requests(&self.device, &entries.transitions, count);
+        let previous_actors = registry::extend_actors(
+            &self.simulation.device,
+            &self.simulation.economy.actors,
+            &rows,
+        );
+        let enterprise_requests = registry::records::upload_requests(
+            &self.simulation.device,
+            &entries.transitions,
+            count,
+        );
         let actors = plan.patch_actors(
-            self,
+            self.simulation,
             &previous_actors,
             &metadata.actors,
             &enterprise_requests,
             settlement.as_ref(),
         );
         let spatial = match plan.transition {
-            registry::RegistryTransition::Migration => plan.migrate_spatial(self, &metadata.actors),
+            registry::RegistryTransition::Migration => {
+                plan.migrate_spatial(self.simulation, &metadata.actors)
+            }
             _ => registry::spatial::extend(
-                &self.device,
-                &self.scenario,
-                &self.economy.spatial,
+                &self.simulation.device,
+                &self.simulation.scenario,
+                &self.simulation.economy.spatial,
                 &actors,
                 &additions,
             ),
         };
         let mut demography = match newborns {
-            0 => self.runtimes.demography.clone(),
-            _ => self.grow_births(births)?,
+            0 => self.simulation.runtimes.demography.clone(),
+            _ => self.simulation.enterprises().grow_births(births)?,
         };
         match batch.formations.as_slice() {
-            [] => demography.extend_firms(&self.device, count),
+            [] => demography.extend_firms(&self.simulation.device, count),
             formations => {
-                demography = demography.form_households(&self.device, formations, count)?;
+                demography =
+                    demography.form_households(&self.simulation.device, formations, count)?;
             }
         }
         let research = self
+            .simulation
             .runtimes
             .research
             .as_ref()
             .map(|research| research.with_actors(&metadata.actors, stride as u32))
             .transpose()?;
 
-        let market =
-            self.market
-                .resized(&self.device, &metadata.actors, count, config.store_network);
-        let mut next = Self {
+        let market = self.simulation.market.resized(
+            &self.simulation.device,
+            &metadata.actors,
+            count,
+            config.store_network,
+        );
+        let mut next = Simulation {
             scenario,
-            device: self.device.clone(),
-            status: self.status.clone(),
-            snapshot: self.snapshot.clone(),
-            timings: self.timings.clone(),
+            device: self.simulation.device.clone(),
+            status: self.simulation.status.clone(),
+            snapshot: self.simulation.snapshot.clone(),
+            timings: self.simulation.timings.clone(),
             metadata,
-            clock: self.clock,
+            clock: self.simulation.clock,
             modes: self
+                .simulation
                 .modes
-                .after_registry_growth(self.device.capabilities.backend),
+                .after_registry_growth(self.simulation.device.capabilities.backend),
             economy: EconomyTensors {
                 state,
                 actors,
                 config,
                 spatial,
-                control: self.economy.control.clone(),
+                control: self.simulation.economy.control.clone(),
             },
             market,
             observation: ObservationBuffers {
-                summary: self.observation.summary.clone(),
+                summary: self.simulation.observation.summary.clone(),
                 audit,
             },
-            recovery: allocation.recovery(&self.recovery, &self.device, self.scenario.fields()),
+            recovery: allocation.recovery(
+                &self.simulation.recovery,
+                &self.simulation.device,
+                self.simulation.scenario.fields(),
+            ),
             runtimes: Runtimes {
                 demography,
                 research,
@@ -250,15 +285,14 @@ impl Simulation {
             &next.device,
             &next.economy.state,
             next.economy.config.state_stride,
-            &self.runtimes.demography,
+            &self.simulation.runtimes.demography,
         );
-        next.snapshot = next.observe_with_control(rings)?;
+        next.snapshot = next.observer().observe_with_control(rings)?;
         next.device.admit("registry allocation", 0)?;
-        *self = next;
+        *self.simulation = next;
         Ok(())
     }
 }
-
 struct RegistryRuntimes {
     ownership: ownership::OwnershipRuntime,
     management: management::EnterpriseManagement,

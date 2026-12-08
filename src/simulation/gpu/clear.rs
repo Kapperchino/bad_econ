@@ -11,31 +11,21 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
-impl Device {
-    pub(crate) fn clear_except_fault(&self, tensor: &CubeTensor) {
-        self.clear_scope(tensor, ClearScope::ExceptFault);
-    }
-
-    pub(crate) fn clear(&self, tensor: &CubeTensor) {
-        self.clear_scope(tensor, ClearScope::Everything);
-    }
-
-    fn clear_scope(&self, tensor: &CubeTensor, scope: ClearScope) {
-        let words = tensor.meta.num_elements();
-        ClearWords::launch_tiled(
-            self,
-            Tiling::over(WORD, words, self.workgroup()),
-            |binder| ClearTilesLaunch {
-                words: binder.bind(tensor, &[WORD], &[words]),
-                count: words as u32,
-                scope,
-            },
-        );
-    }
+pub(super) fn clear_words(device: &Device, tensor: &CubeTensor, scope: ClearScope) {
+    let words = tensor.meta.num_elements();
+    ClearWords::launch_tiled(
+        device,
+        Tiling::over(WORD, words, device.workgroup()),
+        |binder| ClearTilesLaunch {
+            words: binder.bind(tensor, &[WORD], &[words]),
+            count: words as u32,
+            scope,
+        },
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum ClearScope {
+pub(super) enum ClearScope {
     Everything,
     ExceptFault,
 }

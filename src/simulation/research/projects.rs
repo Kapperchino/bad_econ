@@ -1,6 +1,6 @@
 use super::{
-    access::{ResearchRow, ResearchView, ResearchViewExpand},
-    kernels::{AttemptOutcome, STRIKE_BIAS, StrikeParticipation, StrikeScore},
+    access::{ActorWords, ResearchParameters, ResearchRow, ResearchWords},
+    kernels::{AttemptOutcome, ResearchInput, STRIKE_BIAS, StrikeParticipation, StrikeScore},
     layout::*,
     nonlinear::{PROBABILITY_SCALE, hazard, sigmoid},
 };
@@ -9,10 +9,14 @@ use crate::{
         Field, Good, GoodAccount, MillModel, ProductionMethod,
         research::{AdoptionPolicy, Consent, HAZARD_LIMIT, RESEARCH_SCALE},
     },
-    simulation::storage::{
-        codes::{Code, code_word, good_word_at},
-        rows::RowIndex,
-        words::*,
+    simulation::{
+        storage::{
+            codes::{Code, code_word, good_word_at},
+            rows::RowIndex,
+            tiles::Words,
+            words::*,
+        },
+        system::{Partitioning, WORD},
     },
 };
 use cubecl::prelude::*;
@@ -23,8 +27,33 @@ struct LabParticipants {
     researcher: u32,
 }
 
+#[derive(CubeType)]
+pub(super) struct Laboratories {
+    main: ActorWords,
+    state: ResearchWords,
+    parameters: ResearchParameters,
+    records: ResearchWords,
+    table: Words,
+    samples: Words,
+}
+
 #[cube]
-impl ResearchView {
+impl Laboratories {
+    pub fn new(input: &mut ResearchInput, space: &Partitioning) -> Laboratories {
+        Laboratories {
+            main: ActorWords::main(input, space),
+            state: ResearchWords::state(input, space),
+            parameters: input.config.parameters.clone(),
+            records: ResearchWords::records(&input.config, space),
+            table: Words::of(&input.table.tile(space), WORD),
+            samples: Words::of(&input.samples.tile(space), WORD),
+        }
+    }
+
+    fn sample(&self, id: usize) -> f32 {
+        f32::reinterpret(self.samples.get(id as u32))
+    }
+
     pub fn select_method(&mut self, id: usize) {
         if self.parameters.contains(ResearchTable::Lab, id) {
             let lab = self.parameters.row(ResearchTable::Lab, id);
@@ -40,42 +69,45 @@ impl ResearchView {
                 let method = self.parameters.method(index);
                 let required = self.records.number(&method, MethodLayout::REQUIREMENTS);
                 if self.state.lab_access(&lab.saved) & required == required {
-                    let identity = self.records.number(&method, MethodLayout::IDENTITY);
-                    let mill = comptime!(self.parameters.mills == MillModel::Historical)
-                        && identity
-                            == code_word::<ProductionMethod>(ProductionMethod::SteamMilling);
-                    if mill {
-                        self.main.set_number(Field::MillSteamAccess, owner, 1);
-                    } else {
-                        self.main.set_number(Field::ActiveMethod, owner, identity);
-                        self.main.set_number(
-                            Field::LaborMinutes,
-                            owner,
-                            self.records.number(&method, MethodLayout::LABOR_MINUTES),
-                        );
-                        self.main.set_number(
-                            Field::InputTicks,
-                            owner,
-                            self.records.number(&method, MethodLayout::INPUT_TICKS),
-                        );
-                        self.main.set_number(
-                            Field::OutputTicks,
-                            owner,
-                            self.records.number(&method, MethodLayout::OUTPUT_TICKS),
-                        );
-                        self.main.set_number(
-                            Field::FirstInput,
-                            owner,
-                            self.records.number(&method, MethodLayout::FIRST_INPUT),
-                        );
-                        self.main.set_number(
-                            Field::SecondInput,
-                            owner,
-                            self.records.number(&method, MethodLayout::SECOND_INPUT),
-                        );
-                    }
+                    self.apply_method(owner, &method);
                 }
             }
+        }
+    }
+
+    fn apply_method(&mut self, owner: u32, method: &RowIndex) {
+        let identity = self.records.number(method, MethodLayout::IDENTITY);
+        let mill = comptime!(self.parameters.mills == MillModel::Historical)
+            && identity == code_word::<ProductionMethod>(ProductionMethod::SteamMilling);
+        if mill {
+            self.main.set_number(Field::MillSteamAccess, owner, 1);
+        } else {
+            self.main.set_number(Field::ActiveMethod, owner, identity);
+            self.main.set_number(
+                Field::LaborMinutes,
+                owner,
+                self.records.number(method, MethodLayout::LABOR_MINUTES),
+            );
+            self.main.set_number(
+                Field::InputTicks,
+                owner,
+                self.records.number(method, MethodLayout::INPUT_TICKS),
+            );
+            self.main.set_number(
+                Field::OutputTicks,
+                owner,
+                self.records.number(method, MethodLayout::OUTPUT_TICKS),
+            );
+            self.main.set_number(
+                Field::FirstInput,
+                owner,
+                self.records.number(method, MethodLayout::FIRST_INPUT),
+            );
+            self.main.set_number(
+                Field::SecondInput,
+                owner,
+                self.records.number(method, MethodLayout::SECOND_INPUT),
+            );
         }
     }
 
@@ -97,7 +129,7 @@ impl ResearchView {
                 .records
                 .number(&lab.definition, LabLayout::PRODUCTION_REQUIREMENTS);
             if (self.state.lab_access(&lab.saved) & required) != required {
-                self.cap_plan(
+                self.main.cap_plan(
                     self.records.number(&lab.definition, LabLayout::OWNER),
                     zero(),
                 );
@@ -153,7 +185,7 @@ impl ResearchView {
         }
     }
 
-    pub fn research(&mut self, id: usize) {
+    pub fn research(&mut self, id: usize, control: &mut [u32]) {
         if self.parameters.contains(ResearchTable::Lab, id) {
             let lab = self.parameters.row(ResearchTable::Lab, id);
             let participants = LabParticipants {
@@ -171,7 +203,7 @@ impl ResearchView {
                 self.records.number(&lab.definition, LabLayout::ADOPTION),
             );
             for project in first..end {
-                self.attempt(&lab, &participants, project as usize);
+                self.attempt(&lab, &participants, project as usize, control);
                 if adoption.is_not(AdoptionPolicy::Manual) {
                     self.state.adopt(&lab.saved);
                 }
@@ -182,7 +214,13 @@ impl ResearchView {
         }
     }
 
-    fn attempt(&mut self, lab: &ResearchRow, participants: &LabParticipants, id: usize) {
+    fn attempt(
+        &mut self,
+        lab: &ResearchRow,
+        participants: &LabParticipants,
+        id: usize,
+        control: &mut [u32],
+    ) {
         let project = self.parameters.row(ResearchTable::Project, id);
         let exposure = self.state.number(&project.saved, ProjectState::EXPOSURE);
         let effort = self
@@ -191,58 +229,71 @@ impl ResearchView {
         let probability = self.discovery_probability(&project.definition, exposure, effort);
         self.state
             .set_number(&project.saved, ProjectState::PROBABILITY, probability);
-
         let mut outcome = self.check_resources(lab, &project.definition, participants, effort);
         if outcome.is(AttemptOutcome::Failed) {
-            for good in 0..Good::COUNT {
-                let word = good_word_at(good);
-                let used = ticks(self.records.project_input(&project.definition, good), 0);
-                let remaining = minus(
-                    self.main
-                        .good_value(GoodAccount::Inventory, word, participants.owner),
-                    used,
-                );
-                self.main
-                    .set_good(GoodAccount::Inventory, word, participants.owner, remaining);
-                self.state
-                    .consume(&lab.saved, good, used, &mut self.control);
-            }
-            let time = self.main.value(Field::Time, participants.researcher);
-            self.main.set(
-                Field::Time,
-                participants.researcher,
-                minus(time, ticks(effort, 0)),
-            );
-            self.main.increase(
-                &mut self.control,
-                Field::ResearchMinutes,
-                participants.researcher,
-                ticks(effort, 0),
-            );
-            self.state.increase(
-                &project.saved,
-                ProjectState::ATTEMPTS,
-                ticks(1, 0),
-                &mut self.control,
-            );
+            self.spend(lab, &project, participants, effort, control);
             if self.sample(id) < probability as f32 / PROBABILITY_SCALE as f32 {
                 outcome.set(AttemptOutcome::Discovered);
-                self.state.increase(
-                    &project.saved,
-                    ProjectState::DISCOVERIES,
-                    ticks(1, 0),
-                    &mut self.control,
-                );
-                let discovered = self.state.number(&lab.saved, LabState::DISCOVERED)
-                    | self
-                        .records
-                        .number(&project.definition, ProjectLayout::OUTCOMES);
-                self.state
-                    .set_number(&lab.saved, LabState::DISCOVERED, discovered);
+                self.discover(lab, &project, control);
             }
         }
         self.state
             .set_number(&project.saved, ProjectState::OUTCOME, outcome.bits());
+        self.expose(&project, exposure);
+    }
+
+    fn spend(
+        &mut self,
+        lab: &ResearchRow,
+        project: &ResearchRow,
+        participants: &LabParticipants,
+        effort: u32,
+        control: &mut [u32],
+    ) {
+        for good in 0..Good::COUNT {
+            let word = good_word_at(good);
+            let used = ticks(self.records.project_input(&project.definition, good), 0);
+            let remaining = minus(
+                self.main
+                    .good_value(GoodAccount::Inventory, word, participants.owner),
+                used,
+            );
+            self.main
+                .set_good(GoodAccount::Inventory, word, participants.owner, remaining);
+            self.state.consume(&lab.saved, good, used, control);
+        }
+        let time = self.main.value(Field::Time, participants.researcher);
+        self.main.set(
+            Field::Time,
+            participants.researcher,
+            minus(time, ticks(effort, 0)),
+        );
+        self.main.increase(
+            control,
+            Field::ResearchMinutes,
+            participants.researcher,
+            ticks(effort, 0),
+        );
+        self.state
+            .increase(&project.saved, ProjectState::ATTEMPTS, ticks(1, 0), control);
+    }
+
+    fn discover(&mut self, lab: &ResearchRow, project: &ResearchRow, control: &mut [u32]) {
+        self.state.increase(
+            &project.saved,
+            ProjectState::DISCOVERIES,
+            ticks(1, 0),
+            control,
+        );
+        let discovered = self.state.number(&lab.saved, LabState::DISCOVERED)
+            | self
+                .records
+                .number(&project.definition, ProjectLayout::OUTCOMES);
+        self.state
+            .set_number(&lab.saved, LabState::DISCOVERED, discovered);
+    }
+
+    fn expose(&mut self, project: &ResearchRow, exposure: u32) {
         let signal = hazard(
             self.records
                 .number(&project.definition, ProjectLayout::SIGNAL),

@@ -170,8 +170,32 @@ pub(super) fn open_purchases(
     }
 }
 
+#[derive(CubeType)]
+pub(super) struct AppendLists<'a> {
+    config: &'a EconomyConfig,
+    spatial: Words,
+    searches: Words,
+    scratch: Words,
+    control: Box<[u32]>,
+    parameters: &'a EconomyParameters,
+    #[cube(comptime)]
+    program: SearchProgram,
+}
+
 #[cube]
-impl SearchInput {
+impl<'a> AppendLists<'a> {
+    pub(super) fn of(input: &'a SearchInput) -> Self {
+        AppendLists::<'a> {
+            config: &input.config,
+            spatial: input.spatial.clone(),
+            searches: input.searches.clone(),
+            scratch: input.scratch.clone(),
+            control: input.control.clone(),
+            parameters: &input.parameters,
+            program: comptime!(input.program),
+        }
+    }
+
     pub(super) fn append_purchase(&mut self, slot: u32, limit: u32, buyer: u32, members: &Members) {
         if comptime!(matches!(
             self.program.options.collection,
@@ -187,32 +211,7 @@ impl SearchInput {
             );
         }
     }
-}
 
-#[cube]
-pub(super) fn stage_purchase(
-    scratch: &mut Words,
-    actors: u32,
-    job: u32,
-    buyer: u32,
-    #[comptime] collection: OrderCollection,
-) {
-    if comptime!(matches!(
-        collection,
-        OrderCollection::InputTile | OrderCollection::InputQueue
-    )) {
-        stage_append(
-            scratch,
-            actors,
-            comptime!(AppendList::InputBuyers),
-            job,
-            buyer,
-        );
-    }
-}
-
-#[cube]
-impl SearchInput {
     pub(super) fn append_domain(&self, #[comptime] set: AppendSet) -> u32 {
         match comptime!(set) {
             AppendSet::Prepared | AppendSet::Candidates => self.config.actors,
@@ -223,7 +222,7 @@ impl SearchInput {
             }
             AppendSet::UnmatchedPurchases => orders::job_count(&self.control, UNMATCHED_WORD),
             AppendSet::GrainFirms => {
-                SpatialView::single_cell(&self.spatial, &self.config).seller_count()
+                SpatialView::single_cell(&self.spatial, self.config).seller_count()
             }
         }
     }
@@ -363,10 +362,6 @@ impl SearchInput {
         parallel::scan_prefix(before, comptime!(self.parameters.scan), members).total
     }
 
-    #[allow(
-        clippy::single_match,
-        reason = "CubeCL expands match on comptime options but not if let"
-    )]
     pub(super) fn append_step(&mut self, #[comptime] set: AppendSet, members: &Members) {
         let domain = self.append_domain(set);
         self.append_list(
@@ -508,6 +503,28 @@ impl SearchInput {
             comptime!(self.program.options.collection),
             slot,
             value,
+        );
+    }
+}
+
+#[cube]
+pub(super) fn stage_purchase(
+    scratch: &mut Words,
+    actors: u32,
+    job: u32,
+    buyer: u32,
+    #[comptime] collection: OrderCollection,
+) {
+    if comptime!(matches!(
+        collection,
+        OrderCollection::InputTile | OrderCollection::InputQueue
+    )) {
+        stage_append(
+            scratch,
+            actors,
+            comptime!(AppendList::InputBuyers),
+            job,
+            buyer,
         );
     }
 }

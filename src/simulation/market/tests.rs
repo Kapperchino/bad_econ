@@ -272,7 +272,7 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
             bytemuck::cast_slice(&encode(&state.values)),
         );
         let mut evidence = PhaseEvidence::default();
-        let result = simulation.run_market(
+        let result = simulation.clearing().run_market(
             crate::simulation::market::MarketTurn::standard(
                 Market::Labor,
                 Phase::Commitment,

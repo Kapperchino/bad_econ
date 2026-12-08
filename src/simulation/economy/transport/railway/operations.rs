@@ -48,28 +48,17 @@ impl TrackTally {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum MaterialPlan {
+pub(super) enum MaterialPlan {
     Construction,
     Maintenance,
 }
 
 impl MaterialPlan {
-    const fn offset(self) -> u32 {
+    pub(super) const fn offset(self) -> u32 {
         match self {
             Self::Construction => 0,
             Self::Maintenance => MATERIALS,
         }
-    }
-}
-
-#[cube]
-impl RailNetwork {
-    fn material_units(&self, #[comptime] plan: MaterialPlan, index: u32) -> u32 {
-        self.materials.get(comptime!(plan.offset()) + index)
-    }
-
-    fn upgrade_wanted(&self, level: u32, demand: Ticks) -> bool {
-        level > 0 && level < MAX_TRACK_LEVEL && lt(times32(level, self.units_per_level), demand)
     }
 }
 

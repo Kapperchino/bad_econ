@@ -144,6 +144,69 @@ fn reduce_minimum(value: u32, #[comptime] reduction: parallel::ScanMode, members
 }
 
 #[derive(CubeType)]
+struct IndexLanes {
+    first: u32,
+    end: u32,
+    width: u32,
+    lane: u32,
+    step: u32,
+}
+
+#[cube]
+impl IndexLanes {
+    fn new(members: &Members, count: u32, #[comptime] reduction: parallel::ScanMode) -> IndexLanes {
+        let start = members.group * (DISCOVERY_BLOCK / BLOCK);
+        let width = match comptime!(reduction) {
+            parallel::ScanMode::Plane => min(PLANE_DIM, members.width),
+            parallel::ScanMode::Shared => members.width,
+        };
+        IndexLanes {
+            first: start
+                + match comptime!(reduction) {
+                    parallel::ScanMode::Plane => members.unit / PLANE_DIM,
+                    parallel::ScanMode::Shared => 0u32,
+                },
+            end: min(start + DISCOVERY_BLOCK / BLOCK, ceildiv(count, BLOCK)),
+            width,
+            lane: match comptime!(reduction) {
+                parallel::ScanMode::Plane => UNIT_POS_PLANE,
+                parallel::ScanMode::Shared => members.unit,
+            },
+            step: ceildiv(members.width, width),
+        }
+    }
+}
+
+#[derive(CubeType)]
+struct BreadQuotes {
+    minimum_quote: u32,
+    minimum_eligible: u32,
+}
+
+#[cube]
+impl BreadQuotes {
+    fn new() -> BreadQuotes {
+        BreadQuotes {
+            minimum_quote: max_word(),
+            minimum_eligible: max_word(),
+        }
+    }
+
+    fn track(&mut self, supply: &Supply, good: u32, #[comptime] input_market: bool) {
+        let quote = supply.quote;
+        if good == good_word(Good::Bread) {
+            self.minimum_quote = min(self.minimum_quote, quote);
+        }
+        if good == good_word(Good::Bread)
+            && quote > 0
+            && (supply.offered || (input_market && supply.producer))
+        {
+            self.minimum_eligible = min(self.minimum_eligible, quote);
+        }
+    }
+}
+
+#[derive(CubeType)]
 struct SupplierBlockStats {
     stocked_price: u32,
     empty_price: u32,
@@ -228,25 +291,81 @@ impl SupplierBlockStats {
     }
 }
 
+#[derive(CubeType)]
+pub(super) struct SupplierListings<'a> {
+    state: Words,
+    actors: ActorTable,
+    config: &'a EconomyConfig,
+    tables: MarketTables,
+    scratch: Words,
+}
+
 #[cube]
-impl SearchInput {
+impl<'a> SupplierListings<'a> {
+    pub(super) fn of(input: &'a SearchInput) -> Self {
+        SupplierListings::<'a> {
+            state: input.state.clone(),
+            actors: input.actors.clone(),
+            config: &input.config,
+            tables: input.tables.clone(),
+            scratch: input.scratch.clone(),
+        }
+    }
+
     pub(super) fn refresh_supply(
         &mut self,
         sellers: &SpatialView,
         member: u32,
         good: u32,
     ) -> Supply {
-        let economy = EconomyView::new(&self.state, &self.actors, &self.config);
+        let economy = EconomyView::new(&self.state, &self.actors, self.config);
         let supply = Supply::new(&self.tables, &economy, sellers.seller(member), good);
         supply.store(&mut self.scratch, member);
         supply
     }
+}
+
+#[derive(CubeType)]
+pub(super) struct SupplyIndex<'a> {
+    state: Words,
+    actors: ActorTable,
+    config: &'a EconomyConfig,
+    tables: MarketTables,
+    spatial: Words,
+    searches: Words,
+    successes: Box<[u32]>,
+    scratch: Words,
+    control: Box<[u32]>,
+    parameters: &'a EconomyParameters,
+    #[cube(comptime)]
+    program: SearchProgram,
+    listings: SupplierListings<'a>,
+}
+
+#[cube]
+impl<'a> SupplyIndex<'a> {
+    pub(super) fn new(input: &'a SearchInput) -> Self {
+        SupplyIndex::<'a> {
+            state: input.state.clone(),
+            actors: input.actors.clone(),
+            config: &input.config,
+            tables: input.tables.clone(),
+            spatial: input.spatial.clone(),
+            searches: input.searches.clone(),
+            successes: input.successes.clone(),
+            scratch: input.scratch.clone(),
+            control: input.control.clone(),
+            parameters: &input.parameters,
+            program: comptime!(input.program),
+            listings: SupplierListings::of(input),
+        }
+    }
 
     pub(super) fn list_input_offers(&mut self, members: &Members) {
-        let sellers = SpatialView::new(&self.spatial, &self.config);
+        let sellers = SpatialView::new(&self.spatial, self.config);
         if members.item < sellers.seller_count() {
             let good = self.parameters.traded_good();
-            self.refresh_supply(&sellers, members.item, good);
+            self.listings.refresh_supply(&sellers, members.item, good);
         }
     }
 
@@ -257,7 +376,7 @@ impl SearchInput {
             MarketFlag::Input(_) | MarketFlag::Household
         )) && good == good_word(Good::Bread)
         {
-            let count = SpatialView::new(&self.spatial, &self.config).seller_count();
+            let count = SpatialView::new(&self.spatial, self.config).seller_count();
             let groups = ceildiv(count, DISCOVERY_BLOCK);
             let mut lowest = max_word();
             let mut group = members.unit;
@@ -281,109 +400,111 @@ impl SearchInput {
     }
 
     pub(super) fn build_supplier_index(&mut self, members: &Members) {
-        let economy = EconomyView::new(&self.state, &self.actors, &self.config);
-        let collection = comptime!(self.program.options.collection);
-        let reduction = comptime!(self.parameters.scan);
-        let slots = indexing::SellerSlots::new(&self.config);
-        let count = SpatialView::new(&self.spatial, &self.config).seller_count();
+        self.index_prices(members);
+        let count = SpatialView::new(&self.spatial, self.config).seller_count();
+        let lanes = IndexLanes::new(members, count, comptime!(self.parameters.scan));
+        let mut quotes = BreadQuotes::new();
+        let mut block = lanes.first;
+        while block < lanes.end {
+            let mut stats = SupplierBlockStats::new();
+            let mut member = block * BLOCK + lanes.lane;
+            while member < min((block + 1) * BLOCK, count) {
+                self.list_member(member, &mut stats, &mut quotes);
+                member += lanes.width;
+            }
+            stats.reduce(self.config, comptime!(self.parameters.scan), members);
+            if lanes.lane == 0 {
+                stats.store(&mut self.scratch, self.config.actors, block);
+            }
+            block += lanes.step;
+        }
+        self.publish_quotes(&quotes, count, members);
+    }
+
+    fn index_prices(&mut self, members: &Members) {
         if comptime!(self.program.options.quote_source != QuoteSource::FromLedger) {
+            let economy = EconomyView::new(&self.state, &self.actors, self.config);
             quotes::index_offer_prices(
                 &self.tables,
                 &economy,
                 &mut self.spatial,
-                &self.parameters,
+                self.parameters,
                 members,
             );
         }
-        let start = members.group * (DISCOVERY_BLOCK / BLOCK);
-        let end = min(start + DISCOVERY_BLOCK / BLOCK, ceildiv(count, BLOCK));
-        let width = match comptime!(reduction) {
-            parallel::ScanMode::Plane => min(PLANE_DIM, members.width),
-            parallel::ScanMode::Shared => members.width,
-        };
-        let lane = match comptime!(reduction) {
-            parallel::ScanMode::Plane => UNIT_POS_PLANE,
-            parallel::ScanMode::Shared => members.unit,
-        };
-        let step = ceildiv(members.width, width);
-        let mut block = start
-            + match comptime!(reduction) {
-                parallel::ScanMode::Plane => members.unit / PLANE_DIM,
-                parallel::ScanMode::Shared => 0u32,
-            };
+    }
+
+    fn list_member(
+        &mut self,
+        member: u32,
+        stats: &mut SupplierBlockStats,
+        quotes: &mut BreadQuotes,
+    ) {
         let good = self.parameters.traded_good();
-        let mut minimum_quote = max_word();
-        let mut minimum_eligible = max_word();
-        let sellers = SpatialView::new(&self.spatial, &self.config);
-        while block < end {
-            let mut stats = SupplierBlockStats::new();
-            let mut member = block * BLOCK + lane;
-            while member < min((block + 1) * BLOCK, count) {
-                let actor = sellers.seller(member);
-                if comptime!(
-                    self.parameters.empty_orders == EmptyOrderMode::FeedbackOnly
-                        && matches!(self.parameters.market, MarketFlag::Consumer(_))
-                ) {
-                    self.successes[orders::filtered_count(self.config.actors, actor) as usize] = 0;
-                    if comptime!(collection == OrderCollection::ConsumerMask) {
-                        let slot = filter::prefix_slot(&self.successes, self.config.actors, actor);
-                        self.successes[slot] = 0;
-                        self.successes[slot + 1] = 0;
-                    }
-                }
-                let supply = Supply::new(&self.tables, &economy, actor, good);
-                supply.store(&mut self.scratch, member);
-                let quote = supply.quote;
-                if good == good_word(Good::Bread) {
-                    minimum_quote = min(minimum_quote, quote);
-                }
-                let offered = supply.offered;
-                if good == good_word(Good::Bread)
-                    && quote > 0
-                    && (offered
-                        || (comptime!(matches!(self.parameters.market, MarketFlag::Input(_)))
-                            && supply.producer))
-                {
-                    minimum_eligible = min(minimum_eligible, quote);
-                }
-                let x = economy.actors.x(actor);
-                let y = economy.actors.y(actor);
-                if comptime!(self.parameters.market == MarketFlag::Household) {
-                    let mut shops =
-                        ColumnsMut::<ShopColumn>::new(&self.searches, self.config.actors);
-                    shops.set(ShopColumn::X, member, x);
-                    shops.set(ShopColumn::Y, member, y);
-                }
-                if comptime!(
-                    matches!(self.parameters.market, MarketFlag::Consumer(_))
-                        && self.program.options.directory != ShopDirectory::Reuse
-                ) {
-                    ColumnsMut::<ScratchRegion>::new(&self.scratch, self.config.actors).set(
-                        ScratchRegion::EMPTY_KEYS,
-                        member,
-                        empty::key(&self.config, x, y),
-                    );
-                }
-                let mut access = max_word();
-                if self.config.railway.has_routes() {
-                    access = rail_access(&self.config, actor);
-                }
-                stats.collect(&supply, x, y, access);
-                member += width;
-            }
-            stats.reduce(&self.config, comptime!(reduction), members);
-            if lane == 0 {
-                stats.store(&mut self.scratch, self.config.actors, block);
-            }
-            block += step;
+        let actor = SpatialView::new(&self.spatial, self.config).seller(member);
+        self.clear_filtered(actor);
+        let economy = EconomyView::new(&self.state, &self.actors, self.config);
+        let supply = Supply::new(&self.tables, &economy, actor, good);
+        supply.store(&mut self.scratch, member);
+        quotes.track(
+            &supply,
+            good,
+            comptime!(matches!(self.parameters.market, MarketFlag::Input(_))),
+        );
+        let x = economy.actors.x(actor);
+        let y = economy.actors.y(actor);
+        self.record_location(member, x, y);
+        let mut access = max_word();
+        if self.config.railway.has_routes() {
+            access = rail_access(self.config, actor);
         }
+        stats.collect(&supply, x, y, access);
+    }
+
+    fn clear_filtered(&mut self, actor: u32) {
+        if comptime!(
+            self.parameters.empty_orders == EmptyOrderMode::FeedbackOnly
+                && matches!(self.parameters.market, MarketFlag::Consumer(_))
+        ) {
+            self.successes[orders::filtered_count(self.config.actors, actor) as usize] = 0;
+            if comptime!(self.program.options.collection == OrderCollection::ConsumerMask) {
+                let slot = filter::prefix_slot(&self.successes, self.config.actors, actor);
+                self.successes[slot] = 0;
+                self.successes[slot + 1] = 0;
+            }
+        }
+    }
+
+    fn record_location(&mut self, member: u32, x: u32, y: u32) {
+        if comptime!(self.parameters.market == MarketFlag::Household) {
+            let mut shops = ColumnsMut::<ShopColumn>::new(&self.searches, self.config.actors);
+            shops.set(ShopColumn::X, member, x);
+            shops.set(ShopColumn::Y, member, y);
+        }
+        if comptime!(
+            matches!(self.parameters.market, MarketFlag::Consumer(_))
+                && self.program.options.directory != ShopDirectory::Reuse
+        ) {
+            ColumnsMut::<ScratchRegion>::new(&self.scratch, self.config.actors).set(
+                ScratchRegion::EMPTY_KEYS,
+                member,
+                empty::key(self.config, x, y),
+            );
+        }
+    }
+
+    fn publish_quotes(&mut self, quotes: &BreadQuotes, count: u32, members: &Members) {
+        let good = self.parameters.traded_good();
         if comptime!(matches!(
             self.parameters.market,
             MarketFlag::Input(_) | MarketFlag::Household
         )) && good == good_word(Good::Bread)
         {
-            let minimum =
-                parallel::reduce::<u32>(minimum_eligible, comptime!(Reduction::Minimum), members);
+            let minimum = parallel::reduce::<u32>(
+                quotes.minimum_eligible,
+                comptime!(Reduction::Minimum),
+                members,
+            );
             if members.unit == 0 {
                 self.scratch.set(
                     crate::simulation::economy::scratch::block_slot(
@@ -396,11 +517,16 @@ impl SearchInput {
             }
         }
         if good == good_word(Good::Bread) {
-            let minimum =
-                parallel::reduce::<u32>(minimum_quote, comptime!(Reduction::Minimum), members);
+            let minimum = parallel::reduce::<u32>(
+                quotes.minimum_quote,
+                comptime!(Reduction::Minimum),
+                members,
+            );
             if members.unit == 0 && members.group * DISCOVERY_BLOCK < count {
-                self.spatial
-                    .set(slots.discovery_quote(members.group), minimum);
+                self.spatial.set(
+                    indexing::SellerSlots::new(self.config).discovery_quote(members.group),
+                    minimum,
+                );
             }
         }
     }

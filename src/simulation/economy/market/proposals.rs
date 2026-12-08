@@ -52,6 +52,20 @@ impl MarketProposal {
         set_proposal_quantity(proposals, actor, self.quantity);
         proposals.set(proposal_word(actor, ProposalLayout::DISTANCE), self.trip);
     }
+
+    pub fn none() -> MarketProposal {
+        MarketProposal {
+            peer: NO_ACTOR,
+            quantity: zero(),
+            trip: 0,
+        }
+    }
+
+    pub fn assign(&mut self, other: &MarketProposal) {
+        self.peer = other.peer;
+        self.quantity = other.quantity;
+        self.trip = other.trip;
+    }
 }
 
 #[derive(CubeType)]

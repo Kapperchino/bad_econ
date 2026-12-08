@@ -1,45 +1,25 @@
 use super::{Experiment, Scenario, ScenarioConfig};
-use crate::{
-    arithmetic::add,
-    domain::{
-        ActorKind, CohortSizes, Economy, Field, Good, HouseholdLiquidity, Identity, PerMille,
-        ProductionMethod, RentPolicy, Row, State, Technology, employment, enterprise, food, prices,
-        railway, research, supply,
-    },
+use crate::domain::{
+    CohortSizes, Economy, Good, HouseholdLiquidity, Identity, PerMille, ProductionMethod,
+    RentPolicy, Technology, employment, enterprise, food, prices, railway, research,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 
-impl Scenario {
-    pub fn industrial(households: u32, seed: u64, experiment: Experiment) -> Result<Self> {
-        Self::industrial_population(households, seed, experiment, None)
-    }
+pub(super) struct IndustrialPopulation {
+    pub(super) households: u32,
+    pub(super) seed: u64,
+    pub(super) experiment: Experiment,
+    pub(super) cohorts: Option<CohortSizes>,
+}
 
-    pub fn for_people(
-        people: u32,
-        sizes: CohortSizes,
-        economy: Economy,
-        seed: u64,
-        experiment: Experiment,
-    ) -> Result<Self> {
-        match economy {
-            Economy::Industrial => {
-                Self::industrial_population(people, seed, experiment, Some(sizes))
-            }
-            Economy::Agrarian => {
-                let mut config = ScenarioConfig::baseline(people, seed, experiment)?;
-                config.people = Some(people);
-                config.cohort_sizes = sizes;
-                Self::new(config)
-            }
-        }
-    }
-
-    fn industrial_population(
-        households: u32,
-        seed: u64,
-        experiment: Experiment,
-        cohorts: Option<CohortSizes>,
-    ) -> Result<Self> {
+impl IndustrialPopulation {
+    pub(super) fn scenario(self) -> Result<Scenario> {
+        let Self {
+            households,
+            seed,
+            experiment,
+            cohorts,
+        } = self;
         if cohorts.is_none() && !ScenarioConfig::HOUSEHOLDS.contains(&households) {
             Err(anyhow!("legacy household count must be in 1..=1000000"))?;
         }
@@ -166,94 +146,12 @@ impl Scenario {
             labs,
             ..Default::default()
         });
-        let scenario = Self::new(config)?;
+        let scenario = Scenario::new(config)?;
         let railway = railway::RailwayConfig::generated(
             &scenario.initial_actors,
             scenario.basis.config.map_size,
         );
         scenario.with_railway(railway)
-    }
-
-    pub(super) fn generated(&self) -> Result<State> {
-        let actors = self.actors();
-        let config = &self.basis.config;
-        let food_reserve = supply::StartingReserves::new(config);
-        let settlement = employment::InitialSettlement::new(config);
-        let mut state = self.empty_opening_state(
-            self.next_identity()
-                .context("actor identity capacity exhausted")?,
-        );
-        (0..actors).try_for_each(|actor| -> Result<()> {
-            let entry = state.actors.at(actor);
-            let kind = entry.kind;
-            let merchant = self.merchant(entry.identity);
-            let cash = match kind {
-                ActorKind::Household => match &self.cohorts {
-                    Some(layout) => layout.rows[actor].cash,
-                    None => self
-                        .basis
-                        .initial_employment
-                        .cash(config, self.source(Row(actor)))?,
-                },
-                ActorKind::Firm(_) => self.basis.production.working_cash(config, merchant)?,
-            };
-            state.set(Field::Cash, actor, cash);
-            let farmers = match (kind, &self.cohorts) {
-                (ActorKind::Household, Some(layout)) => Some(layout.rows[actor].farmers),
-                (ActorKind::Household, None) => Some(u32::from(
-                    settlement.worker(self.source(Row(actor))).is_none(),
-                )),
-                _ => None,
-            };
-            if let Some(farm) =
-                farmers.and_then(|farmers| supply::StartingFarm::new(config, farmers))
-            {
-                state.set(Field::LandPlots, actor, farm.plots);
-                for stock in farm.inventory {
-                    stock.seed(&mut state, actor)?;
-                }
-            }
-            state.set_code(actor, enterprise::EnterpriseState::Operating);
-            state.set(Field::Wage, actor, u64::from(config.wage));
-            match kind {
-                ActorKind::Household => {
-                    state.set(Field::Price, actor, config.prices[2].into());
-                    for stock in food_reserve.household(u64::from(entry.capacity)) {
-                        stock.seed(&mut state, actor)?;
-                    }
-                }
-                ActorKind::Firm(output) => {
-                    for stock in
-                        self.basis
-                            .production
-                            .inventory(config, &food_reserve, output, merchant)
-                    {
-                        stock.seed(&mut state, actor)?;
-                    }
-                    state.set(
-                        Field::Price,
-                        actor,
-                        u64::from(match merchant {
-                            Some(store) => self.basis.starting_prices.retail(store, config),
-                            None => self.initial_price(output),
-                        }),
-                    );
-                    state.set(
-                        Field::Demand,
-                        actor,
-                        match config.economy {
-                            Economy::Agrarian => {
-                                u64::from(entry.capacity) * u64::from(config.packet_output)
-                            }
-                            Economy::Industrial => self.basis.production.daily(output, merchant),
-                        },
-                    );
-                }
-            }
-            state.initial_cash = add(state.initial_cash, cash)?;
-            Ok(())
-        })?;
-        Ok(state)
     }
 }
 

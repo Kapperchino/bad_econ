@@ -1,15 +1,43 @@
 use super::{
-    access::{ResearchView, ResearchViewExpand},
+    access::{ActorWords, ResearchParameters, ResearchWords, record_mismatch},
+    kernels::ResearchInput,
     layout::*,
 };
+use crate::simulation::research::access::ResearchRow;
 use crate::{
     domain::{Field, GoodAccount, research::RESEARCH_SCALE},
-    simulation::storage::words::*,
+    simulation::{storage::words::*, system::Partitioning},
 };
 use cubecl::prelude::*;
 
+#[derive(CubeType)]
+pub(super) struct Capacity {
+    main: ActorWords,
+    state: ResearchWords,
+    parameters: ResearchParameters,
+    records: ResearchWords,
+}
+
 #[cube]
-impl ResearchView {
+impl Capacity {
+    pub fn new(input: &mut ResearchInput, space: &Partitioning) -> Capacity {
+        Capacity {
+            main: ActorWords::main(input, space),
+            state: ResearchWords::state(input, space),
+            parameters: input.config.parameters.clone(),
+            records: ResearchWords::records(&input.config, space),
+        }
+    }
+
+    fn executed_packets(&self, firm: u32, control: &mut [u32]) -> Ticks {
+        let plan = self.main.value(Field::Plan, firm);
+        let slots = self.main.value(Field::Slots, firm);
+        if lt(plan, slots) {
+            record_mismatch(control);
+        }
+        positive(plan, slots)
+    }
+
     pub fn open_machine(&mut self, id: usize) {
         if self.parameters.contains(ResearchTable::Machine, id) {
             let machine = self.parameters.row(ResearchTable::Machine, id);
@@ -54,7 +82,7 @@ impl ResearchView {
                     0,
                 ),
             );
-            self.cap_plan(
+            self.main.cap_plan(
                 self.records
                     .number(&machine.definition, MachineLayout::FIRM),
                 capacity,
@@ -65,7 +93,7 @@ impl ResearchView {
     pub fn stock_capacity(&mut self, id: usize) {
         if self.parameters.contains(ResearchTable::Stock, id) {
             let stock = self.parameters.row(ResearchTable::Stock, id);
-            self.cap_plan(
+            self.main.cap_plan(
                 self.records.number(&stock.definition, StockLayout::FIRM),
                 ticks(
                     self.state.number(&stock.saved, StockState::STOCK)
@@ -78,7 +106,7 @@ impl ResearchView {
         }
     }
 
-    pub fn maintain(&mut self, id: usize) {
+    pub fn maintain(&mut self, id: usize, control: &mut [u32]) {
         if self.parameters.contains(ResearchTable::Machine, id) {
             let machine = self.parameters.row(ResearchTable::Machine, id);
             let good = self
@@ -100,12 +128,8 @@ impl ResearchView {
                     firm,
                     minus(available, required),
                 );
-                self.state.increase(
-                    &machine.saved,
-                    MachineState::CONSUMED,
-                    required,
-                    &mut self.control,
-                );
+                self.state
+                    .increase(&machine.saved, MachineState::CONSUMED, required, control);
                 self.state.set_number(
                     &machine.saved,
                     MachineState::MAINTENANCE_RESTORATION,
@@ -119,95 +143,112 @@ impl ResearchView {
         }
     }
 
-    pub fn close_machine(&mut self, id: usize) {
+    pub fn close_machine(&mut self, id: usize, control: &mut [u32]) {
         if self.parameters.contains(ResearchTable::Machine, id) {
             let machine = self.parameters.row(ResearchTable::Machine, id);
-            let used = self.executed_packets(
-                self.records
-                    .number(&machine.definition, MachineLayout::FIRM),
-            );
-            let remaining = self.state.amount(&machine.saved, MachineState::REMAINING);
-            if lt(remaining, used)
-                || lt(
-                    ticks(
-                        self.records
-                            .number(&machine.definition, MachineLayout::MAXIMUM_PACKETS),
-                        0,
-                    ),
-                    used,
-                )
-            {
-                self.record_mismatch();
-            }
-            self.state.set_amount(
-                &machine.saved,
-                MachineState::REMAINING,
-                positive(remaining, used),
-            );
-            let wear = used.extract(0usize)
-                * self
-                    .records
-                    .number(&machine.definition, MachineLayout::WEAR);
-            let repaired = self.state.number(&machine.saved, MachineState::CONDITION)
-                + self
-                    .state
-                    .number(&machine.saved, MachineState::MAINTENANCE_RESTORATION);
-            self.state.set_number(
-                &machine.saved,
-                MachineState::CONDITION,
-                min(RESEARCH_SCALE, repaired - min(repaired, wear)),
-            );
-            self.state
-                .set_number(&machine.saved, MachineState::MAINTENANCE_RESTORATION, 0);
+            let used = self.consume_service(&machine, control);
+            self.wear(&machine, used);
         }
     }
 
-    pub fn close_stock(&mut self, id: usize) {
+    fn consume_service(&mut self, machine: &ResearchRow, control: &mut [u32]) -> Ticks {
+        let used = self.executed_packets(
+            self.records
+                .number(&machine.definition, MachineLayout::FIRM),
+            control,
+        );
+        let remaining = self.state.amount(&machine.saved, MachineState::REMAINING);
+        if lt(remaining, used)
+            || lt(
+                ticks(
+                    self.records
+                        .number(&machine.definition, MachineLayout::MAXIMUM_PACKETS),
+                    0,
+                ),
+                used,
+            )
+        {
+            record_mismatch(control);
+        }
+        self.state.set_amount(
+            &machine.saved,
+            MachineState::REMAINING,
+            positive(remaining, used),
+        );
+        used
+    }
+
+    fn wear(&mut self, machine: &ResearchRow, used: Ticks) {
+        let wear = used.extract(0usize)
+            * self
+                .records
+                .number(&machine.definition, MachineLayout::WEAR);
+        let repaired = self.state.number(&machine.saved, MachineState::CONDITION)
+            + self
+                .state
+                .number(&machine.saved, MachineState::MAINTENANCE_RESTORATION);
+        self.state.set_number(
+            &machine.saved,
+            MachineState::CONDITION,
+            min(RESEARCH_SCALE, repaired - min(repaired, wear)),
+        );
+        self.state
+            .set_number(&machine.saved, MachineState::MAINTENANCE_RESTORATION, 0);
+    }
+
+    pub fn close_stock(&mut self, id: usize, control: &mut [u32]) {
         if self.parameters.contains(ResearchTable::Stock, id) {
             let stock = self.parameters.row(ResearchTable::Stock, id);
-            let used =
-                self.executed_packets(self.records.number(&stock.definition, StockLayout::FIRM));
-            let extraction = times(
-                used,
-                self.records
-                    .number(&stock.definition, StockLayout::EXTRACTION),
-            );
-            extraction.faults.record(&mut self.control);
-            let available = self.state.number(&stock.saved, StockState::STOCK);
-            if lt(ticks(available, 0), extraction.value)
-                || lt(
-                    ticks(
-                        self.records
-                            .number(&stock.definition, StockLayout::MAXIMUM_PACKETS),
-                        0,
-                    ),
-                    used,
-                )
-            {
-                self.record_mismatch();
-            }
-            let remaining = positive(ticks(available, 0), extraction.value).extract(0usize);
-            let capacity = self
-                .records
-                .number(&stock.definition, StockLayout::CAPACITY);
-            let growth = ratio(
-                ticks(remaining, 0),
-                self.records.number(&stock.definition, StockLayout::RENEWAL)
-                    * (capacity - remaining),
-                capacity * RESEARCH_SCALE,
-            );
-            growth.faults.record(&mut self.control);
-            self.state.set_number(
-                &stock.saved,
-                StockState::STOCK,
-                remaining + growth.value.extract(0usize),
-            );
-            self.state.increase(
-                &stock.saved,
-                StockState::EXTRACTED,
-                extraction.value,
-                &mut self.control,
-            );
+            let extraction = self.extraction(&stock, control);
+            self.regrow(&stock, extraction, control);
         }
+    }
+
+    fn extraction(&mut self, stock: &ResearchRow, control: &mut [u32]) -> Ticks {
+        let used = self.executed_packets(
+            self.records.number(&stock.definition, StockLayout::FIRM),
+            control,
+        );
+        let extraction = times(
+            used,
+            self.records
+                .number(&stock.definition, StockLayout::EXTRACTION),
+        );
+        extraction.faults.record(control);
+        let available = self.state.number(&stock.saved, StockState::STOCK);
+        if lt(ticks(available, 0), extraction.value)
+            || lt(
+                ticks(
+                    self.records
+                        .number(&stock.definition, StockLayout::MAXIMUM_PACKETS),
+                    0,
+                ),
+                used,
+            )
+        {
+            record_mismatch(control);
+        }
+        extraction.value
+    }
+
+    fn regrow(&mut self, stock: &ResearchRow, extracted: Ticks, control: &mut [u32]) {
+        let available = self.state.number(&stock.saved, StockState::STOCK);
+        let remaining = positive(ticks(available, 0), extracted).extract(0usize);
+        let capacity = self
+            .records
+            .number(&stock.definition, StockLayout::CAPACITY);
+        let growth = ratio(
+            ticks(remaining, 0),
+            self.records.number(&stock.definition, StockLayout::RENEWAL) * (capacity - remaining),
+            capacity * RESEARCH_SCALE,
+        );
+        growth.faults.record(control);
+        self.state.set_number(
+            &stock.saved,
+            StockState::STOCK,
+            remaining + growth.value.extract(0usize),
+        );
+        self.state
+            .increase(&stock.saved, StockState::EXTRACTED, extracted, control);
     }
 }

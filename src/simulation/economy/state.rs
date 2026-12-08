@@ -1,5 +1,6 @@
 use crate::domain::{Field, GoodAccount, codes::StateCode};
 use crate::simulation::economy::configuration::EconomyConfig;
+use crate::simulation::economy::parameters::EconomyParameters;
 use crate::simulation::{
     economy::layout::ActorLayout,
     storage::{
@@ -109,6 +110,53 @@ impl<'a> Ledger<'a> {
         amount: Ticks,
     ) {
         self.increase_at(control, comptime!(field as u32), actor, amount);
+    }
+
+    pub(crate) fn inspect(&self, proposals: &mut Words, parameters: &EconomyParameters, id: u32) {
+        if id < self.config.fields {
+            store(proposals, id, self.value_at(id, parameters.offset));
+        }
+    }
+
+    pub fn use_input(
+        &mut self,
+        control: &mut [u32],
+        good: u32,
+        actor: u32,
+        stock: Ticks,
+        amount: Ticks,
+    ) {
+        self.set_good(GoodAccount::Inventory, good, actor, minus(stock, amount));
+        self.increase_good(control, GoodAccount::Used, good, actor, amount);
+        self.increase(control, Field::Used, actor, amount);
+    }
+
+    pub fn return_input(&mut self, control: &mut [u32], good: u32, actor: u32, amount: Ticks) {
+        self.increase_good(control, GoodAccount::Inventory, good, actor, amount);
+        let used = good_column(GoodAccount::Used, good);
+        self.set_at(used, actor, minus(self.value_at(used, actor), amount));
+        self.set(
+            Field::Used,
+            actor,
+            minus(self.value(Field::Used, actor), amount),
+        );
+    }
+
+    pub fn consume_final(
+        &mut self,
+        control: &mut [u32],
+        good: u32,
+        actor: u32,
+        stock: Ticks,
+        amount: Ticks,
+    ) {
+        self.set_good(GoodAccount::Inventory, good, actor, minus(stock, amount));
+        self.increase_good(control, GoodAccount::Consumption, good, actor, amount);
+    }
+
+    pub fn produce_at_home(&mut self, control: &mut [u32], good: u32, actor: u32, amount: Ticks) {
+        self.increase_good(control, GoodAccount::Inventory, good, actor, amount);
+        self.increase_good(control, GoodAccount::HouseholdOutput, good, actor, amount);
     }
 }
 
@@ -262,4 +310,9 @@ impl ActorTable {
         let by = self.y(b);
         max(ax, bx) - min(ax, bx) + max(ay, by) - min(ay, by)
     }
+}
+
+#[cube]
+pub(crate) fn indexed_good_column(#[comptime] account: GoodAccount, index: u32) -> u32 {
+    comptime!(account.first_column() as u32) + index
 }
