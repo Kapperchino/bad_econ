@@ -1,0 +1,649 @@
+# Codebase guide
+
+This guide explains how the simulation is built: the crates, the data it keeps, how one day is computed on the GPU, and the detailed rules of the model. Read the [README](README.md) first for what the project is and how to run it. The coding rules for contributors are in [AGENTS.md](AGENTS.md).
+
+- [The big picture](#the-big-picture)
+- [Repository layout](#repository-layout)
+- [Crate layers](#crate-layers)
+- [Core concepts](#core-concepts)
+- [One simulated day](#one-simulated-day)
+- [GPU compute layer](#gpu-compute-layer)
+- [Crate by crate](#crate-by-crate)
+- [Transport](#transport)
+- [Viewer](#viewer)
+- [Command line](#command-line)
+- [Scenario files](#scenario-files)
+- [Testing and benchmarks](#testing-and-benchmarks)
+- [Model reference](#model-reference)
+- [Conventions](#conventions)
+
+## The big picture
+
+- A **scenario** describes a world: a seed, a map, a population, firms and policies. It is plain data, generated from command-line options or loaded from JSON.
+- A scenario produces an opening **state**: one row per actor (a household or a firm), one column per field, every cell a `u64`.
+- The **simulation** uploads that state to the GPU and keeps it there. Each day it launches a fixed sequence of compute kernels that read and write the state in place.
+- A day is nine **phases**. In each phase five **subsystems** get a turn: economy, demography, enterprise, research and finance.
+- The last phase is an **audit**. It totals cash and goods on the device, compares them with what the scenario started with, and saves an audited copy of every buffer. A fault at any earlier point restores the last audited copy.
+- The CPU orchestrates and observes. It reads back a few control words per phase and one small summary per day, the `ObservationSnapshot`. That snapshot is what the command line prints and the viewer charts.
+
+```text
+ScenarioConfig ──► Scenario ──► State (day 0) ──► Simulation::new(scenario, device)
+                                                          │
+   ┌──────────────────────────────────────────────────────┴─────────────────────┐
+   │ World       scenario · device · clock · state tensors · audited copy        │
+   │ Subsystems  economy · demography · enterprise · research · finance          │
+   └──────────────────────────────────────────────────────┬─────────────────────┘
+                                                          │ advance()
+   Opening → Observation → Proposal → Commitment → WorkPayment
+     → ProvisionPurchase → PhysicalClose → AccountsDecisions → Audit
+                                                          │
+                              ObservationSnapshot · Checkpoint · state hash
+```
+
+## Repository layout
+
+```text
+Cargo.toml            workspace manifest and the bad_econ binary package
+src/                  command-line program (main.rs) and benchmark helpers (cli.rs)
+crates/               the library crates, one directory each
+tests/                integration tests, compiled as one binary from tests/integration.rs
+tests/golden/         recorded state hashes for the golden tests
+tests/support/        shared fixtures and estimates
+examples/             gpu_tests (sharded test runner), inspect_economy, audit_throughput, analytics_throughput
+scenarios/            example scenario files and one analysis request
+assets/               viewer artwork, fonts and sound cues
+vendor/               patched copies of cubecl-common, cubecl-cpp, cubecl-opt, cubecl-metal and cubecl-wgpu
+.cargo/config.toml    the gpu-* cargo aliases and RUST_TEST_THREADS=1
+cubecl.toml           CubeCL compilation cache setting
+rust-toolchain.toml   pinned toolchain
+```
+
+## Crate layers
+
+Each crate depends only on crates above it in this table. Every crate below `compute` also uses `compute` and `domain`, so the table leaves those out. Package names carry a `bad_econ_` prefix, so `crates/domain` is `bad_econ_domain`.
+
+| Crate | Depends on | Role | Start reading at |
+| --- | --- | --- | --- |
+| `domain` | nothing | Scenarios, state, goods, checkpoints, observations and deterministic arithmetic. No GPU code. | `scenario.rs`, `state.rs`, `goods.rs`, `phase.rs` |
+| `compute` | domain | GPU device, kernel launching, parallel primitives, word storage and audited snapshots. | `gpu/device.rs`, `gpu/system.rs` |
+| `analytics` | compute, domain | Input-output solver behind the `analyze` command. Independent of the simulation. | `request.rs` |
+| `world` | compute, domain | The `World` every subsystem shares, the `Subsystem` trait, the GPU ledger view, configuration, the actor registry protocol, the commercial exchange layout and the transport contract. | `world.rs`, `subsystem.rs`, `state.rs`, `transport/` |
+| `cartage` | world | The road mode, `Roads`. | `road.rs`, `roads.rs` |
+| `freight` | cartage, world | The rail mode, `Railways`. | `transport/railway/mod.rs` |
+| `routing` | cartage, freight, world | Composes the modes into `Modes` and builds their networks. | `modes.rs` |
+| `agents` | world | What one actor does on its own: household food, heating and home production; firm production; property. | `households/`, `production/`, `property/` |
+| `markets` | agents, routing, world | How actors meet: search, orders, pricing, settlement and accounting, plus consumption, employment and mobility. | `market/mod.rs`, `market/search/mod.rs`, `settlement/` |
+| `economy` | markets, agents, world | The economy subsystem: the fused economy kernel, daily phases and market rounds. | `runtime.rs`, `systems.rs`, `phases/mod.rs`, `trade/` |
+| `demography` | agents, world | Births, aging, food needs and deaths. | `runtime.rs`, `kernels.rs` |
+| `enterprise` | markets, agents, world | Firm formation, management, ownership, dividends, estates and acquisitions. | `runtime.rs`, `lib.rs` |
+| `finance` | world | Banks, loans and household support. | `lib.rs` |
+| `research` | world | Research projects, equipment, natural stocks and strikes. | `lib.rs` |
+| `simulation` | economy, demography, enterprise, finance, research, routing | The `Simulation`: owns the world and subsystems, runs each phase, commits registry growth and reports observations. | `lib.rs`, `runtime/lifecycle.rs` |
+| `viewer` | simulation | The Bevy viewer. | `lib.rs`, `worker.rs`, `model.rs` |
+| `bad_econ` (root) | simulation, analytics, optionally viewer | The command-line binary, examples and integration tests. | `src/main.rs` |
+
+Lower crates are re-exported upward so that kernel code can use short paths. `agents` re-exports the `world` modules, `markets` re-exports `agents` and `world`, and `economy` re-exports `markets`. When `crate::market::...` does not exist in the crate you are reading, check its `lib.rs`: inside `economy`, `crate::market` is `crates/markets/src/market`.
+
+## Core concepts
+
+### Actors, rows and identities
+
+- An `Actor` is a household or a firm. `ActorKind` is `Household` or `Firm(Good)`, so a firm's kind names what it produces.
+- `ActorRows` is the ordered actor table. Population rows come first and firms after them.
+- `Identity` is a stable `u64` that scenario files, checkpoints and reports use. A `Row` is the current index into the state columns. Rows can change when the registry grows. Identities never do.
+- People are separate records. Each `Person` has a `PersonIdentity` and belongs to a household.
+
+### State
+
+`State` in `domain/src/state.rs` is the whole simulation on the CPU side: the day, the actor table, the value columns, people, ownership, companies, the research snapshot and the commercial history.
+
+- `values` is stored by column: `values[field * actors + row]`.
+- `Field` names the columns. It starts with `Cash`, then one inventory column per good, then `Escrow`, `Slots`, `Wage`, `Price`, `Demand` and about 150 more.
+- After the named fields come one block per good for goods used, in transit, consumed and produced. `StateLayout` adds the scenario-dependent columns, including the delivery ring with one slot per good for each travel day.
+- Every value is a **tick**, a `u64`. Kernels work on 32-bit words, so on the device a tick is two words (`TickLayout { low, high }`).
+- On the device the columns are spaced by `state_stride`, which can be larger than the actor count. Large worlds reserve spare rows this way so new actors can be added without moving columns.
+- `State::digest()` hashes the state. Golden tests and `--determinism verified` compare digests.
+
+### Scenario, state and simulation
+
+1. `ScenarioConfig` in `domain/src/scenario/config.rs` is the serialized form. Unknown fields are rejected, older versions are migrated on load, and `normalized` checks every bound.
+2. `Scenario::new(config)` derives the actor rows, cohort layout, rail geography, state layout and opening totals. The generators are `Scenario::for_people`, `Scenario::industrial` and `Scenario::baseline`.
+3. `Scenario::initial()` builds the day-0 `State` (`domain/src/scenario/opening.rs`).
+4. `Simulation::new(scenario, device)` uploads it. `Simulation::from_checkpoint(checkpoint, device)` resumes instead.
+5. `Simulation::checkpoint()` returns a `Checkpoint` of the last audited day. It carries the scenario and the state, and `restore` rejects a tampered file.
+
+### Cohorts and individuals
+
+- When a scenario sets `people`, the population is stored as **cohorts**. One population row stands for up to `cohort_sizes` people who share a budget, inventory, location and employer. Firms can hire part of a cohort. In output, `population.living` counts people and `households` counts accounts.
+- When a scenario sets `households` instead, each household row has individual `Person` records. This is the older model, still used by the authored example scenarios.
+- Existing scenario files and checkpoints keep their configured cohort sizes, including larger values used for billion-person runs.
+
+### Determinism
+
+- The economy uses integer arithmetic only. `domain/src/arithmetic.rs` holds the checked helpers, the price-step table and the profile name `DeterministicV1`.
+- Nothing is random at run time. A `DrawKey { seed, day, phase, subject, purpose, index }` hashes to a `u64`, so every draw is a pure function of the seed and what it is drawn for.
+- Kernels update thousands of actors in parallel. Where actors compete, for a job or the last loaf, the winner comes from seeded priorities and fixed tie-breaks such as the lower id, never from thread timing.
+- The checks are the golden trajectories in `tests/golden.rs` and `benchmark --determinism verified`, which reruns from the same start and requires the same final state hash.
+
+## One simulated day
+
+`Simulation::advance()` runs one day. The loop lives in `simulation/src/runtime/lifecycle.rs`.
+
+```text
+for phase in [Opening, Observation, Proposal, Commitment, WorkPayment,
+              ProvisionPurchase, PhysicalClose, AccountsDecisions, Audit]:
+    for slot in [Prepare, Open, Main, Close]:
+        for subsystem in [economy, demography, enterprise, research, finance]:
+            subsystem.step(world, Step { phase, slot, trace }, evidence)
+```
+
+Fault flags are cleared between `Prepare` and `Open`. The lifecycle checks them after `Main` or `Close` where a phase requires it.
+
+### The Subsystem trait
+
+`world/src/subsystem.rs` defines the contract:
+
+```rust
+pub trait Subsystem {
+    fn step(&mut self, world: &mut World, step: Step, evidence: &mut PhaseEvidence) -> Result<()>;
+    fn preserve(&self, _world: &World, _direction: CopyDirection) -> Result<()> { Ok(()) }
+    fn record(&self, _world: &World, _direction: CopyDirection, _state: &mut State) -> Result<()> { Ok(()) }
+}
+```
+
+- `step` does the subsystem's work for one phase and slot. Most combinations do nothing.
+- `preserve` saves or restores the subsystem's own audited buffers.
+- `record` writes the subsystem's part of a downloaded `State`.
+- `Option<T>` implements the trait, which is how the optional research and finance subsystems are held.
+
+`World` in `world/src/world.rs` is what they share: the scenario, the device, CPU-side metadata, the clock, the economy tensors (`state`, `actors`, `config`, `spatial`, `control`) and the recovery buffers.
+
+### What happens in each phase
+
+| Phase | Economy | Other subsystems |
+| --- | --- | --- |
+| `Opening` | Lands the deliveries due today from transit into inventory and zeroes the daily counters (`economy/src/phases/opening.rs`). Clears seller feedback. | Finance opens its books. |
+| `Observation` | Nothing per actor. | Demography observes each household. Enterprise assigns management. |
+| `Proposal` | Carriers quote transport. Firms refresh input replacement quotes, pick production methods, plan shifts, post wages and bid for vacancies (`ActorDay::plan_production`). | Finance lends. |
+| `Commitment` | The labor market: one round for retained workers, then four matching rounds. | |
+| `WorkPayment` | The payroll market pays wages. Work is finished, merchants open for the day, firms expand and pay rent, transport operates (`ActorDay::finish_work`). | Demography applies diets under tiered rationing. |
+| `ProvisionPurchase` | Every goods market clears. See below. | Finance pays support grants. |
+| `PhysicalClose` | Production closes. Households heat their homes and eat (`ActorDay::close_production`). | Demography computes requirements before and mortality after. |
+| `AccountsDecisions` | Firms total revenue and review prices (`ActorDay::update_accounts`). | Enterprise distributes profits to owners. |
+| `Audit` | Transport closes its day. | The simulation observes, audits and commits registry changes. |
+
+In every phase the economy's `Prepare` slot sets the day's heating need from the weather and refreshes construction demand, and research enqueues its work in `Open` and after selected phases. The property and landlord kernels run alongside the per-actor step in the phases that have one.
+
+The per-actor economy logic is in `economy/src/phases/mod.rs`. `EconomyRuntime` in `economy/src/runtime.rs` chooses which steps run in which phase (`LocalStep::plan`).
+
+### Markets
+
+The labor market, payroll and every goods market share one clearing machine in `economy/src/trade/`. A `MarketTurn` names the market, phase and round. Each round:
+
+1. Buyers search for sellers and propose (`markets/src/market/search/`, `proposals.rs`).
+2. Proposals are sorted and grouped by seller (`markets/src/market/orders/`, `sorting/`).
+3. Sellers fill their group in priority order (`markets/src/settlement/`).
+4. Unfilled buyers try again in the next round, up to `MATCHING_ROUNDS`, which is 4.
+
+`ProvisionMarket::provision` in `economy/src/trade/provision.rs` runs the `ProvisionPurchase` phase:
+
+1. Start the commercial exchange day, quote transport and publish the wholesale price map.
+2. Open a freight booking session with `Modes::open_trade`.
+3. Clear the markets from `Scenario::goods_markets()`: one input market per good for firms, then the household bread market, then coal and wood, then the other consumer goods in industrial economies.
+4. Close the booking session, apply seller feedback and haul freight with `Modes::haul`.
+
+When the food policy uses purchasing-power incomes, the necessities clear twice, a `Minimum` pass and a `Choice` pass, before the other consumer goods. Heating markets are skipped on days with no heating need.
+
+### Faults, audit and rollback
+
+Kernels cannot return errors. They set bits in a small control buffer instead.
+
+- `ControlLayout` in `compute/src/storage/flags.rs` holds progress, one word per fault kind, a completion count and phase data.
+- `FaultFlags` lists the kinds: arithmetic overflow, invalid coordinate, transit underflow or mismatch, unsettled commitments, demand overflow, payroll mismatch, research mismatch, property capacity and two requests for more storage.
+- `World::faults().check()` reads the words back and turns them into an error.
+
+When a phase fails, `Lifecycle::advance_phase`:
+
+1. Rewinds the clock to the last audited day.
+2. Restores the audited copy of the state and calls `preserve(Restore)` on every subsystem.
+3. Sets `RuntimeState::Fault { last_audited_day, message }`. A faulted simulation refuses to advance until it receives `SimulationCommand::Reset` or `Restore`.
+
+The two storage requests are not errors: `CLAIM_CAPACITY` for freight booking storage and `STAPLE_OBSERVATION_CAPACITY` for the seller demand journal. `Lifecycle::with_replay` grows the buffer and replays the day from the audited state.
+
+The `Audit` phase:
+
+1. `Observer` in `simulation/src/reporting/observation.rs` runs the audit kernels in `markets/src/accounting/audit/` and reads one summary into an `ObservationSnapshot`.
+2. `ObservationSnapshot::audit` checks conservation. Cash must equal opening cash. For every good, opening stock plus production must equal inventory plus transit plus goods used, consumed and spent on research.
+3. The day counter advances and the next day's weather is set.
+4. The registry commit runs. See below.
+5. `StateTransfer::copy_audited(Save)` saves the new audited copy.
+
+`Simulation::advance` checks faults in batches to avoid GPU readbacks. `Simulation::phase(phase, Trace::Record)` steps one phase at a time with immediate checks and records each decision in `PhaseEvidence`. Tests use it to compare recorded phases with whole days.
+
+### Registry growth
+
+The actor table changes at the audit boundary and nowhere else.
+
+- During the day, kernels write requests: a new household, a move, a closure, an estate to settle, an expansion, or a new producer, distributor or store. Demography records births separately.
+- `EnterpriseCommit::commit_enterprises` in `simulation/src/registry/commit.rs` collects them through `bad_econ_enterprise::propose` and decides between no change, births only, transitions, new entries or a full rebuild.
+- `simulation/src/registry/` patches the actor table, spatial index and state columns in place when spare rows exist and rebuilds the tensors when they do not.
+- The request and record formats that kernels write are in `world/src/registry/`.
+
+## GPU compute layer
+
+The simulation uses Burn and CubeCL. Functions marked `#[cube]` are Rust that CubeCL compiles to shaders for wgpu, with Metal on macOS and Vulkan elsewhere. `vendor/` holds patched CubeCL crates, wired in through `[patch.crates-io]`.
+
+### Device
+
+`Device` in `compute/src/gpu/device.rs` wraps the CubeCL client.
+
+- `Device::headless(workgroup)` opens the GPU. The workgroup size is the `--workgroup` option and defaults to 64.
+- `tensor`, `record_tensor` and `empty` allocate buffers of 32-bit words.
+- `read`, `read_range`, `read_ranges` and `read_ticks_into` read back to the CPU. Readbacks are metered, and benchmark reports include `readback_bytes`, because each one stalls the pipeline.
+- `admit` and `reclaim_memory` enforce the `MemoryBudget` taken from the adapter. `MemoryEstimate::of(&scenario)` rejects a scenario that will not fit before anything is allocated.
+- `capabilities` records the backend and the plane width. A few stages have plane variants that are used only when planes are 32 lanes wide.
+
+### Kernels
+
+A kernel is a type that implements `Kernel` from `compute/src/gpu/system.rs`:
+
+```rust
+#[cube]
+pub trait Kernel: Send + Sync + 'static {
+    type Input: LaunchArg;
+    fn execute(input: Self::Input, space: &Partitioning);
+}
+```
+
+Every `Kernel` is a `System` and is launched with `launch_tiled`:
+
+```rust
+OpeningSystem::launch_tiled(
+    device,
+    Tiling::whole(ITEMS, count, device.workgroup()),
+    |_| OpeningInputLaunch { state: state.buffer_arg(), config: config.launch(), control: control.buffer_arg(), day, stage },
+);
+```
+
+- `Tiling::over(dimension, extent, width)` describes the work: how many items, on which named dimension, in workgroups of which width.
+- `.axis(dimension, extent)` declares further dimensions of the bound buffers.
+- `.lanes(n)` launches several lanes per item.
+- `.indirect(dispatches, slot)` takes the dispatch count from a GPU buffer, so the CPU does not read a queue length back.
+- The closure receives a `Binder` that binds tensors to the dimensions the kernel indexes.
+
+### Storage
+
+`compute/src/storage/` is the vocabulary that kernels and the CPU share.
+
+- `words.rs`: `Ticks`, 64-bit unsigned arithmetic on pairs of 32-bit words. `plus`, `times` and `ratio` return `CheckedTicks`, a value with fault bits that the caller records into the control buffer.
+- `rows.rs`: `word_layout!` declares a `#[repr(C)]` record and a word-offset constant per field, so both sides agree on a layout without repeating offsets.
+- `codes.rs`: `word_codes!` enums that convert to and from `u32` codes.
+- `flags.rs`: the control layout, `FaultFlags` and the kernel-side `KernelFaults`.
+- `tiles.rs`, `segments.rs`, `layout.rs`: buffer views, contiguous ranges and word-size constants.
+
+### Parallel primitives
+
+`compute/src/parallel/` holds the building blocks that the market kernels compose: prefix scans (flat up to 65,536 elements, hierarchical above), reductions, sorting, scatter, grouping, search and bit utilities.
+
+### Snapshots
+
+`compute/src/gpu/snapshot.rs` implements the audited copy. `AuditedBuffer` holds the copy and `SnapshotCopy` saves it. On devices with 32-lane plane operations the save is sparse: it skips blocks of the delivery ring that are known to be empty.
+
+### The fused economy kernel
+
+Most economy work goes through one kernel, `EconomySystem` in `economy/src/systems.rs`.
+
+- Its input, `EconomyInput`, binds the state, the actor table, the configuration, market tables, the spatial index, two scratch buffers, the control buffer and per-launch `EconomyParameters`.
+- `EconomyStage` in `markets/src/stage.rs` names the entry points: `Local`, `FirmRent`, `HouseholdRent`, `Inspect`, the order grouping and settlement stages, range scans and input quotes.
+- The stage is a compile-time value. Each stage compiles to its own shader, but all stages share one input layout and one body of code.
+- `EconomyStage::Local` calls `ActorDay::advance`, the per-actor logic for the current phase.
+- Stages gated as `StageGate::OpenMarket` run only while the control buffer marks the market open.
+
+Inside a kernel, state is read and written through `EconomyView` and `Ledger` from `world/src/state.rs`:
+
+```rust
+let cash = economy.ledger.value(Field::Cash, id);
+economy.ledger.set(Field::BusinessOpeningCash, id, cash);
+let stock = economy.ledger.good_value(GoodAccount::Inventory, kind.bits(), id);
+```
+
+`EconomyConfig` in `world/src/configuration.rs` is the scenario as the GPU sees it. `EconomyParameters` in `world/src/parameters.rs` carries the phase, day, market, round and counts of one launch.
+
+## Crate by crate
+
+### domain
+
+| Module | Holds |
+| --- | --- |
+| `scenario.rs`, `scenario/` | `Scenario`, `ScenarioConfig`, generation, the opening state, versions. |
+| `state.rs` | `State`, `Field`, `StateLayout`, the state hash. |
+| `actors.rs`, `cohorts.rs`, `population.rs`, `households.rs` | Actors, identities, cohort layout, authored populations, household policy. |
+| `goods.rs`, `industry.rs`, `resources.rs`, `supply.rs`, `prices.rs` | The 22 goods and their inputs, production methods, the resource map, starting demand and prices. |
+| `phase.rs`, `calendar.rs` | `Phase`, `Market`, the 365-day calendar, weather and harvest. |
+| `demography.rs`, `employment.rs`, `payroll.rs`, `bargaining.rs` | People, mortality, hiring terms, taxes, bargaining. |
+| `enterprise.rs`, `company.rs`, `commerce.rs`, `food.rs` | Firm lifecycle, ownership, companies, commercial networks, food policy. |
+| `property.rs`, `landlords.rs`, `rent.rs`, `railway.rs`, `finance.rs`, `research.rs` | Configuration and records for the optional institutions. |
+| `observation.rs`, `diagnostics.rs`, `inspection.rs` | `ObservationSnapshot`, economy diagnostics, single-actor inspection. |
+| `checkpoint.rs`, `audit.rs`, `arithmetic.rs`, `ledger.rs`, `codes.rs`, `policy.rs` | Checkpoints, `StateAudit`, checked arithmetic and draws, tick layout, word codes, `PerMille`. |
+
+### compute
+
+| Module | Holds |
+| --- | --- |
+| `gpu/device.rs`, `gpu/memory.rs`, `gpu/capabilities.rs` | The device, memory budget and backend capabilities. |
+| `gpu/system.rs` | `Kernel`, `System`, `Tiling`, `Binder` and the named dimensions. |
+| `gpu/snapshot.rs`, `gpu/tensor.rs`, `gpu/control.rs`, `gpu/clear.rs` | Audited snapshots, tensor copies, control-word decoding, clearing. |
+| `gpu/random.rs`, `gpu/floats.rs`, `gpu/profiling.rs` | Kernel-side draws, float helpers, day-span timing. |
+| `parallel/` | Scans, reductions, sort, scatter, group, search. |
+| `storage/` | Words, ticks, layouts, codes and fault flags. |
+| `testing.rs` | One shared device for tests, behind the `testing` feature. |
+
+### analytics
+
+A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices, weights and final demand. `AnalysisRequest::run` returns goods values, gross requirements, occupational hours and optional research, reproduction, comparator and valuation results. It uses `f32` on the GPU and reports its profile as `CubekF32V2`. The simulation does not depend on it.
+
+### world
+
+| Module | Holds |
+| --- | --- |
+| `world.rs`, `subsystem.rs`, `clock.rs`, `recovery.rs`, `faults.rs` | `World`, `Subsystem`, `Slot`, `Step`, the clock, audited buffers and fault checks. |
+| `buffers.rs`, `state.rs`, `layout.rs`, `columns.rs`, `scratch.rs`, `flags.rs` | The economy tensors, `EconomyView` and `Ledger`, actor and summary layouts, scratch regions, control-word positions. |
+| `configuration.rs`, `parameters.rs`, `policy.rs` | `Configuration` and `EconomyConfig`, `EconomyParameters`, constants such as `MATCHING_ROUNDS`. |
+| `spatial.rs`, `regions.rs` | The spatial index and the 16×16 regional directory. |
+| `firms.rs`, `fatigue.rs`, `bargaining.rs`, `dispatch.rs` | Shared firm helpers such as `ShiftBudget`, fatigue, bargaining tables. |
+| `commerce/` | The commercial exchange layout: bids, directory, listings. |
+| `registry/` | Request and record formats for registry changes. |
+| `transport/` | The transport contract. See [Transport](#transport). |
+
+### agents
+
+- `households/`: `food.rs` (rations and pantry), `heating.rs` (fuel choice), `home_production.rs` (household farms, baking and paid work).
+- `production/`: `enterprises.rs` (firm policy, method choice, expansion), `farming.rs` (farm plans, planting and wheat offers), `milling.rs` (mill ratings and steam).
+- `property/`: `mod.rs` (sites and plots), `landlords.rs`, `rent.rs`.
+
+### markets
+
+- `market/`: `proposals.rs`, `producer_bids.rs`, `orders/`, `sorting/`, `pricing.rs`, `distribution.rs` (merchants), `demand.rs`, `feedback.rs` (seller demand signals), `construction.rs`, `eligibility.rs`, `indexing.rs`, `work.rs` (`MarketWork`, the market scratch buffers).
+- `market/search/`: how a buyer finds sellers. `local.rs`, `candidates.rs`, `matching.rs` and `ranking.rs` are the general search. `bread.rs`, `allotment.rs`, `knowledge.rs` and `retail.rs` handle shops. `grain.rs`, `wholesale.rs` and `price_lists.rs` handle dealers and the wholesale price map. `road.rs` prices road delivery.
+- `market/search/exchange/`: commercial networks. Relationships, broker directory, listings and routes, requests, reservation and allocation of broker capacity, commissions.
+- `households/`: `consumption.rs`, `employment.rs`, `mobility.rs`.
+- `settlement/`: grouped execution of orders, labor and payroll batches, events and tax withholding.
+- `accounting/`: the audit and summary kernels behind the daily observation.
+- `stage.rs`: `EconomyStage`.
+
+### economy
+
+- `runtime.rs`: `EconomyRuntime`, its `Subsystem` implementation and the per-phase step plan.
+- `systems.rs`: `EconomySystem`, the fused kernel.
+- `phases/`: `ActorDay` and the opening kernel.
+- `trade/`: `Markets`, `MarketContext`, `MarketClearing`, `MarketRound`, preparation, submission, sellers, settlement, `ProvisionMarket` and feedback.
+- `buffers.rs`: binds the economy buffers to a stage launch.
+
+### demography, enterprise, finance, research
+
+- `demography`: `lib.rs` has the person record layout and policy tables, `runtime.rs` has `DemographyRuntime`, `kernels.rs` has the daily stages (observation, diet, requirements, mortality), and `cohorts.rs` and `households.rs` are the two population models.
+- `enterprise`: `runtime.rs` has `EnterpriseRuntime`. `management.rs`, `ownership.rs` and `shares.rs` cover managers, owners and dividends. `formation.rs` and `opportunities.rs` cover new firms, `acquisitions.rs` covers takeovers, `settlement.rs` covers estates and `transitions.rs` covers lifecycle changes.
+- `finance`: `lib.rs` has `FinanceRuntime` with its opening, lending and audit stages. `bank.rs`, `credit.rs` and `support.rs` hold the kernels.
+- `research`: `lib.rs` has `ResearchRuntime`. `projects.rs`, `capacity.rs`, `access.rs`, `monitor.rs` and `nonlinear.rs` hold the kernels and `snapshot.rs` the saved form.
+
+### simulation
+
+- `lib.rs`: `Simulation`. Its public surface is `new`, `from_checkpoint`, `advance`, `phase`, `command`, `observe`, `inspect`, `download`, `checkpoint` and `set_shop_discovery`.
+- `runtime/`: `lifecycle.rs` (the day loop, faults, replay), `checkpoint.rs` (`StateTransfer`), `memory.rs` (`MemoryEstimate`), `mod.rs` (`RuntimeState`, `SimulationCommand`, `PhaseTiming`).
+- `registry/`: registry growth, described above.
+- `reporting/`: `observation.rs` (`Observer`) and `company_report.rs` (the viewer's company ranking).
+- `economy_tests/`, `demography_tests.rs`, `enterprise_tests.rs`: unit tests that need a whole `Simulation`.
+
+## Transport
+
+The contract is in `world/src/transport/`, so markets and the economy never name a concrete mode.
+
+- `route.rs` has the vocabulary: `Mode`, `Delivery { buyer, seller, trip }` and `Route { mode, operator, days, fee }`.
+- `TransportMode` is the GPU side, a `#[cube]` trait: `networked`, `access`, `bound_days`, `offer`, `may_book`, `demand`, `crews` and `revenue`.
+- `TransportRuntime` is the daily lifecycle on the CPU: `run(stage)` for quotes, operations and close, `open_trade` and `close_trade` around the goods markets, `plan`, `snapshot`, `book` and `finish` for capacity booking during trade, `haul` after the market, and `reserve` to grow booking storage.
+- `Transport` builds each mode's network data from a scenario and a state.
+
+The implementations:
+
+- `cartage` provides `Roads`: road tariffs, the freight payment split, cart crews and carter dispatch after the market. Network modes use it for their access legs.
+- `freight` provides `Railways`: network construction, route and quote kernels, track crews and upkeep, and capacity booking during trade.
+- `routing` composes them as `Modes = Both<Roads, Railways>`. `Both` implements both traits by delegating to its two members. `routing::route` starts from the road route and replaces it with a network offer only when that offer is both faster and cheaper. `Transports` builds every network.
+
+Markets and the economy reach transport only through `routing`.
+
+## Viewer
+
+`bad_econ_viewer::run(scenario, workgroup, mode)` builds a Bevy app.
+
+- The simulation runs on its own thread with its own headless `Device` (`worker.rs`).
+- The UI sends `Control` messages over a channel: simulation commands, inspection requests, speed changes and comparison runs.
+- The worker publishes into `SharedDisplay`, a mutex around the latest snapshot, the history, the inspection and the company list. It bumps a revision and wakes the event loop, so the UI redraws only when something changed.
+- Speeds are one day every 2 seconds, one every half second, or no delay.
+
+| Module | Holds |
+| --- | --- |
+| `model.rs` | Chart definitions. The `charts!` list builds the `Chart` enum and a `ChartSpec` per chart, each a set of lines computed from `ObservationSnapshot`. Add a chart here. |
+| `ui.rs`, `presentation.rs` | Widgets and `UiAction`, and the dashboard rendering. |
+| `graph.rs`, `graph/history.rs` | Plots and the time-range history. |
+| `atlas.rs` | The regional survey with its site-density and bread-shortage layers. |
+| `companies.rs` | The company ranking page. |
+| `cabinet.rs`, `railway.rs`, `theme.rs` | The register cabinet and artwork, the governor dial that shows run state and speed, light and dark themes. |
+| `feedback.rs`, `pacing.rs` | Sound cues and flashes, and the redraw cadence. |
+| `verification.rs` | The scripted self-check behind `view-check`. |
+
+`view-check` opens the same window, drives it with a synthetic pointer, captures screenshots and exits with an error if a step fails.
+
+## Command line
+
+`src/main.rs` defines the commands with clap. `run` is the default, so `cargo run --release -- --days 30` is the same as `cargo run --release -- run --days 30`.
+
+| Command | Purpose |
+| --- | --- |
+| `run` | Advance the economy and report the last day. |
+| `scenario` | Print the generated or loaded scenario configuration. |
+| `benchmark` | Measure startup and daily throughput. |
+| `analyze` | Run an analysis request. |
+| `view` | Open the viewer. Needs `--features viewer`. |
+| `view-check` | Drive the viewer through its self-check. Needs `--features viewer`. |
+
+```sh
+cargo run --release -- run --days 365 --output year.json
+cargo run --release -- run --scenario scenarios/institutions.json --days 12
+cargo run --release -- run --days 30 --trajectory days.jsonl --checkpoint save.json --checkpoint-every 10
+cargo run --release -- run --restore save.json --days 30
+cargo run --release -- scenario --people 50000 --output my-scenario.json
+cargo run --release -- analyze --analysis scenarios/analysis.json
+```
+
+Options that choose the world, accepted by `run`, `scenario`, `view` and `view-check`. `benchmark` takes the same ones except `--people` and `--households`:
+
+| Option | Purpose |
+| --- | --- |
+| `--scenario PATH` | Load a scenario file instead of generating one. |
+| `--people N` | Starting population. Defaults to 10,000. |
+| `--households N` | Generate the older household-based population instead. |
+| `--seed N` | Generation seed. Defaults to 42. |
+| `--economy industrial\|agrarian` | Defaults to `industrial`. |
+| `--experiment NAME` | `baseline`, `shortage`, `transport` or `concentrated`. |
+| `--worker-cohort-size N`, `--farmer-cohort-size N` | 10 through 100. Both default to 10. |
+
+Options for `run`:
+
+| Option | Purpose |
+| --- | --- |
+| `--days N` | Days to advance. Defaults to 10. |
+| `--output PATH` | Write the final report as JSON instead of printing it. |
+| `--trajectory PATH` | Write one `ObservationSnapshot` per day as JSONL. |
+| `--checkpoint PATH` | Save a checkpoint at the end. Add `--checkpoint-every N` to also save every N days. |
+| `--restore PATH` | Resume from a checkpoint instead of a scenario. |
+
+The `run` report holds the last snapshot, the opening totals, the per-phase timings of the last day, readback bytes and memory use.
+
+`run`, `benchmark`, `analyze` and the viewer commands also take `--workgroup N`, the GPU workgroup size. It defaults to 64.
+
+Options for `benchmark`:
+
+| Option | Purpose |
+| --- | --- |
+| `--sizes A,B,C` | Populations to generate. Defaults to `10000,100000,1000000`. |
+| `--scenario PATH`, `--restore PATH` | Benchmark one scenario file or checkpoint instead. |
+| `--days N`, `--warmup N` | Measured days and warm-up days. Default to 10 and 2. |
+| `--determinism verified` | Rerun from the same start and require the same final state hash. |
+| `--output PATH` | Write the reports as JSON. |
+
+The experiments change the generated world:
+
+| Experiment | Effect |
+| --- | --- |
+| `baseline` | The default. |
+| `shortage` | Firms start with no stock buffer. |
+| `transport` | Shipments travel more slowly. |
+| `concentrated` | Generated actors and the first resource patch are placed at the center of the map. |
+
+Other tools are cargo examples:
+
+```sh
+cargo run --release --example inspect_economy -- --households 1000 --days 365
+cargo run --release --example audit_throughput -- --output target/audit.json
+cargo run --release --example analytics_throughput -- --output target/analytics.json
+```
+
+## Scenario files
+
+A scenario file is a serialized `ScenarioConfig`. `cargo run --release -- scenario` prints one that you can edit.
+
+| File | Contents |
+| --- | --- |
+| `baseline.json`, `shortage.json`, `transport.json`, `concentrated.json` | The agrarian economy with one million people and 10,000 firms, one per experiment. |
+| `industrial.json` | A small industrial economy with rent, a food policy and research. |
+| `custom-population.json` | Three authored households and three firms. |
+| `institutions.json` | Payroll taxes, bargaining, finance and research on an authored population. |
+| `property.json` | Companies, land and housing. |
+| `railway.json` | A railway on an authored population. |
+| `analysis.json` | Not a scenario. It is the request for `analyze`. |
+
+The main groups of fields:
+
+- **World**: `economy`, `seed`, `people` or `households`, `cohort_sizes`, `firms`, `map_size`, `resources`, `experiment`.
+- **Distance**: `search_radius`, `commute_speed`, `shipment_speed`, `railway`.
+- **Production**: `capacity`, `packet_output`, `packet_minutes`, `work_cap`, `buffer_days`, `coverage`.
+- **Money and prices**: `household_cash`, `firm_cash`, `wage`, `prices`, `minimum_price`, `maximum_price`, `distribution_rate`, `forecast_weight`.
+- **Behavior**: `behavior`, `household_policy`, `demography`, `food`, `household_production`, `entrepreneurship`, `expansion`.
+- **Authored actors**: `population`, `distributors`, `stores`, `ownership`, `companies`, `land_access`, `working_conditions`.
+- **Optional institutions**: `payroll`, `rent`, `property`, `finance`, `research`, `bargaining`, `commercial_networks`.
+
+One field is simulation state and can change between days. `behavior.shop_discovery` is the chance per mille that a household notices each other reachable bread seller. `Simulation::set_shop_discovery` changes it and checkpoints keep it.
+
+## Testing and benchmarks
+
+Every test opens the real GPU. `.cargo/config.toml` sets `RUST_TEST_THREADS=1` because the tests share one device.
+
+| Alias | Runs |
+| --- | --- |
+| `cargo gpu-fast` | Six named smoke tests from the integration binary: railway freight, demography rollback, fault rollback, checkpoint tampering, steel production and actor rows. |
+| `cargo gpu-full` | `cargo test --workspace --all-features --lib --tests` with one test thread. |
+| `cargo gpu-tests` | The same set through `examples/gpu_tests.rs`. |
+| `cargo gpu-10m` | The 10-million-person benchmark. |
+
+`gpu-tests` builds the test binaries, lists every test, and balances them across four shards using the timings in `target/gpu-test-times.json`. Each shard runs in its own thread and writes `target/gpu-tests/shard-N.log`. The run fails if any test failed or did not run. Pass `--shards N` to change the count.
+
+Where the tests live:
+
+- `tests/` holds the integration tests, one module per topic, compiled as a single binary through `tests/integration.rs`. `tests/support/fixtures.rs` has `ScenarioFixture`, a builder that turns one mechanism off at a time: no births, fixed prices, no entrepreneurs.
+- `crates/simulation/src/economy_tests/`, `demography_tests.rs` and `enterprise_tests.rs` test kernels that need a whole `Simulation`.
+- Smaller crates keep `#[cfg(test)]` modules beside their code.
+- Tests get their device from `bad_econ_compute::testing::device(workgroup)`, which opens the GPU once per process.
+
+Golden tests in `tests/golden.rs` hash the state and the snapshot after each day and compare them with `tests/golden/*.json`. They cover generated economies, each experiment, the scenario files, recorded phases against whole days, and a checkpoint resume against an uninterrupted run. After an intended change to the model, regenerate the files:
+
+```sh
+BAD_ECON_BLESS=1 cargo test --locked --test integration -- --test-threads=1 golden::
+```
+
+A few tests are `#[ignore]` because they are slow or large: a billion people as cohorts, five harvests at 10,000 people, a buffer above 2 GiB, and two throughput benchmarks.
+
+Benchmarks:
+
+- `benchmark` splits startup into scenario, device and simulation setup and reports the median and slowest measured day.
+- `gpu-10m` measures 60 days after four warm-up days with 10 million people, seed 40, and both cohort sizes set to 10. It checks the final state against a separate run. The report counts calls to CubeCL read APIs made through the simulation device helpers on the benchmark thread during the measured days. For other cohort sizes, pass `--worker-cohort-size` and `--farmer-cohort-size` to `benchmark` directly.
+- Set `BAD_ECON_PROFILE_DAY_SPAN=1` to make `benchmark` print a `DAY_SPAN` record with the device time and fixed-price output of each day listed in `BAD_ECON_PROFILE_DAY` (comma-separated, default 30).
+- To time day advancement in the viewer worker with one million people, run the release benchmark below. It measures 60 days after two warm-up days and includes publishing each daily snapshot. Rendering and playback delays are outside the timer.
+
+```sh
+cargo test --locked --release -p bad_econ_viewer --lib benchmark_million_people_viewer_days_on_gpu -- --ignored --nocapture
+```
+
+## Model reference
+
+These are the detailed rules of the model, grouped by topic. Each topic names the code that implements it. Paths are relative to `crates/`.
+
+### Work and migration
+
+Code: `markets/src/households/employment.rs` (wages, vacancies, end of the working day), `markets/src/households/mobility.rs` (moving), `markets/src/market/proposals.rs` (job proposals), `world/src/fatigue.rs`, `domain/src/employment.rs` (hiring terms).
+
+- **Wages.** Generated industrial employers raise wages by one tick when yesterday’s vacancies persist into today’s hiring plan. The higher rate must fund the planned shifts and leave committed working capital available. At monthly review, they can cut offers by one tick when orders are weak and stock is excessive. Firms reserve rent and arrears before posting a wage. A temporary cash shortage caps the offer for a shift. When cash recovers, the firm can again offer its standing wage.
+- **Farm households.** Generated industrial populations start 90% rural. Farm households review paid industrial work monthly and give up their plots only when paid hours displace cultivation and earnings and savings cover food, fuel, rent and moving costs. Short shifts can fit around farm work.
+- **Contracts and fatigue.** Worker cohorts accrue fatigue from minutes worked per eligible worker. Landless farm workers have annual contracts and can take temporary work on idle days. Plot holders take farm work by the day, miners sign for 30 days and other regular hires for 14.
+
+Sources: [Historical farm hiring](https://doi.org/10.1093/ehr/cep178) · [Industrial contracts](https://www.nber.org/system/files/working_papers/w17051/w17051.pdf)
+
+### Food and fuel
+
+Code: `agents/src/households/` (food, heating, home production), `markets/src/households/consumption.rs`, `markets/src/market/search/` (`bread.rs`, `allotment.rs`, `knowledge.rs`, `retail.rs`, `grain.rs`, `wholesale.rs`, `price_lists.rs`), `markets/src/market/distribution.rs`, `agents/src/production/farming.rs`, `world/src/regions.rs`, `domain/src/calendar.rs`, `domain/src/food.rs`.
+
+- **Household shopping.** Households buy bread and heating fuel before discretionary goods. They compare fuels by price per unit of heat at the posted prices within their market. For bread, each household remembers the shop where it last bought and each day notices every other reachable bread seller with probability `behavior.shop_discovery` per mille (1000 by default, meaning full local information). It buys at the cheapest shop it knows and asks around for the cheapest reachable offer only when none of those can serve it. The discovery rate is simulation state: `Simulation::set_shop_discovery` changes it between days and checkpoints keep it. Their pantry target covers two shopping cycles at the configured coverage. Bread sellers fill competing orders in a daily family order drawn from the scenario seed. A family can take a partial order and buy the rest at another affordable local shop.
+- **Flour and bread.** Only mills turn grain into flour. Farmers buy flour to bake at home. Landless households buy finished bread.
+- **Farms and grain sales.** Crop farms sell stored harvests year-round. Farming households keep seed grain and adjust planting to their food budget, stored grain, recent sales and paid work. In the generated industrial economy, farmers live at village grain markets served by mills and bakeries. Farm households and commercial wheat farms offer surplus wheat to the nearest distributor with an open order and enough cash to cover the delivered price. At their monthly price review, farming households compare unsold grain with expected sales. The markdown floor uses gross wages and cartage earnings per paid minute over the review period, or the scenario minimum for households with no paid work. Farmers spread sales over the days until the next harvest and can offer more wheat to pay for food. When several farms approach the same distributor, households short of food money get the first chance to sell grain. The seed determines the order within each group.
+- **Grain dealers and mills.** Grain dealers start with working cash for a year of grain purchases and enough handling capacity to buy during harvest. They hire workers to handle wheat bought from households and resell it to mills. Mills can also buy directly from commercial wheat farms with at least 100 hectares, counting occupied farmland. Grain dealers specialize in farm procurement.
+- **Distributors and the wholesale price map.** Distributors buy from producers and other distributors, warehouse goods, and deliver to stores and businesses. For each good, the 16×16 wholesale price map ranks regions by their cheapest stocked offer plus the minimum cartage from the buyer’s region. It caches cartage by distance and region pair. Dealers check warehouses at their own location separately because collection there is free. For other locations they search in asking-price order, skip warehouses that sell out or exhaust their handling capacity, and stop when the next offer cannot beat the best delivered price. When every stocked warehouse in a region falls in the same cartage band, one fare covers the entire region. Equal delivered prices favor the lower warehouse ID. In later rounds they reuse the best delivered quote while that warehouse can still sell. An unsuccessful search is also reusable while the buyer’s budget and resale ceiling still rule out the remaining offers. A distributor buys from another warehouse when its local resale price covers the purchase, collection freight and handling with a profit. Cheaper shipments bring down wholesale asking prices as they move through connected markets.
+- **Stores and merchants.** In new industrial economies, households buy bread, flour, heating fuel, clothing and other household goods at stores. Stores with fewer than 50 installed worker slots buy their merchandise from distributors. At 50 slots a store can also buy directly from producers. Stores and distributors each keep their own inventory, product quotes, cash, and paid handling capacity. Generated stores and general wholesalers open with stocks of household goods based on expected demand. Wholesalers can carry a clearance price for surplus flour into the next day. Merchants can sell that surplus below its booked acquisition cost. A seller-paid clearance delivery must cover handling and freight. Replacement orders still follow ordinary purchase and margin rules. Workers can handle successive batches in one paid shift, up to the available workday. Merchants count funded household bread and flour requests at the seller that received them, including the unfilled part of a partial sale. A retry at the same seller updates its outstanding request. Stores count unfilled fuel orders after households finish shopping for the day.
+- **Harvest and reserves.** The default harvest runs from 28 September to 27 October. When the gap between harvests exceeds the delivery window, distributors forecast wheat, flax, cotton and dye stocks for the date an order can arrive. They build their off-season reserves over the harvest, up to their configured stock coverage. Industrial wheat farms use the Norfolk four-course rotation and reserve enough payroll to reap what they plant.
+
+Source: [Historical wheat yields](https://www.gutenberg.org/ebooks/16594)
+
+### Commercial networks
+
+Code: `markets/src/market/search/exchange/`, `world/src/commerce/`, `domain/src/commerce.rs`.
+
+- **Relationships.** New industrial scenarios enable commercial networks. Firms keep up to four suppliers and four broker memberships per input within a 32-entry portfolio. Trade volume helps estimate fulfillment reliability. The recorded value of trades determines which relationships firms retain when their portfolios are full. Both measures decay over 90 days. Known brokers are accessible across regions. Firms try known counterparties first and use the regional directory when they still need supplies or are due to compare prices. Recent stocked wholesale quotes, delivered costs and current wages guide those comparisons.
+- **Choosing and allocating offers.** Buyers choose between direct and brokered offers before brokers allocate handling capacity in seeded priority order. When capacity falls short, the affected buyers search again in the same round. They compare the quantities and delivered prices of the remaining offers with their direct purchase and any partial allocation already secured. Rejected trades release their handling capacity. The supplier ships directly to the buyer. During seller clearing, direct and brokered firm orders can take the remaining sellable stock and freight budget. Fees and labor apply to the quantity shipped. Buyers skip an exhausted supplier during the remaining rounds for that good. In a single-round input market, buyers with an authorized seller shortfall get one additional search for their outstanding demand. A reported shortfall reduces confidence in that supplier, recovering over seven days.
+- **Commission and desk labor.** Each broker starts at a 2.5% commission and moves one quarter of the way toward its target after each trading day, rounding the step up to a whole per-mille point. The buyer pays commission on the transaction total. Brokerage draws on the distributor’s paid handling labor. The first settled order opens the desk for 15 minutes, each order takes one administrative minute, and each unit takes handling time from the distributor’s production method. Setup and rounding are shared across goods and rounds within a day. Failed orders release their reserved labor. The target covers labor at the broker’s wage and upstream referral fees on settled turnover, with the distributor’s markup adjusted for capacity use and repeat business. Rates range from 0.5% to 15%. An experienced desk with no turnover experiments with a lower rate every seven idle days. After fourteen consecutive idle days or days of losses at the rate cap, it offers service once a week. Distributors forecast service work from first-round requests, recent receipts, and wages. They discount expected fees net of referrals by the underlying supplier’s predicted fulfillment fraction. They add that work to merchandise staffing within their cash and installed capacity. The quoted rate also applies at settlement.
+- **Listings and geography.** Brokers rank forwarded listings by expected delivered cost to active customers with established memberships, available and historically traded quantities, and expected commission. Each occupied map quadrant contributes its share of requested units. Within each quadrant, four groups accumulate demand and select candidates for a single representative destination. An integer approximation to the exponential draw weights candidates by demand. The draw depends on the buyer, broker, good, scenario seed and 30-day epoch. Actor ID resolves ties. Each buyer contributes up to the maximum size of one broker grant. Brokers with no participating members use their own location. Listings can pass through three broker relationships, with a share of the commission passed upstream at each hop. Railway quotes reuse cached carrier, tariff and travel time by station pair and delivery window.
+- **Configuration.** Scenario files can set `commercial_networks` to `"disabled"` for baseline search, `"relationships"` for direct supplier memory, `"information"` to add shared listings and free introductions, or `"enabled"` for paid brokerage.
+
+Implementation notes: The regional directory indexes distributor sites and updates when sites enter or move between regions. Each commercial buyer indexes its suppliers and brokers by good using portfolio slot bitmasks. The live and audited portfolios occupy a separate GPU allocation. A change in membership invalidates those slots. Brokers retain supplier identities and referral routes separately for each good. They check dependencies each round and rerank affected routes through up to three links. Customer geography is sampled at the first round of each input market. Buyers resolve current price and sellable stock at the supplier. Recent authorized demand and shipments lose half their weight each day. Expected fill uses both the supplier’s shipment history and the stock available against that demand. A broker can skip wider discovery only when expected fill and past volume on the route cover the buyer’s order. Buyers that need discovery enter a compact GPU queue. One 32-lane workgroup compares broker listings for a queued buyer. Metal uses bounded discovery dispatches and other GPU backends dispatch from the queue length. Initial and retry allocation group active requests by broker. Initial groups of up to 32 that fit one workgroup compare seeded priorities in shared memory. Larger groups and retries find the priority cutoff that fits remaining labor.
+
+### Flour mills
+
+Code: `agents/src/production/milling.rs`, `domain/src/food.rs`.
+
+A fully supplied mill with enough workers and orders can produce 2 tonnes of flour per seven days with one pair of windmill stones, 10 tonnes with a two-pair tower windmill (20–49 installed worker slots), or 24 tonnes with a four-pair watermill (50 or more slots). A medium or large mill that adopts steam power can run five pairs of stones and produce 32 tonnes per week when it has equipment, coal and wheat. Each tonne of flour uses 1.25 tonnes of wheat. Generated industrial food economies use these ratings. A scenario with explicitly authored firms can select them with `"milling": "Historical"` in its food policy.
+
+### Firms and trade
+
+Code: `agents/src/production/enterprises.rs`, `markets/src/market/pricing.rs`, `markets/src/market/construction.rs`, `economy/src/phases/mod.rs`, `cartage/`, `freight/`, `routing/`, `markets/src/accounting/audit/`.
+
+- **Production and pricing.** Producers hire workers and buy local inputs. Manufacturers can discount stock below historical cost when orders dry up, including the last partial batch. Goods produced after the market closes get a trading day before that markdown applies. When orders resume, manufacturers recheck local input prices so sales can fund replacements. They can restart with a trial batch once shelves are empty. Distributors carry each product’s quote forward and adjust it to that product’s stock and orders.
+- **Construction.** Construction firms sell same-day work for buildings, business expansions and landlord upkeep. Unused construction capacity expires at the end of the day.
+- **Railways.** Railways hire and pay crews to build and operate track. Each crew can operate four completed segments, and building the next segment takes another crew. Faster rail routes carry goods when capacity is available and the tariff is below the carting cost.
+- **Freight.** Animal freight takes two worker-minutes per unit per travel day. Families pay the shelf price at stores and take their purchases home the same day. Distributors pay freight when collecting goods or delivering to businesses. Stores that buy directly from a factory pay for that shipment. Industrial sellers that adjust their prices offer remote delivery when the posted price covers the expected freight and the cost of replacing the goods. Their cost-based prices include the average freight they paid per unit sold that day. The sale reserves the road fare for the carrier at three minutes of the scenario wage per unit per travel day. If rail carries the order, the payer receives the difference. After commercial carriers pick up loads, households with a worker and time left can earn the remaining fares. Loads wait for a funded pickup and enough worker time. Buyers and sellers at the same location exchange goods without a freight fee.
+- **Audit.** Daily audits check cash and goods conservation and restore the last audited state on failure.
+
+### Ownership
+
+Code: `enterprise/src/` (`formation.rs`, `ownership.rs`, `shares.rs`, `settlement.rs`, `acquisitions.rs`, `transitions.rs`), `agents/src/property/`, `domain/src/company.rs`, `domain/src/enterprise.rs`.
+
+- **Founding and inheritance.** Households can start firms, receive dividends and collect rent through housing firms. After creditor claims clear, a recorded living child inherits the estate. When no recorded child survives, households in the same property region have priority. The nearest living household inherits, with equal distances resolved in registry order. Estates without a successor receive a staggered monthly review.
+- **Acquisitions.** Every 30 days, operating companies can bid for another company using cash above their reserves. They look first for the same product and business model. A buyer can enter a new line of business once its open sites together have capacity for 250 workers or it has 25 open sites. Smaller buyers require every open site in the target company to fit one of their existing lines. Each shareholder’s stubbornness is fixed by the seed. Profitable businesses command a higher asking price, and a sale requires every shareholder to agree. The sellers split the payment by their shares, and the buyer takes ownership of all sites.
+- **Expansion.** Expansion preferences are fixed for each owner by the scenario seed. Commercial farms, mills, mines, railways and other industrial producers use the industrial expansion rate (80% by default) at any size. Distributors, bakeries, tailors and furniture workshops use the small-business rate (40% by default) below 20 worker slots. Landlords use the same cutoff measured in homes. At 20 or above, these businesses use the industrial rate.
+
+## Conventions
+
+[AGENTS.md](AGENTS.md) is the authority. The ones that shape the code most:
+
+- Prefer functions and iterator chains over mutation. No early returns except `?`.
+- Model state with enums. No boolean parameters and no nested conditionals.
+- Validate in a type's constructor and pass the type, not a `validate` function.
+- Keep every `impl` for a type in the file that defines it. Split a type that grows too large.
+- No code comments. Names and types carry the meaning.
+- Test on the GPU only.

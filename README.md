@@ -1,87 +1,202 @@
 # Spatial economy
 
-A Rust simulation of workers, farms and firms trading 22 goods and services across a map. The economy advances one day at a time on the GPU using Burn/CubeCL. A Bevy viewer lets you follow prices, employment and migration.
+A simulation of an economy on a map, written in Rust.
 
-Use Metal 3 on macOS or Vulkan with `SHADER_INT64` on Linux and Windows. The Linux viewer also requires ALSA development libraries. [Pinned Rust toolchain](rust-toolchain.toml)
+- People work, farm, shop, move, have children and die.
+- Farms, mills, factories, shops, wholesalers, landlords and railways hire them, make goods and trade with each other.
+- There are 22 goods and services, from grain and bread to steel, housing and rail transport.
+- Time moves one day at a time. Each day is computed on the GPU, so the same model runs with a few households or with millions of people.
+- All money and goods are whole numbers. The same scenario and seed always give the same result.
+- At the end of every day an audit checks that no money or goods appeared or vanished. If the check fails, the day is undone.
+- A desktop viewer charts prices, jobs, population and companies while the simulation runs.
 
-## Run
+The [codebase guide](CODEBASE.md) explains how the code is organized, how one day is computed, and the detailed rules of the model.
 
-The default industrial economy starts with 10,000 people and seed 42. These commands run a year headless, open the viewer, and load a custom scenario, respectively.
+## Run the viewer
+
+You need:
+
+- The Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). `rustup` installs it for you.
+- A GPU with Metal 3 on macOS, or Vulkan with `SHADER_INT64` on Linux and Windows.
+- On Linux, the ALSA development libraries.
+
+Start the viewer:
 
 ```sh
-cargo run --release -- run --days 365 --output year.json
 cargo run --release --features viewer -- view
-cargo run --release -- run --scenario scenarios/institutions.json --days 12
 ```
+
+This opens the default industrial economy with 10,000 people and seed 42. Add options after `view` to change the world:
 
 | Option | Purpose |
 | --- | --- |
-| `--people N`, `--seed N` | Set the starting population and generation seed. |
-| `--worker-cohort-size N`, `--farmer-cohort-size N` | Set each cohort size independently. Both default to 10 and accept every integer from 10 through 100. |
+| `--people N` | Set the starting population. |
+| `--seed N` | Set the seed that generates the world. |
 | `--economy agrarian` | Run the simpler food economy. |
-| `--trajectory PATH` | Write daily observations as JSONL. |
-| `--checkpoint PATH`, `--restore PATH` | Save or resume a run. Add `--checkpoint-every N` for periodic saves. |
+| `--experiment NAME` | Pick `baseline`, `shortage`, `transport` or `concentrated`. |
+| `--scenario PATH` | Load a scenario file, such as one from [`scenarios/`](scenarios/). |
+| `--worker-cohort-size N`, `--farmer-cohort-size N` | Set how many people share one starting cohort. Both default to 10 and accept 10 through 100. |
 
-Each cohort shares a budget, inventory, location and employer. Firms can hire part of a cohort. In output, `population.living` counts people and `households` counts accounts. Existing scenario files and checkpoints retain their configured cohort sizes, including larger values used for billion-person simulations.
+```sh
+cargo run --release --features viewer -- view --people 100000 --seed 7
+cargo run --release --features viewer -- view --scenario scenarios/railway.json
+```
 
-The viewer starts paused on the **Overview** dashboard and follows your system appearance. Use the **Dark mode** switch in the footer to override it for the current session. Choose a register along the top and change **Time range** to update every chart. The regional survey shows the concentration of open sites. Select **Bread shortage** to see unmet demand in each survey square. Hover over a plot to see the same day marked across the dashboard. Open a chart to see exact observations and click a legend entry to isolate that series. **Esc** returns to the dashboard, and **G** cycles through charts.
+The viewer starts paused on the **Overview** dashboard.
 
-**Space** runs or pauses the simulation, **N** advances one day, and **1/2/3** change speed. Use **Compare seed** to overlay a second run. Click a firm on the regional map to inspect its accounts, or open **Companies** to rank businesses by worker capacity or daily cash profit. Each row aggregates all open sites. Select **Inspect site** to see a facility’s accounts and its owner’s stubbornness.
+| Key | Action |
+| --- | --- |
+| **Space** | Run or pause. |
+| **N** | Advance one day. |
+| **1**, **2**, **3** | Slow, normal or fast. |
+| **R** | Start the scenario again. |
+| **C** | Compare with a second seed. |
+| **G** | Show the next chart. |
+| **Esc** | Go back to the dashboard. |
+| **H**, **F** | Inspect a household or a firm. |
+| **Tab**, **Shift+Tab** | Inspect the next or previous one. |
+| **M** | Turn sound on or off. |
+| **V** | Turn flashes down or back up. |
 
-## Model
+Around the dashboard:
 
-- **Work and migration.** Generated industrial populations start 90% rural. Generated industrial employers raise wages by one tick when yesterday’s vacancies persist into today’s hiring plan. The higher rate must fund the planned shifts and leave committed working capital available. At monthly review, they can cut offers by one tick when orders are weak and stock is excessive. Firms reserve rent and arrears before posting a wage. A temporary cash shortage caps the offer for a shift. When cash recovers, the firm can again offer its standing wage. Farm households review paid industrial work monthly and give up their plots only when paid hours displace cultivation and earnings and savings cover food, fuel, rent and moving costs. Short shifts can fit around farm work. Worker cohorts accrue fatigue from minutes worked per eligible worker. Landless farm workers have annual contracts and can take temporary work on idle days. Plot holders take farm work by the day, miners sign for 30 days and other regular hires for 14. [Historical farm hiring](https://doi.org/10.1093/ehr/cep178) · [Industrial contracts](https://www.nber.org/system/files/working_papers/w17051/w17051.pdf)
-- **Food and fuel.** Households buy bread and heating fuel before discretionary goods. They compare fuels by price per unit of heat at the posted prices within their market. For bread, each household remembers the shop where it last bought and each day notices every other reachable bread seller with probability `behavior.shop_discovery` per mille (1000 by default, meaning full local information). It buys at the cheapest shop it knows and asks around for the cheapest reachable offer only when none of those can serve it. The discovery rate is simulation state: `Simulation::set_shop_discovery` changes it between days and checkpoints keep it. Their pantry target covers two shopping cycles at the configured coverage. Bread sellers fill competing orders in a daily family order drawn from the scenario seed. A family can take a partial order and buy the rest at another affordable local shop. Only mills turn grain into flour. Farmers buy flour to bake at home. Landless households buy finished bread. Crop farms sell stored harvests year-round. Farming households keep seed grain and adjust planting to their food budget, stored grain, recent sales and paid work. In the generated industrial economy, farmers live at village grain markets served by mills and bakeries. Grain dealers start with working cash for a year of grain purchases and enough handling capacity to buy during harvest. They hire workers to handle wheat bought from households and resell it to mills. Farm households and commercial wheat farms offer surplus wheat to the nearest distributor with an open order and enough cash to cover the delivered price. At their monthly price review, farming households compare unsold grain with expected sales. The markdown floor uses gross wages and cartage earnings per paid minute over the review period, or the scenario minimum for households with no paid work. Farmers spread sales over the days until the next harvest and can offer more wheat to pay for food. When several farms approach the same distributor, households short of food money get the first chance to sell grain. The seed determines the order within each group. Mills can also buy directly from commercial wheat farms with at least 100 hectares, counting occupied farmland. Distributors buy from producers and other distributors, warehouse goods, and deliver to stores and businesses. For each good, the 16×16 wholesale price map ranks regions by their cheapest stocked offer plus the minimum cartage from the buyer’s region. It caches cartage by distance and region pair. Dealers check warehouses at their own location separately because collection there is free. For other locations they search in asking-price order, skip warehouses that sell out or exhaust their handling capacity, and stop when the next offer cannot beat the best delivered price. When every stocked warehouse in a region falls in the same cartage band, one fare covers the entire region. Equal delivered prices favor the lower warehouse ID. In later rounds they reuse the best delivered quote while that warehouse can still sell. An unsuccessful search is also reusable while the buyer’s budget and resale ceiling still rule out the remaining offers. A distributor buys from another warehouse when its local resale price covers the purchase, collection freight and handling with a profit. Cheaper shipments bring down wholesale asking prices as they move through connected markets. In new industrial economies, households buy bread, flour, heating fuel, clothing and other household goods at stores. Stores with fewer than 50 installed worker slots buy their merchandise from distributors. At 50 slots a store can also buy directly from producers. Stores and distributors each keep their own inventory, product quotes, cash, and paid handling capacity. Generated stores and general wholesalers open with stocks of household goods based on expected demand. Grain dealers specialize in farm procurement. Wholesalers can carry a clearance price for surplus flour into the next day. Merchants can sell that surplus below its booked acquisition cost. A seller-paid clearance delivery must cover handling and freight. Replacement orders still follow ordinary purchase and margin rules. Workers can handle successive batches in one paid shift, up to the available workday. Merchants count funded household bread and flour requests at the seller that received them, including the unfilled part of a partial sale. A retry at the same seller updates its outstanding request. Stores count unfilled fuel orders after households finish shopping for the day. The default harvest runs from 28 September to 27 October. When the gap between harvests exceeds the delivery window, distributors forecast wheat, flax, cotton and dye stocks for the date an order can arrive. They build their off-season reserves over the harvest, up to their configured stock coverage. Industrial wheat farms use the Norfolk four-course rotation and reserve enough payroll to reap what they plant. [Historical wheat yields](https://www.gutenberg.org/ebooks/16594)
-- **Commercial networks.** New industrial scenarios enable commercial networks. Firms keep up to four suppliers and four broker memberships per input within a 32-entry portfolio. Trade volume helps estimate fulfillment reliability. The recorded value of trades determines which relationships firms retain when their portfolios are full. Both measures decay over 90 days. Known brokers are accessible across regions. Firms try known counterparties first and use the regional directory when they still need supplies or are due to compare prices. Recent stocked wholesale quotes, delivered costs and current wages guide those comparisons. Buyers choose between direct and brokered offers before brokers allocate handling capacity in seeded priority order. When capacity falls short, the affected buyers search again in the same round. They compare the quantities and delivered prices of the remaining offers with their direct purchase and any partial allocation already secured. Rejected trades release their handling capacity. Each broker starts at a 2.5% commission and moves one quarter of the way toward its target after each trading day, rounding the step up to a whole per-mille point. The buyer pays commission on the transaction total. Brokerage draws on the distributor’s paid handling labor. The first settled order opens the desk for 15 minutes, each order takes one administrative minute, and each unit takes handling time from the distributor’s production method. Setup and rounding are shared across goods and rounds within a day. Failed orders release their reserved labor. The target covers labor at the broker’s wage and upstream referral fees on settled turnover, with the distributor’s markup adjusted for capacity use and repeat business. Rates range from 0.5% to 15%. An experienced desk with no turnover experiments with a lower rate every seven idle days. After fourteen consecutive idle days or days of losses at the rate cap, it offers service once a week. Distributors forecast service work from first-round requests, recent receipts, and wages. They discount expected fees net of referrals by the underlying supplier’s predicted fulfillment fraction. They add that work to merchandise staffing within their cash and installed capacity. The quoted rate also applies at settlement. The supplier ships directly to the buyer. During seller clearing, direct and brokered firm orders can take the remaining sellable stock and freight budget. Fees and labor apply to the quantity shipped. Buyers skip an exhausted supplier during the remaining rounds for that good. In a single-round input market, buyers with an authorized seller shortfall get one additional search for their outstanding demand. A reported shortfall reduces confidence in that supplier, recovering over seven days. Brokers rank forwarded listings by expected delivered cost to active customers with established memberships, available and historically traded quantities, and expected commission. Each occupied map quadrant contributes its share of requested units. Within each quadrant, four groups accumulate demand and select candidates for a single representative destination. An integer approximation to the exponential draw weights candidates by demand. The draw depends on the buyer, broker, good, scenario seed and 30-day epoch. Actor ID resolves ties. Each buyer contributes up to the maximum size of one broker grant. Brokers with no participating members use their own location. Listings can pass through three broker relationships, with a share of the commission passed upstream at each hop. Railway quotes reuse cached carrier, tariff and travel time by station pair and delivery window. Scenario files can set `commercial_networks` to `"disabled"` for baseline search, `"relationships"` for direct supplier memory, `"information"` to add shared listings and free introductions, or `"enabled"` for paid brokerage.
-- **Flour mills.** A fully supplied mill with enough workers and orders can produce 2 tonnes of flour per seven days with one pair of windmill stones, 10 tonnes with a two-pair tower windmill (20–49 installed worker slots), or 24 tonnes with a four-pair watermill (50 or more slots). A medium or large mill that adopts steam power can run five pairs of stones and produce 32 tonnes per week when it has equipment, coal and wheat. Each tonne of flour uses 1.25 tonnes of wheat. Generated industrial food economies use these ratings. A scenario with explicitly authored firms can select them with `"milling": "Historical"` in its food policy.
-- **Firms and trade.** Producers hire workers and buy local inputs. Manufacturers can discount stock below historical cost when orders dry up, including the last partial batch. Goods produced after the market closes get a trading day before that markdown applies. When orders resume, manufacturers recheck local input prices so sales can fund replacements. They can restart with a trial batch once shelves are empty. Distributors carry each product’s quote forward and adjust it to that product’s stock and orders. Construction firms sell same-day work for buildings, business expansions and landlord upkeep. Unused construction capacity expires at the end of the day. Railways hire and pay crews to build and operate track. Each crew can operate four completed segments, and building the next segment takes another crew. Faster rail routes carry goods when capacity is available and the tariff is below the carting cost. Animal freight takes two worker-minutes per unit per travel day. Families pay the shelf price at stores and take their purchases home the same day. Distributors pay freight when collecting goods or delivering to businesses. Stores that buy directly from a factory pay for that shipment. Industrial sellers that adjust their prices offer remote delivery when the posted price covers the expected freight and the cost of replacing the goods. Their cost-based prices include the average freight they paid per unit sold that day. The sale reserves the road fare for the carrier at three minutes of the scenario wage per unit per travel day. If rail carries the order, the payer receives the difference. After commercial carriers pick up loads, households with a worker and time left can earn the remaining fares. Loads wait for a funded pickup and enough worker time. Buyers and sellers at the same location exchange goods without a freight fee. Daily audits check cash and goods conservation and restore the last audited state on failure.
-- **Ownership.** Households can start firms, receive dividends and collect rent through housing firms. After creditor claims clear, a recorded living child inherits the estate. When no recorded child survives, households in the same property region have priority. The nearest living household inherits, with equal distances resolved in registry order. Estates without a successor receive a staggered monthly review. Every 30 days, operating companies can bid for another company using cash above their reserves. They look first for the same product and business model. A buyer can enter a new line of business once its open sites together have capacity for 250 workers or it has 25 open sites. Smaller buyers require every open site in the target company to fit one of their existing lines. Each shareholder’s stubbornness is fixed by the seed. Profitable businesses command a higher asking price, and a sale requires every shareholder to agree. The sellers split the payment by their shares, and the buyer takes ownership of all sites.
+- Pick a register along the top: **Overview**, **Market**, **Industry**, **Population**, **Finance** or **Companies**.
+- Change **Time range** to update every chart.
+- Hover over a plot to mark the same day on every chart.
+- Open a chart to see exact values. Click a legend entry to isolate that series.
+- The regional survey shows where open sites cluster. Select **Bread shortage** to see unmet demand in each survey square.
+- Click a firm on the regional map to inspect its accounts.
+- **Companies** ranks businesses by worker capacity or daily cash profit. **Inspect site** shows one facility's accounts and its owner's stubbornness.
+- **Compare seed** overlays a second run.
+- The viewer follows your system appearance. The **Dark mode** switch in the footer overrides it for the session.
 
-Expansion preferences are fixed for each owner by the scenario seed. Commercial farms, mills, mines, railways and other industrial producers use the industrial expansion rate (80% by default) at any size. Distributors, bakeries, tailors and furniture workshops use the small-business rate (40% by default) below 20 worker slots. Landlords use the same cutoff measured in homes. At 20 or above, these businesses use the industrial rate.
+To run without a window, save results, or resume from a checkpoint, see the [command line reference](CODEBASE.md#command-line).
 
-Scenario files configure populations, production, research, credit, property and railways. [Example scenarios](scenarios/)
+## Simulations
+
+Every run starts from a scenario: a seed, a map, a population and a set of firms. You can generate one from a few options or write one as a JSON file. There are two economies. `industrial` is the default and uses all 22 goods. `agrarian` is a simpler food economy.
+
+**People**
+
+- People are grouped into cohorts. A cohort shares a budget, an inventory, a location and an employer.
+- People age, have children and form new households. They die of natural causes, dangerous work, hunger and cold.
+- Households buy bread and heating fuel first, then clothes, furniture and other goods.
+- Generated industrial populations start 90% rural. Farm households move to paid work when it pays for food, fuel, rent and the move.
+
+**Work**
+
+- Each day firms post wages and open jobs. Workers take jobs they can reach.
+- Firms raise wages when jobs stay unfilled and cut them when orders are weak.
+- Hires last 14 days, or 30 for miners. Landless farm workers sign for a year. Plot holders work by the day.
+- Workers tire from long hours.
+- Scenarios can add income tax, payroll charges, wage bargaining and strikes.
+
+**Farming and food**
+
+- Farms grow grain, flax, cotton and dye. The year has seasons, weather and one harvest, from 28 September to 27 October.
+- Mills turn grain into flour. Bakeries turn flour into bread. Farmers bake at home.
+- Cold days raise the need for coal and wood.
+
+**Industry**
+
+| Made | From |
+| --- | --- |
+| Grain, iron, coal, flax, wood, cotton, dye | Land and mines |
+| Flour | Grain |
+| Bread | Flour |
+| Steel | Iron and coal |
+| Linen | Flax |
+| Cloth | Cotton and dye |
+| Clothes | Cloth and linen |
+| Tools | Iron and wood |
+| Furniture | Wood and tools |
+| Glass | Coal |
+| Construction | Wood and tools |
+| Housing | Construction |
+| Locomotives | Steel and tools |
+| Railway (track and rail service) | Crews, with coal, steel and locomotives |
+| Luxury clothes | Clothes and dye |
+| Luxury furniture | Furniture and glass |
+
+- Firms plan shifts from their orders, stock and cash.
+- Firms can adopt better methods such as steam milling, the Bessemer process and power looms.
+- Scenarios can add research labs, equipment that wears out and natural resources that run down.
+
+**Trade and transport**
+
+- Households shop at stores. Stores buy from distributors or straight from producers. Grain dealers buy wheat from farms and sell it to mills.
+- Buyers search nearby sellers and compare delivered prices. Sellers move their prices with stock and orders.
+- Firms remember good suppliers. Brokers connect buyers with distant suppliers for a commission.
+- Goods travel by road cart. Railways lay track, hire crews and carry freight when rail is faster and cheaper.
+
+**Property, ownership and finance**
+
+- Landlords rent out homes. Households can fall behind on rent or lose their home. Construction firms build housing and business expansions.
+- Households start firms, own shares and receive dividends. Firms grow, go dormant and close.
+- Estates pass to children or neighbours. Companies can buy other companies.
+- Scenarios can add banks, loans with interest, and a support fund for poor households.
+
+**One day**
+
+Each simulated day runs the same nine phases:
+
+1. **Opening.** Deliveries due today arrive. Daily counters start from zero.
+2. **Observation.** Households are counted: who can work and who depends on them.
+3. **Proposal.** Firms plan production, set wages and post jobs. Carriers quote transport.
+4. **Commitment.** The labor market matches workers to jobs.
+5. **Work and payment.** People work and get paid. Firms pay rent. Railways run.
+6. **Provision and purchase.** Firms buy inputs. Households buy bread, fuel and other goods. Freight is booked and hauled.
+7. **Physical close.** Production finishes. Households eat and heat their homes. Deaths are recorded.
+8. **Accounts and decisions.** Books are updated, prices move and dividends are paid.
+9. **Audit.** Cash and goods are checked. The day is saved. Births, new firms and moves take effect.
+
+The codebase guide lists the exact rules in its [model reference](CODEBASE.md#model-reference).
+
 ## Crates
 
-The workspace splits into layers. Each crate depends only on crates listed above it.
+The workspace is split into layers. Each crate depends only on crates listed above it.
 
-| Crate | Contents |
+| Crate | What it holds |
 | --- | --- |
-| `bad_econ_domain` | Scenarios, state, checkpoints, observations and deterministic arithmetic. It runs on the CPU only. |
-| `bad_econ_compute` | GPU device, kernel system, parallel primitives, state word layout and audited snapshots. |
-| `bad_econ_analytics` | The analytical solver. |
-| `bad_econ_world` | The `World` every subsystem shares, the `Subsystem` trait, the actor ledger and configuration, the actor registry protocol, the commercial exchange layout, and the transport contract: each mode's network data, the routing vocabulary (`Mode`, `Delivery`, `Route`), the `TransportMode` trait every mode implements on the GPU (routes, crews, revenue, materials), the `TransportRuntime` trait for its daily lifecycle (quotes, operations, trade booking, hauling, close) and the `Transport` trait that builds the networks. |
-| `bad_econ_cartage` | The road mode, `Roads`: road tariffs, the freight payment split, cart crews and carter dispatch after the market. Network modes build on it for their access legs. |
-| `bad_econ_freight` | The rail mode, `Railways`: network construction, route and quote kernels, track crews and upkeep, and capacity booking during trade. |
-| `bad_econ_routing` | Composes the transport modes into `Modes`. It picks the best route for a delivery (road first, then each network mode), prices shipments, sums operator crews and revenue, runs each mode's daily lifecycle, and builds every mode's network through `Transports`. Markets and the economy reach transport only through this crate. |
-| `bad_econ_agents` | Household food, heating and home production, firm production and property. |
-| `bad_econ_markets` | Market search, exchange, orders, pricing and settlement, accounting, and the market-facing household behaviour: consumption, employment and mobility. |
-| `bad_econ_economy` | The economy subsystem: the fused economy kernel, daily phases and market rounds. |
-| `bad_econ_demography`, `bad_econ_enterprise`, `bad_econ_finance`, `bad_econ_research` | Subsystems that implement `Subsystem`. |
-| `bad_econ_simulation` | The `Simulation` that owns the world and its subsystems, runs each phase, commits registry growth and reports observations. |
+| `bad_econ_domain` | Scenarios, state, goods, checkpoints and observations. Plain Rust with no GPU code. |
+| `bad_econ_compute` | The GPU device, kernel launching, parallel building blocks and audited snapshots. |
+| `bad_econ_analytics` | A separate input-output solver behind the `analyze` command. |
+| `bad_econ_world` | The `World` that every subsystem shares, the `Subsystem` trait and the transport contract. |
+| `bad_econ_cartage` | Road transport: tariffs, cart crews and carter dispatch. |
+| `bad_econ_freight` | Rail transport: networks, routes, crews and capacity booking. |
+| `bad_econ_routing` | Combines road and rail and picks the best route for each delivery. |
+| `bad_econ_agents` | What households and firms do on their own: food, heating, production and property. |
+| `bad_econ_markets` | How they meet: search, orders, pricing, settlement, jobs, shopping and moving. |
+| `bad_econ_economy` | The economy subsystem: the daily phases and market rounds. |
+| `bad_econ_demography` | Births, aging and deaths. |
+| `bad_econ_enterprise` | Firm formation, ownership, dividends, inheritance and acquisitions. |
+| `bad_econ_finance` | Banks, loans and household support. |
+| `bad_econ_research` | Research projects, equipment wear, natural stocks and strikes. |
+| `bad_econ_simulation` | The `Simulation` that owns the world, runs each day and reports results. |
 | `bad_econ_viewer` | The Bevy viewer. |
-| `bad_econ` | The command-line binary, examples and the integration tests in `tests/`. |
+| `bad_econ` | The command-line program, examples and integration tests. |
 
-Each phase runs its subsystems in four slots: `Prepare`, `Open`, `Main` and `Close`. The simulation clears fault flags between `Prepare` and `Open` and checks them where a phase requires it. Within a slot, subsystems run in a fixed order: economy, demography, enterprise, research and finance. Each subsystem also saves and restores its audited buffers and writes its part of a downloaded `State`.
+## Test
 
-## Test and benchmark
+Tests run on the GPU, one at a time.
 
 ```sh
 cargo gpu-fast
 cargo gpu-full
-cargo gpu-10m --output target/gpu-10m.json
-cargo run --release -- benchmark --sizes 100000,1000000 --days 10
+cargo gpu-tests
 ```
 
-`gpu-fast` runs the smoke tests. `gpu-full` runs the regression suite, including viewer tests. `benchmark` splits startup into scenario, device and simulation setup and reports the median and slowest measured day. Add `--determinism verified` to rerun each benchmark from the same start and require the same final state hash. [Audit and analytics benchmarks](examples/)
+- `gpu-fast` runs six smoke tests.
+- `gpu-full` runs every test in the workspace, including the viewer tests.
+- `gpu-tests` runs the same tests split across four parallel shards and reports any test that failed or did not run.
 
-Set `BAD_ECON_PROFILE_DAY_SPAN=1` to make `benchmark` print a `DAY_SPAN` record with the device time and fixed-price output of each day listed in `BAD_ECON_PROFILE_DAY` (comma-separated, default 30).
+Golden tests compare each day's state hash with the files in [`tests/golden/`](tests/golden/). After an intended change to the model, rewrite them with `BAD_ECON_BLESS=1`.
 
-The regional directory indexes distributor sites and updates when sites enter or move between regions. Each commercial buyer indexes its suppliers and brokers by good using portfolio slot bitmasks. The live and audited portfolios occupy a separate GPU allocation. A change in membership invalidates those slots. Brokers retain supplier identities and referral routes separately for each good. They check dependencies each round and rerank affected routes through up to three links. Customer geography is sampled at the first round of each input market. Buyers resolve current price and sellable stock at the supplier. Recent authorized demand and shipments lose half their weight each day. Expected fill uses both the supplier’s shipment history and the stock available against that demand. A broker can skip wider discovery only when expected fill and past volume on the route cover the buyer’s order. Buyers that need discovery enter a compact GPU queue. One 32-lane workgroup compares broker listings for a queued buyer. Metal uses bounded discovery dispatches and other GPU backends dispatch from the queue length. Initial and retry allocation group active requests by broker. Initial groups of up to 32 that fit one workgroup compare seeded priorities in shared memory. Larger groups and retries find the priority cutoff that fits remaining labor.
-
-`gpu-10m` measures 60 days after four warm-up days with 10 million people, seed 40, and both cohort sizes set to 10. It checks the final state against a separate run. The report counts calls to CubeCL read APIs made through the simulation device helpers on the benchmark thread during the measured days. For other cohort sizes, pass `--worker-cohort-size` and `--farmer-cohort-size` to `benchmark` directly.
-
-To time day advancement in the viewer worker with one million people, run the release benchmark below. It measures 60 days after two warm-up days and includes publishing each daily snapshot. Rendering and playback delays are outside the timer.
+To measure speed:
 
 ```sh
-cargo test --locked --release -p bad_econ_viewer --lib benchmark_million_people_viewer_days_on_gpu -- --ignored --nocapture
+cargo run --release -- benchmark --sizes 100000,1000000 --days 10
+cargo gpu-10m --output target/gpu-10m.json
 ```
+
+`benchmark` reports startup time and the median and slowest day. `gpu-10m` runs 10 million people for 60 days and checks the final state against a second run. See [testing and benchmarks](CODEBASE.md#testing-and-benchmarks) for the rest.
