@@ -30,7 +30,7 @@ pub(super) enum SearchExecution {
     Plane,
     Cached,
     Grain,
-    SpatialFuel,
+    SpatialRetail,
 }
 
 #[derive(Clone, Copy)]
@@ -346,22 +346,23 @@ impl SearchProbe {
                         config.tables(),
                         parameters,
                         StatusReset::Full,
-                        SearchStage::Supply(SupplyStep::Index).program(config),
+                        SearchStage::Index(IndexStep::Records(SupplyRecords::Indexed))
+                            .program(config),
                     )
                 },
             );
             SearchLaunch::new(&simulation).search_followups(
                 parameters,
                 StatusReset::Full,
-                SearchStage::Supply(SupplyStep::Index).program(config),
+                SearchStage::Index(IndexStep::Records(SupplyRecords::Indexed)).program(config),
             );
             if matches!(parameters.market, MarketFlag::Consumer(_)) {
                 for stage in [
-                    SearchStage::Supply(SupplyStep::EmptySort),
-                    SearchStage::Supply(SupplyStep::EmptyBounds),
+                    SearchStage::Index(IndexStep::Order(MemberOrder::Location)),
+                    SearchStage::Index(IndexStep::EmptyBounds),
                 ] {
                     let invocations = match stage {
-                        SearchStage::Supply(SupplyStep::EmptyBounds) => {
+                        SearchStage::Index(IndexStep::EmptyBounds) => {
                             empty_bounds_invocations(count, parameters.scan)
                         }
                         _ => count,
@@ -390,19 +391,23 @@ impl SearchProbe {
                         config.tables(),
                         parameters,
                         StatusReset::Full,
-                        SearchStage::Supply(SupplyStep::GrainFirms).program(config),
+                        SearchStage::Index(IndexStep::Records(SupplyRecords::Grain(
+                            FirmList::Collect,
+                        )))
+                        .program(config),
                     )
                 },
             );
             SearchLaunch::new(&simulation).search_followups(
                 parameters,
                 StatusReset::Full,
-                SearchStage::Supply(SupplyStep::GrainFirms).program(config),
+                SearchStage::Index(IndexStep::Records(SupplyRecords::Grain(FirmList::Collect)))
+                    .program(config),
             );
         }
         let stage = match execution {
             SearchExecution::Prepare => SearchStage::Prepare(PreparationRound::First),
-            SearchExecution::SpatialFuel => SearchStage::Fuel,
+            SearchExecution::SpatialRetail => SearchStage::Retail(OfferList::Spatial),
             SearchExecution::Cached => SearchStage::Match(MatchPlan {
                 source: SupplySource::Index,
                 queue: JobQueue::Searches,
@@ -419,7 +424,7 @@ impl SearchProbe {
         MarketSearch::launch_tiled(
             device,
             match execution {
-                SearchExecution::SpatialFuel => Tiling::whole(
+                SearchExecution::SpatialRetail => Tiling::whole(
                     ITEMS,
                     count.div_ceil(workgroup as usize) * workgroup as usize,
                     workgroup,
@@ -638,7 +643,7 @@ impl SearchProbe {
         let device = &simulation.world.device;
         let config = &simulation.world.economy.config;
         let count = self.state.actors.len();
-        let stage = SearchStage::Supply(SupplyStep::EmptySort);
+        let stage = SearchStage::Index(IndexStep::Order(MemberOrder::Location));
         MarketSearch::launch_tiled(
             device,
             Tiling::whole(ITEMS, count, device.workgroup()),
@@ -688,14 +693,14 @@ impl<'a> SearchLaunch<'a> {
             .followups(program.options.collection, program.options.buyers)
             .into_iter()
             .chain(match program.stage {
-                SearchStage::Supply(SupplyStep::Index) => {
-                    vec![SearchStage::Supply(SupplyStep::FoldQuotes)]
+                SearchStage::Index(IndexStep::Records(SupplyRecords::Indexed)) => {
+                    vec![SearchStage::Index(IndexStep::MinimumQuotes)]
                 }
                 _ => Vec::new(),
             })
             .for_each(|stage| {
                 let tiling = match stage {
-                    SearchStage::Supply(SupplyStep::FoldQuotes) => {
+                    SearchStage::Index(IndexStep::MinimumQuotes) => {
                         Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup())
                     }
                     _ => Tiling::whole(ITEMS, config.actors as usize, device.workgroup()),

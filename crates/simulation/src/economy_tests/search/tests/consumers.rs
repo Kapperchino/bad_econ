@@ -404,7 +404,7 @@ fn deferred_consumer_quantity_preserves_wide_budgets_and_empty_requests_on_gpu()
                 };
                 probe.state.set(Field::inventory(good), firm, stock);
             }
-            let outcome = probe.outcome(SearchExecution::SpatialFuel)?;
+            let outcome = probe.outcome(SearchExecution::SpatialRetail)?;
             assert_ne!(
                 outcome.proposal[ProposalLayout::ACTOR],
                 NO_ACTOR,
@@ -429,7 +429,7 @@ fn spatial_fuel_search_preserves_dispatch_buffers_across_workgroups_on_gpu() -> 
             SupplyCase::Unaffordable,
         ] {
             let mut probe = SearchProbe::new(case, 128, Market::Consumer(good))?;
-            let expected = probe.outcome(SearchExecution::SpatialFuel)?;
+            let expected = probe.outcome(SearchExecution::SpatialRetail)?;
             let expected_proposals = probe
                 .simulation
                 .world
@@ -448,7 +448,7 @@ fn spatial_fuel_search_preserves_dispatch_buffers_across_workgroups_on_gpu() -> 
                 probe.simulation.world.device.set_workgroup(workgroup)?;
                 assert_eq!(
                     probe.actor_outcome(
-                        SearchExecution::SpatialFuel,
+                        SearchExecution::SpatialRetail,
                         workgroup,
                         CacheRefresh::Reset,
                         0

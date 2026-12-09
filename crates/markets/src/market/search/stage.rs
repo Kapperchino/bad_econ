@@ -1,3 +1,4 @@
+use super::order::MemberOrder;
 use super::*;
 use bad_econ_compute::capabilities::{Backend, Platform};
 use bad_econ_compute::parallel::ScanMode;
@@ -23,11 +24,10 @@ pub enum StatusReset {
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum SearchStage {
-    Supply(SupplyStep),
+    Index(IndexStep),
     Prepare(PreparationRound),
     Match(MatchPlan),
-    Fuel,
-    BreadOffers,
+    Retail(OfferList),
     Collect(LocalCollection),
     Checkout(CheckoutStep),
     Exchange(ExchangeStep),
@@ -37,18 +37,35 @@ pub enum SearchStage {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum SupplyStep {
-    Index,
-    QuoteMasks,
-    EmptySort,
+pub enum IndexStep {
+    Records(SupplyRecords),
+    Order(MemberOrder),
+    PriceLists,
     EmptyBounds,
-    ListInputOffers,
-    IndexStapleShops,
-    IndexLocalShops,
-    GrainFirms,
-    RefreshGrain,
-    RoadCandidates,
-    FoldQuotes,
+    MinimumQuotes,
+    QuoteMasks,
+    LocalShops,
+    RoadTiles,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum SupplyRecords {
+    Indexed,
+    Listed,
+    Staple,
+    Grain(FirmList),
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum FirmList {
+    Collect,
+    Retain,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum OfferList {
+    Spatial,
+    PriceRanked,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -110,10 +127,8 @@ pub enum LocalCollection {
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum CheckoutStep {
-    OrderShops,
     Rank,
     Allot,
-    ListOffers,
     SortTiles,
     SortRanged,
     MergeTiles,
@@ -222,7 +237,10 @@ impl ProgramOptions {
                 input_offers: self.input_offers,
                 ..defaults
             },
-            SearchStage::Supply(SupplyStep::Index | SupplyStep::EmptySort) => Self {
+            SearchStage::Index(
+                IndexStep::Records(SupplyRecords::Indexed)
+                | IndexStep::Order(MemberOrder::Location),
+            ) => Self {
                 directory: self.directory,
                 ..defaults
             },
@@ -267,7 +285,7 @@ impl SearchStage {
     fn suppliers(self, config: &Configuration) -> SupplierSearch {
         let shipment_speed = config.shipment_speed;
         match self {
-            Self::Match(_) | Self::Fuel | Self::BreadOffers => match config.spatial_side {
+            Self::Match(_) | Self::Retail(_) => match config.spatial_side {
                 1 if config.map_size <= config.search_radius => {
                     SupplierSearch::SingleCell { shipment_speed }
                 }
@@ -371,7 +389,9 @@ impl SearchStage {
             (Self::Prepare(PreparationRound::Capture), _) => Some(AppendSet::Candidates),
             (Self::Prepare(PreparationRound::Selected), _) => Some(AppendSet::Selected),
             (Self::Collect(_), _) => Some(AppendSet::Local),
-            (Self::Supply(SupplyStep::GrainFirms), _) => Some(AppendSet::GrainFirms),
+            (Self::Index(IndexStep::Records(SupplyRecords::Grain(FirmList::Collect))), _) => {
+                Some(AppendSet::GrainFirms)
+            }
             (
                 Self::Match(MatchPlan {
                     queue: JobQueue::Searches,
@@ -426,7 +446,7 @@ impl SearchStage {
                     source: SupplySource::Index,
                     ..
                 })
-                | Supply(SupplyStep::EmptySort)
+                | Index(IndexStep::Order(MemberOrder::Location))
                 | Filter(FilterStep::Buyers)
                 | Prepare(PreparationRound::First | PreparationRound::Capture)
                 | Checkout(CheckoutStep::Allot)
@@ -451,16 +471,17 @@ impl SearchStage {
         use Population::*;
         let backend = context.backend;
         match self {
-            Self::Supply(step) => match step {
-                SupplyStep::Index => Grid::Elements(IndexLanes),
-                SupplyStep::QuoteMasks
-                | SupplyStep::ListInputOffers
-                | SupplyStep::IndexStapleShops => Grid::Elements(Members),
-                SupplyStep::EmptySort | SupplyStep::FoldQuotes => Grid::Fixed(1),
-                SupplyStep::EmptyBounds => Grid::Elements(EmptyBoundsLanes),
-                SupplyStep::IndexLocalShops => Grid::Elements(LocalTiles),
-                SupplyStep::GrainFirms | SupplyStep::RefreshGrain => Grid::Elements(Buyers),
-                SupplyStep::RoadCandidates => Grid::Fixed(road::SIDE.pow(2)),
+            Self::Index(step) => match step {
+                IndexStep::Records(SupplyRecords::Indexed) => Grid::Elements(IndexLanes),
+                IndexStep::Records(SupplyRecords::Listed | SupplyRecords::Staple)
+                | IndexStep::QuoteMasks => Grid::Elements(Members),
+                IndexStep::Records(SupplyRecords::Grain(_)) => Grid::Elements(Buyers),
+                IndexStep::Order(_) | IndexStep::PriceLists | IndexStep::MinimumQuotes => {
+                    Grid::Fixed(1)
+                }
+                IndexStep::EmptyBounds => Grid::Elements(EmptyBoundsLanes),
+                IndexStep::LocalShops => Grid::Elements(LocalTiles),
+                IndexStep::RoadTiles => Grid::Fixed(road::SIDE.pow(2)),
             },
             Self::Prepare(round) => match (round, backend) {
                 (PreparationRound::Selected, Backend::Metal) => Grid::PersistentUnits(Buyers),
@@ -468,15 +489,13 @@ impl SearchStage {
                 _ => Grid::Elementwise,
             },
             Self::Match(_) => Grid::Jobs,
-            Self::Fuel | Self::BreadOffers => Grid::Elements(Buyers),
+            Self::Retail(_) => Grid::Elements(Buyers),
             Self::Collect(_) => match backend {
                 Backend::Metal => Grid::PersistentUnits(Buyers),
                 _ => Grid::Units(Buyers),
             },
             Self::Checkout(step) => match step {
-                CheckoutStep::OrderShops | CheckoutStep::ListOffers | CheckoutStep::Allot => {
-                    Grid::Fixed(1)
-                }
+                CheckoutStep::Allot => Grid::Fixed(1),
                 CheckoutStep::Rank => Grid::Elements(Buyers),
                 CheckoutStep::SortTiles | CheckoutStep::SortRanged => Grid::CheckoutTiles,
                 CheckoutStep::MergeTiles | CheckoutStep::Post => Grid::Elements(SortedOrders),

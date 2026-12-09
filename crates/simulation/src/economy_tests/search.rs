@@ -17,7 +17,6 @@ use bad_econ_economy::market::search::stage::SearchStage;
 use bad_econ_economy::market::search::stage::ShopDirectory;
 use bad_econ_economy::market::search::stage::StapleShops;
 use bad_econ_economy::market::search::stage::StatusReset;
-use bad_econ_economy::market::search::stage::SupplyStep;
 use bad_econ_economy::market::search::stage::*;
 use bad_econ_economy::market::search::*;
 use bad_econ_economy::prelude::*;

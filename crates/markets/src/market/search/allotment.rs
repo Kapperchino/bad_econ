@@ -1,8 +1,9 @@
+use super::price_lists::PriceLists;
 use super::*;
 use bad_econ_compute::gpu::device::MAX_WORKGROUP_SIZE;
 use bad_econ_compute::parallel::bits::{next_power_of_two, pack_pair};
 
-const SORTED: usize = 2048;
+const SORTED: usize = order::ORDER_LIMIT as usize;
 const BATCH: usize = MAX_WORKGROUP_SIZE as usize;
 const SPAN: u32 = 8;
 const RING: usize = BATCH * (SPAN as usize + 1);
@@ -17,6 +18,7 @@ pub struct ShopAllotment<'a> {
     scratch: Words,
     control: Box<[u32]>,
     parameters: &'a EconomyParameters,
+    prices: PriceLists<'a>,
 }
 
 #[derive(CubeType)]
@@ -108,6 +110,7 @@ impl<'a> ShopAllotment<'a> {
             scratch: input.scratch.clone(),
             control: input.control.clone(),
             parameters: &input.parameters,
+            prices: PriceLists::new(input),
         }
     }
 
@@ -141,7 +144,7 @@ impl<'a> ShopAllotment<'a> {
         let actors = self.config.actors;
         let jobs = self.control[SEARCHES_WORD];
         let mut keys = Shared::<[u64]>::new_slice(SORTED);
-        let list = self.list_shops(jobs, &mut keys, members);
+        let list = self.list_shops(jobs, members);
         let mut ring = Shared::<[u32]>::new_slice(RING);
         let mut entries = Shared::<[u32]>::new_slice(BATCH);
         let mut takes = Shared::<[u32]>::new_slice(BATCH);
@@ -301,8 +304,7 @@ impl<'a> ShopAllotment<'a> {
     fn exhaust(&mut self, claim: &Claim, claimed: u32, remaining: u32, priority: u32) {
         let actors = self.config.actors;
         if claim.take >= remaining - claimed {
-            let member = Columns::<BreadColumn>::new(&self.searches, actors)
-                .get(BreadColumn::Shops, claim.entry);
+            let member = self.prices.stocked(claim.entry);
             ColumnsMut::<BreadColumn>::new(&self.searches, actors).set(
                 BreadColumn::Threshold,
                 member,
@@ -354,7 +356,7 @@ impl<'a> ShopAllotment<'a> {
         let mut any = Pick::none(list.stores);
         let mut entry = select(pending && !equal(shopper.wanted, zero()), open, list.count);
         while entry < list.count {
-            let member = bread.get(BreadColumn::Shops, entry);
+            let member = self.prices.stocked(entry);
             let supply = index::Supply::load(&self.scratch, member);
             let seller = sellers.seller(member);
             let trip = shopper.location.distance_to(
@@ -386,7 +388,7 @@ impl<'a> ShopAllotment<'a> {
         let pick = known.or(&any);
         let supply = index::Supply::load(
             &self.scratch,
-            bread.get(BreadColumn::Shops, min(pick.entry, max(list.count, 1) - 1)),
+            self.prices.stocked(min(pick.entry, max(list.count, 1) - 1)),
         );
         let wanted = minimum(
             minimum(shopper.wanted, divide(shopper.budget, max(supply.quote, 1))),
@@ -403,7 +405,7 @@ impl<'a> ShopAllotment<'a> {
         }
     }
 
-    fn list_shops(&mut self, jobs: u32, keys: &mut Shared<[u64]>, members: &Members) -> ShopList {
+    fn list_shops(&mut self, jobs: u32, members: &Members) -> ShopList {
         let actors = self.config.actors;
         let stores = SpatialView::new(&self.spatial, self.config).seller_count();
         let mut member = members.unit;
@@ -415,42 +417,25 @@ impl<'a> ShopAllotment<'a> {
             );
             member += members.width;
         }
-        let sorted = stores <= comptime!(SORTED as u32);
-        let considered = select(jobs == 0, 0u32, stores);
-        let count = if sorted {
-            self.sort_shops(considered, keys, members)
-        } else {
-            self.gather_shops(considered, members)
-        };
+        let count = select(jobs == 0, 0u32, self.prices.stocked_count());
+        let mut entry = members.unit;
+        while entry < count {
+            ColumnsMut::<BreadColumn>::new(&self.searches, actors).set(
+                BreadColumn::Remaining,
+                entry,
+                index::Supply::load(&self.scratch, self.prices.stocked(entry))
+                    .available
+                    .extract(LOW_WORD),
+            );
+            entry += members.width;
+        }
         sync_storage();
         sync_cube();
         ShopList {
             count,
             stores,
-            sorted,
+            sorted: self.prices.indexed(),
         }
-    }
-
-    fn sort_shops(&mut self, stores: u32, keys: &mut Shared<[u64]>, members: &Members) -> u32 {
-        let length = next_power_of_two(stores);
-        let mut stocked = 0u32;
-        let mut slot = members.unit;
-        while slot < length {
-            let supply = index::Supply::load(&self.scratch, min(slot, max(stores, 1) - 1));
-            let listed = slot < stores && supply.offered;
-            keys[slot as usize] =
-                select(listed, pack_pair(supply.quote, slot), u64::cast_from(-1i64));
-            stocked += u32::cast_from(listed);
-            slot += members.width;
-        }
-        let count = parallel::scan_prefix(stocked, comptime!(self.parameters.scan), members).total;
-        bad_econ_compute::parallel::sort::sort_pairs(keys, length, members);
-        let mut entry = members.unit;
-        while entry < count {
-            self.list_shop(entry, u32::cast_from(keys[entry as usize]));
-            entry += members.width;
-        }
-        count
     }
 
     fn sort_jobs(
@@ -481,39 +466,6 @@ impl<'a> ShopAllotment<'a> {
         }
         sync_cube();
         jobs
-    }
-
-    fn gather_shops(&mut self, stores: u32, members: &Members) -> u32 {
-        let mut count = 0u32;
-        let mut base = 0u32;
-        while base < stores {
-            let member = base + members.unit;
-            let supply = index::Supply::load(&self.scratch, min(member, stores - 1));
-            let listed = member < stores && supply.offered;
-            let prefix = parallel::scan_prefix(
-                u32::cast_from(listed),
-                comptime!(self.parameters.scan),
-                members,
-            );
-            if listed {
-                self.list_shop(count + prefix.inclusive - 1, member);
-            }
-            count += prefix.total;
-            base += members.width;
-        }
-        count
-    }
-
-    fn list_shop(&mut self, entry: u32, member: u32) {
-        let mut columns = ColumnsMut::<BreadColumn>::new(&self.searches, self.config.actors);
-        columns.set(BreadColumn::Shops, entry, member);
-        columns.set(
-            BreadColumn::Remaining,
-            entry,
-            index::Supply::load(&self.scratch, member)
-                .available
-                .extract(LOW_WORD),
-        );
     }
 }
 

@@ -46,18 +46,21 @@ use layout::*;
 pub use layout::{BreadColumn, InputColumn, SearchColumn};
 use stage::*;
 pub use stage::{
-    BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid, JobQueue,
-    LaunchContext, LocalCollection, MatchPlan, OrderCollection, Population, PreparationRound,
-    SearchBuyers, ShopDirectory, StapleShops, SupplyStep, Workgroup,
+    BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, FirmList, Grid, IndexStep,
+    JobQueue, LaunchContext, LocalCollection, MatchPlan, OfferList, OrderCollection, Population,
+    PreparationRound, SearchBuyers, ShopDirectory, StapleShops, SupplyRecords, Workgroup,
 };
 pub use stage::{ProgramOptions, SearchStage, StatusReset};
 pub mod filter;
-pub mod fuel;
 pub mod grain;
 pub mod index;
 pub mod knowledge;
 pub(crate) use knowledge::ShopKnowledge;
 pub mod local;
+pub mod order;
+pub use order::MemberOrder;
+pub mod price_lists;
+pub mod retail;
 pub use index::SupplySource;
 pub mod quotes;
 pub use bad_econ_world::regions;
@@ -67,14 +70,15 @@ use append::AppendLists;
 use bread::BreadCheckout;
 use exchange::{BrokerReservations, ExchangeRequests, QuoteExchange};
 use filter::OrderFilter;
-use fuel::FuelMatching;
 use grain::GrainSupply;
 use index::SupplyIndex;
 use local::{LocalSearch, LocalShops};
 use matching::SupplierMatching;
 use prepare::BuyerPreparation;
+use price_lists::PriceLists;
 use queue::CheckoutTiles;
 use quotes::QuoteSource;
+use retail::RetailSearch;
 use road::RoadCandidates;
 use wholesale::WholesaleOffers;
 
@@ -143,19 +147,12 @@ impl Kernel for MarketSearch {
                 }
                 if input.control[LATCH_WORD] == 0 {
                     match comptime!(input.program.stage) {
-                        SearchStage::Supply(step) => input.index_supply(step, &members),
+                        SearchStage::Index(step) => input.build_index(step, &members),
                         SearchStage::Prepare(round) => input.prepare_buyers(round, &members),
                         SearchStage::Match(plan) => {
                             SupplierMatching::new(&input).match_suppliers(plan, &members)
                         }
-                        SearchStage::Fuel => FuelMatching::new(&input).match_fuel(&members),
-                        SearchStage::BreadOffers => {
-                            if BreadCheckout::new(&input).indexed() {
-                                BreadCheckout::new(&input).search(&members);
-                            } else {
-                                FuelMatching::new(&input).match_fuel(&members);
-                            }
-                        }
+                        SearchStage::Retail(list) => input.search_retail(list, &members),
                         SearchStage::Collect(collection) => {
                             LocalSearch::new(&input).collect_local(collection, &members)
                         }
@@ -240,10 +237,12 @@ impl SearchInput {
         }
     }
 
-    fn index_supply(&mut self, #[comptime] step: SupplyStep, members: &Members) {
+    fn build_index(&mut self, #[comptime] step: IndexStep, members: &Members) {
         match comptime!(step) {
-            SupplyStep::Index => SupplyIndex::new(self).build_supplier_index(members),
-            SupplyStep::QuoteMasks => {
+            IndexStep::Records(records) => self.write_records(records, members),
+            IndexStep::Order(MemberOrder::Price) => PriceLists::new(self).order(members),
+            IndexStep::PriceLists => PriceLists::new(self).list(members),
+            IndexStep::QuoteMasks => {
                 let firms = SpatialView::single_cell(&self.spatial, &self.config).firm_count();
                 quotes::index_quote_masks(
                     &mut self.spatial,
@@ -252,7 +251,7 @@ impl SearchInput {
                     members,
                 );
             }
-            SupplyStep::EmptySort => empty::sort(
+            IndexStep::Order(MemberOrder::Location) => empty::sort(
                 &self.config,
                 &self.spatial,
                 &mut self.scratch,
@@ -261,7 +260,7 @@ impl SearchInput {
                 comptime!(self.program.options.directory),
                 members,
             ),
-            SupplyStep::EmptyBounds => empty::bounds(
+            IndexStep::EmptyBounds => empty::bounds(
                 &self.actors.clone(),
                 &self.config,
                 &self.spatial,
@@ -269,19 +268,42 @@ impl SearchInput {
                 comptime!(self.parameters.scan),
                 members,
             ),
-            SupplyStep::RefreshGrain => GrainSupply::new(self).refresh_supply(members),
-            SupplyStep::GrainFirms => GrainSupply::new(self).collect_firms(members),
-            SupplyStep::ListInputOffers => {
+            IndexStep::MinimumQuotes => SupplyIndex::new(self).fold_quotes(members),
+            IndexStep::LocalShops => LocalShops::new(self).index_pickups(members),
+            IndexStep::RoadTiles => RoadCandidates::new(self).prepare(members),
+        }
+    }
+
+    fn write_records(&mut self, #[comptime] records: SupplyRecords, members: &Members) {
+        match comptime!(records) {
+            SupplyRecords::Indexed => SupplyIndex::new(self).build_supplier_index(members),
+            SupplyRecords::Listed => {
                 WholesaleOffers::new(self).refresh_offers(members);
                 SupplyIndex::new(self).list_input_offers(members);
             }
-            SupplyStep::IndexLocalShops => LocalShops::new(self).index_pickups(members),
-            SupplyStep::IndexStapleShops => {
+            SupplyRecords::Staple => {
                 WholesaleOffers::new(self).refresh_offers(members);
                 LocalShops::new(self).index_staple_shops(members);
             }
-            SupplyStep::FoldQuotes => SupplyIndex::new(self).fold_quotes(members),
-            SupplyStep::RoadCandidates => RoadCandidates::new(self).prepare(members),
+            SupplyRecords::Grain(FirmList::Collect) => {
+                GrainSupply::new(self).collect_firms(members)
+            }
+            SupplyRecords::Grain(FirmList::Retain) => {
+                GrainSupply::new(self).refresh_supply(members)
+            }
+        }
+    }
+
+    fn search_retail(&mut self, #[comptime] list: OfferList, members: &Members) {
+        match comptime!(list) {
+            OfferList::Spatial => RetailSearch::new(self).match_offers(members),
+            OfferList::PriceRanked => {
+                if PriceLists::new(self).indexed() {
+                    PriceLists::new(self).search(members);
+                } else {
+                    RetailSearch::new(self).match_offers(members);
+                }
+            }
         }
     }
 
@@ -327,10 +349,8 @@ impl SearchInput {
 
     fn checkout(&mut self, #[comptime] step: CheckoutStep, members: &Members) {
         match comptime!(step) {
-            CheckoutStep::OrderShops => BreadCheckout::new(self).order_shops(members),
             CheckoutStep::Rank => ShopAllotment::new(self).rank(members),
             CheckoutStep::Allot => ShopAllotment::new(self).allot(members),
-            CheckoutStep::ListOffers => BreadCheckout::new(self).list_offers(members),
             CheckoutStep::SortTiles => {
                 CheckoutTiles::new(self).sort(comptime!(queue::TileRanges::Deferred), members)
             }

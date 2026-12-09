@@ -42,7 +42,6 @@ pub enum BreadColumn {
     ByPriority = 16,
     Threshold = 19,
     Remaining = 20,
-    Shops = 21,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

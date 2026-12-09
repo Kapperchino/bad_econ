@@ -1,3 +1,4 @@
+use super::order::MemberOrder;
 use super::*;
 use bad_econ_compute::parallel::bits::next_power_of_two;
 use bad_econ_compute::storage::rows::{RecordView, RecordViewMut, word_layout};
@@ -10,7 +11,7 @@ pub struct SupplierCacheLayout {
 
 impl SupplierCacheLayout {
     pub const INLINE_WORDS: usize = 8;
-    pub const SUPPLIER_LIMIT: usize = 2048;
+    pub const SUPPLIER_LIMIT: usize = order::ORDER_LIMIT as usize;
 
     pub fn new(actors: &ActorRows) -> Self {
         let mut producers = PerGood::<usize>::default();
@@ -38,7 +39,7 @@ impl SupplierCacheLayout {
 }
 
 pub(super) const BLOCK: u32 = 8;
-pub const LIMIT: u32 = SupplierCacheLayout::SUPPLIER_LIMIT as u32;
+pub const LIMIT: u32 = order::ORDER_LIMIT;
 const INLINE_WORDS: u32 = SupplierCacheLayout::INLINE_WORDS as u32;
 const FIELDS: u32 = BoundRecord::WORDS as u32;
 const CACHE_STATE_BITS: u32 = 4;
@@ -262,45 +263,18 @@ pub fn sort(
                 position += members.width;
             }
         } else {
-            let mut sorted = Shared::<[u32]>::new_slice(LIMIT as usize);
-            let length = 1u32 << (32 - (count - 1).leading_zeros());
-            let mut position = members.unit;
-            while position < length {
-                let mut packed = max_word();
-                if position < count {
-                    packed = (Columns::<ScratchRegion>::new(&*scratch, config.actors)
-                        .get(ScratchRegion::EMPTY_KEYS, position)
-                        << 11)
-                        | position;
-                }
-                sorted[position as usize] = packed;
-                position += members.width;
-            }
-            sync_cube();
-            let mut width = 2u32;
-            while width <= length {
-                let mut stride = width / 2;
-                while stride > 0 {
-                    let mut position = members.unit;
-                    while position < length {
-                        let other = position ^ stride;
-                        if other > position {
-                            let low = min(sorted[position as usize], sorted[other as usize]);
-                            let high = max(sorted[position as usize], sorted[other as usize]);
-                            let ascending = position & width == 0;
-                            sorted[position as usize] = select(ascending, low, high);
-                            sorted[other as usize] = select(ascending, high, low);
-                        }
-                        position += members.width;
-                    }
-                    sync_cube();
-                    stride /= 2;
-                }
-                width *= 2;
-            }
+            let mut sorted = Shared::<[u64]>::new_slice(LIMIT as usize);
+            order::order_members(
+                &*scratch,
+                config.actors,
+                &mut sorted,
+                count,
+                comptime!(MemberOrder::Location),
+                members,
+            );
             let mut position = members.unit;
             while position < count {
-                let member = sorted[position as usize] & (LIMIT - 1);
+                let member = u32::cast_from(sorted[position as usize]);
                 ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
                     ScratchRegion::SORTED_MEMBERS,
                     position,

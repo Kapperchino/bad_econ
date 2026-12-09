@@ -194,13 +194,13 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
                 .set(Field::inventory(good), actor, u64::MAX / 1000);
         }
         let expected =
-            quota.actor_outcome(SearchExecution::SpatialFuel, 32, CacheRefresh::Reset, 0)?;
+            quota.actor_outcome(SearchExecution::SpatialRetail, 32, CacheRefresh::Reset, 0)?;
         assert_eq!(expected.proposal[ProposalLayout::ACTOR], 1);
         assert!(expected.proposal[ProposalLayout::QUANTITY_HIGH] > 0);
         for workgroup in [64, 256] {
             assert_eq!(
                 quota.actor_outcome(
-                    SearchExecution::SpatialFuel,
+                    SearchExecution::SpatialRetail,
                     workgroup,
                     CacheRefresh::Reset,
                     0
@@ -218,7 +218,7 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
             for rotation in [0, 5] {
                 let probe = delivery_score_probe(good, rotation, case)?;
                 let expected = probe.actor_outcome(
-                    SearchExecution::SpatialFuel,
+                    SearchExecution::SpatialRetail,
                     32,
                     CacheRefresh::Reset,
                     0,
@@ -237,7 +237,7 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
                 for workgroup in [64, 256] {
                     assert_eq!(
                         probe.actor_outcome(
-                            SearchExecution::SpatialFuel,
+                            SearchExecution::SpatialRetail,
                             workgroup,
                             CacheRefresh::Reset,
                             0

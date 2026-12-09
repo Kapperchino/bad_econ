@@ -8,8 +8,23 @@ enum ScanPopulation {
 }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Shoppers {
+    Pooled,
+    Sampled,
+}
+
+impl Shoppers {
+    fn of(market: MarketFlag) -> Self {
+        match market {
+            MarketFlag::Household => Self::Pooled,
+            _ => Self::Sampled,
+        }
+    }
+}
+
 #[derive(CubeType)]
-struct FuelBuyer {
+struct RetailBuyer {
     id: u32,
     wanted: Ticks,
     purchasing_power: Ticks,
@@ -26,7 +41,7 @@ struct FuelBuyer {
 }
 
 #[derive(CubeType)]
-struct FuelCell {
+struct RetailCell {
     scan: CellScan,
     cursor: u32,
 }
@@ -39,7 +54,7 @@ struct EmptyRoute {
 }
 
 #[derive(CubeType)]
-struct FuelOffers {
+struct RetailOffers {
     chosen: u32,
     trip: u32,
     price: u32,
@@ -58,15 +73,19 @@ struct FuelOffers {
 }
 
 #[cube]
-impl FuelOffers {
-    fn new(#[comptime] pooled: bool) -> FuelOffers {
-        FuelOffers {
+impl RetailOffers {
+    fn new(#[comptime] shoppers: Shoppers) -> RetailOffers {
+        let remaining = match comptime!(shoppers) {
+            Shoppers::Pooled => u32::MAX,
+            Shoppers::Sampled => DISCOVERY_CANDIDATES,
+        };
+        RetailOffers {
             chosen: no_actor(),
             trip: 0u32,
             price: 0u32,
             available: zero(),
             best: max_word(),
-            remaining: select(pooled, u32::MAX, DISCOVERY_CANDIDATES),
+            remaining,
             seen_supply: false,
             empty_seller: no_actor(),
             empty_trip: 0u32,
@@ -84,17 +103,12 @@ impl FuelOffers {
         firm: u32,
         distance: u32,
         supply: &index::Supply,
-        acquainted: bool,
+        known: bool,
         lowest_price: u32,
-        #[comptime] pooled: bool,
     ) {
         let score = supply.quote;
         if supply.offered {
-            self.remaining = select(
-                pooled && acquainted && score == lowest_price,
-                0,
-                self.remaining - 1,
-            );
+            self.remaining = select(known && score == lowest_price, 0, self.remaining - 1);
             if self.chosen == NO_ACTOR || score < self.best {
                 self.chosen = firm;
                 self.trip = distance;
@@ -103,11 +117,7 @@ impl FuelOffers {
                 self.available = supply.available;
             }
         }
-        if comptime!(pooled)
-            && supply.offered
-            && acquainted
-            && (self.known_seller == NO_ACTOR || score < self.known_price)
-        {
+        if supply.offered && known && (self.known_seller == NO_ACTOR || score < self.known_price) {
             self.known_seller = firm;
             self.known_trip = distance;
             self.known_price = supply.quote;
@@ -142,7 +152,7 @@ impl FuelOffers {
 }
 
 #[derive(CubeType)]
-pub struct FuelMatching<'a> {
+pub struct RetailSearch<'a> {
     state: Words,
     actors: ActorTable,
     config: &'a EconomyConfig,
@@ -158,9 +168,9 @@ pub struct FuelMatching<'a> {
 }
 
 #[cube]
-impl<'a> FuelMatching<'a> {
+impl<'a> RetailSearch<'a> {
     pub(super) fn new(input: &'a SearchInput) -> Self {
-        FuelMatching::<'a> {
+        RetailSearch::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
             config: &input.config,
@@ -175,8 +185,7 @@ impl<'a> FuelMatching<'a> {
         }
     }
 
-    pub(super) fn match_fuel(&mut self, members: &Members) {
-        let pooled = comptime!(self.parameters.market == MarketFlag::Household);
+    pub(super) fn match_offers(&mut self, members: &Members) {
         let job = members.item;
         let jobs = self.control[SEARCHES_WORD];
         let spatial_order = jobs > self.config.actors / 8;
@@ -185,13 +194,11 @@ impl<'a> FuelMatching<'a> {
             let id = self.queued(job, spatial_order);
             if self.active(id, spatial_order) {
                 let buyer = self.begin(id);
-                let mut offers = FuelOffers::new(pooled);
+                let mut offers = RetailOffers::new(comptime!(Shoppers::of(self.parameters.market)));
                 if buyer.stocked > 0 && buyer.affordable {
                     self.scan(&buyer, &mut offers);
                 }
-                if comptime!(pooled) {
-                    offers.prefer_known();
-                }
+                offers.prefer_known();
                 if buyer.indexed && offers.chosen == NO_ACTOR && buyer.affordable {
                     self.query_empty(&buyer, &mut offers);
                 }
@@ -216,9 +223,8 @@ impl<'a> FuelMatching<'a> {
             || demand_columns.get(SearchColumn::WantedHigh, id) != 0
     }
 
-    fn begin(&self, id: u32) -> FuelBuyer {
+    fn begin(&self, id: u32) -> RetailBuyer {
         let suppliers = comptime!(self.program.suppliers);
-        let pooled = comptime!(self.parameters.market == MarketFlag::Household);
         let economy = EconomyView::new(&self.state, &self.actors, self.config);
         let sellers = SpatialView::new(&self.spatial, self.config);
         let indexed = comptime!(matches!(self.parameters.market, MarketFlag::Consumer(_)))
@@ -244,12 +250,15 @@ impl<'a> FuelMatching<'a> {
         );
         let mut lowest_price = 0u32;
         let mut priority = 0u32;
-        if pooled {
-            lowest_price = self.control[MINIMUM_QUOTE_WORD];
-            priority = Columns::<BreadColumn>::new(&self.searches, self.config.actors)
-                .get(BreadColumn::Priority, id);
+        match comptime!(Shoppers::of(self.parameters.market)) {
+            Shoppers::Pooled => {
+                lowest_price = self.control[MINIMUM_QUOTE_WORD];
+                priority = Columns::<BreadColumn>::new(&self.searches, self.config.actors)
+                    .get(BreadColumn::Priority, id);
+            }
+            Shoppers::Sampled => (),
         }
-        FuelBuyer {
+        RetailBuyer {
             id,
             wanted: demand.wanted,
             purchasing_power: demand.purchasing_power,
@@ -266,7 +275,7 @@ impl<'a> FuelMatching<'a> {
         }
     }
 
-    fn scan(&self, buyer: &FuelBuyer, offers: &mut FuelOffers) {
+    fn scan(&self, buyer: &RetailBuyer, offers: &mut RetailOffers) {
         let mut y = buyer.rows.first;
         while y <= buyer.rows.last && offers.remaining > 0 {
             let mut x = buyer.columns.first;
@@ -278,7 +287,7 @@ impl<'a> FuelMatching<'a> {
         }
     }
 
-    fn scan_cell(&self, buyer: &FuelBuyer, offers: &mut FuelOffers, x: u32, y: u32) {
+    fn scan_cell(&self, buyer: &RetailBuyer, offers: &mut RetailOffers, x: u32, y: u32) {
         let cell = self.cell(buyer, x, y);
         let scan = cell.scan;
         let begin = scan.begin;
@@ -311,8 +320,7 @@ impl<'a> FuelMatching<'a> {
         }
     }
 
-    fn cell(&self, buyer: &FuelBuyer, x: u32, y: u32) -> FuelCell {
-        let pooled = comptime!(self.parameters.market == MarketFlag::Household);
+    fn cell(&self, buyer: &RetailBuyer, x: u32, y: u32) -> RetailCell {
         let sellers = SpatialView::new(&self.spatial, self.config);
         let cell = y * self.config.spatial_side + x;
         let begin = sellers.cell_start(cell);
@@ -330,16 +338,15 @@ impl<'a> FuelMatching<'a> {
             )
             .stock_cursor(&self.searches, buyer.stocked, cursor);
         }
-        FuelCell {
+        let samples = match comptime!(Shoppers::of(self.parameters.market)) {
+            Shoppers::Pooled => length,
+            Shoppers::Sampled => supplier_samples(self.config, self.parameters, length),
+        };
+        RetailCell {
             scan: CellScan {
                 begin,
                 end,
-                limit: begin
-                    + select(
-                        pooled,
-                        length,
-                        supplier_samples(self.config, self.parameters, length),
-                    ),
+                limit: begin + samples,
                 length,
                 stride: 1u32,
             },
@@ -349,13 +356,16 @@ impl<'a> FuelMatching<'a> {
 
     fn skip(
         &self,
-        buyer: &FuelBuyer,
-        offers: &FuelOffers,
+        buyer: &RetailBuyer,
+        offers: &RetailOffers,
         scan: &CellScan,
         cursor: u32,
         j: u32,
     ) -> u32 {
-        let pooled = comptime!(self.parameters.market == MarketFlag::Household);
+        let seen = match comptime!(Shoppers::of(self.parameters.market)) {
+            Shoppers::Pooled => offers.seen_supply,
+            Shoppers::Sampled => true,
+        };
         let rotated = scan.rotated(cursor);
         let block = rotated / index::BLOCK;
         let mut skipped = 0u32;
@@ -365,7 +375,7 @@ impl<'a> FuelMatching<'a> {
                     .skip_stocked(&buyer.location, buyer.purchasing_power)
             } else {
                 let price_limit = select(
-                    pooled && offers.known_seller != NO_ACTOR,
+                    offers.known_seller != NO_ACTOR,
                     ticks(offers.known_price - 1, 0),
                     buyer.purchasing_power,
                 );
@@ -377,10 +387,7 @@ impl<'a> FuelMatching<'a> {
                         offers.empty_score,
                         select(offers.empty_seller == NO_ACTOR, u32::MAX, 0),
                     ),
-                    u32::cast_from(
-                        offers.seen_supply
-                            || comptime!(self.parameters.market != MarketFlag::Household),
-                    ),
+                    u32::cast_from(seen),
                 )
             };
             skipped = select(
@@ -392,11 +399,11 @@ impl<'a> FuelMatching<'a> {
         skipped
     }
 
-    fn member(&self, buyer: &FuelBuyer, scan: &CellScan, cursor: u32, offset: u32) -> u32 {
+    fn member(&self, buyer: &RetailBuyer, scan: &CellScan, cursor: u32, offset: u32) -> u32 {
         let position = cursor + offset;
-        match comptime!(self.parameters.market) {
-            MarketFlag::Household => scan.strided(cursor, offset),
-            _ => {
+        match comptime!(Shoppers::of(self.parameters.market)) {
+            Shoppers::Pooled => scan.strided(cursor, offset),
+            Shoppers::Sampled => {
                 let slot = select(position < scan.length, position, position - scan.length);
                 let mut member = scan.begin + slot;
                 if buyer.population.is(ScanPopulation::Stocked) {
@@ -408,28 +415,36 @@ impl<'a> FuelMatching<'a> {
         }
     }
 
-    fn consider(&self, buyer: &FuelBuyer, offers: &mut FuelOffers, member: u32) {
-        let pooled = comptime!(self.parameters.market == MarketFlag::Household);
+    fn consider(&self, buyer: &RetailBuyer, offers: &mut RetailOffers, member: u32) {
+        let shoppers = comptime!(Shoppers::of(self.parameters.market));
         let economy = EconomyView::new(&self.state, &self.actors, self.config);
         let sellers = SpatialView::new(&self.spatial, self.config);
         let radius = self.config.search_radius;
         let firm = sellers.seller(member);
         let supply = index::Supply::load(&self.scratch, member);
-        let distance = if comptime!(pooled) {
-            let shops = Columns::<ShopColumn>::new(&self.searches, self.config.actors);
-            let seller_x = shops.get(ShopColumn::X, member);
-            let seller_y = shops.get(ShopColumn::Y, member);
-            buyer.location.distance_to(seller_x, seller_y)
-        } else {
-            economy.actors.distance(buyer.id, firm)
+        let distance = match comptime!(shoppers) {
+            Shoppers::Pooled => {
+                let shops = Columns::<ShopColumn>::new(&self.searches, self.config.actors);
+                let seller_x = shops.get(ShopColumn::X, member);
+                let seller_y = shops.get(ShopColumn::Y, member);
+                buyer.location.distance_to(seller_x, seller_y)
+            }
+            Shoppers::Sampled => economy.actors.distance(buyer.id, firm),
         };
-        let open = !pooled
-            || buyer.priority
-                <= Columns::<BreadColumn>::new(&self.searches, self.config.actors)
-                    .get(BreadColumn::Threshold, member);
-        if comptime!(pooled) {
-            offers.seen_supply =
-                offers.seen_supply || (open && distance <= radius && supply.offered);
+        let open = match comptime!(shoppers) {
+            Shoppers::Pooled => {
+                buyer.priority
+                    <= Columns::<BreadColumn>::new(&self.searches, self.config.actors)
+                        .get(BreadColumn::Threshold, member)
+            }
+            Shoppers::Sampled => true,
+        };
+        match comptime!(shoppers) {
+            Shoppers::Pooled => {
+                offers.seen_supply =
+                    offers.seen_supply || (open && distance <= radius && supply.offered);
+            }
+            Shoppers::Sampled => (),
         }
         let empty = !buyer.indexed && supply.producer && offers.chosen == NO_ACTOR;
         if open
@@ -440,29 +455,22 @@ impl<'a> FuelMatching<'a> {
             && !lt(buyer.purchasing_power, ticks(supply.quote, 0))
             && !equal(buyer.wanted, zero())
         {
-            let mut acquainted = true;
-            if comptime!(pooled) {
-                acquainted = buyer.knowledge.knows(firm);
-            }
-            offers.record(
-                firm,
-                distance,
-                &supply,
-                acquainted,
-                buyer.lowest_price,
-                pooled,
-            );
+            let known = match comptime!(shoppers) {
+                Shoppers::Pooled => buyer.knowledge.knows(firm),
+                Shoppers::Sampled => false,
+            };
+            offers.record(firm, distance, &supply, known, buyer.lowest_price);
         }
     }
 
-    fn query_empty(&mut self, buyer: &FuelBuyer, offers: &mut FuelOffers) {
+    fn query_empty(&mut self, buyer: &RetailBuyer, offers: &mut RetailOffers) {
         let route = self.empty_route(buyer);
         let offer = self.empty_offer(buyer, &route);
         offers.empty_seller = offer.actor;
         offers.empty_trip = offer.trip;
     }
 
-    fn empty_route(&self, buyer: &FuelBuyer) -> EmptyRoute {
+    fn empty_route(&self, buyer: &RetailBuyer) -> EmptyRoute {
         let collection = comptime!(self.program.options.collection);
         let sellers = SpatialView::new(&self.spatial, self.config);
         let empty_suppliers = empty::EmptySuppliers::new(
@@ -492,7 +500,7 @@ impl<'a> FuelMatching<'a> {
         route
     }
 
-    fn empty_offer(&mut self, buyer: &FuelBuyer, route: &EmptyRoute) -> empty::Offer {
+    fn empty_offer(&mut self, buyer: &RetailBuyer, route: &EmptyRoute) -> empty::Offer {
         let economy = EconomyView::new(&self.state, &self.actors, self.config);
         let sellers = SpatialView::new(&self.spatial, self.config);
         let empty_suppliers = empty::EmptySuppliers::new(
@@ -540,7 +548,7 @@ impl<'a> FuelMatching<'a> {
         offer
     }
 
-    fn place(&mut self, buyer: &FuelBuyer, offers: &mut FuelOffers) {
+    fn place(&mut self, buyer: &RetailBuyer, offers: &mut RetailOffers) {
         let missing_supply = offers.adopt_empty();
         let quantity = self.quantity(buyer, offers, missing_supply);
         self.record_search(buyer, &*offers, missing_supply, quantity);
@@ -548,8 +556,8 @@ impl<'a> FuelMatching<'a> {
 
     fn quantity(
         &mut self,
-        buyer: &FuelBuyer,
-        offers: &mut FuelOffers,
+        buyer: &RetailBuyer,
+        offers: &mut RetailOffers,
         missing_supply: bool,
     ) -> Ticks {
         let collection = comptime!(self.program.options.collection);
@@ -591,25 +599,28 @@ impl<'a> FuelMatching<'a> {
 
     fn record_search(
         &mut self,
-        buyer: &FuelBuyer,
-        offers: &FuelOffers,
+        buyer: &RetailBuyer,
+        offers: &RetailOffers,
         missing_supply: bool,
         quantity: Ticks,
     ) {
         let collection = comptime!(self.program.options.collection);
         let mut economy = EconomyView::new(&self.state, &self.actors, self.config);
-        if comptime!(self.parameters.market == MarketFlag::Household) {
-            let result = FoodSearchResult {
-                seller: offers.chosen,
-                seen_supply: offers.seen_supply,
-                used_fallback: missing_supply,
-            };
-            result.record(
-                &mut economy.ledger,
-                buyer.id,
-                buyer.wanted,
-                buyer.purchasing_power,
-            );
+        match comptime!(Shoppers::of(self.parameters.market)) {
+            Shoppers::Pooled => {
+                FoodSearchResult {
+                    seller: offers.chosen,
+                    seen_supply: offers.seen_supply,
+                    used_fallback: missing_supply,
+                }
+                .record(
+                    &mut economy.ledger,
+                    buyer.id,
+                    buyer.wanted,
+                    buyer.purchasing_power,
+                );
+            }
+            Shoppers::Sampled => (),
         }
         MarketProposal {
             peer: offers.chosen,

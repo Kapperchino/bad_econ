@@ -5,6 +5,7 @@ mod markets;
 mod preparation;
 pub mod provision;
 pub mod round;
+mod sellers;
 mod settlement;
 pub mod submission;
 

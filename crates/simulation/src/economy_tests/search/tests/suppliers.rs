@@ -257,7 +257,7 @@ fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -
             probe.simulation.world.economy.config.search_radius = radius;
             for rotation in [0, 31, 192] {
                 probe.parameters.settlement_rotation = rotation;
-                let outcome = probe.outcome(SearchExecution::SpatialFuel)?;
+                let outcome = probe.outcome(SearchExecution::SpatialRetail)?;
                 assert_eq!(
                     outcome.proposal[ProposalLayout::ACTOR] == NO_ACTOR,
                     radius < map,
@@ -298,7 +298,7 @@ fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu(
         for rotation in [0, suppliers - 1, suppliers] {
             probe.parameters.settlement_rotation = rotation;
             let actual =
-                probe.actor_outcome(SearchExecution::SpatialFuel, 64, CacheRefresh::Retain, 0)?;
+                probe.actor_outcome(SearchExecution::SpatialRetail, 64, CacheRefresh::Retain, 0)?;
             assert_eq!(
                 actual.proposal[ProposalLayout::ACTOR],
                 rotation % suppliers + 1
@@ -373,13 +373,13 @@ fn empty_supplier_cache_summary_preserves_empty_single_word_and_cross_word_ties_
             for &(cash, rotation) in &cases {
                 probe.state.set(Field::Cash, 0, cash);
                 probe.parameters.settlement_rotation = rotation;
-                expected.push(probe.outcome(SearchExecution::SpatialFuel)?);
+                expected.push(probe.outcome(SearchExecution::SpatialRetail)?);
             }
             for ((cash, rotation), expected) in cases.into_iter().zip(expected) {
                 probe.state.set(Field::Cash, 0, cash);
                 probe.parameters.settlement_rotation = rotation;
                 let actual = probe.actor_outcome(
-                    SearchExecution::SpatialFuel,
+                    SearchExecution::SpatialRetail,
                     64,
                     CacheRefresh::Retain,
                     0,
@@ -470,14 +470,14 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
         probe.state.set(Field::Linen, 510, stocks.distant);
         probe.state.set(Field::Linen, 511, stocks.unaffordable);
         probe.state.set(Field::Linen, 1, stocks.reachable);
-        expected.push(probe.outcome(SearchExecution::SpatialFuel)?);
+        expected.push(probe.outcome(SearchExecution::SpatialRetail)?);
     }
     for (stocks, expected) in cases.into_iter().zip(expected) {
         probe.state.set(Field::Linen, 510, stocks.distant);
         probe.state.set(Field::Linen, 511, stocks.unaffordable);
         probe.state.set(Field::Linen, 1, stocks.reachable);
         let actual =
-            probe.actor_outcome(SearchExecution::SpatialFuel, 64, CacheRefresh::Retain, 0)?;
+            probe.actor_outcome(SearchExecution::SpatialRetail, 64, CacheRefresh::Retain, 0)?;
         assert_eq!(actual, expected);
         let requests = probe
             .simulation
@@ -496,10 +496,10 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
 #[test]
 fn reused_shop_directory_survives_cached_empty_supplier_queries_on_gpu() -> Result<()> {
     let mut probe = SearchProbe::new(SupplyCase::DistantEmpty, 0, Market::Consumer(Good::Linen))?;
-    probe.outcome(SearchExecution::SpatialFuel)?;
+    probe.outcome(SearchExecution::SpatialRetail)?;
     let saved = probe.sorted_shops(ShopDirectory::Save)?;
     probe.state.set(Field::Cash, 0, 4000);
-    probe.actor_outcome(SearchExecution::SpatialFuel, 32, CacheRefresh::Retain, 0)?;
+    probe.actor_outcome(SearchExecution::SpatialRetail, 32, CacheRefresh::Retain, 0)?;
     assert_eq!(probe.sorted_shops(ShopDirectory::Reuse)?, saved);
     Ok(())
 }

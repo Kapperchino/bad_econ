@@ -1,3 +1,4 @@
+use super::sellers::{GrainSearch, InputOffers, PriceRanking, SellerIndex};
 use super::{CheckoutPool, LargeTier, MarketRound, MarketScale};
 use super::{Markets, MarketsRef};
 use crate::scratch;
@@ -8,11 +9,10 @@ use crate::{
         indexing, orders,
         search::{
             self, BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid,
-            JobQueue, LaunchContext, LocalCollection, MarketSearch, MatchPlan, OrderCollection,
-            Population, PreparationRound, ProgramOptions, SearchBuyers, SearchInputLaunch,
-            SearchStage, StapleShops, StatusReset, SupplySource, SupplyStep, Workgroup,
+            JobQueue, LaunchContext, LocalCollection, MarketSearch, MatchPlan, OfferList,
+            OrderCollection, Population, PreparationRound, ProgramOptions, SearchBuyers,
+            SearchInputLaunch, SearchStage, StapleShops, StatusReset, SupplySource, Workgroup,
             exchange::Propagation,
-            quotes::{QUOTE_MASK_WORDS, QuoteSource},
         },
         sorting::CHECKOUT_TILE,
     },
@@ -28,17 +28,18 @@ use bad_econ_compute::{
     parallel::{self, ScanMode},
     system::{AsBufferArg, System, Tiling},
 };
-use bad_econ_domain::{Economy, Good, Market, StoreNetwork, commerce::PORTFOLIO_SLOTS};
+use bad_econ_domain::{Good, Market, StoreNetwork, commerce::PORTFOLIO_SLOTS};
 
 struct OrderSearch {
     round: MarketRound,
     collection: OrderCollection,
     members: usize,
     buyers: SearchBuyers,
+    index: SellerIndex,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BrokerSearch {
+pub(super) enum BrokerSearch {
     Disabled,
     Requests,
     Listings,
@@ -46,7 +47,7 @@ enum BrokerSearch {
 }
 
 impl BrokerSearch {
-    fn new(markets: MarketsRef<'_>, round: &MarketRound) -> Self {
+    pub(super) fn new(markets: MarketsRef<'_>, round: &MarketRound) -> Self {
         use bad_econ_domain::enterprise::CommercialNetworks;
         let networks = markets.world.economy.config.commercial_networks;
         let exchange = search::exchange::applies(networks, round.market);
@@ -80,12 +81,6 @@ impl BrokerSearch {
             ],
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum GrainSearch {
-    Standard,
-    FirmIndex,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,14 +134,13 @@ impl OrderPreparation {
         let search = OrderSearch::new(self.round, markets.shared(), collection);
         let preparation = Preparation::new(self.round.market, self.round.round.index());
         search.refresh_index(markets.shared(), preparation);
-        let grain = search.grain_search(markets.shared());
-        search.prepare_suppliers(markets.shared(), grain);
+        search.prepare_suppliers(markets.shared());
         let boundary = match self.round.market {
             Market::Labor | Market::Payroll => {
                 self.prepare_proposals(markets.shared(), preparation);
                 Boundary::Pending
             }
-            _ => search.collect(markets, grain)?,
+            _ => search.collect(markets)?,
         };
         match boundary {
             Boundary::Prepared => (),
@@ -221,6 +215,7 @@ impl OrderSearch {
             collection,
             members,
             buyers: SearchBuyers::Prepared,
+            index: SellerIndex::new(&round, markets, members, collection),
         }
     }
 
@@ -281,145 +276,14 @@ impl OrderSearch {
         }
     }
 
-    fn bread_offers(&self, markets: MarketsRef<'_>) -> BreadOffers {
-        match (
-            self.round.checkout,
-            markets.world.economy.config.spatial_side,
-            markets.world.device.capabilities.backend,
-        ) {
-            (CheckoutPool::Pooled, 1, Backend::Metal) => BreadOffers::Indexed,
-            _ => BreadOffers::Scanned,
-        }
+    fn prepare_suppliers(&self, markets: MarketsRef<'_>) {
+        self.index
+            .supply_steps()
+            .into_iter()
+            .for_each(|step| self.launch(markets, SearchStage::Index(step)));
     }
 
-    fn input_offers(&self, markets: MarketsRef<'_>) -> Option<SupplySource> {
-        match (
-            self.round.market,
-            self.round.scale,
-            markets.world.device.capabilities.backend,
-            BrokerSearch::new(markets, &self.round),
-        ) {
-            (Market::Input(Good::Bread | Good::Grain | Good::Flour), _, _, _) => None,
-            (Market::Input(_), MarketScale::Large(_), Backend::Metal, BrokerSearch::Disabled) => {
-                Some(SupplySource::Listed)
-            }
-            (Market::Input(_), MarketScale::Large(_), Backend::Metal, _) => {
-                Some(SupplySource::Exchange)
-            }
-            _ => None,
-        }
-    }
-
-    fn staple_shops(&self, markets: MarketsRef<'_>) -> StapleShops {
-        let config = &markets.world.economy.config;
-        let capabilities = markets.world.device.capabilities;
-        match (
-            (self.round.market, config.economy),
-            capabilities.platform,
-            (config.home_production, config.store_network),
-            self.round.scale,
-            config.spatial_side,
-        ) {
-            (
-                (Market::Input(Good::Flour), _) | (Market::Input(Good::Grain), Economy::Industrial),
-                Platform::MetalSimdgroups,
-                (HomeProduction::Available, StoreNetwork::Separate),
-                MarketScale::Large(_),
-                1,
-            ) => StapleShops::Indexed,
-            _ => StapleShops::Scanned,
-        }
-    }
-
-    fn grain_search(&self, markets: MarketsRef<'_>) -> GrainSearch {
-        match (
-            self.round.market,
-            markets.world.economy.config.home_production,
-            markets.world.economy.config.spatial_side,
-            self.round.scale,
-            self.round.parameters.scan,
-            markets.world.device.capabilities.planes.min,
-        ) {
-            (
-                Market::Input(Good::Grain),
-                HomeProduction::Available,
-                1,
-                MarketScale::Large(_),
-                ScanMode::Plane,
-                32,
-            ) if markets.world.economy.config.economy != Economy::Industrial => {
-                GrainSearch::FirmIndex
-            }
-            _ => GrainSearch::Standard,
-        }
-    }
-
-    fn quote_source(&self, markets: MarketsRef<'_>) -> QuoteSource {
-        let capacity = self.round.count / self.members.max(1);
-        match (
-            self.round.market,
-            self.round.scale,
-            markets.world.economy.config.spatial_side,
-            capacity,
-        ) {
-            (
-                Market::Consumer(
-                    Good::Wood | Good::Coal | Good::LuxuryClothes | Good::LuxuryFurniture,
-                ),
-                MarketScale::Large(_),
-                side,
-                words,
-            ) => match (side, words) {
-                (1, words) if words >= 3 + QUOTE_MASK_WORDS as usize => QuoteSource::Masked,
-                (_, 3..) => QuoteSource::Indexed,
-                _ => QuoteSource::FromLedger,
-            },
-            _ => QuoteSource::FromLedger,
-        }
-    }
-
-    fn prepare_suppliers(&self, markets: MarketsRef<'_>, grain: GrainSearch) {
-        if matches!(
-            self.round.market,
-            Market::Input(Good::Bread) | Market::Consumer(_) | Market::Household
-        ) {
-            self.launch(markets, SearchStage::Supply(SupplyStep::Index));
-            if let Market::Input(Good::Bread) | Market::Household = self.round.market {
-                self.launch(markets, SearchStage::Supply(SupplyStep::FoldQuotes));
-            }
-            if self.quote_source(markets) == QuoteSource::Masked {
-                self.launch(markets, SearchStage::Supply(SupplyStep::QuoteMasks));
-            }
-        }
-        if self.input_offers(markets) == Some(SupplySource::Listed) {
-            self.launch(markets, SearchStage::Supply(SupplyStep::ListInputOffers));
-        }
-        if self.bread_offers(markets) == BreadOffers::Indexed {
-            if self.round.round.index() == 0 {
-                self.launch(markets, SearchStage::Checkout(CheckoutStep::OrderShops));
-            }
-            self.launch(markets, SearchStage::Checkout(CheckoutStep::ListOffers));
-        }
-        if let StapleShops::Indexed = self.staple_shops(markets) {
-            if self.round.round.index() == 0 {
-                self.launch(markets, SearchStage::Supply(SupplyStep::IndexLocalShops));
-            }
-            self.launch(markets, SearchStage::Supply(SupplyStep::IndexStapleShops));
-        }
-        if let GrainSearch::FirmIndex = grain {
-            let step = match self.round.round.index() {
-                0 => SupplyStep::GrainFirms,
-                _ => SupplyStep::RefreshGrain,
-            };
-            self.launch(markets, SearchStage::Supply(step));
-        }
-        if let Market::Consumer(_) = self.round.market {
-            self.launch(markets, SearchStage::Supply(SupplyStep::EmptySort));
-            self.launch(markets, SearchStage::Supply(SupplyStep::EmptyBounds));
-        }
-    }
-
-    fn collect(&self, markets: &mut Markets<'_>, grain: GrainSearch) -> Result<Boundary> {
+    fn collect(&self, markets: &mut Markets<'_>) -> Result<Boundary> {
         let round = match (
             self.round.market,
             self.round.checkout,
@@ -454,29 +318,22 @@ impl OrderSearch {
             .closing()
             .iter()
             .for_each(|&step| self.launch(markets.shared(), SearchStage::Exchange(step)));
-        if let (OrderCollection::ConsumerMask, MarketScale::Large(LargeTier::Regional), 1) = (
-            self.collection,
-            self.round.scale,
-            markets.world.economy.config.spatial_side,
-        ) {
-            self.launch(
-                markets.shared(),
-                SearchStage::Supply(SupplyStep::RoadCandidates),
-            );
-        }
+        self.index
+            .prepared_steps()
+            .iter()
+            .for_each(|&step| self.launch(markets.shared(), SearchStage::Index(step)));
         let matched = |source, queue| SearchStage::Match(MatchPlan { source, queue });
-        let stage = match (
-            self.round.market,
-            grain,
-            self.input_offers(markets.shared()),
-        ) {
-            (_, _, Some(source)) => matched(source, JobQueue::Searches),
-            _ if self.bread_offers(markets.shared()) == BreadOffers::Indexed => {
-                SearchStage::BreadOffers
+        let stage = match (self.round.market, self.index.grain, self.index.input_offers) {
+            (_, _, InputOffers::Listed) => matched(SupplySource::Listed, JobQueue::Searches),
+            (_, _, InputOffers::Exchange) => matched(SupplySource::Exchange, JobQueue::Searches),
+            _ if self.index.prices == PriceRanking::Indexed => {
+                SearchStage::Retail(OfferList::PriceRanked)
             }
-            (Market::Household | Market::Consumer(_), _, _) => SearchStage::Fuel,
+            (Market::Household | Market::Consumer(_), _, _) => {
+                SearchStage::Retail(OfferList::Spatial)
+            }
             (Market::Input(Good::Bread), _, _) => matched(SupplySource::Index, JobQueue::Searches),
-            _ if self.staple_shops(markets.shared()) == StapleShops::Indexed => {
+            _ if self.index.staple == StapleShops::Indexed => {
                 self.launch(
                     markets.shared(),
                     SearchStage::Collect(LocalCollection::Staple),
@@ -739,9 +596,9 @@ impl OrderSearch {
             collection: self.collection,
             buyers: self.buyers,
             directory: self.shop_directory(markets),
-            local_shops: self.staple_shops(markets),
-            quote_source: self.quote_source(markets),
-            input_offers: self.input_offers(markets).unwrap_or(SupplySource::Listed),
+            local_shops: self.index.staple,
+            quote_source: self.index.quotes,
+            input_offers: self.index.input_offers.program_source(),
             consumer_reserves: self.round.consumer_reserves(),
         }
     }
@@ -840,12 +697,6 @@ impl OrderSearch {
 enum Boundary {
     Pending,
     Prepared,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BreadOffers {
-    Indexed,
-    Scanned,
 }
 
 #[derive(Clone, Copy, Debug)]

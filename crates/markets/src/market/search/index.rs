@@ -437,11 +437,11 @@ impl<'a> SupplyIndex<'a> {
         quotes: &mut BreadQuotes,
     ) {
         let good = self.parameters.traded_good();
-        let actor = SpatialView::new(&self.spatial, self.config).seller(member);
+        let sellers = SpatialView::new(&self.spatial, self.config);
+        let actor = sellers.seller(member);
         self.clear_filtered(actor);
+        let supply = self.listings.refresh_supply(&sellers, member, good);
         let economy = EconomyView::new(&self.state, &self.actors, self.config);
-        let supply = Supply::new(&self.tables, &economy, actor, good);
-        supply.store(&mut self.scratch, member);
         quotes.track(
             &supply,
             good,
