@@ -233,7 +233,7 @@ impl<'a> Lifecycle<'a> {
 
     fn grow_staple_observations(&mut self) -> Result<()> {
         let actors = self.simulation.world.metadata.actors.len();
-        let fixed = feedback::fixed_words(actors) + actors + 1;
+        let fixed = feedback::record_start(actors);
         let current = self
             .simulation
             .subsystems

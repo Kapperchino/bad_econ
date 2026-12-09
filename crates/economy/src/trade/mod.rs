@@ -19,8 +19,6 @@ pub use crate::{
     subsystem::Trace,
     transport::{BookingProgress, RouteAvailability},
 };
-use anyhow::Result;
-use bad_econ_compute::gpu::control::ControlWords;
 pub use bad_econ_domain::{ActorRows, Good, Market, Phase, StoreNetwork, food::FoodIncome};
 
 pub(crate) use clearing::MarketClearing;
@@ -59,13 +57,8 @@ impl MarketReplay {
 
 pub enum MatchingState {
     Searching,
-    DeviceInput {
-        capacity: usize,
-    },
-    BreadOrders {
-        capacity: usize,
-        queue: CheckoutQueue,
-    },
+    DeviceInput { capacity: usize },
+    BreadOrders { capacity: usize },
     Exhausted,
 }
 
@@ -76,12 +69,6 @@ impl From<BookingProgress> for MatchingState {
             BookingProgress::Exhausted => Self::Exhausted,
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CheckoutQueue {
-    Bitmap,
-    Tile,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,21 +186,6 @@ impl MarketTurn {
 enum CheckoutPool {
     Pooled,
     Separate,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BreadIndex {
-    Complete,
-    Partial,
-}
-
-impl BreadIndex {
-    fn read(words: &ControlWords) -> Result<Self> {
-        Ok(match words.word(flags::BREAD_INDEX_WORD)? {
-            1 => Self::Complete,
-            _ => Self::Partial,
-        })
-    }
 }
 
 #[derive(Clone, Copy)]

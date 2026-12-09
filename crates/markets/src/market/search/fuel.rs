@@ -22,6 +22,7 @@ struct FuelBuyer {
     affordable: bool,
     population: Code<ScanPopulation>,
     lowest_price: u32,
+    priority: u32,
 }
 
 #[derive(CubeType)]
@@ -242,8 +243,11 @@ impl<'a> FuelMatching<'a> {
             Code::<ScanPopulation>::of(ScanPopulation::Original),
         );
         let mut lowest_price = 0u32;
+        let mut priority = 0u32;
         if pooled {
             lowest_price = self.control[MINIMUM_QUOTE_WORD];
+            priority = Columns::<BreadColumn>::new(&self.searches, self.config.actors)
+                .get(BreadColumn::Priority, id);
         }
         FuelBuyer {
             id,
@@ -258,6 +262,7 @@ impl<'a> FuelMatching<'a> {
             affordable,
             population,
             lowest_price,
+            priority,
         }
     }
 
@@ -418,11 +423,17 @@ impl<'a> FuelMatching<'a> {
         } else {
             economy.actors.distance(buyer.id, firm)
         };
+        let open = !pooled
+            || buyer.priority
+                <= Columns::<BreadColumn>::new(&self.searches, self.config.actors)
+                    .get(BreadColumn::Threshold, member);
         if comptime!(pooled) {
-            offers.seen_supply = offers.seen_supply || (distance <= radius && supply.offered);
+            offers.seen_supply =
+                offers.seen_supply || (open && distance <= radius && supply.offered);
         }
         let empty = !buyer.indexed && supply.producer && offers.chosen == NO_ACTOR;
-        if (supply.offered || empty)
+        if open
+            && (supply.offered || empty)
             && firm != buyer.id
             && distance <= radius
             && supply.quote > 0

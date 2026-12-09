@@ -6,8 +6,8 @@ pub mod listings;
 use crate::regions::{QUOTE_WORDS, REGIONS, TRIP_FARES};
 use bad_econ_domain::enterprise::CommercialNetworks;
 use cubecl::prelude::*;
-pub use layout::padded_firms;
 use layout::{BrokerTable, PriceTable};
+pub use layout::{padded_firms, portfolio_firms};
 
 pub fn words(networks: CommercialNetworks, firms: usize, households: usize) -> usize {
     match networks {

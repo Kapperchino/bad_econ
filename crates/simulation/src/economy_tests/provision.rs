@@ -5,7 +5,6 @@ use bad_econ_domain::Market;
 use bad_econ_domain::Phase;
 use bad_econ_domain::PhaseEvidence;
 use bad_econ_economy::subsystem::Trace;
-use bad_econ_economy::trade::CheckoutQueue;
 use bad_econ_economy::trade::MatchingState;
 use bad_econ_economy::trade::Provisioning;
 use bad_econ_economy::trade::provision::*;
@@ -670,13 +669,7 @@ mod seller_feedback_canary {
                     &mut PhaseEvidence::default(),
                 )?;
                 let path = match (trace, matching) {
-                    (
-                        Trace::Discard,
-                        MatchingState::BreadOrders {
-                            queue: CheckoutQueue::Tile,
-                            ..
-                        },
-                    ) => "tiled",
+                    (Trace::Discard, MatchingState::BreadOrders { .. }) => "pooled",
                     (Trace::Record, MatchingState::Searching) => "traced",
                     _ => panic!("unexpected checkout flow for {trace:?}"),
                 };
@@ -823,13 +816,13 @@ mod seller_feedback_canary {
 
     #[test]
     fn seller_observation_capacity_replays_the_audited_day() -> Result<()> {
-        use bad_econ_economy::market::feedback::{RECORD_WORDS, fixed_words};
+        use bad_econ_economy::market::feedback::{RECORD_WORDS, record_start};
         let device = metal()?;
         let scenario = fixture(&device, Case::NamedEmpty)?.world.scenario;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         let mut actual = Simulation::new(scenario, device.clone())?;
         let count = actual.world.economy.config.actors as usize;
-        let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
+        let minimum_capacity = record_start(count) + RECORD_WORDS;
         actual.subsystems.economy.market.work.feedback = device.empty(minimum_capacity);
         expected.advance()?;
         actual.advance()?;
@@ -853,13 +846,13 @@ mod seller_feedback_canary {
     #[test]
     fn seller_observation_capacity_replays_recorded_phases_from_the_audited_day() -> Result<()> {
         use bad_econ_domain::Phase;
-        use bad_econ_economy::market::feedback::{RECORD_WORDS, fixed_words};
+        use bad_econ_economy::market::feedback::{RECORD_WORDS, record_start};
         let device = metal()?;
         let scenario = fixture(&device, Case::NamedEmpty)?.world.scenario;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         let mut actual = Simulation::new(scenario, device.clone())?;
         let count = actual.world.economy.config.actors as usize;
-        let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
+        let minimum_capacity = record_start(count) + RECORD_WORDS;
         actual.subsystems.economy.market.work.feedback = device.empty(minimum_capacity);
         Phase::ALL.into_iter().try_for_each(|phase| {
             assert_eq!(

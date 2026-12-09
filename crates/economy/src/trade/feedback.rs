@@ -9,7 +9,7 @@ use crate::{
             FeedbackOrder, FeedbackTile, FoldFeedback, FoldFeedbackInputLaunch, FoldObservations,
             FoldObservationsInputLaunch, ObservationInputLaunch, ObservationPass,
             PublishStapleObservations, RecordFeedback, RecordFeedbackInputLaunch, StapleRequests,
-            fixed_words, record_capacity,
+            fixed_words, record_capacity, record_start,
         },
         orders::FeedbackOrigin,
     },
@@ -90,7 +90,7 @@ impl<'a> FeedbackStages<'a> {
         let reset = word_slice(
             &self.markets.runtime.market.work.feedback,
             fixed_words(actors),
-            actors + 1,
+            record_start(actors) - fixed_words(actors),
         );
         self.markets.world.device.clear(&reset);
     }

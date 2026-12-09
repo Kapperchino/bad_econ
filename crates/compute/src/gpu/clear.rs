@@ -12,6 +12,10 @@ use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
 pub(super) fn clear_words(device: &Device, tensor: &CubeTensor, scope: ClearScope) {
+    fill_words(device, tensor, scope, 0);
+}
+
+pub(super) fn fill_words(device: &Device, tensor: &CubeTensor, scope: ClearScope, value: u32) {
     let words = tensor.meta.num_elements();
     ClearWords::launch_tiled(
         device,
@@ -19,6 +23,7 @@ pub(super) fn clear_words(device: &Device, tensor: &CubeTensor, scope: ClearScop
         |binder| ClearTilesLaunch {
             words: binder.bind(tensor, &[WORD], &[words]),
             count: words as u32,
+            value,
             scope,
         },
     );
@@ -34,6 +39,7 @@ pub(super) enum ClearScope {
 struct ClearTiles {
     words: TileTensor<'static>,
     count: u32,
+    value: u32,
     #[cube(comptime)]
     scope: ClearScope,
 }
@@ -50,7 +56,7 @@ impl Kernel for ClearWords {
             for unit in &group {
                 let index = unit.origin(WORD) as u32;
                 if index < input.count && cleared(index, comptime!(input.scope)) {
-                    CellMut::of(words.at(&unit)).set(0u32);
+                    CellMut::of(words.at(&unit)).set(input.value);
                 }
             }
         }

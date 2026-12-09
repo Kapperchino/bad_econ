@@ -272,9 +272,9 @@ fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -
 #[test]
 fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu() -> Result<()> {
     for (good, suppliers, fields, cached) in [
-        (Good::Linen, 256, 19, 1),
-        (Good::Linen, 257, 20, 1),
-        (Good::Grain, 257, 19, 0),
+        (Good::Linen, 256, 22, 1),
+        (Good::Linen, 257, 23, 1),
+        (Good::Grain, 257, 22, 0),
     ] {
         let mut probe =
             SearchProbe::with_suppliers(SupplyCase::Empty, 0, Market::Consumer(good), suppliers)?;

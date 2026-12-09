@@ -155,19 +155,6 @@ impl OrderPreparation {
         Ok(())
     }
 
-    pub(super) fn checkout_tile(mut self, markets: MarketsRef<'_>) -> u32 {
-        self.round.parameters.sort_source =
-            scratch::ScratchRegion::AlternatePeers.start(self.round.count) as u32;
-        let search = OrderSearch::new(self.round, markets, OrderCollection::Bitmap);
-        for step in [CheckoutStep::RefreshOffers, CheckoutStep::Place] {
-            search.launch(markets, SearchStage::Checkout(step));
-        }
-        self.sort_tiles(markets, &search, self.round.parameters.sort_count as usize);
-        search.launch(markets, SearchStage::Checkout(CheckoutStep::Fill));
-        search.launch(markets, SearchStage::Checkout(CheckoutStep::Post));
-        self.round.parameters.sort_source
-    }
-
     pub(super) fn fill_checkout(self, markets: MarketsRef<'_>) {
         OrderSearch::new(self.round, markets, OrderCollection::Bitmap)
             .launch(markets, SearchStage::Checkout(CheckoutStep::Fill));
@@ -513,6 +500,9 @@ impl OrderSearch {
             }
             _ => matched(SupplySource::State, JobQueue::Searches),
         };
+        if let Market::Household = self.round.market {
+            self.plan_checkout(markets.shared());
+        }
         self.launch(markets.shared(), stage);
         if let BrokerSearch::Allocations = brokers {
             self.allocate_broker_requests(markets.shared());
@@ -545,6 +535,20 @@ impl OrderSearch {
         }
         self.filter_orders(markets.shared());
         Ok(self.finish_orders(markets.shared()))
+    }
+
+    fn plan_checkout(&self, markets: MarketsRef<'_>) {
+        let actors = markets.world.economy.config.actors as usize;
+        markets
+            .world
+            .device
+            .clear(&bad_econ_compute::gpu::tensor::word_slice(
+                &markets.runtime.market.searches.requests,
+                search::BreadColumn::ByPriority as usize * actors,
+                actors,
+            ));
+        self.launch(markets, SearchStage::Checkout(CheckoutStep::Rank));
+        self.launch(markets, SearchStage::Checkout(CheckoutStep::Allot));
     }
 
     fn finish_orders(&self, markets: MarketsRef<'_>) -> Boundary {

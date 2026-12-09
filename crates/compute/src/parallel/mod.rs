@@ -426,6 +426,36 @@ pub fn scan_blocks(
 }
 
 #[cube]
+pub fn scan_minimum(value: u32, #[comptime] mode: ScanMode, members: &Members) -> u32 {
+    match mode {
+        ScanMode::Shared => reduce::<u32>(value, comptime!(Reduction::Minimum), members),
+        ScanMode::Plane => {
+            let hardware = comptime::hardware_properties().comptime();
+            let width = match comptime!(scan_planes(PlaneSizes {
+                min: hardware.plane_size_min,
+                max: hardware.plane_size_max,
+            })) {
+                PlaneWidth::Fixed(width) => u32::new(comptime!(i64::from(width))),
+                PlaneWidth::Varying => PLANE_DIM,
+            };
+            let mut least = plane_min(value);
+            if members.width > width {
+                let mut planes = workgroup::WorkgroupTree::planes::<u32>();
+                if UNIT_POS_PLANE == 0 {
+                    planes[PLANE_POS as usize] = least;
+                }
+                sync_cube();
+                for index in 0..ceildiv(members.width, width) {
+                    least = min(least, planes[index as usize]);
+                }
+                sync_cube();
+            }
+            least
+        }
+    }
+}
+
+#[cube]
 pub fn scan_prefix(value: u32, #[comptime] mode: ScanMode, members: &Members) -> PrefixSum<u32> {
     match mode {
         ScanMode::Shared => prefix_sum::<u32>(value, members),

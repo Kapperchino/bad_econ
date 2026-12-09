@@ -19,7 +19,6 @@ pub use bad_econ_world::commerce::bids::*;
 use burn_wgpu::CubeTensor;
 
 const SURPLUS_VISITS: u32 = 32;
-const BID_HALF_PLANE: u32 = 16;
 
 #[derive(CubeType)]
 struct Bid {
@@ -789,59 +788,6 @@ impl Ask {
         }
     }
 
-    fn scan_row_plane(
-        &self,
-        tables: &MarketTables,
-        search: &mut DistributorSearch<'_>,
-        economy: &EconomyView<'_>,
-        row: u32,
-        radius: &mut u32,
-    ) {
-        let config = economy.ledger.config;
-        let span = BidRow::at(search.bids, search.table, row);
-        let first = span.first;
-        let past = span.past;
-        let mut low = first;
-        let mut high = past;
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if search.table.x(search.bids, mid) < self.x {
-                low = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        let lane = UNIT_POS_PLANE;
-        let left_side = lane < BID_HALF_PLANE;
-        let step = lane % BID_HALF_PLANE;
-        let mut left = low;
-        let mut right = low;
-        let mut left_open = left > first;
-        let mut right_open = right < past;
-        while left_open || right_open {
-            let valid = select(
-                left_side,
-                left_open && left > first + step,
-                right_open && right + step < past,
-            );
-            let index = select(left_side, left - min(left, step + 1), right + step);
-            let mut near = false;
-            if valid {
-                let x = search.table.x(search.bids, index);
-                near = max(x, self.x) - min(x, self.x) <= *radius;
-                if near {
-                    search.visit(tables, economy, index, self);
-                }
-            }
-            let last = step == BID_HALF_PLANE - 1;
-            left_open = plane_any(left_side && last && near);
-            right_open = plane_any(!left_side && last && near);
-            *radius = plane_min(search.radius(config, self.stock));
-            left -= select(left_open, BID_HALF_PLANE, 0u32);
-            right += select(right_open, BID_HALF_PLANE, 0u32);
-        }
-    }
-
     fn best_bid_plane(
         &self,
         tables: &MarketTables,
@@ -852,33 +798,10 @@ impl Ask {
     ) -> u32 {
         let config = economy.ledger.config;
         let mut search = DistributorSearch::new(config, table, bids);
-        if count <= 16 {
-            if UNIT_POS_PLANE < count {
-                search.visit(tables, economy, UNIT_POS_PLANE, self);
-            }
-        } else {
-            let height = ceildiv(config.map_size, comptime!(BID_ROWS));
-            let row = self.y / height;
-            let offset = self.y - row * height;
-            let last = (config.map_size - 1) / height;
-            let mut radius = config.search_radius;
-            self.scan_row_plane(tables, &mut search, economy, row, &mut radius);
-            let mut lower = row;
-            let mut upper = row;
-            let mut below = offset + 1;
-            let mut above = height - offset;
-            while (lower > 0 && below <= radius) || (upper < last && above <= radius) {
-                if lower > 0 && below <= radius {
-                    lower -= 1;
-                    below += height;
-                    self.scan_row_plane(tables, &mut search, economy, lower, &mut radius);
-                }
-                if upper < last && above <= radius {
-                    upper += 1;
-                    above += height;
-                    self.scan_row_plane(tables, &mut search, economy, upper, &mut radius);
-                }
-            }
+        let mut index = UNIT_POS_PLANE;
+        while index < count {
+            search.visit(tables, economy, index, self);
+            index += comptime!(SEARCH_PLANE);
         }
         let high = search.sold.extract(HIGH_WORD);
         let low = search.sold.extract(LOW_WORD);

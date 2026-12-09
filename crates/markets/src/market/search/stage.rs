@@ -109,17 +109,11 @@ pub enum LocalCollection {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum OfferListing {
-    Refresh,
-    Indexed,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum CheckoutStep {
     OrderShops,
-    RefreshOffers,
+    Rank,
+    Allot,
     ListOffers,
-    Place,
     SortTiles,
     SortRanged,
     MergeTiles,
@@ -377,7 +371,6 @@ impl SearchStage {
             (Self::Prepare(PreparationRound::Capture), _) => Some(AppendSet::Candidates),
             (Self::Prepare(PreparationRound::Selected), _) => Some(AppendSet::Selected),
             (Self::Collect(_), _) => Some(AppendSet::Local),
-            (Self::Checkout(CheckoutStep::Place), _) => Some(AppendSet::Placed),
             (Self::Supply(SupplyStep::GrainFirms), _) => Some(AppendSet::GrainFirms),
             (
                 Self::Match(MatchPlan {
@@ -424,11 +417,7 @@ impl SearchStage {
         match (self, context.backend, context.lanes) {
             (
                 Prepare(PreparationRound::Selected)
-                | Checkout(
-                    CheckoutStep::SortTiles
-                    | CheckoutStep::SortRanged
-                    | CheckoutStep::RefreshOffers,
-                ),
+                | Checkout(CheckoutStep::SortTiles | CheckoutStep::SortRanged),
                 Backend::Metal,
                 _,
             )
@@ -440,6 +429,7 @@ impl SearchStage {
                 | Supply(SupplyStep::EmptySort)
                 | Filter(FilterStep::Buyers)
                 | Prepare(PreparationRound::First | PreparationRound::Capture)
+                | Checkout(CheckoutStep::Allot)
                 | Append(_)
                 | Exchange(ExchangeStep::Enqueue),
                 _,
@@ -484,13 +474,16 @@ impl SearchStage {
                 _ => Grid::Units(Buyers),
             },
             Self::Checkout(step) => match step {
-                CheckoutStep::OrderShops
-                | CheckoutStep::ListOffers
-                | CheckoutStep::RefreshOffers => Grid::Fixed(1),
-                CheckoutStep::Place => Grid::Elements(Buyers),
+                CheckoutStep::OrderShops | CheckoutStep::ListOffers | CheckoutStep::Allot => {
+                    Grid::Fixed(1)
+                }
+                CheckoutStep::Rank => Grid::Elements(Buyers),
                 CheckoutStep::SortTiles | CheckoutStep::SortRanged => Grid::CheckoutTiles,
                 CheckoutStep::MergeTiles | CheckoutStep::Post => Grid::Elements(SortedOrders),
-                CheckoutStep::Fill => Grid::Groups(SortedOrders),
+                CheckoutStep::Fill => match backend {
+                    Backend::Metal => Grid::PersistentGroups(SortedOrders),
+                    _ => Grid::Groups(SortedOrders),
+                },
             },
             Self::Exchange(step) => match (step, backend, context.lanes) {
                 (ExchangeStep::Reset, _, _) => Grid::Elements(Exchange(match context.market {

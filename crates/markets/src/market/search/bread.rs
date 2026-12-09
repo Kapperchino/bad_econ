@@ -1,7 +1,6 @@
 use super::ranking::PackedCounts;
 use super::*;
 use crate::flags;
-use crate::search::index::SupplierListings;
 use bad_econ_compute::parallel::bits::{next_power_of_two, pack_pair, pair_high};
 
 const SHOP_LIMIT: usize = 2048;
@@ -19,8 +18,6 @@ pub struct BreadCheckout<'a> {
     scratch: Words,
     control: Box<[u32]>,
     parameters: &'a EconomyParameters,
-    listings: SupplierListings<'a>,
-    appender: AppendLists<'a>,
 }
 
 #[cube]
@@ -38,16 +35,11 @@ impl<'a> BreadCheckout<'a> {
             scratch: input.scratch.clone(),
             control: input.control.clone(),
             parameters: &input.parameters,
-            listings: SupplierListings::of(input),
-            appender: AppendLists::of(input),
         }
     }
 
     pub(super) fn order_shops(&mut self, members: &Members) {
         let count = SpatialView::single_cell(&self.spatial, self.config).seller_count();
-        if members.unit == 0 {
-            self.control[BREAD_INDEX_WORD] = 0;
-        }
         if count <= comptime!(SHOP_LIMIT as u32) {
             let actors = self.config.actors;
             let length = next_power_of_two(count);
@@ -80,7 +72,6 @@ impl<'a> BreadCheckout<'a> {
                     comptime!(BreadCount::Unindexed as u32),
                     u32::cast_from(sentinel),
                 );
-                self.control[BREAD_INDEX_WORD] = u32::cast_from(!sentinel);
             }
         }
     }
@@ -93,16 +84,16 @@ impl<'a> BreadCheckout<'a> {
                 == 0
     }
 
-    pub(super) fn list_offers(&mut self, #[comptime] listing: OfferListing, members: &Members) {
+    pub(super) fn list_offers(&mut self, members: &Members) {
         if self.indexed() {
-            let totals = self.rank_offers(listing, members);
+            let totals = self.rank_offers(members);
             if members.unit == 0 {
                 self.publish_counts(totals);
             }
         }
     }
 
-    fn rank_offers(&mut self, #[comptime] listing: OfferListing, members: &Members) -> u32 {
+    fn rank_offers(&mut self, members: &Members) -> u32 {
         let shops = SpatialView::single_cell(&self.spatial, self.config);
         let count = shops.seller_count();
         let actors = self.config.actors;
@@ -116,12 +107,7 @@ impl<'a> BreadCheckout<'a> {
             if i < count {
                 member = Columns::<BreadColumn>::new(&self.searches, actors)
                     .get(BreadColumn::PriceOrder, i);
-                let offer = if comptime!(listing == OfferListing::Refresh) {
-                    self.listings
-                        .refresh_supply(&shops, member, good_word(Good::Bread))
-                } else {
-                    index::Supply::load(&self.scratch, member)
-                };
+                let offer = index::Supply::load(&self.scratch, member);
                 stocked = offer.offered;
                 empty = offer.empty_listing();
             }
@@ -171,6 +157,7 @@ impl<'a> BreadCheckout<'a> {
         &self,
         location: &BuyerLocation,
         buyer: u32,
+        priority: u32,
         budget: Ticks,
         knowledge: &ShopKnowledge,
         #[comptime] list: BreadList,
@@ -195,11 +182,12 @@ impl<'a> BreadCheckout<'a> {
             let x = shops.get(ShopColumn::X, member);
             let y = shops.get(ShopColumn::Y, member);
             let trip = location.distance_to(x, y);
+            let open = priority <= lists.get(BreadColumn::Threshold, member);
             let reachable = trip <= self.config.search_radius;
-            pickup.seen |= reachable;
+            pickup.seen |= reachable && open;
             let affordable = !lt(budget, ticks(quote, 0));
             let rotated = select(member >= cursor, member - cursor, member + stores - cursor);
-            let eligible = reachable && affordable && quote > 0 && seller != buyer;
+            let eligible = open && reachable && affordable && quote > 0 && seller != buyer;
             if eligible {
                 pickup.any.consider(member, trip, quote, rotated);
             }
@@ -243,9 +231,12 @@ impl<'a> BreadCheckout<'a> {
         let location = BuyerLocation::new(&self.actors, self.config, buyer);
         let regular = Ledger::new(&self.state, self.config).number(Field::BreadShop, buyer);
         let knowledge = ShopKnowledge::new(self.config, self.parameters, regular, buyer);
+        let priority = Columns::<BreadColumn>::new(&self.searches, self.config.actors)
+            .get(BreadColumn::Priority, buyer);
         let found = self.cheapest(
             &location,
             buyer,
+            priority,
             demand.purchasing_power,
             &knowledge,
             comptime!(BreadList::Stocked),
@@ -258,6 +249,7 @@ impl<'a> BreadCheckout<'a> {
             let empty = self.cheapest(
                 &location,
                 buyer,
+                priority,
                 demand.purchasing_power,
                 &knowledge,
                 comptime!(BreadList::Empty),
@@ -285,100 +277,6 @@ impl<'a> BreadCheckout<'a> {
             demand.purchasing_power,
         );
         proposal
-    }
-
-    pub(super) fn refresh(&mut self, members: &Members) {
-        if self.control[flags::PREPARATION_ACTORS_WORD] > 0 {
-            self.list_offers(comptime!(OfferListing::Refresh), members);
-        }
-    }
-
-    pub(super) fn place(&mut self, members: &Members) {
-        let candidates = self.control[flags::PREPARATION_ACTORS_WORD];
-        let slot = members.item;
-        let mut placed = no_actor();
-        if slot < candidates {
-            placed = self.place_buyer(slot);
-        }
-        self.appender.append_item(
-            comptime!(AppendList::Placed),
-            comptime!(AppendBlock::Plane),
-            slot,
-            candidates,
-            placed,
-            members,
-        );
-    }
-
-    fn place_buyer(&mut self, slot: u32) -> u32 {
-        let actors = self.config.actors;
-        let buyer =
-            Columns::<SearchColumn>::new(&self.searches, actors).get(SearchColumn::Prepared, slot);
-        let priority =
-            Columns::<BreadColumn>::new(&self.searches, actors).get(BreadColumn::Priority, buyer);
-        let order = PurchaseRequest::new(
-            &self.tables,
-            &mut EconomyView::new(&self.state, &self.actors, self.config),
-            &self.spatial,
-            &mut self.control,
-            self.parameters,
-            buyer,
-        );
-        let mut placed = no_actor();
-        if priority != 0 && !equal(order.wanted, zero()) && !equal(order.purchasing_power, zero()) {
-            placed = self.reserve_pickup(buyer, priority, order.wanted, order.purchasing_power);
-        } else {
-            FoodSearchResult {
-                seller: NO_ACTOR,
-                seen_supply: false,
-                used_fallback: false,
-            }
-            .record(
-                &mut Ledger::new(&self.state, self.config),
-                buyer,
-                order.wanted,
-                order.purchasing_power,
-            );
-        }
-        placed
-    }
-
-    fn reserve_pickup(
-        &mut self,
-        buyer: u32,
-        priority: u32,
-        wanted: Ticks,
-        purchasing_power: Ticks,
-    ) -> u32 {
-        let actors = self.config.actors;
-        let demand = BuyerDemand::new(wanted, purchasing_power);
-        demand.store(&mut self.searches, actors, buyer);
-        let proposal = self.pickup(buyer, &demand);
-        proposal.store(&mut self.proposals, buyer);
-        let mut placed = no_actor();
-        if proposal.peer != NO_ACTOR {
-            placed = buyer;
-            ColumnsMut::<BreadColumn>::new(&self.searches, actors).set(
-                BreadColumn::ByPriority,
-                priority - 1,
-                buyer,
-            );
-            let status = clearing::buyer_settlement(
-                &mut self.tables,
-                &mut EconomyView::new(&self.state, &self.actors, self.config),
-                &mut self.proposals,
-                &mut self.control,
-                self.parameters,
-                buyer,
-                proposal.peer,
-                comptime!(Posting::CheckActor),
-            );
-            status.store(
-                &mut self.scratch,
-                scratch_slot(ScratchRegion::Statuses, actors, buyer),
-            );
-        }
-        placed
     }
 
     pub(super) fn fill(&mut self, members: &Members) {

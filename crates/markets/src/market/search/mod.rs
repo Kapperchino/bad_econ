@@ -13,6 +13,7 @@ use bad_econ_domain::{
     enterprise::{CommercialNetworks, EnterpriseModel},
     food::FoodIncome,
 };
+pub mod allotment;
 pub mod append;
 pub mod bread;
 pub mod candidates;
@@ -61,6 +62,7 @@ pub use index::SupplySource;
 pub mod quotes;
 pub use bad_econ_world::regions;
 pub mod road;
+use allotment::ShopAllotment;
 use append::AppendLists;
 use bread::BreadCheckout;
 use exchange::{BrokerReservations, ExchangeRequests, QuoteExchange};
@@ -76,10 +78,7 @@ use quotes::QuoteSource;
 use road::RoadCandidates;
 use wholesale::WholesaleOffers;
 
-use crate::flags::{
-    BREAD_INDEX_WORD, GRAIN_FIRMS_WORD, MINIMUM_QUOTE_WORD, NETWORK_BOOKING_WORD, UNMATCHED_WORD,
-};
-pub const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
+use crate::flags::{GRAIN_FIRMS_WORD, MINIMUM_QUOTE_WORD, NETWORK_BOOKING_WORD, UNMATCHED_WORD};
 
 pub fn empty_bounds_invocations(members: usize, mode: parallel::ScanMode) -> usize {
     let lanes = match mode {
@@ -213,6 +212,7 @@ impl SearchInput {
                 exchange::discoveries(&self.config, &self.tables)
             }
             (SearchStage::Prepare(PreparationRound::Selected), _) => self.selected_groups(width),
+            (SearchStage::Checkout(CheckoutStep::Fill), _) => self.control[flags::RANGE_SLOTS_WORD],
             (SearchStage::Collect(_), _) => ceildiv(searches, width),
             _ => u32::MAX.runtime(),
         }
@@ -328,11 +328,9 @@ impl SearchInput {
     fn checkout(&mut self, #[comptime] step: CheckoutStep, members: &Members) {
         match comptime!(step) {
             CheckoutStep::OrderShops => BreadCheckout::new(self).order_shops(members),
-            CheckoutStep::RefreshOffers => BreadCheckout::new(self).refresh(members),
-            CheckoutStep::ListOffers => {
-                BreadCheckout::new(self).list_offers(comptime!(OfferListing::Indexed), members)
-            }
-            CheckoutStep::Place => BreadCheckout::new(self).place(members),
+            CheckoutStep::Rank => ShopAllotment::new(self).rank(members),
+            CheckoutStep::Allot => ShopAllotment::new(self).allot(members),
+            CheckoutStep::ListOffers => BreadCheckout::new(self).list_offers(members),
             CheckoutStep::SortTiles => {
                 CheckoutTiles::new(self).sort(comptime!(queue::TileRanges::Deferred), members)
             }

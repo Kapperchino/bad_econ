@@ -1,6 +1,6 @@
 use super::{
     capabilities::{Backend, Capabilities},
-    clear::{ClearScope, clear_words},
+    clear::{ClearScope, clear_words, fill_words},
     memory::MemoryBudget,
     system::word_count,
 };
@@ -479,6 +479,10 @@ impl Device {
 
     pub fn clear(&self, tensor: &CubeTensor) {
         clear_words(self, tensor, ClearScope::Everything);
+    }
+
+    pub fn fill(&self, tensor: &CubeTensor, value: u32) {
+        fill_words(self, tensor, ClearScope::Everything, value);
     }
 }
 

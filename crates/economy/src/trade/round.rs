@@ -3,8 +3,8 @@ use super::preparation::OrderPreparation;
 use super::settlement::{OrderSettlement, RangeEvidence};
 use super::submission::{InputActivity, OrderSubmission, rounded_capacity};
 use super::{
-    BreadIndex, CheckoutBatch, CheckoutPool, CheckoutQueue, MarketScale, MarketTurn, MatchingRound,
-    MatchingState, Provisioning,
+    CheckoutBatch, CheckoutPool, MarketScale, MarketTurn, MatchingRound, MatchingState,
+    Provisioning,
 };
 use super::{Markets, MarketsRef};
 use crate::{
@@ -14,7 +14,6 @@ use crate::{
         demand::ConsumerReserves,
         feedback::StapleRequests,
         orders::{self, FeedbackOrigin, FeedbackSource},
-        search,
     },
     parameters::{EconomyParameters, EmptyOrderMode, MarketClock},
     routing::Modes,
@@ -28,7 +27,6 @@ use crate::{
 };
 use anyhow::Result;
 use bad_econ_compute::{
-    capabilities::Backend,
     gpu::control::ControlWords,
     storage::flags::CONSTRUCTED_EVENTS_WORD,
     system::{ITEMS, System, Tiling},
@@ -283,26 +281,9 @@ impl MarketRound {
         )?;
         Ok(match (words.word(flags::BREAD_FILLED_WORD)?, batch) {
             (0, _) => MatchingState::Exhausted,
-            (_, CheckoutBatch::Pooled) => {
-                let orders = words.word(flags::SEARCHES_WORD)? as usize;
-                MatchingState::BreadOrders {
-                    queue: match (
-                        markets.world.economy.config.spatial_side,
-                        markets.world.device.capabilities.backend,
-                        BreadIndex::read(&words)?,
-                        orders,
-                    ) {
-                        (
-                            1,
-                            Backend::Metal,
-                            BreadIndex::Complete,
-                            1..=search::MAX_CHECKOUT_ORDERS,
-                        ) => CheckoutQueue::Tile,
-                        _ => CheckoutQueue::Bitmap,
-                    },
-                    capacity: rounded_capacity(orders, self.count),
-                }
-            }
+            (_, CheckoutBatch::Pooled) => MatchingState::BreadOrders {
+                capacity: rounded_capacity(words.word(flags::SEARCHES_WORD)? as usize, self.count),
+            },
             _ => MatchingState::Searching,
         })
     }

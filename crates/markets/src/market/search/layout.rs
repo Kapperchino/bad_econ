@@ -38,8 +38,11 @@ pub enum BreadColumn {
     Stocked = 12,
     Empty = 13,
     Counts = 14,
-    Placed = 15,
+    Misses = 15,
     ByPriority = 16,
+    Threshold = 19,
+    Remaining = 20,
+    Shops = 21,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -63,6 +66,8 @@ impl BreadList {
         }
     }
 }
+
+pub(super) const CHECKOUT_MISSES: u32 = 2;
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -38,7 +38,6 @@ pub const CLAIM_CAPACITY_HIGH_WORD: usize = MarketControlLayout::CLAIM_CAPACITY 
 pub const MINIMUM_QUOTE_WORD: usize = MarketControlLayout::MINIMUM_QUOTE;
 pub const GRAIN_FIRMS_WORD: usize = MarketControlLayout::GRAIN_FIRMS;
 pub const UNMATCHED_WORD: usize = MarketControlLayout::UNMATCHED;
-pub const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
 pub const BREAD_FILLED_WORD: usize = MarketControlLayout::BREAD_FILLED;
 const _: () = assert!(
     MarketControlLayout::COUNTERS == 0

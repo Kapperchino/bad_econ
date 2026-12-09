@@ -1116,12 +1116,16 @@ pub(crate) fn unfilled_offset(firm: u32) -> u32 {
     comptime!(FeedbackHeader::WORDS as u32) + firm * comptime!(TICK_WORDS as u32)
 }
 
+pub fn record_start(actors: usize) -> usize {
+    fixed_words(actors) + 2 * actors + 1
+}
+
 pub fn record_capacity(words: usize, actors: usize) -> usize {
-    words.saturating_sub(fixed_words(actors) + actors + 1) / RECORD_WORDS
+    words.saturating_sub(record_start(actors)) / RECORD_WORDS
 }
 
 pub(crate) fn initial_words(actors: usize) -> usize {
-    fixed_words(actors) + actors + 1 + 2 * actors * RECORD_WORDS
+    record_start(actors) + 2 * actors * RECORD_WORDS
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -1159,6 +1163,7 @@ pub struct StapleJournal {
     terminal: u32,
     observations: u32,
     heads: u32,
+    firsts: u32,
     cursor: u32,
     records: u32,
 }
@@ -1177,11 +1182,13 @@ impl StapleJournal {
         let terminal = comptime!(FeedbackHeader::WORDS as u32) + 2 * actors;
         let observations = terminal + 2 * actors;
         let heads = observations + 2 * actors;
-        let cursor = heads + actors;
+        let firsts = heads + actors;
+        let cursor = firsts + actors;
         StapleJournal {
             terminal,
             observations,
             heads,
+            firsts,
             cursor,
             records: cursor + 1,
         }
@@ -1199,6 +1206,11 @@ impl StapleJournal {
         FeedbackRecord::at(self.records + record * comptime!(RECORD_WORDS as u32))
     }
 
+    fn earliest_link(&self, feedback: &[u32], seller: u32) -> u32 {
+        let first = feedback[(self.firsts + seller) as usize];
+        select(first == 0, u32::MAX, first)
+    }
+
     pub fn observe(
         &self,
         feedback: &mut [u32],
@@ -1208,9 +1220,10 @@ impl StapleJournal {
     ) {
         let shortage = positive(order.funded, order.filled);
         let head = self.heads + order.actor;
+        let earliest = self.earliest_link(&*feedback, order.seller);
         let mut link = feedback[head as usize];
         let mut record = 0;
-        while link > 0 && record == 0 {
+        while link >= earliest && record == 0 {
             let entry = self.entry(link - 1);
             if feedback[entry.word(StapleRecord::SELLER)] == order.seller {
                 record = link;
@@ -1246,6 +1259,13 @@ impl StapleJournal {
                 journal.field(id, comptime!(FeedbackEntry::SHORTAGE_HIGH));
             feedback[entry.word(StapleRecord::NEXT)] = feedback[head as usize];
             feedback[head as usize] = next + 1;
+            let first =
+                (self.firsts + journal.field(id, comptime!(FeedbackEntry::SELLER))) as usize;
+            feedback[first] = select(
+                feedback[first] == 0,
+                journal.header(comptime!(JournalHeader::SNAPSHOT)) + 1,
+                feedback[first],
+            );
         } else {
             KernelFaults::new(comptime!(FaultFlags::STAPLE_OBSERVATION_CAPACITY)).record(feedback);
         }

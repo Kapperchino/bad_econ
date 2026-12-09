@@ -11,6 +11,7 @@ pub const REGIONS: usize = regions::REGIONS;
 pub const LISTINGS: usize = 8;
 pub const FIRM_LANES: usize = 32;
 pub(super) const FIRM_BLOCK: u32 = 256;
+const PORTFOLIO_FIRM_BLOCK: u32 = 16 * FIRM_BLOCK;
 pub const PARTNER_CAP: usize = 4;
 pub const MASKS: usize = 2 * Good::COUNT;
 pub(super) const HEADER: usize = Counter::SellerSource as usize + 1;
@@ -272,6 +273,13 @@ const _: () = assert!(
 pub fn padded_firms(firms: usize) -> usize {
     (firms + comptime!(FIRM_BLOCK as usize - 1)) / comptime!(FIRM_BLOCK as usize)
         * comptime!(FIRM_BLOCK as usize)
+}
+
+#[cube]
+pub fn portfolio_firms(firms: usize) -> usize {
+    (firms + comptime!(PORTFOLIO_FIRM_BLOCK as usize - 1))
+        / comptime!(PORTFOLIO_FIRM_BLOCK as usize)
+        * comptime!(PORTFOLIO_FIRM_BLOCK as usize)
 }
 
 #[cube]

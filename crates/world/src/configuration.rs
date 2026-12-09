@@ -32,7 +32,7 @@ use cubecl::prelude::*;
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const CONSTRUCTION_QUOTE_WORD: usize = Good::COUNT;
 const OPENING_PRICE_WORDS: usize = (CONSTRUCTION_QUOTE_WORD + 1).next_multiple_of(4);
-pub const CHECKOUT_BATCH_ROUNDS: usize = 8;
+pub const CHECKOUT_BATCH_ROUNDS: usize = 4;
 pub const CHECKOUT_CLOCK_START: usize = MarketClockLayout::END;
 pub const HARVEST_CALENDAR_START: usize = CHECKOUT_CLOCK_START + 1 + CHECKOUT_BATCH_ROUNDS;
 
@@ -103,7 +103,7 @@ impl PortfolioLayout {
     }
 
     fn household_start(self) -> usize {
-        exchange::padded_firms(self.firms) * PORTFOLIO_WORDS
+        exchange::portfolio_firms(self.firms) * PORTFOLIO_WORDS
     }
 
     fn words(self, households: usize) -> usize {
@@ -699,10 +699,7 @@ impl Configuration {
         let table = device.empty(Self::price_table_words(scenario, firms));
         device.write(&table, &prices);
         if exchange > 0 {
-            device.write(
-                &tensor::word_slice(&table, start, exchange),
-                &vec![u32::MAX; exchange],
-            );
+            device.fill(&tensor::word_slice(&table, start, exchange), u32::MAX);
         }
         table
     }

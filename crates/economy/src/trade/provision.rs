@@ -1,9 +1,6 @@
 use super::Markets;
 use super::submission::MarketBuyers;
-use super::{
-    CheckoutQueue, MarketReplay, MarketRound, MarketTurn, MatchingRound, MatchingState,
-    Provisioning,
-};
+use super::{MarketReplay, MarketRound, MarketTurn, MatchingRound, MatchingState, Provisioning};
 use crate::trade::ConsumerReserves;
 use crate::trade::FoodIncome;
 use crate::{
@@ -258,8 +255,8 @@ impl ProvisionMarket {
         while !matches!(matching, MatchingState::Exhausted) {
             let turn = MarketTurn::provision(Market::Household, trace, round, self.provisioning);
             (matching, round) = match matching {
-                MatchingState::BreadOrders { capacity, queue } => (
-                    Self::continue_checkout(markets, turn, capacity, queue)?,
+                MatchingState::BreadOrders { capacity } => (
+                    Self::continue_checkout(markets, turn, capacity)?,
                     round.after(CHECKOUT_BATCH_ROUNDS),
                 ),
                 _ => (
@@ -275,7 +272,6 @@ impl ProvisionMarket {
         markets: &mut Markets<'_>,
         turn: MarketTurn,
         capacity: usize,
-        queue: CheckoutQueue,
     ) -> Result<MatchingState> {
         use crate::{
             configuration::CHECKOUT_CLOCK_START, market::CheckoutClock, parameters::MarketClock,
@@ -314,9 +310,7 @@ impl ProvisionMarket {
             .world
             .device
             .write(&table, bytemuck::cast_slice(&[clock]));
-        round
-            .submission()
-            .submit_checkout_continuation(markets, queue)?;
+        round.submission().submit_checkout_continuation(markets)?;
         Ok(
             match ControlWords::single(
                 &markets.world.device,
@@ -324,7 +318,7 @@ impl ProvisionMarket {
                 flags::BREAD_FILLED_WORD,
             )? {
                 0 => MatchingState::Exhausted,
-                _ => MatchingState::BreadOrders { capacity, queue },
+                _ => MatchingState::BreadOrders { capacity },
             },
         )
     }

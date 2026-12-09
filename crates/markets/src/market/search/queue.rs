@@ -38,14 +38,8 @@ impl<'a> CheckoutTiles<'a> {
     }
 
     fn buyer_at(&self, priority: u32) -> u32 {
-        let count = self.config.actors;
-        match comptime!(self.parameters.market) {
-            MarketFlag::Household => Columns::<BreadColumn>::new(&self.searches, count)
-                .get(BreadColumn::ByPriority, priority),
-            _ => {
-                SettlementRotation::new(self.parameters.settlement_rotation, count).actor(priority)
-            }
-        }
+        SettlementRotation::new(self.parameters.settlement_rotation, self.config.actors)
+            .actor(priority)
     }
 
     pub(super) fn sort(&mut self, #[comptime] ranges: TileRanges, members: &Members) {
@@ -86,12 +80,8 @@ impl<'a> CheckoutTiles<'a> {
         while i < tile.length {
             let mut key = u64::cast_from(-1i64);
             if i < tile.items {
-                let buyer = match comptime!(self.parameters.market) {
-                    MarketFlag::Household => Columns::<BreadColumn>::new(&self.searches, count)
-                        .get(BreadColumn::Placed, tile.base + i),
-                    _ => Columns::<InputColumn>::new(&self.searches, count)
-                        .get(InputColumn::InputBuyers, tile.base + i),
-                };
+                let buyer = Columns::<InputColumn>::new(&self.searches, count)
+                    .get(InputColumn::InputBuyers, tile.base + i);
                 let priority = order_position(&self.searches, self.parameters, buyer);
                 if comptime!(matches!(self.parameters.market, MarketFlag::Input(_))) {
                     KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(

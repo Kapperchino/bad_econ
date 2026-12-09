@@ -21,7 +21,7 @@ fn household_risk(config: &EconomyConfig, seller: u32) -> usize {
 #[cube]
 fn account(config: &EconomyConfig, seller: u32, good: u32) -> usize {
     if seller < config.first_firm {
-        let homes = padded_firms((config.actors - config.first_firm) as usize)
+        let homes = portfolio_firms((config.actors - config.first_firm) as usize)
             * comptime!(bad_econ_domain::commerce::PORTFOLIO_WORDS);
         homes
             + seller as usize * comptime!(bad_econ_domain::commerce::HOUSEHOLD_FLOW_WORDS)

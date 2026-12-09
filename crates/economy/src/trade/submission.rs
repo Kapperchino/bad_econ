@@ -1,6 +1,6 @@
 use super::feedback::MarketFeedback;
 use super::settlement::SettlementOrders;
-use super::{BidRequest, CheckoutQueue, InputOrders, LargeTier, MarketRound, MarketScale};
+use super::{BidRequest, InputOrders, LargeTier, MarketRound, MarketScale};
 use super::{Markets, MarketsRef};
 use crate::{
     EconomyStage,
@@ -176,21 +176,14 @@ impl OrderSubmission {
         }
     }
 
-    pub(super) fn submit_checkout_continuation(
-        self,
-        markets: &mut Markets<'_>,
-        queue: CheckoutQueue,
-    ) -> Result<()> {
+    pub(super) fn submit_checkout_continuation(self, markets: &mut Markets<'_>) -> Result<()> {
         let mut round = self.round;
         for _ in 0..CHECKOUT_BATCH_ROUNDS {
             markets
                 .context()
                 .market_buffers()
                 .start(MarketStart::ContinueCheckout, &round.parameters);
-            round.parameters.sort_source = match queue {
-                CheckoutQueue::Bitmap => self.prepare_and_settle(markets)?,
-                CheckoutQueue::Tile => self.round.preparation().checkout_tile(markets.shared()),
-            };
+            round.parameters.sort_source = self.prepare_and_settle(markets)?;
             let source = match (
                 self.round.market_feedback(markets.shared()),
                 markets.feedback().staple_requests(self.round.market),

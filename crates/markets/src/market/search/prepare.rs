@@ -265,12 +265,15 @@ impl<'a> BuyerPreparation<'a> {
         #[comptime] round: PreparationRound,
     ) -> bool {
         let slot = column_word::<BreadColumn>(BreadColumn::Priority, self.config.actors, id);
+        let misses = column_word::<BreadColumn>(BreadColumn::Misses, self.config.actors, id);
         let mut search = searching;
         if comptime!(round.priority() == BreadPriority::Continue) {
             search = self.searches.get(slot) != 0
+                && self.searches.get(misses) < comptime!(CHECKOUT_MISSES)
                 && !equal(wanted, zero())
                 && !equal(purchasing_power, zero());
         } else {
+            self.searches.set(misses, 0u32);
             self.searches.set(
                 slot,
                 select(

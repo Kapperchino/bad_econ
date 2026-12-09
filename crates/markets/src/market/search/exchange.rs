@@ -40,7 +40,7 @@ pub use directory::BrokerDirectory;
 pub use geography::locate_customers;
 pub(crate) use labor::capacity;
 use labor::*;
-pub(crate) use layout::padded_firms;
+pub(crate) use layout::portfolio_firms;
 use layout::*;
 use lists::*;
 pub use masks::restore_topology;

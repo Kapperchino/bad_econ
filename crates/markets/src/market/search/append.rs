@@ -16,7 +16,6 @@ pub enum AppendSet {
     Purchases,
     Published,
     UnmatchedPurchases,
-    Placed,
     GrainFirms,
 }
 
@@ -38,7 +37,6 @@ pub enum AppendList {
     Candidates,
     Unmatched,
     InputBuyers,
-    Placed,
     GrainFirms,
     GrainQuotes,
 }
@@ -49,9 +47,7 @@ impl AppendList {
     const fn staging(self) -> ScratchRegion {
         match self {
             Self::Candidates | Self::InputBuyers | Self::GrainQuotes => ScratchRegion::StagingB,
-            Self::Jobs | Self::Unmatched | Self::Placed | Self::GrainFirms => {
-                ScratchRegion::StagingA
-            }
+            Self::Jobs | Self::Unmatched | Self::GrainFirms => ScratchRegion::StagingA,
         }
     }
 
@@ -67,7 +63,7 @@ impl AppendList {
             Self::Jobs => SEARCHES_WORD,
             Self::Candidates => flags::PREPARATION_ACTORS_WORD,
             Self::Unmatched => UNMATCHED_WORD,
-            Self::InputBuyers | Self::Placed => CONSTRUCTED_EVENTS_WORD,
+            Self::InputBuyers => CONSTRUCTED_EVENTS_WORD,
             Self::GrainFirms => GRAIN_FIRMS_WORD,
             Self::GrainQuotes => MINIMUM_QUOTE_WORD,
         }
@@ -88,7 +84,6 @@ impl AppendSet {
             Self::Prepared | Self::Candidates | Self::Selected => AppendList::Jobs,
             Self::Local => AppendList::Unmatched,
             Self::Purchases | Self::Published | Self::UnmatchedPurchases => AppendList::InputBuyers,
-            Self::Placed => AppendList::Placed,
             Self::GrainFirms => AppendList::GrainFirms,
         }
     }
@@ -215,7 +210,7 @@ impl<'a> AppendLists<'a> {
     pub(super) fn append_domain(&self, #[comptime] set: AppendSet) -> u32 {
         match comptime!(set) {
             AppendSet::Prepared | AppendSet::Candidates => self.config.actors,
-            AppendSet::Selected | AppendSet::Placed => self.control[flags::PREPARATION_ACTORS_WORD],
+            AppendSet::Selected => self.control[flags::PREPARATION_ACTORS_WORD],
             AppendSet::Local => self.control[SEARCHES_WORD],
             AppendSet::Purchases | AppendSet::Published => {
                 orders::job_count(&self.control, SEARCHES_WORD)
@@ -719,9 +714,6 @@ fn store_entry(
                     value,
                 );
             }
-        }
-        AppendList::Placed => {
-            ColumnsMut::<BreadColumn>::new(searches, actors).set(BreadColumn::Placed, slot, value)
         }
         AppendList::GrainFirms => ColumnsMut::<InputColumn>::new(searches, actors).set(
             InputColumn::GrainFirms,

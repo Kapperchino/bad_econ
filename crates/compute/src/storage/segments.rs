@@ -59,16 +59,34 @@ impl<E> Segmented<E> {
     }
 
     pub fn grouped(groups: usize, members: impl IntoIterator<Item = Member<E>>) -> Self {
-        let buckets = members.into_iter().fold(
-            std::iter::repeat_with(Vec::new)
-                .take(groups)
-                .collect::<Vec<_>>(),
-            |mut buckets, member| {
-                buckets[member.group].push(member.entry);
-                buckets
+        let members = members.into_iter().collect::<Vec<_>>();
+        let segments = Segment::consecutive(members.iter().fold(
+            vec![0u32; groups],
+            |mut counts, member| {
+                counts[member.group] += 1;
+                counts
             },
-        );
-        Self::new(buckets, |bucket| bucket)
+        ))
+        .collect::<Vec<_>>();
+        let slots = std::iter::repeat_with(|| None)
+            .take(members.len())
+            .collect::<Vec<Option<E>>>();
+        let cursors = segments
+            .iter()
+            .map(|segment| segment.first as usize)
+            .collect::<Vec<_>>();
+        let (_, slots) =
+            members
+                .into_iter()
+                .fold((cursors, slots), |(mut cursors, mut slots), member| {
+                    slots[cursors[member.group]] = Some(member.entry);
+                    cursors[member.group] += 1;
+                    (cursors, slots)
+                });
+        Self {
+            segments,
+            entries: slots.into_iter().flatten().collect(),
+        }
     }
 
     pub fn groups(&self) -> impl Iterator<Item = &[E]> {

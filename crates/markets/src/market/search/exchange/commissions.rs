@@ -246,7 +246,8 @@ pub fn finish(
             ITEMS,
             groups * device.workgroup() as usize,
             device.workgroup(),
-        ),
+        )
+        .persistent(device),
         |_| CompleteOrdersInputLaunch {
             state: world.economy.state.buffer_arg(),
             actors: world.economy.actors.buffer_arg(),
@@ -302,17 +303,23 @@ impl Kernel for CompleteOrders {
     fn execute(mut input: CompleteOrdersInput, space: &Partitioning) {
         let tables = &mut input.tables;
         input.parameters.refresh(&mut input.config);
-        for group in space {
+        let work = comptime!(space.levels()[0].dimensions()[0]);
+        let group_width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
+        let width = comptime!(match input.lanes {
+            SearchLanes::Single => 1u32,
+            SearchLanes::Plane => SEARCH_PLANE,
+        });
+        let groups = max(
+            ceildiv(input.control[CONSTRUCTED_EVENTS_WORD] * width, group_width),
+            1u32,
+        );
+        for group in active_walk(space, groups) {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 if comptime!(input.recovery == SellerRecovery::Collect) && members.item == 0 {
                     tables.price_table[counter(&input.config, comptime!(Counter::SellerSource))] =
                         input.parameters.sort_source;
                 }
-                let width = comptime!(match input.lanes {
-                    SearchLanes::Single => 1u32,
-                    SearchLanes::Plane => SEARCH_PLANE,
-                });
                 let mut lead = true;
                 if comptime!(input.lanes == SearchLanes::Plane) {
                     lead = UNIT_POS_PLANE == 0;
