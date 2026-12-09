@@ -120,23 +120,17 @@ impl<'a> ShopAllotment<'a> {
         let job = min(members.item, max(jobs, 1) - 1);
         let buyer =
             Columns::<SearchColumn>::new(&self.searches, actors).get(SearchColumn::Jobs, job);
-        let priority = Columns::<BreadColumn>::new(&self.searches, actors)
-            .get(BreadColumn::Priority, min(buyer, actors - 1));
-        if members.item < jobs && buyer < actors && priority != 0 {
-            ColumnsMut::<BreadColumn>::new(&self.searches, actors).set(
-                BreadColumn::ByPriority,
-                priority - 1,
-                buyer + 1,
-            );
+        let row = min(buyer, actors - 1);
+        let bread = Columns::<BreadColumn>::new(&self.searches, actors);
+        let priority = bread.get(BreadColumn::Priority, row);
+        let misses = bread.get(BreadColumn::Misses, row);
+        let listed = members.item < jobs && buyer < actors;
+        let mut columns = ColumnsMut::<BreadColumn>::new(&self.searches, actors);
+        if listed && priority != 0 {
+            columns.set(BreadColumn::ByPriority, priority - 1, buyer + 1);
         }
-        if members.item < jobs && buyer < actors {
-            let misses =
-                Columns::<BreadColumn>::new(&self.searches, actors).get(BreadColumn::Misses, buyer);
-            ColumnsMut::<BreadColumn>::new(&self.searches, actors).set(
-                BreadColumn::Misses,
-                buyer,
-                misses + 1,
-            );
+        if listed {
+            columns.set(BreadColumn::Misses, buyer, misses + 1);
         }
     }
 
@@ -273,11 +267,11 @@ impl<'a> ShopAllotment<'a> {
             );
             let stop = min(event, members.width);
             let commits = pending && unit < stop;
-            if commits && claim.entry != NO_ACTOR {
+            let claims = commits && claim.entry != NO_ACTOR;
+            if claims {
                 self.exhaust(&claim, claimed, remaining, shopper.priority);
             }
-            if commits && claim.entry != NO_ACTOR && last_claim(&*entries, unit, stop, claim.entry)
-            {
+            if claims && last_claim(&*entries, unit, stop, claim.entry) {
                 self.consume(&claim, claimed, remaining);
             }
             sync_storage();
