@@ -104,6 +104,12 @@ impl ProductionRecipe {
 }
 
 #[derive(CubeType)]
+pub struct RetailBooks {
+    pub revenue: Ticks,
+    pub costs: Ticks,
+}
+
+#[derive(CubeType)]
 pub struct FirmPolicy {
     firm: u32,
 }
@@ -178,10 +184,9 @@ impl FirmPolicy {
         }
     }
 
-    fn retail_viable(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
+    pub fn retail_books(&self, control: &mut [u32], ledger: &Ledger<'_>) -> RetailBooks {
         let firm = self.firm;
         let config = ledger.config;
-        let sales = ledger.value(Field::Sales, firm);
         let replacement = ledger.value_at(
             config.fields
                 - comptime!(bad_econ_domain::RetailHistory::ReplacementExpense.offset() as u32),
@@ -205,8 +210,15 @@ impl FirmPolicy {
             ticks(config.firm_rent, 0),
         )
         .record(control);
-        let revenue = ledger.value(Field::BusinessRevenue, firm);
-        !equal(sales, zero()) && !lt(revenue, costs)
+        RetailBooks {
+            revenue: ledger.value(Field::BusinessRevenue, firm),
+            costs,
+        }
+    }
+
+    fn retail_viable(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
+        let books = self.retail_books(control, ledger);
+        !equal(ledger.value(Field::Sales, self.firm), zero()) && !lt(books.revenue, books.costs)
     }
 
     pub fn advance_lifecycle(

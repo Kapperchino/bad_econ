@@ -3,6 +3,7 @@ use bad_econ_cartage::{Roads, rate};
 use bad_econ_compute::storage::codes::max_word;
 use bad_econ_domain::Scenario;
 use bad_econ_domain::enterprise::EnterpriseState;
+use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
 use bad_econ_freight::Railways;
 use bad_econ_world::configuration::Configuration;
 use bad_econ_world::firms::ShiftBudget;
@@ -53,6 +54,10 @@ impl<A: TransportMode, B: TransportMode> TransportMode for Both<A, B> {
 
     fn crews(economy: &EconomyView<'_>, firm: u32) -> u32 {
         A::crews(economy, firm) + B::crews(economy, firm)
+    }
+
+    fn workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
+        A::workload(economy, firm) + B::workload(economy, firm)
     }
 
     fn revenue(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
@@ -200,8 +205,16 @@ pub fn operator_revenue(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> 
 }
 
 #[cube]
+pub fn operator_workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    Modes::workload(economy, firm)
+}
+
+#[cube]
 pub fn offer_crew_jobs(economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
-    let requested = Modes::crews(&*economy, firm);
+    let requested = min(
+        Modes::crews(&*economy, firm),
+        comptime!(MAXIMUM_CREW_CAPACITY),
+    );
     let limit = economy.actors.capacity(firm);
     let budget = ShiftBudget::new(&economy.ledger, control, firm);
     let funded = divide(budget.cash, max(budget.pay, 1));
@@ -212,6 +225,12 @@ pub fn offer_crew_jobs(economy: &mut EconomyView<'_>, control: &mut [u32], firm:
     let jobs = minimum(
         funded,
         ticks(select(operating, min(requested, limit), 0), 0),
+    );
+    let affordable = minimum(funded, ticks(requested, 0)).extract(LOW_WORD);
+    economy.ledger.set_number(
+        Field::PendingCapacity,
+        firm,
+        select(operating, max(affordable, limit) - limit, 0),
     );
     economy.ledger.set(Field::Plan, firm, jobs);
     economy.ledger.set(Field::Slots, firm, jobs);

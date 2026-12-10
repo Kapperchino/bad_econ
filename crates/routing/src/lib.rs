@@ -10,7 +10,7 @@ pub use bad_econ_world::transport::{
 };
 pub use modes::{
     Both, Modes, access, may_book, network_days, networked, offer_crew_jobs, operator_demand,
-    operator_revenue, route,
+    operator_revenue, operator_workload, route,
 };
 pub use shipment::Shipment;
 pub use transports::Transports;

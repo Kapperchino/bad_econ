@@ -49,9 +49,9 @@
       "locomotives": 5
     },
     "maintenance": {
-      "coal": 2,
-      "steel": 1,
-      "locomotives": 1
+      "coal": 100,
+      "steel": 20,
+      "locomotives": 2
     },
     "companies": [
       {

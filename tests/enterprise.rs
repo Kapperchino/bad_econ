@@ -185,25 +185,40 @@ fn explicit_partnership_shares_pay_exact_distributions_on_gpu() -> Result<()> {
     config.distribution_rate = PerMille::WHOLE;
     config.reserve = config.firm_cash - 1000;
     config.ownership = vec![Ownership::new(Ownership {
-        firm: Identity(4),
+        firm: Identity(6),
         shares: vec![
-            OwnershipShare {
-                household: Identity(1),
-                units: 250_000,
-            },
             OwnershipShare {
                 household: Identity(2),
                 units: 750_000,
             },
+            OwnershipShare {
+                household: Identity(3),
+                units: 250_000,
+            },
         ],
     })?];
     let scenario = Scenario::new(config)?;
-    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
+    let mut initial = scenario.initial()?;
+    let bread = initial.get(Field::Bread, 0);
+    initial.set(Field::Bread, 0, 0);
+    initial.set(Field::Bread, 5, initial.get(Field::Bread, 5) + bread);
+    let mut simulation =
+        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
     simulation.advance()?;
     let state = simulation.download()?;
-    assert_eq!(state.get(Field::Cash, 0), 5250);
-    assert_eq!(state.get(Field::Cash, 1), 6750);
-    assert_eq!(state.get(Field::Cash, 2), 6000);
+    let profit = |row| {
+        state
+            .get(Field::BusinessClosingCash, row)
+            .saturating_sub(state.get(Field::BusinessOpeningCash, row))
+    };
+    let bakery = profit(5);
+    assert!(bakery > 0);
+    assert_eq!(state.get(Field::Cash, 1), 5000 + bakery * 3 / 4 + profit(4));
+    assert_eq!(state.get(Field::Cash, 2), 5000 + bakery / 4);
+    assert_eq!(
+        state.get(Field::Cash, 5),
+        state.get(Field::BusinessClosingCash, 5) - bakery
+    );
     Ok(())
 }
 

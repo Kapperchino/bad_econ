@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_CREW_CAPACITY: u32 = 32;
+pub const MAXIMUM_CREW_CAPACITY: u32 = 10_000;
 pub const CART_MINUTES_PER_UNIT_DAY: u32 = 2;
 pub const CART_BILLABLE_MINUTES_PER_UNIT_DAY: u32 = 3;
 pub const SEGMENTS_PER_CREW: u32 = 4;
+pub const MAINTENANCE_TRACK_UNITS: u32 = 1000;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum RouteStorage {
@@ -97,9 +99,9 @@ impl Default for RailwayConfig {
                 locomotives: 5,
             },
             maintenance: RailMaterials {
-                coal: 2,
-                steel: 1,
-                locomotives: 1,
+                coal: 100,
+                steel: 20,
+                locomotives: 2,
             },
             companies: Vec::new(),
             segments: Vec::new(),
@@ -246,7 +248,9 @@ impl RailwayConfig {
             .quantities()
             .into_iter()
             .zip(config.maintenance.quantities())
-            .all(|(build, upkeep)| (1..build).contains(&upkeep) && build <= 1000);
+            .all(|(build, upkeep)| {
+                (1..build * MAINTENANCE_TRACK_UNITS).contains(&upkeep) && build <= 1000
+            });
         let units = config
             .segments
             .iter()

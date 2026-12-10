@@ -51,6 +51,10 @@ impl TransportMode for Railways {
         ) + u32::cast_from(segments > built)
     }
 
+    fn workload(_economy: &EconomyView<'_>, _firm: u32) -> u32 {
+        0u32
+    }
+
     fn revenue(ledger: &Ledger<'_>, _control: &mut [u32], firm: u32) -> Ticks {
         ledger.value(Field::RailRevenue, firm)
     }

@@ -323,8 +323,12 @@ fn payment(
     let cash = ledger.value(Field::Cash, firm);
     let kind = actors.kind(firm);
     let reserve = firm_reserve(config, kind, ledger.value(Field::OperatingReserve, firm));
+    let profit = positive(
+        ledger.value(Field::BusinessClosingCash, firm),
+        ledger.value(Field::BusinessOpeningCash, firm),
+    );
     let amount = ratio(
-        positive(cash, reserve),
+        minimum(profit, positive(cash, reserve)),
         config.distribution_rate,
         POLICY_SCALE,
     );

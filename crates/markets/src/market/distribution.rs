@@ -2,9 +2,13 @@ use super::feedback::{FeedbackRecord, StapleJournal};
 pub use bad_econ_world::firms::{daily_handling_capacity, handling_demand};
 
 use crate::*;
+use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::codes::field_word;
 use bad_econ_domain::codes::word_codes;
-use bad_econ_domain::{Economy, RetailAccount, RetailHistory, enterprise::EnterpriseState};
+use bad_econ_domain::{
+    Economy, RetailAccount, RetailHistory,
+    enterprise::{EnterpriseState, MarginTrend, MerchantSite},
+};
 
 #[cube]
 pub(crate) fn profitable_resale(
@@ -137,6 +141,88 @@ word_codes! {
         Discount = 1 => DISCOUNT_WORD,
         CoverCost = 2 => COVER_COST_WORD,
     }
+}
+
+#[cube]
+fn reviewing(firm: u32, day: u32) -> bool {
+    (day + firm).is_multiple_of(comptime!(MerchantSite::MARGIN_REVIEW_DAYS))
+}
+
+#[cube]
+fn rival(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
+    let config = economy.ledger.config;
+    let firms = max(config.actors - config.first_firm, 1);
+    let kind = economy.actors.kind(firm).bits();
+    let model = economy.ledger.number(Field::EnterpriseModel, firm);
+    let mut peer = firm;
+    let mut draw = 0u32;
+    while draw < comptime!(MerchantSite::RIVAL_DRAWS) && peer == firm {
+        let candidate =
+            config.first_firm + mix(firm ^ mix(day ^ mix(config.checkout_seed + draw))) % firms;
+        let comparable = candidate != firm
+            && economy.actors.kind(candidate).bits() == kind
+            && economy.ledger.number(Field::EnterpriseModel, candidate) == model
+            && economy.ledger.number(Field::Plan, candidate) > 0
+            && !reviewing(candidate, day);
+        peer = select(comparable, candidate, peer);
+        draw += 1;
+    }
+    peer
+}
+
+#[cube]
+fn chase_profit(economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32, day: u32) {
+    let peer = rival(&*economy, firm, day);
+    let ledger = &mut economy.ledger;
+    let books = enterprises::FirmPolicy::new(firm).retail_books(control, &*ledger);
+    let midpoint = ticks(0u32, comptime!(1u32 << 31));
+    let trial = ledger.value(Field::MarginTrial, firm);
+    let opened = select(equal(trial, zero()), midpoint, trial);
+    let earned = minus(plus(opened, books.revenue).record(control), books.costs);
+    let baseline = ledger.value(Field::MarginBaseline, firm);
+    let improved = equal(baseline, zero()) || !lt(earned, baseline);
+    let trend = ledger.code::<MarginTrend>(firm);
+    let reversed = Code::<MarginTrend>::select(
+        trend.is(MarginTrend::Widening),
+        Code::<MarginTrend>::of(MarginTrend::Narrowing),
+        Code::<MarginTrend>::of(MarginTrend::Widening),
+    );
+    let explored = Code::<MarginTrend>::select(improved, trend, reversed);
+    let margin = ledger.number(Field::RetailMargin, firm);
+    let ceiling = comptime!(MerchantSite::MARGIN_CEILING);
+    let step = comptime!(MerchantSite::MARGIN_STEP);
+    let tried = match explored.bits() {
+        MarginTrend::WIDENING_WORD => margin + min(step, ceiling - min(margin, ceiling)),
+        _ => margin - min(step, margin),
+    };
+    let peer_margin = ledger.number(Field::RetailMargin, peer);
+    let peer_profit = ledger.value(Field::MarginBaseline, peer);
+    let outdone = peer != firm && !equal(peer_profit, zero()) && lt(earned, peer_profit);
+    let higher = peer_margin > margin;
+    let imitated = select(
+        higher,
+        margin + ceildiv(peer_margin - min(peer_margin, margin), 2),
+        margin - ceildiv(margin - min(margin, peer_margin), 2),
+    );
+    let followed = Code::<MarginTrend>::select(
+        higher,
+        Code::<MarginTrend>::of(MarginTrend::Widening),
+        Code::<MarginTrend>::of(MarginTrend::Narrowing),
+    );
+    let next = Code::<MarginTrend>::select(outdone, followed, explored);
+    let review = reviewing(firm, day);
+    ledger.set_number(
+        Field::RetailMargin,
+        firm,
+        select(review, select(outdone, imitated, tried), margin),
+    );
+    ledger.set_code(firm, Code::<MarginTrend>::select(review, next, trend));
+    ledger.set(
+        Field::MarginBaseline,
+        firm,
+        select(review, earned, baseline),
+    );
+    ledger.set(Field::MarginTrial, firm, select(review, zero(), earned));
 }
 
 #[derive(Clone, Copy)]
@@ -564,4 +650,5 @@ pub fn close(
             terms.pass_through_replacement_cost(tables, &mut economy.ledger, control, good);
         }
     }
+    chase_profit(economy, control, firm, day);
 }

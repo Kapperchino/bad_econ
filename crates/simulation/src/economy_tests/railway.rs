@@ -213,6 +213,7 @@ pub(crate) mod tests {
                     },
                     &simulation.world.economy.control,
                     stage,
+                    0,
                 );
             }
             Self::read(&simulation.world.device, &config.transport.rail)
@@ -993,6 +994,7 @@ pub(crate) mod tests {
                     },
                     &simulation.world.economy.control,
                     stage,
+                    0,
                 );
             }
             config.transport.rail

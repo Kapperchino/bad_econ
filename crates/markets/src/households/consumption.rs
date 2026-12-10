@@ -123,8 +123,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 }
             }
             if luxury {
-                order.purchasing_power =
-                    minimum(order.purchasing_power, self.budget(control, good));
+                order.purchasing_power = minimum(order.purchasing_power, self.budget(control));
             }
             order.search = order.search && !equal(order.purchasing_power, zero());
             order.wanted = ticks(consumers(&economy.ledger, id), 0);
@@ -237,49 +236,30 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         selected
     }
 
-    fn budget(&self, control: &mut [u32], good: u32) -> Ticks {
+    fn budget(&self, control: &mut [u32]) -> Ticks {
         let ledger = &self.economy.ledger;
         let household = self.household;
         let config = ledger.config;
-        let cash = ledger.value(Field::Cash, household);
-        let basic = select(
-            good == good_word(Good::LuxuryClothes),
-            good_word(Good::Clothes),
-            select(
-                good == good_word(Good::LuxuryFurniture),
-                good_word(Good::Furniture),
-                0u32,
+        let daily = plus(
+            times32(
+                food::HouseholdRation::new(ledger, household).reserve(config),
+                ledger.number(Field::FoodPrice, household),
             ),
-        );
-        if basic > 0 {
-            let stock = ledger.stock_with_transit(basic, household).record(control);
-            let daily = plus(
-                times32(
-                    food::HouseholdRation::new(ledger, household).reserve(config),
-                    ledger.number(Field::FoodPrice, household),
-                ),
-                times32(
-                    rent::household_quote(ledger, household),
-                    consumers(ledger, household),
-                ),
-            )
-            .record(control);
-            let reserve = times(
-                daily,
-                max(
-                    comptime!(Good::LUXURY_RESERVE_DAYS),
-                    food::HouseholdRation::shopping_days(config) + 1,
-                ),
-            )
-            .record(control);
-            select(
-                lt(stock, ticks(consumers(ledger, household), 0)),
-                zero(),
-                positive(cash, reserve),
-            )
-        } else {
-            cash
-        }
+            times32(
+                rent::household_quote(ledger, household),
+                consumers(ledger, household),
+            ),
+        )
+        .record(control);
+        let reserve = times(
+            daily,
+            max(
+                comptime!(Good::LUXURY_RESERVE_DAYS),
+                food::HouseholdRation::shopping_days(config) + 1,
+            ),
+        )
+        .record(control);
+        positive(ledger.value(Field::Cash, household), reserve)
     }
 }
 

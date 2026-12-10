@@ -125,14 +125,14 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 **Trade and transport**
 
 - Households shop at stores. Stores buy from distributors or straight from producers. Grain dealers buy wheat from farms and sell it to mills.
-- Buyers search nearby sellers and compare delivered prices. Sellers move their prices with stock and orders.
+- Buyers search nearby sellers and compare delivered prices. Sellers move their prices with stock and orders. Stores and distributors chase profit with their margins: each week they copy a rival that earned more, or try a small change and keep going while profit holds.
 - Firms remember good suppliers. Brokers connect buyers with distant suppliers for a commission.
-- Goods travel by road cart. Railways lay track, hire crews and carry freight when rail is faster and cheaper.
+- Goods travel by road cart. Railway companies run the carts, hiring more crews when freight is left waiting, and households with spare time carry what remains. Railways also lay track and carry freight when rail is faster and cheaper.
 
 **Property, ownership and finance**
 
 - Landlords rent out homes. Households can fall behind on rent or lose their home. Construction firms build housing and business expansions.
-- Households start firms, own shares and receive dividends. Firms grow, go dormant and close.
+- Households start firms, own shares and receive a share of each day's profit as dividends. Households with spare cash, mostly firm owners, buy luxury clothes and furniture. Firms grow, go dormant and close.
 - Estates pass to children or neighbours. Companies can buy other companies.
 - Scenarios can add banks, loans with interest, and a support fund for poor households.
 

@@ -22,6 +22,7 @@ fn material(index: u32) -> u32 {
 #[derive(CubeType)]
 struct TrackTally {
     units: u32,
+    levels: u32,
     next: u32,
 }
 
@@ -30,6 +31,7 @@ impl TrackTally {
     fn new() -> TrackTally {
         TrackTally {
             units: 0u32,
+            levels: 0u32,
             next: 0u32,
         }
     }
@@ -43,7 +45,7 @@ impl TrackTally {
     }
 
     fn add_level(&mut self, level: u32) {
-        self.units += max(level, 1) - 1;
+        self.levels += max(level, 1) - 1;
     }
 }
 
@@ -60,6 +62,50 @@ impl MaterialPlan {
             Self::Maintenance => MATERIALS,
         }
     }
+
+    const fn track_units(self) -> u32 {
+        match self {
+            Self::Construction => 1,
+            Self::Maintenance => bad_econ_domain::railway::MAINTENANCE_TRACK_UNITS,
+        }
+    }
+}
+
+#[cube]
+fn required(
+    config: &EconomyConfig,
+    units: u32,
+    #[comptime] plan: MaterialPlan,
+    index: u32,
+) -> Ticks {
+    CheckedTicks::ceiling_ratio(
+        ticks(units, 0),
+        rail_network::material_units(&config.transport.rail, plan, index),
+        comptime!(plan.track_units()),
+    )
+    .value
+}
+
+#[cube]
+fn wear(config: &EconomyConfig, units: u32, index: u32, phase: u32) -> Ticks {
+    let rate = times32(
+        units,
+        rail_network::material_units(&config.transport.rail, MaterialPlan::Maintenance, index),
+    );
+    minus(
+        ratio_fixed(
+            rate,
+            phase + 1,
+            comptime!(MaterialPlan::Maintenance.track_units()),
+        )
+        .value,
+        ratio_fixed(
+            rate,
+            phase,
+            comptime!(MaterialPlan::Maintenance.track_units()),
+        )
+        .value,
+    )
 }
 
 #[cube]
@@ -67,39 +113,66 @@ fn supplied(ledger: &Ledger<'_>, firm: u32, units: u32, #[comptime] plan: Materi
     let config = ledger.config;
     let mut funded = true;
     for index in 0..MATERIALS {
-        let required = times32(
-            units,
-            rail_network::material_units(&config.transport.rail, plan, index),
-        );
-        funded = funded && !lt(ledger.value_at(material(index), firm), required);
+        funded = funded
+            && !lt(
+                ledger.value_at(material(index), firm),
+                required(config, units, plan, index),
+            );
     }
     funded
 }
 
 #[cube]
-fn consume(
-    ledger: &mut Ledger<'_>,
-    control: &mut [u32],
-    firm: u32,
-    units: u32,
-    #[comptime] plan: MaterialPlan,
-) {
+fn upkeep_reach(ledger: &Ledger<'_>, firm: u32, units: u32) -> u32 {
+    let config = ledger.config;
+    let mut reach = ticks(units, 0);
+    for index in 0..MATERIALS {
+        let required =
+            rail_network::material_units(&config.transport.rail, MaterialPlan::Maintenance, index);
+        let stocked = ratio(
+            ledger.value_at(material(index), firm),
+            comptime!(MaterialPlan::Maintenance.track_units()),
+            max(required, 1),
+        )
+        .value;
+        reach = select(required > 0, minimum(reach, stocked), reach);
+    }
+    reach.extract(LOW_WORD)
+}
+
+#[cube]
+fn draw(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32, good: u32, amount: Ticks) {
+    let remaining = minus(ledger.value_at(good, firm), amount);
+    ledger.set_at(good, firm, remaining);
+    ledger.increase_good(control, GoodAccount::Used, good, firm, amount);
+    ledger.increase(control, Field::Used, firm, amount);
+}
+
+#[cube]
+fn construct(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32, units: u32) {
     let config = ledger.config;
     for index in 0..MATERIALS {
-        let good = material(index);
-        let required = times32(
-            units,
-            rail_network::material_units(&config.transport.rail, plan, index),
-        );
-        let remaining = minus(ledger.value_at(good, firm), required);
-        ledger.set_at(good, firm, remaining);
-        ledger.increase_good(control, GoodAccount::Used, good, firm, required);
-        ledger.increase(control, Field::Used, firm, required);
+        let amount = required(config, units, MaterialPlan::Construction, index);
+        draw(ledger, control, firm, material(index), amount);
     }
 }
 
 #[cube]
-pub fn infrastructure(economy: &mut EconomyView<'_>, control: &mut [u32], members: &Members) {
+fn maintain(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32, units: u32, phase: u32) {
+    let config = ledger.config;
+    for index in 0..MATERIALS {
+        let amount = wear(config, units, index, phase);
+        draw(ledger, control, firm, material(index), amount);
+    }
+}
+
+#[cube]
+pub fn infrastructure(
+    economy: &mut EconomyView<'_>,
+    control: &mut [u32],
+    members: &Members,
+    cycle: u32,
+) {
     let config = economy.ledger.config;
     let company = members.group;
     if company < config.transport.rail.company_count {
@@ -122,11 +195,13 @@ pub fn infrastructure(economy: &mut EconomyView<'_>, control: &mut [u32], member
             tally.add_level(capacity.level(&economy.ledger));
             slot += members.width;
         }
-        let units = parallel::reduce::<u32>(tally.units, comptime!(Reduction::Sum), members);
+        let track = parallel::reduce::<u32>(tally.units, comptime!(Reduction::Sum), members);
+        let levels = parallel::reduce::<u32>(tally.levels, comptime!(Reduction::Sum), members);
         let next = parallel::reduce::<u32>(tally.next, comptime!(Reduction::Sum), members);
         let mut built_count = Shared::<u32>::new();
         let mut service = Shared::<u32>::new();
         let mut budget = Shared::<u32>::new();
+        let mut kept = Shared::<u32>::new();
         if members.unit == 0 {
             let active = economy
                 .ledger
@@ -140,28 +215,26 @@ pub fn infrastructure(economy: &mut EconomyView<'_>, control: &mut [u32], member
             );
             let maintained = active
                 && crew >= max(upkeep_crew, 1)
-                && supplied(&economy.ledger, firm, units, MaterialPlan::Maintenance);
+                && supplied(&economy.ledger, firm, track, MaterialPlan::Maintenance);
+            let reach = upkeep_reach(&economy.ledger, firm, track + levels);
+            let upkept = select(maintained, max(reach, track) - track, 0);
             if maintained {
-                consume(
+                maintain(
                     &mut economy.ledger,
                     control,
                     firm,
-                    units,
-                    MaterialPlan::Maintenance,
+                    track + upkept,
+                    (cycle + firm % comptime!(MaterialPlan::Maintenance.track_units()))
+                        % comptime!(MaterialPlan::Maintenance.track_units()),
                 );
             }
+            *kept = upkept;
             let build = maintained
                 && crew > upkeep_crew
                 && next > 0
                 && supplied(&economy.ledger, firm, next, MaterialPlan::Construction);
             if build {
-                consume(
-                    &mut economy.ledger,
-                    control,
-                    firm,
-                    next,
-                    MaterialPlan::Construction,
-                );
+                construct(&mut economy.ledger, control, firm, next);
             }
             let rail_crews = select(maintained, upkeep_crew, 0) + u32::cast_from(build);
             let shift = economy.ledger.number(Field::LaborMinutes, firm);
@@ -199,14 +272,18 @@ pub fn infrastructure(economy: &mut EconomyView<'_>, control: &mut [u32], member
         sync_storage();
         let expanding = crate::firms::expands(&*economy, firm);
         let maintained = *service != 0;
+        let mut upkeep = *kept;
+        let complete = upkeep == levels;
         let mut remaining = *budget;
         let mut upgrades = 0u32;
         let mut capacity = 0u64;
+        let mut operating = 0u64;
         let mut cursor = 0u32;
         while cursor < config.transport.rail.region_count {
             let region = cursor + members.unit;
             let mut own = false;
             let mut level = 0u32;
+            let mut extra = 0u32;
             let mut requested = 0u32;
             if region < config.transport.rail.region_count {
                 own = rail_network::region(&config.transport.rail, region, RegionRecord::COMPANY)
@@ -225,21 +302,31 @@ pub fn infrastructure(economy: &mut EconomyView<'_>, control: &mut [u32], member
                     );
                     let demand = region_capacity
                         .value(&economy.ledger, comptime!(RailCapacityField::Demand));
+                    extra = max(region_capacity.level(&economy.ledger), 1) - 1;
                     requested = u32::cast_from(
                         maintained
+                            && complete
                             && expanding
                             && rail_network::upgrade_wanted(&config.transport.rail, level, demand),
                     );
                 }
             }
+            let held = parallel::prefix_sum::<u32>(extra, members);
+            let preceding = held.inclusive - extra;
+            let upkept = min(extra, max(upkeep, preceding) - preceding);
+            upkeep -= min(upkeep, held.total);
             let prefix = parallel::prefix_sum::<u32>(requested, members);
-            level += u32::cast_from(requested > 0 && prefix.inclusive <= remaining);
+            let upgraded = u32::cast_from(requested > 0 && prefix.inclusive <= remaining);
+            level += upgraded;
             let applied = min(remaining, prefix.total);
             remaining -= applied;
             upgrades += applied;
             if own {
                 let region_capacity = RegionalCapacity::new(&config.transport.rail, region);
                 let units = level * config.transport.rail.units_per_level;
+                let served = select(level > 0, 1 + upkept + upgraded, 0)
+                    * config.transport.rail.units_per_level;
+                let available = select(maintained, served, 0);
                 region_capacity.set(
                     &mut economy.ledger,
                     comptime!(RailCapacityField::Level),
@@ -248,26 +335,25 @@ pub fn infrastructure(economy: &mut EconomyView<'_>, control: &mut [u32], member
                 region_capacity.set(
                     &mut economy.ledger,
                     comptime!(RailCapacityField::Available),
-                    ticks(select(maintained, units, 0), 0),
+                    ticks(available, 0),
                 );
                 capacity += u64::cast_from(units);
+                operating += u64::cast_from(available);
             }
             cursor += members.width;
         }
         let total = parallel::sum_wide(capacity, members);
+        let served = parallel::sum_wide(operating, members);
         if members.unit == 0 {
-            consume(
-                &mut economy.ledger,
-                control,
-                firm,
-                upgrades,
-                MaterialPlan::Construction,
-            );
+            construct(&mut economy.ledger, control, firm, upgrades);
             let capacity = ticks(
                 u32::cast_from(total.value),
                 u32::cast_from(total.value >> 32),
             );
-            let production = select(maintained, capacity, zero());
+            let production = ticks(
+                u32::cast_from(served.value),
+                u32::cast_from(served.value >> 32),
+            );
             economy.ledger.set(Field::RailCapacity, firm, capacity);
             economy.ledger.set(Field::Railway, firm, production);
             economy
@@ -316,28 +402,20 @@ pub fn demand(economy: &mut EconomyView<'_>, firm: u32, good: u32) -> Ticks {
                             && rail_network::upgrade_wanted(&config.transport.rail, level, demand),
                     );
                 }
-                let units = tally.units;
+                let units = tally.units + tally.levels;
                 let next = tally.next;
                 for index in 0..MATERIALS {
                     if good == material(index) {
-                        let construction = times32(
-                            next,
+                        let construction =
+                            required(config, next, MaterialPlan::Construction, index);
+                        let upkeep = CheckedTicks::ceiling_ratio(
+                            times32(units + next, config.coverage + config.ring),
                             rail_network::material_units(
                                 &config.transport.rail,
-                                MaterialPlan::Construction,
+                                MaterialPlan::Maintenance,
                                 index,
                             ),
-                        );
-                        let upkeep = times(
-                            times32(
-                                units + next,
-                                rail_network::material_units(
-                                    &config.transport.rail,
-                                    MaterialPlan::Maintenance,
-                                    index,
-                                ),
-                            ),
-                            config.coverage + config.ring,
+                            comptime!(MaterialPlan::Maintenance.track_units()),
                         )
                         .value;
                         wanted = plus(construction, upkeep).value;

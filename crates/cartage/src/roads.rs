@@ -1,5 +1,6 @@
 use crate::road::dispatch;
 use anyhow::Result;
+use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
 use bad_econ_world::transport::{
     Delivery, HaulBuffers, Route, TransportMode, TransportRuntime, travel_days,
 };
@@ -35,11 +36,24 @@ impl TransportMode for Roads {
     }
 
     fn crews(economy: &EconomyView<'_>, firm: u32) -> u32 {
-        let shift = economy.ledger.number(Field::LaborMinutes, firm);
-        1 + ceildiv(
-            economy.ledger.number(Field::CartageMinutes, firm),
-            max(shift, 1),
+        1 + min(
+            economy.ledger.number(Field::Demand, firm),
+            comptime!(MAXIMUM_CREW_CAPACITY),
         )
+    }
+
+    fn workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
+        let minutes = plus(
+            economy.ledger.value(Field::CartageMinutes, firm),
+            economy.ledger.value(Field::Unfilled, firm),
+        )
+        .value;
+        let shift = max(economy.ledger.number(Field::LaborMinutes, firm), 1);
+        minimum(
+            CheckedTicks::ceiling_ratio(minutes, 1, shift).value,
+            ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
+        )
+        .extract(LOW_WORD)
     }
 
     fn revenue(ledger: &Ledger<'_>, _control: &mut [u32], firm: u32) -> Ticks {

@@ -87,5 +87,7 @@ pub trait TransportMode: Send + Sync + 'static {
 
     fn crews(economy: &EconomyView<'_>, firm: u32) -> u32;
 
+    fn workload(economy: &EconomyView<'_>, firm: u32) -> u32;
+
     fn revenue(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks;
 }

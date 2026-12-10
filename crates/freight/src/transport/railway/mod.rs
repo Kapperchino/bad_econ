@@ -74,6 +74,7 @@ struct RailInput {
     actors: ActorTable,
     config: EconomyConfig,
     control: Box<[u32]>,
+    cycle: u32,
     #[cube(comptime)]
     stage: RailPass,
 }
@@ -93,6 +94,7 @@ impl Kernel for RailSystem {
                         &mut EconomyView::new(&input.state, &input.actors, &input.config),
                         &mut input.control,
                         &members,
+                        input.cycle,
                     ),
                     RailPass::DormantDemand => {
                         dormant_demand(&mut Ledger::new(&input.state, &input.config), &members)
@@ -157,6 +159,7 @@ pub fn launch(
     }: DeviceEconomy<'_>,
     control: &CubeTensor,
     stage: RailStage,
+    cycle: u32,
 ) {
     let topology = &config.transport.rail.topology;
     if topology.company_count > 0 {
@@ -202,6 +205,7 @@ pub fn launch(
                     actors: actors.buffer_arg(),
                     config: config.launch(),
                     control: control.buffer_arg(),
+                    cycle,
                     stage,
                 },
             );
@@ -210,7 +214,8 @@ pub fn launch(
 }
 
 pub fn run(world: &World, stage: RailStage) {
-    launch(world.gpu(), &world.economy.control, stage);
+    let cycle = world.clock.day % u64::from(bad_econ_domain::railway::MAINTENANCE_TRACK_UNITS);
+    launch(world.gpu(), &world.economy.control, stage, cycle as u32);
 }
 
 pub fn refresh_quotes(world: &World) {

@@ -385,6 +385,25 @@ policy_document! {
 }
 pub type Distributor = MerchantSite;
 
+impl MerchantSite {
+    pub const MARGIN_CEILING: u32 = 500;
+    pub const MARGIN_STEP: u32 = 10;
+    pub const MARGIN_REVIEW_DAYS: u32 = 7;
+    pub const RIVAL_DRAWS: u32 = 32;
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MarginTrend {
+    Narrowing = 0,
+    Widening = 1 => WIDENING_WORD,
+}
+}
+
+impl StateCode for MarginTrend {
+    const FIELD: Field = Field::MarginTrend;
+}
+
 impl TryFrom<MerchantDocument> for MerchantSite {
     type Error = anyhow::Error;
 

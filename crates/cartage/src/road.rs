@@ -412,6 +412,97 @@ fn collect(
 }
 
 #[cube]
+fn stranded(
+    tables: &MarketTables,
+    economy: &EconomyView<'_>,
+    control: &mut [u32],
+    manifest: &Words,
+    #[comptime] pickups: PickupIndex,
+    client: u32,
+) -> Ticks {
+    let config = economy.ledger.config;
+    let funds = plus(
+        economy.ledger.value(Field::DeliveryEscrow, client),
+        economy.ledger.value(Field::Cash, client),
+    )
+    .record(control);
+    let waiting = economy.ledger.value(Field::RoadFreight, client);
+    let candidate_goods = match comptime!(pickups) {
+        PickupIndex::Manifest => 0u32,
+        PickupIndex::RingGoods => tables.ring_goods(client),
+    };
+    let mut effort = zero();
+    let mut days = 1u32;
+    while days < config.ring && !equal(waiting, zero()) && !lt(funds, ticks(rate(config, days), 0))
+    {
+        let mut goods = match comptime!(pickups) {
+            PickupIndex::Manifest => manifest.get(pickup_word(config, days, client)),
+            PickupIndex::RingGoods => candidate_goods,
+        };
+        while goods != 0 {
+            let field = waiting_field(config, goods.trailing_zeros() + 1, days);
+            let minutes = times(
+                economy.ledger.value_at(field, client),
+                days * comptime!(CART_MINUTES_PER_UNIT_DAY),
+            )
+            .record(control);
+            effort = plus(effort, minutes).record(control);
+            goods &= goods - 1;
+        }
+        days += 1;
+    }
+    let affordable = times(
+        divide(funds, rate(config, 1)),
+        comptime!(CART_MINUTES_PER_UNIT_DAY),
+    )
+    .record(control);
+    minimum(effort, affordable)
+}
+
+#[cube]
+fn haul_route(
+    tables: &MarketTables,
+    economy: &mut EconomyView<'_>,
+    control: &mut [u32],
+    manifest: &Words,
+    #[comptime] pickups: PickupIndex,
+    driver: u32,
+    first: u32,
+    count: u32,
+    day: u32,
+) {
+    let config = economy.ledger.config;
+    let slots = ceildiv(config.actors, count);
+    let mut uncarried = zero();
+    let mut slot = 0u32;
+    while slot < slots {
+        let client = first + ((slot + day % slots) % slots) * count;
+        if client < config.actors && (client != driver || count == 1) {
+            collect(
+                tables,
+                economy,
+                control,
+                manifest,
+                pickups,
+                driver,
+                client,
+                day,
+                comptime!(Field::CrewMinutes),
+            );
+            uncarried = plus(
+                uncarried,
+                stranded(tables, &*economy, control, manifest, pickups, client),
+            )
+            .record(control);
+        }
+        slot += 1;
+    }
+    economy
+        .ledger
+        .increase(control, Field::Unfilled, driver, uncarried);
+}
+
+#[cube]
 fn first_client(index: u32, offset: u32, round: u32, count: u32) -> u32 {
     (index + offset % count + round * count / 2) % count
 }
@@ -432,12 +523,9 @@ fn haul_plane(
     let lane = UNIT_POS_PLANE;
     let slots = ceildiv(config.actors, count);
     let shift = day % slots;
-    let mut working = plane_broadcast(
-        u32::cast_from(economy.ledger.number(Field::CrewMinutes, driver) > 0),
-        0u32,
-    );
+    let mut uncarried = zero();
     let mut base = 0u32;
-    while base < slots && working == 1 {
+    while base < slots {
         let client = first + ((base + lane + shift) % slots) * count;
         let eligible =
             base + lane < slots && client < config.actors && (client != driver || count == 1);
@@ -445,9 +533,10 @@ fn haul_plane(
             .ledger
             .value(Field::RoadFreight, select(eligible, client, driver));
         let mut pending = plane_sum(u32::cast_from(eligible && !equal(freight, zero())) << lane);
-        while pending != 0 && working == 1 {
+        while pending != 0 {
             let next = pending.trailing_zeros();
             if lane == 0 {
+                let client = first + ((base + next + shift) % slots) * count;
                 collect(
                     tables,
                     economy,
@@ -455,18 +544,24 @@ fn haul_plane(
                     manifest,
                     pickups,
                     driver,
-                    first + ((base + next + shift) % slots) * count,
+                    client,
                     day,
                     comptime!(Field::CrewMinutes),
                 );
+                uncarried = plus(
+                    uncarried,
+                    stranded(tables, &*economy, control, manifest, pickups, client),
+                )
+                .record(control);
             }
-            working = plane_broadcast(
-                u32::cast_from(economy.ledger.number(Field::CrewMinutes, driver) > 0),
-                0u32,
-            );
             pending &= pending - 1;
         }
         base += FLEET_PLANE;
+    }
+    if lane == 0 {
+        economy
+            .ledger
+            .increase(control, Field::Unfilled, driver, uncarried);
     }
 }
 
@@ -495,17 +590,22 @@ impl Kernel for Cartage {
                         CartageStage::Household => input.roster.get(roster.household(index)),
                     };
                     match comptime!(input.stage) {
-                        CartageStage::Fleet | CartageStage::Household => {
-                            let time_field = comptime!(match input.stage {
-                                CartageStage::Fleet => Field::CrewMinutes,
-                                _ => Field::Time,
-                            });
+                        CartageStage::Fleet => haul_route(
+                            tables,
+                            &mut economy,
+                            &mut input.control,
+                            &input.manifest,
+                            comptime!(input.pickups),
+                            driver,
+                            first_client(index, input.offset, input.round, count),
+                            count,
+                            input.day,
+                        ),
+                        CartageStage::Household => {
                             let slots = ceildiv(input.config.actors, count);
                             let first = first_client(index, input.offset, input.round, count);
                             let mut slot = 0;
-                            while slot < slots
-                                && economy.ledger.number(comptime!(time_field), driver) > 0
-                            {
+                            while slot < slots && economy.ledger.number(Field::Time, driver) > 0 {
                                 let client = first + ((slot + input.day % slots) % slots) * count;
                                 if client < input.config.actors && (client != driver || count == 1)
                                 {
@@ -518,7 +618,7 @@ impl Kernel for Cartage {
                                         driver,
                                         client,
                                         input.day,
-                                        comptime!(time_field),
+                                        comptime!(Field::Time),
                                     );
                                 }
                                 slot += 1;
@@ -623,7 +723,7 @@ pub fn dispatch(
     };
     let fleet = (config.cartage_firms > 0).then_some(CartagePass {
         stage: fleet_stage,
-        offset: day,
+        offset: 0,
         round: 0,
         count: config.cartage_firms * fleet_stage.lanes(),
     });

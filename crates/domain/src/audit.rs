@@ -3,7 +3,7 @@ use super::{
     Actor, ActorKind, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good, HiringTerm,
     HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig, State,
     StateColumn, Technique, company, demography, employment, enterprise, industry, landlords,
-    property, research,
+    property, railway, research,
 };
 use anyhow::{Context, Result, anyhow};
 
@@ -41,13 +41,15 @@ impl<'a> StateAudit<'a> {
             let original = opening.as_ref().is_none_or(|opening| {
                 actor.identity == opening.identity && actor.kind == opening.kind
             });
-            let capacity = opening
-                .as_ref()
-                .is_none_or(|opening| actor.capacity == opening.capacity)
-                || (c.property.is_some()
-                    && u128::from(actor.capacity)
-                        == u128::from(state.get(Field::WorkersPerPlot, index))
-                            * u128::from(state.get(Field::OccupiedPlots, index).max(1)))
+            let capacity = opening.as_ref().is_none_or(|opening| {
+                actor.capacity == opening.capacity
+                    || (actor.kind == ActorKind::Firm(Good::Railway)
+                        && (opening.capacity..=railway::MAXIMUM_CREW_CAPACITY)
+                            .contains(&actor.capacity))
+            }) || (c.property.is_some()
+                && u128::from(actor.capacity)
+                    == u128::from(state.get(Field::WorkersPerPlot, index))
+                        * u128::from(state.get(Field::OccupiedPlots, index).max(1)))
                 || state.get(Field::InstalledCapital, index) > 0
                 || state.get(Field::EnterpriseStatus, index)
                     == enterprise::EnterpriseState::Closed as u64;

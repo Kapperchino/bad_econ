@@ -127,6 +127,16 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
     initial.values[shipment] = 1;
     initial.values[transit] = 1;
     initial.set(Field::Transit, 0, 1);
+    for firm in initial
+        .actors
+        .firm_indices()
+        .filter(|&row| initial.actors.at(row).owner == Row(0))
+        .collect::<Vec<_>>()
+    {
+        let cash = initial.get(Field::Cash, firm);
+        initial.set(Field::BusinessOpeningCash, firm, cash / 2);
+        initial.set(Field::BusinessClosingCash, firm, cash);
+    }
     let mut original = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)
         .context("loading unclaimed estates")?;
     let mut replay = Simulation::from_checkpoint(original.checkpoint()?, device(64)?)
@@ -189,8 +199,13 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
             }]
         );
         dividends += settled
-            .get(Field::Cash, firm)
-            .saturating_sub(settled.get(Field::OperatingReserve, firm));
+            .get(Field::BusinessClosingCash, firm)
+            .saturating_sub(settled.get(Field::BusinessOpeningCash, firm))
+            .min(
+                settled
+                    .get(Field::Cash, firm)
+                    .saturating_sub(settled.get(Field::OperatingReserve, firm)),
+            );
     }
     assert!(dividends > 0);
     original

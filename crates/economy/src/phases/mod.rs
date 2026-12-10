@@ -414,6 +414,13 @@ impl ActorDay {
         }
         let firm = enterprises::FirmPolicy::new(id);
         if kind.produces(Good::Railway) {
+            let forecast = blend(
+                economy.ledger.value(Field::Demand, id),
+                ticks(routing::operator_workload(&*economy, id), 0),
+                config.forecast_weight,
+                control,
+            );
+            economy.ledger.set(Field::Demand, id, forecast);
             firm.reserve_operating_costs(tables, control, economy);
             employment::adjust_wage(&mut economy.ledger, control, id, kind.bits(), day, zero());
             if comptime!(config.home_production == HomeProduction::Available) {
