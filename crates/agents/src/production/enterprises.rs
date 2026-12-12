@@ -107,6 +107,7 @@ impl ProductionRecipe {
 pub struct RetailBooks {
     pub revenue: Ticks,
     pub costs: Ticks,
+    pub overhead: Ticks,
 }
 
 #[derive(CubeType)]
@@ -201,18 +202,15 @@ impl FirmPolicy {
             shifts,
         )
         .record(control);
-        let costs = plus(
-            plus(
-                plus(replacement, payroll).record(control),
-                ledger.value(Field::OutboundFreight, firm),
-            )
-            .record(control),
+        let overhead = plus(
+            plus(payroll, ledger.value(Field::OutboundFreight, firm)).record(control),
             ticks(config.firm_rent, 0),
         )
         .record(control);
         RetailBooks {
             revenue: ledger.value(Field::BusinessRevenue, firm),
-            costs,
+            costs: plus(replacement, overhead).record(control),
+            overhead,
         }
     }
 
@@ -493,13 +491,14 @@ impl FirmPolicy {
             let packets = minimum(minimum(forecast, funded), capacity);
             let mut payroll = times(labor, packets.extract(LOW_WORD)).record(control);
             if distributor {
-                let days = economy.ledger.number(Field::StockCoverage, firm) + config.ring;
+                let days = config.ring;
                 let stock = economy
                     .ledger
                     .stock_with_transit(economy.actors.kind(firm).bits(), firm)
                     .record(control);
                 let handling = CheckedTicks::ceiling_ratio(stock, 1, output).record(control);
-                let shifts = maximum(handling, times(packets, days).record(control));
+                let planned = minimum(forecast, capacity);
+                let shifts = maximum(handling, times(planned, days).record(control));
                 payroll = plus(
                     times(shifts, labor.extract(LOW_WORD)).record(control),
                     times32(days - 1, config.firm_rent),

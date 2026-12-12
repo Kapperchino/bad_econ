@@ -60,15 +60,23 @@ impl EconomyInput {
         let parameters = &self.parameters;
 
         match comptime!(self.stage) {
+            EconomyStage::RivalQuotes => {
+                let firm = config.first_firm + id / comptime!(Good::COUNT as u32);
+                if firm < config.actors {
+                    market::distribution::survey_rivals(
+                        economy,
+                        firm,
+                        id % comptime!(Good::COUNT as u32) + 1,
+                        parameters.day,
+                    );
+                }
+            }
             EconomyStage::RetailOrders => market::distribution::record(
                 economy,
                 control,
                 parameters.traded_good(),
                 id + config.first_firm,
             ),
-            EconomyStage::IndexStores => {
-                market::distribution::index_stores(&economy.ledger, bundles, id)
-            }
             EconomyStage::InputQuotePlanes => {
                 let quote = id / comptime!(SEARCH_PLANE);
                 let buyer =
@@ -270,7 +278,6 @@ impl EconomyInput {
                 tables,
                 control,
                 economy,
-                &*bundles,
                 comptime!(parameters.phase),
             ),
             EconomyStage::SettleInputTile

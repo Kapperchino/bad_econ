@@ -1,4 +1,5 @@
 use super::ENTRY_CAPITAL;
+use crate::placement::MerchantMarket;
 use anyhow::{Context, anyhow};
 use bad_econ_compute::storage::codes::{field_word, good_word};
 use bad_econ_compute::storage::tiles::Words;
@@ -6,7 +7,7 @@ use bad_econ_compute::storage::words::*;
 use bad_econ_compute::system::Members;
 use bad_econ_domain::{
     Field, Good, MillModel, Scenario, State, StoreNetwork, Technique,
-    enterprise::{EnterpriseModel, EnterpriseState},
+    enterprise::{EnterpriseModel, EnterpriseState, MerchantSite},
     food::FlourMill,
     industry::Recipe,
 };
@@ -29,6 +30,7 @@ pub(crate) struct EntryPlan {
     pub first_cost: u64,
     pub second_cost: u64,
     pub mill_steam_access: u64,
+    pub margin: u64,
 }
 
 impl EntryPlan {
@@ -78,6 +80,7 @@ impl EntryPlan {
                 .max(u64::from(config.prices[2])),
             first_cost: state.get(Field::ReplacementCost, owner),
             second_cost: 0,
+            margin: 0,
         })
     }
 
@@ -130,21 +133,27 @@ impl EntryPlan {
                 }
             }
         };
+        let market = MerchantMarket::new(state, scenario, good, model);
+        let position = match model {
+            EnterpriseModel::Producer => actor.position,
+            EnterpriseModel::Distributor => market.site(source),
+            EnterpriseModel::Store => state.actors.at(owner).position,
+        };
+        let margin = market.going_margin(
+            position,
+            u64::from(MerchantSite::starting_margin(model, good)),
+        );
         Ok(Self {
             owner,
             good,
-            position: match model {
-                EnterpriseModel::Producer => actor.position,
-                EnterpriseModel::Distributor | EnterpriseModel::Store => {
-                    state.actors.at(owner).position
-                }
-            },
+            position,
             model,
             recipe,
+            margin,
             price: match model {
                 EnterpriseModel::Producer => state.get(Field::Price, source),
                 EnterpriseModel::Distributor | EnterpriseModel::Store => {
-                    first_cost * 1250 / 1000
+                    first_cost * (1000 + margin) / 1000
                         + u64::from(
                             60 * config.wage + config.rent.map_or(0, |rent| rent.firm_daily),
                         )
@@ -419,8 +428,22 @@ pub(crate) fn discover(
                 || kind == good_word(Good::Coal)
                 || (comptime!(config.economy == bad_econ_domain::Economy::Industrial)
                     && config.market_table.get(kind - 1) > 1);
-            if traded && !lt(stock, ticks(24, 0)) {
-                let quote = price * 1250 / 1000 + ceildiv(60 * wage + config.firm_rent, 24);
+            let small = producer
+                && !bad_econ_agents::production::outlets::sells_direct(
+                    &economy.ledger,
+                    &economy.actors,
+                    source,
+                );
+            let outlet_needed = !producer || small;
+            if traded && outlet_needed && !lt(stock, ticks(24, 0)) {
+                let consumer = (comptime!(Good::CONSUMER_MASK) >> kind) & 1 == 1;
+                let entry_margin = select(
+                    consumer,
+                    comptime!(MerchantSite::RETAIL_MARGIN),
+                    comptime!(MerchantSite::BULK_MARGIN),
+                );
+                let quote = price * (1000 + entry_margin) / 1000
+                    + ceildiv(60 * wage + config.firm_rent, 24);
                 let revenue = times32(24, quote);
                 let cost = plus(
                     plus(times32(24, price), times32(60, wage)).value,

@@ -5,6 +5,7 @@ use crate::market::search::quotes::SEARCH_PLANE;
 use crate::*;
 use bad_econ_compute::Device;
 use bad_econ_compute::capabilities::PlaneWidth;
+use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::parallel::{
     Reduction,
     scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
@@ -19,6 +20,23 @@ pub use bad_econ_world::commerce::bids::*;
 use burn_wgpu::CubeTensor;
 
 const SURPLUS_VISITS: u32 = 32;
+
+mod collection;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BidClearing {
+    Mailbox,
+    Collection,
+}
+
+impl BidClearing {
+    pub fn of(market: MarketFlag) -> Self {
+        match market {
+            MarketFlag::Input(InputMarket::Grain) => Self::Collection,
+            _ => Self::Mailbox,
+        }
+    }
+}
 
 #[derive(CubeType)]
 struct Bid {
@@ -137,7 +155,11 @@ pub fn collect(
             SellerDirectory::Firms => gpu.config.first_firm,
         };
         let candidates = (gpu.config.actors - first_seller) as usize;
-        let keys = 2 * gpu.config.actors as usize;
+        let clearing = BidClearing::of(parameters.market);
+        let keys = match clearing {
+            BidClearing::Mailbox => 2 * gpu.config.actors as usize,
+            BidClearing::Collection => bids.count,
+        };
         let offers = ScatterGroups::over(
             reserve(device, &bids.offers, ScatterGroups::words(candidates, keys)),
             candidates,
@@ -217,19 +239,32 @@ pub fn collect(
                 planes();
             }
         }
-        offers.reduce(
-            device,
-            Folds {
-                first: Reduction::Minimum,
-                second: Reduction::Minimum,
-            },
-            ScatterSink::Complement,
-            &gpu.config.market_table,
-            SinkOffsets {
-                primary: MAILBOX_START as u32,
-                secondary: 0,
-            },
-        );
+        match clearing {
+            BidClearing::Mailbox => offers.reduce(
+                device,
+                Folds {
+                    first: Reduction::Minimum,
+                    second: Reduction::Minimum,
+                },
+                ScatterSink::Complement,
+                &gpu.config.market_table,
+                SinkOffsets {
+                    primary: MAILBOX_START as u32,
+                    secondary: 0,
+                },
+            ),
+            BidClearing::Collection => collection::settle(
+                bids,
+                gpu,
+                control,
+                parameters,
+                &offers,
+                collection::Sellers {
+                    first: first_seller,
+                    candidates,
+                },
+            ),
+        }
     }
 }
 
@@ -428,18 +463,23 @@ impl Kernel for PublishBids {
                         if order.search {
                             budget = order.purchasing_power;
                             quantity = order.wanted;
-                            if comptime!(matches!(
+                            if comptime!(
+                                matches!(config.commercial_networks, CommercialNetworks::Enabled)
+                                    || BidClearing::of(parameters.market)
+                                        == BidClearing::Collection
+                            ) {
+                                let good = parameters.traded_good();
+                                let price = pricing::posted_price(&economy, firm, good);
+                                unit_price = select(
+                                    price > 0,
+                                    market::distribution::restock_ceiling(&economy, firm, good),
+                                    tables.opening_price(good - 1),
+                                );
+                            }
+                            if comptime!(!matches!(
                                 config.commercial_networks,
                                 CommercialNetworks::Enabled
                             )) {
-                                let price =
-                                    pricing::posted_price(&economy, firm, parameters.traded_good());
-                                unit_price = select(
-                                    price > 0,
-                                    price,
-                                    tables.opening_price(parameters.traded_good() - 1),
-                                );
-                            } else {
                                 budget = minimum(budget, ticks(u32::MAX, 0));
                             }
                         }
@@ -571,8 +611,11 @@ struct DistributorSearch<'a> {
     distance: u32,
     priority: u32,
     buyer: u32,
+    slot: u32,
     sold: Ticks,
     visits: u32,
+    #[cube(comptime)]
+    clearing: BidClearing,
 }
 
 #[derive(CubeType)]
@@ -595,31 +638,53 @@ impl BidRow {
 #[derive(CubeType)]
 pub struct BidChoice {
     pub buyer: u32,
+    slot: u32,
+    claim: Ticks,
     exhausted: bool,
 }
 
 #[cube]
 impl<'a> DistributorSearch<'a> {
-    fn new(config: &EconomyConfig, table: &'a BidTable, bids: &'a Words) -> Self {
+    fn new(
+        config: &EconomyConfig,
+        table: &'a BidTable,
+        bids: &'a Words,
+        #[comptime] clearing: BidClearing,
+    ) -> Self {
+        let distance = match comptime!(clearing) {
+            BidClearing::Collection => u32::MAX.runtime(),
+            BidClearing::Mailbox => config.search_radius,
+        };
         DistributorSearch::<'a> {
             table,
             bids,
-            distance: config.search_radius,
+            distance,
             priority: u32::MAX,
             buyer: NO_ACTOR,
+            slot: 0u32,
             sold: zero(),
             visits: 0u32,
+            clearing,
         }
     }
 
     fn radius(&self, config: &EconomyConfig, stock: Ticks) -> u32 {
-        if comptime!(matches!(
-            config.commercial_networks,
-            CommercialNetworks::Enabled
-        )) {
-            select(equal(self.sold, stock), self.distance, config.search_radius)
-        } else {
-            self.distance
+        match comptime!(self.clearing) {
+            BidClearing::Collection => select(
+                self.buyer == NO_ACTOR,
+                config.search_radius,
+                min(self.distance * config.shipment_speed, config.search_radius),
+            ),
+            BidClearing::Mailbox => {
+                if comptime!(matches!(
+                    config.commercial_networks,
+                    CommercialNetworks::Enabled
+                )) {
+                    select(equal(self.sold, stock), self.distance, config.search_radius)
+                } else {
+                    self.distance
+                }
+            }
         }
     }
 
@@ -637,6 +702,52 @@ impl<'a> DistributorSearch<'a> {
         let dx = max(offer.x, bid.x) - min(offer.x, bid.x);
         let within = dx <= radius;
         let distance = dx + max(offer.y, bid.y) - min(offer.y, bid.y);
+        match comptime!(self.clearing) {
+            BidClearing::Collection => self.consider_claim(config, &bid, offer, index, distance),
+            BidClearing::Mailbox => {
+                self.consider_bid(tables, config, &bid, offer, distance, radius)
+            }
+        }
+        within
+    }
+
+    fn consider_claim(
+        &mut self,
+        config: &EconomyConfig,
+        bid: &Bid,
+        offer: &Ask,
+        index: u32,
+        distance: u32,
+    ) {
+        let band = ceildiv(distance, config.shipment_speed);
+        let delivered = offer.price + cartage::trip_rate(config, distance);
+        let claim = minimum(
+            minimum(offer.stock, bid.quantity),
+            divide(bid.purchasing_power, max(delivered, 1)),
+        );
+        let rank = mix(bid.buyer ^ mix(offer.seller ^ offer.rotation));
+        let reachable = distance <= config.search_radius && band < config.ring;
+        let priced = offer.price > 0 && delivered <= bid.unit_price;
+        let open = bid.buyer != offer.seller && !equal(claim, zero());
+        let cheaper = band < self.distance || (band == self.distance && rank < self.priority);
+        if reachable && priced && open && cheaper {
+            self.buyer = bid.buyer;
+            self.slot = index;
+            self.distance = band;
+            self.priority = rank;
+            self.sold = claim;
+        }
+    }
+
+    fn consider_bid(
+        &mut self,
+        tables: &MarketTables,
+        config: &EconomyConfig,
+        bid: &Bid,
+        offer: &Ask,
+        distance: u32,
+        radius: u32,
+    ) {
         let priority = bid.buyer ^ offer.rotation ^ offer.seller;
         let nearer =
             distance < self.distance || (distance == self.distance && priority < self.priority);
@@ -689,7 +800,54 @@ impl<'a> DistributorSearch<'a> {
                 }
             }
         }
-        within
+    }
+
+    fn choice(&self, limit: u32) -> BidChoice {
+        BidChoice {
+            buyer: self.buyer,
+            slot: self.slot,
+            claim: self.sold,
+            exhausted: self.visits >= limit,
+        }
+    }
+
+    fn plane_choice(&self) -> BidChoice {
+        match comptime!(self.clearing) {
+            BidClearing::Collection => {
+                let band = plane_min(self.distance);
+                let rank = plane_min(select(self.distance == band, self.priority, u32::MAX));
+                let chosen = self.distance == band && self.priority == rank;
+                BidChoice {
+                    buyer: plane_min(select(chosen, self.buyer, NO_ACTOR)),
+                    slot: plane_min(select(chosen, self.slot, u32::MAX)),
+                    claim: ticks(
+                        plane_min(select(chosen, self.sold.extract(LOW_WORD), u32::MAX)),
+                        plane_min(select(chosen, self.sold.extract(HIGH_WORD), u32::MAX)),
+                    ),
+                    exhausted: false,
+                }
+            }
+            BidClearing::Mailbox => {
+                let high = self.sold.extract(HIGH_WORD);
+                let low = self.sold.extract(LOW_WORD);
+                let best_high = plane_max(high);
+                let best_low = plane_max(select(high == best_high, low, 0u32));
+                let top = high == best_high && low == best_low;
+                let distance = plane_min(select(top, self.distance, u32::MAX));
+                let near = top && self.distance == distance;
+                let priority = plane_min(select(near, self.priority, u32::MAX));
+                BidChoice {
+                    buyer: plane_min(select(
+                        near && self.priority == priority,
+                        self.buyer,
+                        NO_ACTOR,
+                    )),
+                    slot: 0u32,
+                    claim: zero(),
+                    exhausted: false,
+                }
+            }
+        }
     }
 }
 
@@ -729,7 +887,7 @@ impl Ask {
     ) {
         let config = economy.ledger.config;
         let good = parameters.traded_good();
-        let mut urgent = false;
+        let mut need = zero();
         if surplus.household && good == good_word(Good::Grain) {
             let meals = times32(
                 economy.ledger.number(Field::NutritionNeed, self.seller),
@@ -740,15 +898,26 @@ impl Ask {
                 self.seller,
                 parameters.day,
             );
-            urgent = !equal(farm.grain_to_fund_meals(control, meals), zero());
+            need = farm.grain_to_fund_meals(control, meals);
         }
-        ScatterSlots::new(0u32, offer.candidates).store(
-            offers,
-            offer.item,
-            offer.buyer + u32::cast_from(urgent) * config.actors,
-            self.seller ^ self.rotation,
-            0u32,
-        );
+        let slots = ScatterSlots::new(0u32, offer.candidates);
+        match comptime!(BidClearing::of(parameters.market)) {
+            BidClearing::Collection => {
+                let claim = collection::units(offer.claim);
+                let urgent = min(claim, collection::units(need));
+                slots.store(offers, offer.item, offer.slot, urgent, claim - urgent);
+            }
+            BidClearing::Mailbox => {
+                let urgent = !equal(need, zero());
+                slots.store(
+                    offers,
+                    offer.item,
+                    offer.buyer + u32::cast_from(urgent) * config.actors,
+                    self.seller ^ self.rotation,
+                    0u32,
+                );
+            }
+        }
     }
 
     fn visit_row(
@@ -795,27 +964,16 @@ impl Ask {
         table: &BidTable,
         bids: &Words,
         count: u32,
-    ) -> u32 {
+        #[comptime] clearing: BidClearing,
+    ) -> BidChoice {
         let config = economy.ledger.config;
-        let mut search = DistributorSearch::new(config, table, bids);
+        let mut search = DistributorSearch::new(config, table, bids, clearing);
         let mut index = UNIT_POS_PLANE;
         while index < count {
             search.visit(tables, economy, index, self);
             index += comptime!(SEARCH_PLANE);
         }
-        let high = search.sold.extract(HIGH_WORD);
-        let low = search.sold.extract(LOW_WORD);
-        let best_high = plane_max(high);
-        let best_low = plane_max(select(high == best_high, low, 0u32));
-        let top = high == best_high && low == best_low;
-        let distance = plane_min(select(top, search.distance, u32::MAX));
-        let near = top && search.distance == distance;
-        let priority = plane_min(select(near, search.priority, u32::MAX));
-        plane_min(select(
-            near && search.priority == priority,
-            search.buyer,
-            NO_ACTOR,
-        ))
+        search.plane_choice()
     }
 
     pub fn best_bid(
@@ -826,9 +984,10 @@ impl Ask {
         bids: &Words,
         count: u32,
         limit: u32,
+        #[comptime] clearing: BidClearing,
     ) -> BidChoice {
         let config = economy.ledger.config;
-        let mut search = DistributorSearch::new(config, table, bids);
+        let mut search = DistributorSearch::new(config, table, bids, clearing);
         if count <= 16 {
             for slot in 0..count {
                 search.visit(tables, economy, slot, self);
@@ -861,10 +1020,7 @@ impl Ask {
                 radius = search.radius(config, self.stock);
             }
         }
-        BidChoice {
-            buyer: search.buyer,
-            exhausted: search.visits >= limit,
-        }
+        search.choice(limit)
     }
 }
 
@@ -872,6 +1028,8 @@ impl Ask {
 struct SellerOffer {
     item: u32,
     buyer: u32,
+    slot: u32,
+    claim: Ticks,
     candidates: u32,
 }
 
@@ -926,8 +1084,15 @@ impl Kernel for SubmitSurplus {
                             good,
                             parameters.settlement_rotation,
                         );
-                        let choice =
-                            offer.best_bid(tables, &economy, &table, bids, count, input.limit);
+                        let choice = offer.best_bid(
+                            tables,
+                            &economy,
+                            &table,
+                            bids,
+                            count,
+                            input.limit,
+                            comptime!(BidClearing::of(parameters.market)),
+                        );
                         let buyer = choice.buyer;
                         if choice.exhausted {
                             input.sellers.set(members.item, 1u32);
@@ -941,6 +1106,8 @@ impl Kernel for SubmitSurplus {
                                 &SellerOffer {
                                     item: members.item,
                                     buyer,
+                                    slot: choice.slot,
+                                    claim: choice.claim,
                                     candidates,
                                 },
                             );
@@ -1074,8 +1241,15 @@ impl Kernel for SubmitSurplusPlanes {
                         good,
                         parameters.settlement_rotation,
                     );
-                    let buyer = offer.best_bid_plane(tables, &economy, &table, bids, count);
-                    if buyer != NO_ACTOR && offer.price > 0 && UNIT_POS_PLANE == 0 {
+                    let choice = offer.best_bid_plane(
+                        tables,
+                        &economy,
+                        &table,
+                        bids,
+                        count,
+                        comptime!(BidClearing::of(parameters.market)),
+                    );
+                    if choice.buyer != NO_ACTOR && offer.price > 0 && UNIT_POS_PLANE == 0 {
                         let surplus = surplus_offer(tables, &economy, parameters, seller);
                         offer.notify(
                             &mut economy,
@@ -1085,7 +1259,9 @@ impl Kernel for SubmitSurplusPlanes {
                             &surplus,
                             &SellerOffer {
                                 item,
-                                buyer,
+                                buyer: choice.buyer,
+                                slot: choice.slot,
+                                claim: choice.claim,
                                 candidates,
                             },
                         );
@@ -1104,9 +1280,29 @@ fn reserve(device: &Device, tensor: &CubeTensor, words: usize) -> CubeTensor {
 }
 
 #[cube]
-pub(crate) fn sender(config: &EconomyConfig, buyer: u32, rotation: u32) -> u32 {
+pub(crate) fn sender(config: &EconomyConfig, parameters: &EconomyParameters, buyer: u32) -> u32 {
     let mailbox = comptime!(MAILBOX_START as u32) + buyer;
     let urgent = config.market_table.get(mailbox + config.actors);
     let offer = select(urgent > 0, urgent, config.market_table.get(mailbox));
-    select(offer == 0, NO_ACTOR, (u32::MAX - offer) ^ rotation)
+    let seller = select(
+        offer == 0,
+        NO_ACTOR,
+        (u32::MAX - offer) ^ parameters.settlement_rotation,
+    );
+    match comptime!(BidClearing::of(parameters.market)) {
+        BidClearing::Collection => no_actor(),
+        BidClearing::Mailbox => seller,
+    }
+}
+
+#[cube]
+pub(crate) fn collected(
+    config: &EconomyConfig,
+    parameters: &EconomyParameters,
+    buyer: u32,
+) -> bool {
+    config
+        .market_table
+        .get(comptime!(MAILBOX_START as u32) + buyer)
+        == parameters.matching_round + 1
 }

@@ -593,8 +593,12 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
     state.set(Field::Demand, dealer, 1);
     let demand =
         scenario.fields() - RetailAccount::FIELDS + RetailAccount::Demand as usize * Good::COUNT;
+    let position =
+        scenario.fields() - RetailAccount::FIELDS + RetailAccount::Position as usize * Good::COUNT;
     for good in [Good::Dye, Good::Flax, Good::Wood] {
         state.values[(demand + good as usize - 1) * scenario.actors() + dealer] = 1;
+        state.values[(position + good as usize - 1) * scenario.actors() + dealer] =
+            position::PositionState::Trading.opening_word();
     }
     let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;

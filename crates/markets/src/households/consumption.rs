@@ -88,8 +88,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 && lt(held, order.wanted)
                 && !equal(order.purchasing_power, zero());
             if order.search {
-                order.search =
-                    self.preferred_fuel(tables, control, good, comptime!(quotes.source)) == good;
+                order.search = self.preferred_fuel(tables, good, comptime!(quotes.source)) == good;
             }
         } else {
             let luxury = comptime!(matches!(
@@ -182,7 +181,6 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
     fn preferred_fuel(
         &self,
         tables: &MarketTables,
-        control: &mut [u32],
         good: u32,
         #[comptime] quotes: QuoteSource,
     ) -> u32 {
@@ -221,11 +219,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                     let trip = economy.actors.distance(household, seller);
                     let units = select(output == good_word(Good::Coal), 2u32, 1u32);
                     let score = price * (2 / units);
-                    if trip <= config.search_radius
-                        && score < best
-                        && pricing::FirmPricing::new(seller, output)
-                            .offers_delivery(tables, control, economy, household, trip, price)
-                    {
+                    if trip <= config.search_radius && score < best {
                         selected = output;
                         best = score;
                     }

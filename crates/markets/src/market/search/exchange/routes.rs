@@ -425,8 +425,7 @@ impl Listing {
                 trip: economy.actors.distance(destination, self.seller),
             },
         );
-        u64::cast_from(freight.payment.buyer_rate)
-            + u64::cast_from(freight.payment.seller_rate)
+        u64::cast_from(freight.fare)
             + u64::cast_from(freight.route.days) * u64::cast_from(config.delivery_penalty)
     }
 

@@ -333,6 +333,7 @@ impl StateCode for EnterpriseModel {
 
 impl EnterpriseModel {
     pub const FACTORY_PURCHASE_CAPACITY: u32 = 50;
+    pub const DIRECT_SALE_CAPACITY: u32 = 50;
 
     pub fn at(state: &State, site: usize) -> Self {
         state.code(site).unwrap_or_default()
@@ -386,22 +387,17 @@ policy_document! {
 pub type Distributor = MerchantSite;
 
 impl MerchantSite {
+    pub const BULK_MARGIN: u32 = 50;
+    pub const RETAIL_MARGIN: u32 = 250;
     pub const MARGIN_CEILING: u32 = 500;
-    pub const MARGIN_STEP: u32 = 10;
     pub const MARGIN_REVIEW_DAYS: u32 = 7;
-    pub const RIVAL_DRAWS: u32 = 32;
-}
 
-word_codes! {
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum MarginTrend {
-    Narrowing = 0,
-    Widening = 1 => WIDENING_WORD,
-}
-}
-
-impl StateCode for MarginTrend {
-    const FIELD: Field = Field::MarginTrend;
+    pub const fn starting_margin(model: EnterpriseModel, good: Good) -> u32 {
+        match (model, Good::CONSUMER_MASK & (1 << good as u32)) {
+            (EnterpriseModel::Distributor, 0) => Self::BULK_MARGIN,
+            _ => Self::RETAIL_MARGIN,
+        }
+    }
 }
 
 impl TryFrom<MerchantDocument> for MerchantSite {

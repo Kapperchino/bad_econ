@@ -44,6 +44,18 @@ impl Good {
         | (1 << Self::Cotton as u32)
         | (1 << Self::Dye as u32);
     pub const LUXURY_RESERVE_DAYS: u32 = 30;
+    pub const CONSUMER_MASK: u32 = {
+        let mut mask = 0;
+        let mut index = 0;
+        while index < Self::ALL.len() {
+            let good = Self::ALL[index];
+            if good.consumption_interval() > 0 {
+                mask |= 1 << good as u32;
+            }
+            index += 1;
+        }
+        mask
+    };
     pub fn kind(self) -> GoodKind {
         match self {
             Self::Grain
@@ -88,7 +100,7 @@ impl Good {
             _ => [None, None],
         }
     }
-    pub fn consumption_interval(self) -> u32 {
+    pub const fn consumption_interval(self) -> u32 {
         match self {
             Self::Bread => 1,
             Self::Linen | Self::Cloth => 20,

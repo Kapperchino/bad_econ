@@ -2,12 +2,12 @@ use super::feedback::{FeedbackRecord, StapleJournal};
 pub use bad_econ_world::firms::{daily_handling_capacity, handling_demand};
 
 use crate::*;
-use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::codes::field_word;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::{
     Economy, RetailAccount, RetailHistory,
-    enterprise::{EnterpriseState, MarginTrend, MerchantSite},
+    enterprise::{EnterpriseState, MerchantSite},
+    position::PositionState,
 };
 
 #[cube]
@@ -42,6 +42,33 @@ pub(crate) fn resale_ceiling(economy: &EconomyView<'_>, buyer: u32, good: u32) -
         max(ledger.number(Field::BasicOutputTicks, buyer), 1),
     );
     ask - min(ask, handling)
+}
+
+#[cube]
+pub(crate) fn restock_ceiling(economy: &EconomyView<'_>, dealer: u32, good: u32) -> u32 {
+    let ledger = &economy.ledger;
+    let own = u64::cast_from(pricing::posted_price(economy, dealer, good));
+    let output = economy.actors.kind(dealer).bits();
+    let rival = u64::cast_from(ledger.number_at(
+        pricing::retail_field(ledger.config, output, comptime!(RetailAccount::Rival)),
+        dealer,
+    ));
+    let scale = u64::cast_from(POLICY_SCALE);
+    let resale = select(
+        rival > 0,
+        max(rival, own),
+        own * (scale + u64::cast_from(comptime!(MerchantSite::MARGIN_CEILING))) / scale,
+    );
+    let margin = u64::cast_from(ledger.number(Field::RetailMargin, dealer));
+    let affordable = resale * scale / (scale + margin);
+    let handling = u64::cast_from(ceildiv(
+        ledger.number(Field::Wage, dealer) * ledger.number(Field::BasicLaborMinutes, dealer),
+        max(ledger.number(Field::BasicOutputTicks, dealer), 1),
+    ));
+    u32::cast_from(min(
+        affordable - min(affordable, handling),
+        u64::cast_from(ledger.config.maximum_price),
+    ))
 }
 
 #[derive(CubeType)]
@@ -149,80 +176,55 @@ fn reviewing(firm: u32, day: u32) -> bool {
 }
 
 #[cube]
-fn rival(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
+pub fn survey_rivals(economy: &mut EconomyView<'_>, firm: u32, good: u32, day: u32) {
     let config = economy.ledger.config;
-    let firms = max(config.actors - config.first_firm, 1);
-    let kind = economy.actors.kind(firm).bits();
-    let model = economy.ledger.number(Field::EnterpriseModel, firm);
-    let mut peer = firm;
-    let mut draw = 0u32;
-    while draw < comptime!(MerchantSite::RIVAL_DRAWS) && peer == firm {
-        let candidate =
-            config.first_firm + mix(firm ^ mix(day ^ mix(config.checkout_seed + draw))) % firms;
-        let comparable = candidate != firm
-            && economy.actors.kind(candidate).bits() == kind
-            && economy.ledger.number(Field::EnterpriseModel, candidate) == model
-            && economy.ledger.number(Field::Plan, candidate) > 0
-            && !reviewing(candidate, day);
-        peer = select(comparable, candidate, peer);
-        draw += 1;
+    let output = economy.actors.kind(firm).bits();
+    let rival_field = pricing::retail_field(config, good, comptime!(RetailAccount::Rival));
+    let demand_field = pricing::retail_field(config, good, comptime!(RetailAccount::Demand));
+    let watched = good == output
+        || !equal(economy.ledger.value_at(demand_field, firm), zero())
+        || !equal(economy.ledger.value_at(good, firm), zero());
+    let refresh = pricing::merchant(&economy.ledger, firm) && watched && reviewing(firm, day);
+    if refresh {
+        let rivals = market::rivals::Rivals::around(&*economy, firm, good);
+        let contested = rivals.count > 0 && rivals.delivered < u32::MAX;
+        let freight = cartage::trip_rate(config, rivals.nearest);
+        let ledger = &mut economy.ledger;
+        ledger.set_number_at(rival_field, firm, select(contested, rivals.delivered, 0u32));
+        if good == output {
+            ledger.set_number(Field::RivalFreight, firm, select(contested, freight, 0u32));
+        }
     }
-    peer
 }
 
 #[cube]
-fn chase_profit(economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32, day: u32) {
-    let peer = rival(&*economy, firm, day);
+fn compete(economy: &mut EconomyView<'_>, unit_cost: u32, firm: u32, day: u32) {
+    let review = reviewing(firm, day);
+    let output = economy.actors.kind(firm).bits();
     let ledger = &mut economy.ledger;
-    let books = enterprises::FirmPolicy::new(firm).retail_books(control, &*ledger);
-    let midpoint = ticks(0u32, comptime!(1u32 << 31));
-    let trial = ledger.value(Field::MarginTrial, firm);
-    let opened = select(equal(trial, zero()), midpoint, trial);
-    let earned = minus(plus(opened, books.revenue).record(control), books.costs);
-    let baseline = ledger.value(Field::MarginBaseline, firm);
-    let improved = equal(baseline, zero()) || !lt(earned, baseline);
-    let trend = ledger.code::<MarginTrend>(firm);
-    let reversed = Code::<MarginTrend>::select(
-        trend.is(MarginTrend::Widening),
-        Code::<MarginTrend>::of(MarginTrend::Narrowing),
-        Code::<MarginTrend>::of(MarginTrend::Widening),
+    let rival = ledger.number_at(
+        pricing::retail_field(ledger.config, output, comptime!(RetailAccount::Rival)),
+        firm,
     );
-    let explored = Code::<MarginTrend>::select(improved, trend, reversed);
     let margin = ledger.number(Field::RetailMargin, firm);
     let ceiling = comptime!(MerchantSite::MARGIN_CEILING);
-    let step = comptime!(MerchantSite::MARGIN_STEP);
-    let tried = match explored.bits() {
-        MarginTrend::WIDENING_WORD => margin + min(step, ceiling - min(margin, ceiling)),
-        _ => margin - min(step, margin),
-    };
-    let peer_margin = ledger.number(Field::RetailMargin, peer);
-    let peer_profit = ledger.value(Field::MarginBaseline, peer);
-    let outdone = peer != firm && !equal(peer_profit, zero()) && lt(earned, peer_profit);
-    let higher = peer_margin > margin;
-    let imitated = select(
-        higher,
-        margin + ceildiv(peer_margin - min(peer_margin, margin), 2),
-        margin - ceildiv(margin - min(margin, peer_margin), 2),
+    let scale = u64::cast_from(POLICY_SCALE);
+    let cost = u64::cast_from(max(unit_cost, 1));
+    let sheltered = cost + u64::cast_from(ledger.number(Field::RivalFreight, firm));
+    let undercut = u64::cast_from(rival - min(rival, 1));
+    let price = max(min(sheltered, undercut), cost);
+    let contested = price * scale / cost;
+    let target = select(
+        rival > 0,
+        u32::cast_from(min(contested - scale, u64::cast_from(ceiling))),
+        ceiling,
     );
-    let followed = Code::<MarginTrend>::select(
-        higher,
-        Code::<MarginTrend>::of(MarginTrend::Widening),
-        Code::<MarginTrend>::of(MarginTrend::Narrowing),
+    let next = select(
+        target > margin,
+        margin + ceildiv(target - min(target, margin), 2),
+        margin - (margin - min(margin, target)) / 2,
     );
-    let next = Code::<MarginTrend>::select(outdone, followed, explored);
-    let review = reviewing(firm, day);
-    ledger.set_number(
-        Field::RetailMargin,
-        firm,
-        select(review, select(outdone, imitated, tried), margin),
-    );
-    ledger.set_code(firm, Code::<MarginTrend>::select(review, next, trend));
-    ledger.set(
-        Field::MarginBaseline,
-        firm,
-        select(review, earned, baseline),
-    );
-    ledger.set(Field::MarginTrial, firm, select(review, zero(), earned));
+    ledger.set_number(Field::RetailMargin, firm, select(review, next, margin));
 }
 
 #[derive(Clone, Copy)]
@@ -244,7 +246,6 @@ struct RetailTerms {
     firm: u32,
     output: u32,
     handling: Ticks,
-    freight: Ticks,
     margin: u32,
 }
 
@@ -262,7 +263,6 @@ impl RetailTerms {
                 max(ledger.number(Field::OutputTicks, firm), 1),
             )
             .record(control),
-            freight: pricing::FirmPricing::freight_per_unit(ledger, firm),
             margin: ledger.number(Field::RetailMargin, firm),
         }
     }
@@ -276,12 +276,11 @@ impl RetailTerms {
         #[comptime] basis: QuoteBasis,
     ) -> u32 {
         let config = ledger.config;
-        let handling = plus(self.handling, self.freight).record(control);
-        let mut quote = handling;
+        let mut quote = self.handling;
         if !comptime!(matches!(basis, QuoteBasis::Clearance)) {
             let cost = ledger.number_at(pricing::cost_field(config, self.output, good), self.firm);
             let replacement = select(cost == 0, tables.opening_price(good - 1), cost);
-            quote = plus(ticks(replacement, 0), handling).record(control);
+            quote = plus(ticks(replacement, 0), self.handling).record(control);
         }
         if comptime!(matches!(basis, QuoteBasis::TargetMargin)) {
             quote = CheckedTicks::ceiling_ratio(quote, POLICY_SCALE + self.margin, POLICY_SCALE)
@@ -294,6 +293,54 @@ impl RetailTerms {
         .extract(LOW_WORD)
     }
 
+    fn unit_cost(&self, tables: &MarketTables, ledger: &Ledger<'_>, control: &mut [u32]) -> u32 {
+        let config = ledger.config;
+        let firm = self.firm;
+        let books = enterprises::FirmPolicy::new(firm).retail_books(control, ledger);
+        let plan = ledger.number(Field::Plan, firm);
+        let staffed = (plan - min(plan, ledger.number(Field::Slots, firm)))
+            * ledger.number(Field::OutputTicks, firm);
+        let volume = u64::cast_from(max(max(ledger.number(Field::Demand, firm), staffed), 1));
+        let overhead = (native(books.overhead) + volume - 1) / volume;
+        let cost = ledger.number_at(pricing::cost_field(config, self.output, self.output), firm);
+        let replacement = select(cost == 0, tables.opening_price(self.output - 1), cost);
+        u32::cast_from(min(
+            u64::cast_from(replacement) + overhead,
+            u64::cast_from(config.maximum_price),
+        ))
+    }
+
+    fn post_price(&self, ledger: &mut Ledger<'_>, unit_cost: u32) {
+        let config = ledger.config;
+        let firm = self.firm;
+        let margin = ledger.number(Field::RetailMargin, firm);
+        let scale = u64::cast_from(POLICY_SCALE);
+        let marked =
+            (u64::cast_from(unit_cost) * (scale + u64::cast_from(margin)) + scale - 1) / scale;
+        let target = u32::cast_from(min(
+            max(marked, u64::cast_from(config.minimum_price)),
+            u64::cast_from(config.maximum_price),
+        ));
+        let posted = ledger.number(Field::Price, firm);
+        let easing = ceildiv(
+            (posted - min(posted, target)) * config.price_response,
+            2 * POLICY_SCALE,
+        );
+        pricing::PriceQuote::post(
+            ledger,
+            firm,
+            select(target >= posted, target, posted - easing),
+        );
+    }
+
+    fn clear(&self, ledger: &mut Ledger<'_>, good: u32, floor: u32) {
+        let config = ledger.config;
+        let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
+        let price = ledger.number_at(field, self.firm);
+        let step = ceildiv(price * config.price_response, 20 * POLICY_SCALE);
+        ledger.set_number_at(field, self.firm, max(price, floor + step) - step);
+    }
+
     fn pass_through_replacement_cost(
         &self,
         tables: &MarketTables,
@@ -304,11 +351,7 @@ impl RetailTerms {
         let config = ledger.config;
         let incoming = ledger.good_value(GoodAccount::Transit, good, self.firm);
         if !equal(incoming, zero()) {
-            let field = select(
-                good == self.output,
-                field_word(Field::Price),
-                pricing::retail_field(config, good, comptime!(RetailAccount::Quote)),
-            );
+            let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
             let posted = ledger.number_at(field, self.firm);
             let target = self.quote(
                 tables,
@@ -389,77 +432,13 @@ impl RetailTerms {
 }
 
 #[cube]
-pub fn index_stores(ledger: &Ledger<'_>, stores: &mut Words, block: u32) {
-    let config = ledger.config;
-    let begin = config.first_firm + block * WORD_BITS;
-    if block < ceildiv(config.actors - config.first_firm, WORD_BITS) {
-        let mut mask = 0u32;
-        for offset in 0..min(WORD_BITS, config.actors - begin) {
-            let firm = begin + offset;
-            let open = pricing::shop(ledger, firm)
-                && ledger
-                    .code::<EnterpriseState>(firm)
-                    .is(EnterpriseState::Operating);
-            mask |= u32::cast_from(open) << offset;
-        }
-        stores.set(block, mask);
-    }
-}
-
-#[cube]
-fn delivery_to_store(economy: &EconomyView<'_>, stores: &Words, warehouse: u32) -> Ticks {
-    let config = economy.ledger.config;
-    let blocks = ceildiv(config.actors - config.first_firm, WORD_BITS);
-    let mut nearest = config.search_radius + 1;
-    let mut store = warehouse;
-    let mut block = 0u32;
-    while block < blocks && nearest > 0 {
-        let mut mask = stores.get(block);
-        while mask != 0 && nearest > 0 {
-            let firm = config.first_firm + block * WORD_BITS + mask.trailing_zeros();
-            let trip = economy.actors.distance(warehouse, firm);
-            if trip < nearest {
-                nearest = trip;
-                store = firm;
-            }
-            mask &= mask - 1;
-        }
-        block += 1;
-    }
-    let mut fare = 0u32;
-    if nearest > 0 && nearest <= config.search_radius {
-        let road = cartage::trip_rate(config, nearest);
-        let route = routing::route(
-            config,
-            &routing::Delivery::new(store, warehouse, economy.actors.distance(store, warehouse)),
-        );
-        fare = select(route.networked(), min(road, route.fee), road);
-    }
-    ticks(fare, 0)
-}
-
-#[cube]
-pub fn open(
-    tables: &MarketTables,
-    economy: &mut EconomyView<'_>,
-    stores: &Words,
-    control: &mut [u32],
-    firm: u32,
-) {
-    let mut terms = RetailTerms::new(&*economy, control, firm);
+pub fn open(tables: &MarketTables, economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
+    let terms = RetailTerms::new(&*economy, control, firm);
     let wholesale = comptime!(economy.ledger.config.store_network == StoreNetwork::Separate)
         && pricing::distributor(&economy.ledger, firm)
         && economy.ledger.config.price_response > 0;
-    if wholesale {
-        terms.freight = maximum(terms.freight, delivery_to_store(&*economy, stores, firm));
-    }
     let ledger = &mut economy.ledger;
     let config = ledger.config;
-    ledger.set_number_at(
-        config.fields - comptime!(RetailHistory::PriorSales.offset() as u32),
-        firm,
-        0,
-    );
     ledger.set_number_at(
         config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32),
         firm,
@@ -521,43 +500,75 @@ pub fn open(
 #[cube]
 pub fn record(economy: &mut EconomyView<'_>, feedback: &mut [u32], good: u32, firm: u32) {
     let config = economy.ledger.config;
-    if firm < config.actors && pricing::merchant(&economy.ledger, firm) {
-        let output = economy.actors.kind(firm).bits();
-        let terms = eligibility::TradeFields::new(&economy.actors, config, firm, good);
-        let ledger = &mut economy.ledger;
-        let sales = ledger.value(Field::Sales, firm);
-        let prior_sales = config.fields - comptime!(RetailHistory::PriorSales.offset() as u32);
-        let units = minus(sales, ledger.value_at(prior_sales, firm));
-        ledger.set_at(prior_sales, firm, sales);
-        let unfilled =
-            FeedbackRecord::at(market::feedback::unfilled_offset(firm)).count(&*feedback);
-        let prior_unfilled =
-            config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32);
-        let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
-        let rejected = if comptime!(config.store_network == StoreNetwork::Separate) {
-            StapleJournal::new(config.actors).corrected(feedback, firm, legacy)
-        } else {
-            legacy
-        };
-        if good == output {
-            ledger.increase(feedback, Field::PrimaryRetailUnfilled, firm, rejected);
+    if firm < config.actors {
+        let units = record_sales(economy, feedback, good, firm);
+        if pricing::merchant(&economy.ledger, firm) {
+            record_orders(economy, feedback, good, firm, units);
         }
-        ledger.set_at(prior_unfilled, firm, unfilled);
-        let orders = pricing::retail_field(config, good, comptime!(RetailAccount::Orders));
-        let ordered = plus(units, rejected).record(feedback);
-        ledger.increase_at(feedback, orders, firm, ordered);
-        let price = ledger.number_at(terms.price, firm);
-        let cost = ledger.number_at(pricing::cost_field(config, output, good), firm);
-        let revenue = times(units, price).record(feedback);
-        ledger.increase(feedback, Field::BusinessRevenue, firm, revenue);
-        let expense = times(units, cost).record(feedback);
+    }
+}
+
+#[cube]
+fn record_sales(economy: &mut EconomyView<'_>, feedback: &mut [u32], good: u32, firm: u32) -> Ticks {
+    let config = economy.ledger.config;
+    let seller =
+        pricing::merchant(&economy.ledger, firm) || economy.actors.kind(firm).bits() == good;
+    let ledger = &mut economy.ledger;
+    let sales = ledger.value(Field::Sales, firm);
+    let prior_sales = config.fields - comptime!(RetailHistory::PriorSales.offset() as u32);
+    let units = minus(sales, ledger.value_at(prior_sales, firm));
+    ledger.set_at(prior_sales, firm, sales);
+    if seller {
         ledger.increase_at(
             feedback,
-            config.fields - comptime!(RetailHistory::ReplacementExpense.offset() as u32),
+            pricing::retail_field(config, good, comptime!(RetailAccount::Sold)),
             firm,
-            expense,
+            units,
         );
     }
+    units
+}
+
+#[cube]
+fn record_orders(
+    economy: &mut EconomyView<'_>,
+    feedback: &mut [u32],
+    good: u32,
+    firm: u32,
+    units: Ticks,
+) {
+    let config = economy.ledger.config;
+    let output = economy.actors.kind(firm).bits();
+    let terms = eligibility::TradeFields::new(&economy.actors, config, firm, good);
+    let ledger = &mut economy.ledger;
+    let unfilled =
+        FeedbackRecord::at(market::feedback::unfilled_offset(firm)).count(&*feedback);
+    let prior_unfilled =
+        config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32);
+    let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
+    let rejected = if comptime!(config.store_network == StoreNetwork::Separate) {
+        StapleJournal::new(config.actors).corrected(feedback, firm, legacy)
+    } else {
+        legacy
+    };
+    if good == output {
+        ledger.increase(feedback, Field::PrimaryRetailUnfilled, firm, rejected);
+    }
+    ledger.set_at(prior_unfilled, firm, unfilled);
+    let orders = pricing::retail_field(config, good, comptime!(RetailAccount::Orders));
+    let ordered = plus(units, rejected).record(feedback);
+    ledger.increase_at(feedback, orders, firm, ordered);
+    let price = ledger.number_at(terms.price, firm);
+    let cost = ledger.number_at(pricing::cost_field(config, output, good), firm);
+    let revenue = times(units, price).record(feedback);
+    ledger.increase(feedback, Field::BusinessRevenue, firm, revenue);
+    let expense = times(units, cost).record(feedback);
+    ledger.increase_at(
+        feedback,
+        config.fields - comptime!(RetailHistory::ReplacementExpense.offset() as u32),
+        firm,
+        expense,
+    );
 }
 
 #[cube]
@@ -627,28 +638,68 @@ pub fn close(
             pricing::retail_field(config, good, comptime!(RetailAccount::Orders)),
             firm,
         );
-        let observed = minimum(requested, capacity);
+        let sold = economy.ledger.value_at(
+            pricing::retail_field(config, good, comptime!(RetailAccount::Sold)),
+            firm,
+        );
+        let observed = minimum(pricing::sensed_demand(control, requested, sold), capacity);
         let prior = economy.ledger.value_at(field, firm);
         let forecast = blend(prior, observed, max(config.forecast_weight, 1), control);
         let demand = maximum(observed, forecast);
         economy.ledger.set_at(field, firm, demand);
         if good != terms.output {
-            let target = times(demand, coverage.secondary_days(good)).record(control);
-            terms.reprice(
-                tables,
-                &mut economy.ledger,
-                control,
-                good,
-                &RetailVolumes {
-                    orders: requested,
-                    target,
-                    demand,
-                },
-            );
-        }
-        if wholesale {
-            terms.pass_through_replacement_cost(tables, &mut economy.ledger, control, good);
+            let ledger = &economy.ledger;
+            let evidence = market::positions::PositionEvidence {
+                demand,
+                stock: ledger.stock_with_transit(good, firm).record(control),
+                sold: ledger.value_at(
+                    pricing::retail_field(config, good, comptime!(RetailAccount::Sold)),
+                    firm,
+                ),
+                price: ledger.number_at(
+                    pricing::retail_field(config, good, comptime!(RetailAccount::Quote)),
+                    firm,
+                ),
+                cost: ledger.number_at(
+                    pricing::retail_field(config, good, comptime!(RetailAccount::Cost)),
+                    firm,
+                ),
+                handling: minimum(terms.handling, ticks(config.maximum_price, 0))
+                    .extract(LOW_WORD),
+                review: market::positions::reviewing(firm, good, day),
+                dormant: market::positions::dormant(config, good),
+                day,
+            };
+            let position =
+                evidence.advance(market::positions::Position::load(ledger, firm, good));
+            position.store(&mut economy.ledger, firm, good);
+            match position.state.bits() {
+                PositionState::LIQUIDATING_WORD => {
+                    let floor = position.clearance_floor(config, evidence.cost, day);
+                    terms.clear(&mut economy.ledger, good, floor);
+                }
+                PositionState::HOLDING_WORD => {}
+                _ => {
+                    let target = times(demand, coverage.secondary_days(good)).record(control);
+                    terms.reprice(
+                        tables,
+                        &mut economy.ledger,
+                        control,
+                        good,
+                        &RetailVolumes {
+                            orders: requested,
+                            target,
+                            demand,
+                        },
+                    );
+                }
+            }
+            if wholesale && !position.liquidating() {
+                terms.pass_through_replacement_cost(tables, &mut economy.ledger, control, good);
+            }
         }
     }
-    chase_profit(economy, control, firm, day);
+    let unit_cost = terms.unit_cost(tables, &economy.ledger, control);
+    compete(economy, unit_cost, firm, day);
+    terms.post_price(&mut economy.ledger, unit_cost);
 }

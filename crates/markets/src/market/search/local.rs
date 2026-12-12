@@ -125,7 +125,7 @@ pub(crate) fn staple(
                 && good != good_word(Good::Housing)
                 && good != good_word(Good::Railway)))
     {
-        let seller = market::producer_bids::sender(config, buyer, parameters.settlement_rotation);
+        let seller = market::producer_bids::sender(config, parameters, buyer);
         if seller < config.actors {
             let trip = actors.distance(buyer, seller);
             let offer = OfferRequest::located(buyer, seller, trip, BuyerDemand::new(wanted, cash))

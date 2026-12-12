@@ -32,13 +32,12 @@ impl ActorDay {
         tables: &mut MarketTables,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
-        stores: &Words,
         #[comptime] phase: Phase,
     ) {
         if self.actor < economy.ledger.config.actors {
             match comptime!(phase) {
                 Phase::Proposal => self.plan_production(tables, control, economy),
-                Phase::WorkPayment => self.finish_work(tables, control, economy, stores),
+                Phase::WorkPayment => self.finish_work(tables, control, economy),
                 Phase::PhysicalClose => self.close_production(control, economy),
                 Phase::AccountsDecisions => self.update_accounts(tables, control, economy),
                 _ => {}
@@ -75,6 +74,7 @@ impl ActorDay {
                 enterprises::FirmPolicy::new(id).select_method(control, economy);
             }
             let planned = if pricing::merchant(&economy.ledger, id) {
+                market::earmarks::earmark(tables, economy, control, id, day);
                 market::distribution::plan_shifts(tables, economy, control, id, day)
             } else {
                 self.producer_shifts(control, economy)
@@ -166,7 +166,6 @@ impl ActorDay {
         tables: &MarketTables,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
-        stores: &Words,
     ) {
         let id = self.actor;
         let day = self.day;
@@ -189,7 +188,7 @@ impl ActorDay {
             farming::FarmSite::new(id, kind.bits()).offer_wheat(&mut economy.ledger, control, day);
         }
         if pricing::merchant(&economy.ledger, id) {
-            market::distribution::open(tables, economy, stores, control, id);
+            market::distribution::open(tables, economy, control, id);
             let services = economy.ledger.value(Field::Pipeline, id);
             let services = property::PropertySite::new(id).scale_output(
                 &mut economy.ledger,
@@ -440,14 +439,7 @@ impl ActorDay {
             }
             let old = economy.ledger.value(Field::Demand, id);
             let orders = pricing::ProductOrders::load(&economy.ledger, control, id, kind.bits());
-            let observed = blend(old, orders.requested, config.forecast_weight, control);
-            let unsold = positive(
-                economy.ledger.value_at(kind.bits(), id),
-                economy.ledger.value(Field::FinishedToday, id),
-            );
-            let sold_out =
-                kind.bits() != comptime!(Good::Construction as u32) && equal(unsold, zero());
-            let demand = select(sold_out, maximum(old, observed), observed);
+            let demand = blend(old, orders.requested, config.forecast_weight, control);
             economy.ledger.set(Field::Demand, id, demand);
             let pricing = pricing::FirmPricing::new(id, kind.bits());
             let target = pricing.inventory_target(control, &*economy, demand, day);
@@ -482,16 +474,17 @@ impl ActorDay {
                 PRICE_INDEX_LIMIT + scaled,
                 PRICE_INDEX_LIMIT - scaled,
             );
-            pricing.reprice(
-                tables,
-                control,
-                &mut economy.ledger,
-                excess,
-                &orders,
-                tables.price_table[table_index as usize],
-            );
             if pricing::merchant(&economy.ledger, id) {
                 market::distribution::close(tables, economy, control, id, day);
+            } else {
+                pricing.reprice(
+                    tables,
+                    control,
+                    &mut economy.ledger,
+                    excess,
+                    &orders,
+                    tables.price_table[table_index as usize],
+                );
             }
             firm.reserve_operating_costs(tables, control, economy);
 

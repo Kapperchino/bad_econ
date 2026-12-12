@@ -35,7 +35,7 @@ pub enum EconomyStage {
     InputQuotes,
     InputQuotePlanes,
     ApplyInputQuotes,
-    IndexStores,
+    RivalQuotes,
     RetailOrders,
     ScanSupplierRanges,
     SupplierRangesFill,

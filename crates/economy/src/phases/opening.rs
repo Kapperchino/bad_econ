@@ -2,6 +2,8 @@ use crate::configuration::Configuration;
 
 use crate::*;
 use bad_econ_compute::Device;
+use bad_econ_domain::{RetailAccount, RetailHistory};
+use bad_econ_world::columns::retail_field;
 use bad_econ_compute::system::{Kernel, Partitioning};
 use burn_wgpu::CubeTensor;
 
@@ -112,12 +114,36 @@ fn opening(
                         zero(),
                     );
                 }
+                store(
+                    state,
+                    config.coordinate(
+                        config.fields - comptime!(RetailHistory::PriorSales.offset() as u32),
+                        index,
+                    ),
+                    zero(),
+                );
             }
         }
         OpeningStage::Goods => {
             let actor = index % config.actors;
             let good = index / config.actors;
             if good < Good::COUNT as u32 {
+                store(
+                    state,
+                    config.coordinate(
+                        retail_field(config, good + 1, comptime!(RetailAccount::Sold)),
+                        actor,
+                    ),
+                    zero(),
+                );
+                store(
+                    state,
+                    config.coordinate(
+                        retail_field(config, good + 1, comptime!(RetailAccount::SoldFinal)),
+                        actor,
+                    ),
+                    zero(),
+                );
                 let slot =
                     config.coordinate(config.delivery_column(good, day % config.ring), actor);
                 let inventory =

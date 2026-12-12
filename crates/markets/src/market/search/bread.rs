@@ -57,8 +57,6 @@ impl<'a> BreadCheckout<'a> {
             &mut EconomyView::new(&self.state, &self.actors, self.config),
             self.parameters,
             seller,
-            &self.proposals,
-            &mut self.control,
         );
         let mut completed = 0u32;
         if shop.checkout_batch_fits() {

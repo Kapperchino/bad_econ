@@ -118,8 +118,6 @@ pub(crate) mod tests {
                                     &mut economy,
                                     &input.parameters,
                                     peer,
-                                    &input.proposals,
-                                    &mut input.control,
                                 );
                                 let status = balances.offer(
                                     &mut input.tables,

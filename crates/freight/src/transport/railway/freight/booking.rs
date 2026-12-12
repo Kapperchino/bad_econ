@@ -194,15 +194,11 @@ impl Bookings {
         quantity: Ticks,
     ) -> Ticks {
         let economy = EconomyView::new(&self.state, &self.actors, config);
-        let payment = cartage::FreightPayment::new(
-            &economy,
-            buyer,
-            seller,
-            economy.actors.distance(buyer, seller),
-        );
+        let payment =
+            cartage::FreightPayment::new(&economy, buyer, economy.actors.distance(buyer, seller));
         minimum(
             economy.ledger.value(Field::DeliveryEscrow, buyer),
-            times(quantity, max(payment.buyer_rate, payment.seller_rate)).record(control),
+            times(quantity, payment.buyer_rate).record(control),
         )
     }
 
@@ -534,19 +530,16 @@ impl<'a> BookingRound<'a> {
         let actors = &self.bookings.actors;
         let economy = EconomyView::new(&self.bookings.state, &self.bookings.actors, self.config);
         let trip = actors.distance(buyer, seller);
-        let payment = cartage::FreightPayment::new(&economy, buyer, seller, trip);
-        let allocation = payment.allocation(
-            trip,
+        let payment = cartage::FreightPayment::new(&economy, buyer, trip);
+        let fare = cartage::FreightPayment::fare(
             self.config,
+            trip,
             &booking.path.route(&self.config.transport.rail),
         );
         let mut ledger = economy.ledger;
         let terms = crate::columns::TradeFields::new(actors, self.config, seller, good);
-        let price = plus(
-            ledger.value_at(terms.price, seller),
-            ticks(allocation.buyer_rate, 0),
-        )
-        .record(&mut self.control);
+        let price =
+            plus(ledger.value_at(terms.price, seller), ticks(fare, 0)).record(&mut self.control);
         InputGoods::record_cost(&mut ledger, actors, buyer, good, price);
         let payable = ledger.value(Field::CartagePayable, buyer);
         let waived = times(

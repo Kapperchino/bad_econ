@@ -2,7 +2,9 @@ use anyhow::{Context, Result};
 use bad_econ_analytics::AnalysisRequest;
 use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_domain::{arithmetic, property::PropertySnapshot, *};
-use bad_econ_simulation::{MemoryEstimate, Simulation, runtime::PhaseTiming};
+use bad_econ_simulation::{
+    MemoryEstimate, Simulation, reporting::network::NetworkReport, runtime::PhaseTiming,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser};
 use cubecl::MemoryUsage;
 use mimalloc::MiMalloc;
@@ -115,6 +117,10 @@ struct RunArgs {
     checkpoint_every: CheckpointInterval,
     #[arg(long)]
     trajectory: Option<PathBuf>,
+    #[arg(long)]
+    network: Option<PathBuf>,
+    #[arg(long, default_value_t = 7)]
+    structure_every: u32,
     #[arg(long)]
     output: Option<PathBuf>,
 }
@@ -405,6 +411,13 @@ impl RunArgs {
             .map(File::create)
             .transpose()?
             .map(BufWriter::new);
+        let mut network = self
+            .network
+            .as_ref()
+            .map(File::create)
+            .transpose()?
+            .map(BufWriter::new)
+            .map(|writer| (writer, NetworkReport::new(&simulation, self.structure_every)));
         let start = Instant::now();
         (0..self.days).try_for_each(|_| -> Result<()> {
             simulation.advance()?;
@@ -422,6 +435,11 @@ impl RunArgs {
                 serde_json::to_writer(&mut *trajectory, &simulation.snapshot)?;
                 trajectory.write_all(b"\n")?;
                 trajectory.flush()?;
+            }
+            if let Some((writer, report)) = &mut network {
+                serde_json::to_writer(&mut *writer, &report.sample(&simulation)?)?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
             }
             if let Some(path) = self
                 .checkpoint

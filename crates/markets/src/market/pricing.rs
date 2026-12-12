@@ -60,17 +60,24 @@ impl ProductOrders {
         let mut unfilled = ledger.value(Field::Unfilled, firm);
         let mut requested = plus(ledger.value(Field::Sales, firm), unfilled).record(control);
         if merchant(ledger, firm) {
-            requested = ledger.value_at(
+            let ordered = ledger.value_at(
                 retail_field(config, primary, comptime!(RetailAccount::Orders)),
                 firm,
             );
             unfilled = ledger.value(Field::PrimaryRetailUnfilled, firm);
+            requested = sensed_demand(control, ordered, positive(ordered, unfilled));
         }
         ProductOrders {
             requested,
             unfilled,
         }
     }
+}
+
+#[cube]
+pub fn sensed_demand(control: &mut [u32], ordered: Ticks, sold: Ticks) -> Ticks {
+    let doubled = plus(sold, sold).record(control);
+    minimum(ordered, plus(doubled, ticks(1, 0)).record(control))
 }
 
 #[cube]
@@ -176,90 +183,6 @@ impl FirmPricing {
         cost
     }
 
-    pub(crate) fn offers_delivery(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &EconomyView<'_>,
-        buyer: u32,
-        trip: u32,
-        price: u32,
-    ) -> bool {
-        let delivery = routing::Delivery::new(buyer, self.firm, trip);
-        let quote = routing::Shipment::new(economy, &delivery);
-        self.offers_at_fare(
-            tables,
-            control,
-            economy,
-            buyer,
-            price,
-            quote.payment.seller_rate,
-        )
-    }
-
-    pub(crate) fn offers_at_fare(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &EconomyView<'_>,
-        buyer: u32,
-        price: u32,
-        fare: u32,
-    ) -> bool {
-        let ledger = &economy.ledger;
-        let config = ledger.config;
-        let kind = economy.actors.kind(self.firm);
-        let clearance = super::distribution::FlourClearance::new(
-            tables,
-            ledger,
-            self.firm,
-            kind.bits(),
-            self.good,
-            price,
-        )
-        .marked_down;
-        let ordinary = comptime!(
-            config.economy == Economy::Industrial
-                && config.home_production == HomeProduction::Available
-        ) && fare > 0
-            && config.price_response > 0
-            && self.good != good_word(Good::Construction);
-        let seller_fare = if clearance {
-            let trip = economy.actors.distance(buyer, self.firm);
-            let road = cartage::FreightPayment::new(economy, buyer, self.firm, trip).seller_rate;
-            max(fare, road)
-        } else {
-            fare
-        };
-        let mut offered = true;
-        if seller_fare > 0 && (clearance || ordinary) {
-            let output = max(ledger.number(Field::OutputTicks, self.firm), 1);
-            let mut cost = zero();
-            if !kind.is_household() {
-                cost = if clearance {
-                    batch_pay(ledger, self.firm)
-                } else if merchant(ledger, self.firm) && self.good != kind.bits() {
-                    let payroll = batch_pay(ledger, self.firm);
-                    let basis =
-                        ledger.number_at(cost_field(config, kind.bits(), self.good), self.firm);
-                    plus(payroll, times32(output, basis)).record(control)
-                } else {
-                    self.packet_cost(control, ledger)
-                };
-            }
-            let net = max(price, seller_fare) - seller_fare;
-            offered = price >= seller_fare && !lt(times32(net, output), cost);
-        }
-        offered
-    }
-
-    pub(crate) fn freight_per_unit(ledger: &Ledger<'_>, firm: u32) -> Ticks {
-        let cost = native(ledger.value(Field::OutboundFreight, firm));
-        let sold = max(native(ledger.value(Field::Sales, firm)), 1);
-        let average = cost / sold + u64::cast_from(!cost.is_multiple_of(sold));
-        ticks(average as u32, (average >> 32) as u32)
-    }
-
     pub(crate) fn covers_batch(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
         let firm = self.firm;
         let revenue = times32(
@@ -323,12 +246,7 @@ impl FirmPricing {
             && config.price_response > 0
             && repricing.is_not(QuoteRule::Inventory)
         {
-            let freight = times(
-                Self::freight_per_unit(ledger, firm),
-                ledger.number(Field::OutputTicks, firm),
-            )
-            .record(control);
-            let cost = plus(self.packet_cost(control, ledger), freight).record(control);
+            let cost = self.packet_cost(control, ledger);
             let labor = batch_pay(ledger, firm);
             let margin_base = select(
                 self.good <= good_word(Good::Bread)
@@ -662,8 +580,6 @@ impl<'a> ReplacementMarket<'a> {
                         let construction = good == good_word(Good::Construction);
                         if trip <= config.search_radius
                             && eligibility::counterparty(economy, buyer, seller, good, price, trip)
-                            && FirmPricing::new(seller, good)
-                                .offers_delivery(tables, control, economy, buyer, trip, price)
                         {
                             let shelf_price = economy.actors.kind(buyer).is_household();
                             let mut days = 0u32;

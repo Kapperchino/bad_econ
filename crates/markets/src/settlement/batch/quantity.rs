@@ -58,6 +58,8 @@ struct QuantityBalances {
     stock: Ticks,
     sales: Ticks,
     sales_field: u32,
+    final_sales: Ticks,
+    final_field: u32,
     reserve: Ticks,
     quote: u32,
 }
@@ -67,11 +69,18 @@ impl QuantityBalances {
     fn new(tables: &MarketTables, economy: &mut EconomyView<'_>, peer: u32, good: u32) -> Self {
         let terms =
             eligibility::TradeFields::new(&economy.actors, economy.ledger.config, peer, good);
+        let final_field = market::pricing::retail_field(
+            economy.ledger.config,
+            good,
+            comptime!(bad_econ_domain::RetailAccount::SoldFinal),
+        );
         QuantityBalances {
             cash: economy.ledger.value(Field::Cash, peer),
             stock: economy.ledger.value_at(good, peer),
             sales: economy.ledger.value_at(terms.sales, peer),
             sales_field: terms.sales,
+            final_sales: economy.ledger.value_at(final_field, peer),
+            final_field,
             reserve: eligibility::reserve(tables, &*economy, peer, good),
             quote: economy.ledger.number_at(terms.price, peer),
         }
@@ -102,6 +111,7 @@ impl QuantityBalances {
         self.cash = plus(self.cash, times(quantity, self.quote).value).value;
         self.stock = minus(self.stock, quantity);
         self.sales = plus(self.sales, quantity).value;
+        self.final_sales = plus(self.final_sales, quantity).value;
     }
 
     fn offer(
@@ -113,7 +123,8 @@ impl QuantityBalances {
         let cost = times(quantity, self.quote).record(control);
         let cash = plus(self.cash, cost);
         let sales = plus(self.sales, quantity);
-        let faults = cash.faults.union(sales.faults);
+        let final_sales = plus(self.final_sales, quantity);
+        let faults = cash.faults.union(sales.faults).union(final_sales.faults);
         let valid = prior.contains(comptime!(EventStatus::Accepted))
             && !lt(positive(self.stock, self.reserve), quantity);
         let status = KernelEventStatus::decide_after(&prior, valid, faults, control);
@@ -121,6 +132,7 @@ impl QuantityBalances {
             self.cash = cash.value;
             self.stock = minus(self.stock, quantity);
             self.sales = sales.value;
+            self.final_sales = final_sales.value;
         }
         status
     }
@@ -129,6 +141,7 @@ impl QuantityBalances {
         ledger.set(Field::Cash, peer, self.cash);
         ledger.set_at(good, peer, self.stock);
         ledger.set_at(self.sales_field, peer, self.sales);
+        ledger.set_at(self.final_field, peer, self.final_sales);
     }
 }
 
@@ -157,7 +170,7 @@ impl Kernel for QuantitySettlement {
                     let peer = range.peer;
                     let good = input.parameters.traded_good();
                     let mut balances = QuantityBalances::new(tables, &mut economy, peer, good);
-                    let mut shared = Shared::<[Ticks]>::new_slice(3usize);
+                    let mut shared = Shared::<[Ticks]>::new_slice(4usize);
                     let mut cursor = start;
                     while cursor < end && lt(balances.reserve, balances.stock) {
                         let index = cursor + members.unit;
@@ -220,11 +233,13 @@ impl Kernel for QuantitySettlement {
                                     shared[0usize] = balances.cash;
                                     shared[1usize] = balances.stock;
                                     shared[2usize] = balances.sales;
+                                    shared[3usize] = balances.final_sales;
                                 }
                                 sync_cube();
                                 balances.cash = shared[0usize];
                                 balances.stock = shared[1usize];
                                 balances.sales = shared[2usize];
+                                balances.final_sales = shared[3usize];
                             }
                         }
                         sync_cube();

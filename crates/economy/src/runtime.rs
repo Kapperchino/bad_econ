@@ -24,6 +24,7 @@ use bad_econ_domain::{Market, Phase, PhaseEvidence, State, StoreNetwork, calenda
 enum LocalStep {
     TransportQuotes,
     InputQuotes,
+    RivalQuotes,
     ClearFeedback,
     Economy,
     FirmRent,
@@ -38,6 +39,7 @@ impl LocalStep {
             Phase::Proposal => &[
                 Self::TransportQuotes,
                 Self::InputQuotes,
+                Self::RivalQuotes,
                 Self::Economy,
                 Self::Property,
             ],
@@ -199,6 +201,14 @@ impl EconomyRuntime {
                     }
                 },
                 parameters,
+            ),
+            LocalStep::RivalQuotes => markets.context().run_stage(
+                EconomyStage::RivalQuotes,
+                (markets.world.economy.config.actors - markets.world.economy.config.first_firm)
+                    as usize
+                    * bad_econ_domain::Good::COUNT,
+                parameters,
+                &markets.runtime.market.work.proposals,
             ),
             LocalStep::Economy => markets.context().run_stage(
                 EconomyStage::Local,

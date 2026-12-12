@@ -7,6 +7,8 @@ use bad_econ_domain::{
     enterprise::{Distributor, HouseholdProduction},
     *,
 };
+use bad_econ_domain::network::{Depth, Observation, StateColumns};
+use bad_econ_simulation::reporting::network::{NetworkReport, geometry};
 use bad_econ_simulation::{Simulation, Trace};
 
 fn economy() -> Result<Scenario> {
@@ -618,6 +620,10 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
         initial.values[account(RetailAccount::Quote, buyer)] = price;
         initial.values[account(RetailAccount::Demand, source)] = 24;
         initial.values[account(RetailAccount::Demand, buyer)] = 24;
+        initial.values[account(RetailAccount::Position, source)] =
+            position::PositionState::Trading.opening_word();
+        initial.values[account(RetailAccount::Position, buyer)] =
+            position::PositionState::Trading.opening_word();
         let mut sim = resume_state(&scenario, &initial)?;
         sim.advance()?;
         let state = sim.download()?;
@@ -630,5 +636,363 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
         }
         sim.checkpoint()?.restore()?;
     }
+    Ok(())
+}
+
+#[test]
+fn sold_counts_every_sellers_units_per_good_and_final_use_on_gpu() -> Result<()> {
+    let scenario = economy()?;
+    let layout = scenario.layout();
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let retail = |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
+    let days = (0..3)
+        .map(|_| {
+            simulation.advance()?;
+            simulation.download()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let total = |state: &State, account: RetailAccount, firm: usize| {
+        Good::ALL
+            .into_iter()
+            .map(|good| state.get(retail(account, good), firm))
+            .sum::<u64>()
+    };
+    days.iter().for_each(|state| {
+        (scenario.population_rows()..state.actors.len()).for_each(|firm| {
+            assert_eq!(
+                total(state, RetailAccount::Sold, firm),
+                state.get(Field::Sales, firm)
+            );
+            assert!(
+                total(state, RetailAccount::SoldFinal, firm) <= total(state, RetailAccount::Sold, firm)
+            );
+        });
+    });
+    let last = days.last().expect("three days");
+    assert!(last.get(Field::Sales, 4) > 0);
+    assert_eq!(
+        last.get(retail(RetailAccount::SoldFinal, Good::Bread), 4),
+        last.get(Field::Sales, 4)
+    );
+    Ok(())
+}
+
+#[test]
+fn shops_sell_every_consumer_good_to_final_users_on_gpu() -> Result<()> {
+    let scenario = Scenario::industrial(2_000, 7, Experiment::Baseline)?;
+    let layout = scenario.layout();
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let retail = |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
+    let days = (0..30)
+        .map(|_| {
+            simulation.advance()?;
+            simulation.download()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let shops = |state: &State| {
+        (scenario.population_rows()..state.actors.len())
+            .filter(|&firm| {
+                state.get(Field::EnterpriseModel, firm) == enterprise::EnterpriseModel::Store as u64
+            })
+            .collect::<Vec<_>>()
+    };
+    days.iter().for_each(|state| {
+        shops(state).into_iter().for_each(|firm| {
+            Good::ALL.into_iter().for_each(|good| {
+                assert_eq!(
+                    state.get(retail(RetailAccount::SoldFinal, good), firm),
+                    state.get(retail(RetailAccount::Sold, good), firm)
+                );
+            });
+        });
+    });
+    let consumer = days
+        .iter()
+        .flat_map(|state| {
+            shops(state).into_iter().flat_map(move |firm| {
+                Good::ALL
+                    .into_iter()
+                    .filter(|good| !matches!(good, Good::Bread | Good::Flour | Good::Grain))
+                    .map(move |good| state.get(retail(RetailAccount::SoldFinal, good), firm))
+            })
+        })
+        .sum::<u64>();
+    assert!(consumer > 0);
+    Ok(())
+}
+
+#[test]
+fn network_probe_reads_match_the_downloaded_state_on_gpu() -> Result<()> {
+    let scenario = Scenario::industrial(2_000, 7, Experiment::Baseline)?;
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut report = NetworkReport::new(&simulation, 1);
+    let samples = (0..12)
+        .map(|_| {
+            simulation.advance()?;
+            report.sample(&simulation)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let observed = report.observation(&simulation)?;
+    let state = simulation.download()?;
+    let downloaded = Observation::read(
+        &mut StateColumns::new(&state),
+        &state.actors,
+        scenario.layout(),
+        geometry(&simulation),
+        observed.day,
+        Depth::Structure,
+    )?;
+    assert_eq!(observed, downloaded);
+    assert!(samples.iter().all(|sample| sample.structure.is_some()));
+    assert!(
+        samples
+            .iter()
+            .any(|sample| sample.goods.values().any(|flow| flow.resold > 0))
+    );
+    assert!(
+        downloaded
+            .links
+            .as_ref()
+            .is_some_and(|links| !links.is_empty())
+    );
+    Ok(())
+}
+
+#[test]
+fn rival_survey_matches_the_cheapest_delivered_dealer_ask_per_good_on_gpu() -> Result<()> {
+    let scenario = Scenario::industrial(2_000, 11, Experiment::Baseline)?;
+    let layout = scenario.layout();
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let geometry = geometry(&simulation);
+    let retail = |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
+    let reviewed = (0..10)
+        .map(|_| {
+            let day = simulation.snapshot.day;
+            [Phase::Opening, Phase::Observation, Phase::Proposal]
+                .into_iter()
+                .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            let state = simulation.download()?;
+            let firms = scenario.population_rows()..state.actors.len();
+            let ask = |firm: usize, good: Good| match state.actors.kind(firm).good() == Some(good) {
+                true => state.get(Field::Price, firm),
+                false => state.get(retail(RetailAccount::Quote, good), firm),
+            };
+            let checks = firms
+                .clone()
+                .filter(|&firm| state.get(Field::EnterpriseModel, firm) != 0)
+                .filter(|&firm| (day + firm as u64) % 7 == 0)
+                .flat_map(|firm| Good::ALL.into_iter().map(move |good| (firm, good)))
+                .filter(|&(firm, good)| {
+                    state.actors.kind(firm).good() == Some(good)
+                        || state.get(retail(RetailAccount::Demand, good), firm) > 0
+                        || state.get(Field::inventory(good), firm) > 0
+                })
+                .map(|(site, good)| {
+                    let origin = state.actors.at(site).position;
+                    let expected = firms
+                        .clone()
+                        .filter(|&firm| firm != site)
+                        .filter(|&firm| {
+                            state.get(Field::EnterpriseModel, firm)
+                                == enterprise::EnterpriseModel::Distributor as u64
+                                && state.get(Field::EnterpriseStatus, firm)
+                                    == enterprise::EnterpriseState::Operating as u64
+                                && state.actors.kind(firm).good() == Some(good)
+                                && ask(firm, good) > 0
+                        })
+                        .map(|firm| (firm, origin.distance(state.actors.at(firm).position)))
+                        .filter(|&(_, distance)| distance <= geometry.search_radius)
+                        .map(|(firm, distance)| ask(firm, good) + geometry.freight(distance))
+                        .min()
+                        .unwrap_or(0);
+                    assert_eq!(
+                        state.get(retail(RetailAccount::Rival, good), site),
+                        expected,
+                        "firm {site} good {good:?} day {day}"
+                    );
+                    usize::from(expected > 0)
+                })
+                .sum::<usize>();
+            [
+                Phase::Commitment,
+                Phase::WorkPayment,
+                Phase::ProvisionPurchase,
+                Phase::PhysicalClose,
+                Phase::AccountsDecisions,
+                Phase::Audit,
+            ]
+            .into_iter()
+            .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            Ok(checks)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    assert!(reviewed.iter().sum::<usize>() > 0);
+    Ok(())
+}
+
+#[test]
+fn merchants_buy_secondary_goods_only_while_trialling_or_trading_them_on_gpu() -> Result<()> {
+    let scenario = Scenario::industrial(2_000, 11, Experiment::Baseline)?;
+    let layout = scenario.layout();
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let position = |good: Good| {
+        layout.column(LayoutColumn::Retail {
+            account: RetailAccount::Position,
+            good,
+        })
+    };
+    let run = |simulation: &mut Simulation, phases: &[Phase]| {
+        phases
+            .iter()
+            .try_for_each(|&phase| simulation.phase(phase, Trace::Discard).map(|_| ()))
+    };
+    let seen = (0..40)
+        .map(|_| {
+            run(&mut simulation, &[Phase::Opening])?;
+            let opened = simulation.download()?;
+            run(
+                &mut simulation,
+                &[
+                    Phase::Observation,
+                    Phase::Proposal,
+                    Phase::Commitment,
+                    Phase::WorkPayment,
+                    Phase::ProvisionPurchase,
+                ],
+            )?;
+            let bought = simulation.download()?;
+            run(
+                &mut simulation,
+                &[Phase::PhysicalClose, Phase::AccountsDecisions, Phase::Audit],
+            )?;
+            let merchants = (scenario.population_rows()..opened.actors.len())
+                .filter(|&firm| opened.get(Field::EnterpriseModel, firm) != 0);
+            Ok(merchants
+                .flat_map(|firm| Good::ALL.into_iter().map(move |good| (firm, good)))
+                .filter(|&(firm, good)| opened.actors.kind(firm).good() != Some(good))
+                .filter(|&(_, good)| !matches!(good, Good::Wood | Good::Tools))
+                .map(|(firm, good)| {
+                    let state = position::PositionState::of_word(opened.get(position(good), firm))
+                        .expect("position code");
+                    let incoming = bought.get(StateColumn::Transit(good), firm)
+                        > opened.get(StateColumn::Transit(good), firm);
+                    assert!(
+                        !incoming
+                            || matches!(
+                                state,
+                                position::PositionState::Trial | position::PositionState::Trading
+                            ),
+                        "firm {firm} bought {good:?} while {state:?}"
+                    );
+                    state
+                })
+                .collect::<Vec<_>>())
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    assert!(seen.contains(&position::PositionState::Trading));
+    assert!(seen.contains(&position::PositionState::Trial));
+    Ok(())
+}
+
+#[test]
+fn merchants_ration_cash_by_daily_sales_across_the_lines_still_to_buy_on_gpu() -> Result<()> {
+    let trading = position::PositionState::Trading.opening_word();
+    let shares = [(0u64, 0u64), (24, 0), (72, 0), (24, 24), (24, 1_000)]
+        .into_iter()
+        .map(|(tools_demand, tools_stock)| {
+            let mut config = ScenarioFixture::of(&economy()?).config();
+            config.population.as_mut().unwrap().firms[1].inventories[Good::Tools] = tools_stock;
+            let scenario = Scenario::new(config)?;
+            let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
+            let column = |account: RetailAccount, good: Good| {
+                scenario.layout().column(LayoutColumn::Retail { account, good })
+            };
+            let mut initial = scenario.initial()?;
+            [(Good::Steel, 24), (Good::Tools, tools_demand)]
+                .into_iter()
+                .for_each(|(good, demand)| {
+                    initial.set(column(RetailAccount::Quote, good), dealer, 20);
+                    initial.set(column(RetailAccount::Cost, good), dealer, 10);
+                    initial.set(column(RetailAccount::Demand, good), dealer, demand);
+                    initial.set(column(RetailAccount::Position, good), dealer, trading);
+                });
+            let mut simulation = resume_state(&scenario, &initial)?;
+            [Phase::Opening, Phase::Observation, Phase::Proposal]
+                .into_iter()
+                .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            let state = simulation.download()?;
+            Ok(state.get(column(RetailAccount::Earmarked, Good::Steel), dealer))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let [alone, even, outweighed, half_stocked, overstocked] = shares[..] else {
+        unreachable!("five tools lines")
+    };
+    assert_eq!(alone, 0);
+    assert!((495_000..=500_000).contains(&even), "{even}");
+    assert!((745_000..=750_000).contains(&outweighed), "{outweighed}");
+    assert_eq!(half_stocked, even);
+    assert_eq!(overstocked, 0);
+    Ok(())
+}
+
+#[test]
+fn heating_fuel_lines_hold_stock_and_price_through_the_warm_season_on_gpu() -> Result<()> {
+    let track = |opening: position::PositionState, day: u64| -> Result<Vec<[(position::PositionState, u64); 2]>> {
+        let mut config = ScenarioFixture::of(&economy()?).config();
+        config.behavior.price_response = PerMille::WHOLE;
+        let firm = &mut config.population.as_mut().unwrap().firms[1];
+        firm.inventories[Good::Coal] = 100;
+        firm.inventories[Good::Steel] = 100;
+        let scenario = Scenario::new(config)?;
+        let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
+        let column = |account: RetailAccount, good: Good| {
+            scenario.layout().column(LayoutColumn::Retail { account, good })
+        };
+        let mut initial = scenario.initial()?;
+        initial.day = day;
+        [Good::Coal, Good::Steel].into_iter().for_each(|good| {
+            initial.set(column(RetailAccount::Quote, good), dealer, 20);
+            initial.set(column(RetailAccount::Cost, good), dealer, 10);
+            initial.set(column(RetailAccount::Position, good), dealer, opening.opening_word());
+        });
+        let mut simulation = resume_state(&scenario, &initial)?;
+        (0..14)
+            .map(|_| {
+                simulation.advance()?;
+                let state = simulation.download()?;
+                Ok([Good::Coal, Good::Steel].map(|good| {
+                    (
+                        position::PositionState::of_word(
+                            state.get(column(RetailAccount::Position, good), dealer),
+                        )
+                        .unwrap_or_default(),
+                        state.get(column(RetailAccount::Quote, good), dealer),
+                    )
+                }))
+            })
+            .collect()
+    };
+    let summer = track(position::PositionState::Trading, 150)?;
+    let held = summer
+        .iter()
+        .position(|[(coal, _), _]| *coal == position::PositionState::Holding)
+        .expect("coal is held in summer");
+    assert!(summer[held..].iter().all(|[coal, _]| *coal == summer[held][0]));
+    let [_, (steel, _)] = summer[summer.len() - 1];
+    assert_eq!(steel, position::PositionState::Liquidating);
+    let cleared = summer
+        .iter()
+        .position(|[_, (steel, _)]| *steel == position::PositionState::Liquidating)
+        .expect("steel liquidates");
+    assert!(summer[summer.len() - 1][1].1 < summer[cleared][1].1);
+    let autumn = track(position::PositionState::Holding, 270)?;
+    let [(coal, _), (steel, _)] = autumn[0];
+    assert_eq!(coal, position::PositionState::Holding);
+    assert_eq!(steel, position::PositionState::Trading);
+    let [(coal, _), _] = autumn[autumn.len() - 1];
+    assert_eq!(coal, position::PositionState::Trading);
     Ok(())
 }

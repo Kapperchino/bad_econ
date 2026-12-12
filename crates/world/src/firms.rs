@@ -119,6 +119,11 @@ impl PriceQuote {
         }
     }
 
+    pub fn post(ledger: &mut Ledger<'_>, actor: u32, price: u32) {
+        ledger.set(Field::PriceQuote, actor, times32(price, PRICE_SCALE));
+        ledger.set_number(Field::Price, actor, price);
+    }
+
     pub fn adjust(&self, ledger: &mut Ledger<'_>, control: &mut [u32], multiplier: u32) {
         let actor = self.actor;
         let config = ledger.config;

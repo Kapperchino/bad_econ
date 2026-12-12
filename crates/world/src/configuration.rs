@@ -1011,6 +1011,7 @@ impl Configuration {
                 config.map_size,
                 config.commercial_networks,
                 &broker_directory,
+                scenario.ring() as u32,
             ),
             grain_farms: device.tensor(
                 &state

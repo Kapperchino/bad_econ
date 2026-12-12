@@ -3,7 +3,7 @@ use crate::market::search::quotes::QuoteSource;
 use crate::*;
 use bad_econ_compute::storage::codes::code_word;
 use bad_econ_domain::{
-    Economy, RetailAccount,
+    Economy,
     enterprise::{EnterpriseModel, EnterpriseState, FoodAccess},
     food::{FlourMill, FoodIncome},
 };
@@ -194,7 +194,12 @@ impl PurchaseRequest {
                     .record(control),
                     rounds,
                 );
-                order.wanted = select(dealer || mill, minimum(order.wanted, lot), order.wanted);
+                let collected = dealer && market::producer_bids::collected(config, parameters, id);
+                order.wanted = select(
+                    collected,
+                    zero(),
+                    select(dealer || mill, minimum(order.wanted, lot), order.wanted),
+                );
             }
             order.search = order.search && !equal(order.wanted, zero());
             if comptime!(matches!(parameters.market, MarketFlag::Input(_))) && order.search {
@@ -212,6 +217,15 @@ impl PurchaseRequest {
                     economy.ledger.value(Field::CartagePayable, id),
                 );
             }
+            if pricing::merchant(&economy.ledger, id) {
+                order.purchasing_power = market::earmarks::spendable(
+                    &economy.ledger,
+                    control,
+                    id,
+                    good,
+                    order.purchasing_power,
+                );
+            }
             order.search = order.search && !equal(order.purchasing_power, zero());
         }
         order
@@ -227,7 +241,6 @@ impl PurchaseRequest {
         day: u32,
     ) {
         let config = economy.ledger.config;
-        let pricing = pricing::FirmPricing::new(id, k.bits());
         let mut search = !k.is_household()
             && (economy.ledger.number(Field::FirstInput, id) == good
                 || economy.ledger.number(Field::SecondInput, id) == good);
@@ -238,18 +251,9 @@ impl PurchaseRequest {
             0u32,
         );
         if pricing::merchant(&economy.ledger, id) {
-            let secondary = economy.ledger.value_at(
-                pricing::retail_field(config, good, comptime!(RetailAccount::Demand)),
-                id,
-            );
-            search = good == k.bits() || !equal(secondary, zero());
-            let forecast = maximum(economy.ledger.value(Field::Demand, id), ticks(1, 0));
-            wanted = if good == k.bits() {
-                pricing.distributor_target(control, &*economy, forecast, day)
-            } else {
-                let coverage = pricing::MerchantCoverage::new(&economy.ledger, id, day);
-                times(secondary, coverage.secondary_days(good)).record(control)
-            };
+            let position = market::positions::Position::load(&economy.ledger, id, good);
+            search = good == k.bits() || position.stocks();
+            wanted = market::earmarks::stock_target(&*economy, control, id, good, day);
         }
         if !k.is_household()
             && economy.ledger.number(Field::EnterpriseModel, id) == 0

@@ -49,6 +49,72 @@ impl GrainMarkets {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DealerSites {
+    pub sites: BTreeMap<SourceIndex, SourceIndex>,
+}
+
+impl DealerSites {
+    fn new(config: &ScenarioConfig) -> Self {
+        match (config.economy, &config.population) {
+            (Economy::Industrial, None) => {
+                let firms = config.firms as usize;
+                let source = |firm: usize| SourceIndex(config.population_size() as usize + firm);
+                let identity = |firm: usize| generated_firm_identity(config, firm);
+                let dealers = config
+                    .distributors
+                    .iter()
+                    .map(|site| site.firm)
+                    .collect::<std::collections::BTreeSet<_>>();
+                let merchants = config
+                    .merchants()
+                    .map(|site| site.firm)
+                    .collect::<std::collections::BTreeSet<_>>();
+                let stores = (0..firms)
+                    .filter(|&firm| {
+                        merchants.contains(&identity(firm)) && !dealers.contains(&identity(firm))
+                    })
+                    .collect::<Vec<_>>();
+                let sites = Good::ALL
+                    .into_iter()
+                    .filter(|good| !matches!(good, Good::Grain | Good::Bread))
+                    .flat_map(|good| {
+                        let placed = (0..firms)
+                            .filter(|&firm| {
+                                generated_good(config, firm) == good
+                                    && dealers.contains(&identity(firm))
+                            })
+                            .collect::<Vec<_>>();
+                        let users = (0..firms)
+                            .filter(|&firm| {
+                                !merchants.contains(&identity(firm))
+                                    && generated_good(config, firm).inputs().contains(&Some(good))
+                            })
+                            .collect::<Vec<_>>();
+                        let buyers = match users.is_empty() {
+                            true => stores.clone(),
+                            false => users,
+                        };
+                        placed
+                            .iter()
+                            .enumerate()
+                            .filter(|_| !buyers.is_empty())
+                            .map(|(rank, &dealer)| {
+                                (
+                                    source(dealer),
+                                    source(buyers[rank * buyers.len() / placed.len()]),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                Self { sites }
+            }
+            _ => Self::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScenarioBasis {
     pub config: ScenarioConfig,
@@ -57,6 +123,7 @@ pub(crate) struct ScenarioBasis {
     pub starting_prices: prices::StartingPrices,
     pub merchants: BTreeMap<Identity, enterprise::MerchantSite>,
     pub grain_markets: GrainMarkets,
+    pub dealer_sites: DealerSites,
     pub initial_employment: employment::InitialEmployment,
 }
 
@@ -77,6 +144,7 @@ impl ScenarioBasis {
             resources: resources::ResourceGeography::new(&config)?,
             starting_prices: prices::StartingPrices::configured(&config),
             grain_markets: GrainMarkets::new(&config, &merchants),
+            dealer_sites: DealerSites::new(&config),
             config,
             production,
             merchants,
@@ -190,7 +258,12 @@ impl ScenarioBasis {
             }
         };
         let merchant = self.merchants.get(&identity);
-        let position = match (kind, merchant, self.grain_markets.sites.get(&source)) {
+        let site = self
+            .grain_markets
+            .sites
+            .get(&source)
+            .or_else(|| self.dealer_sites.sites.get(&source));
+        let position = match (kind, merchant, site) {
             (ActorKind::Household, _, _) => match (
                 config.household_production,
                 employment::InitialSettlement::new(config).worker(source),

@@ -276,6 +276,18 @@ impl<'a> Opening<'a> {
                         good,
                     });
                     state.set(shelf, firm, daily);
+                    let position = layout.column(LayoutColumn::Retail {
+                        account: RetailAccount::Position,
+                        good,
+                    });
+                    state.set(
+                        position,
+                        firm,
+                        match daily > 0 && good != merchant.good {
+                            true => crate::position::PositionState::Trading.opening_word(),
+                            false => crate::position::PositionState::Absent.opening_word(),
+                        },
+                    );
                     if model == enterprise::EnterpriseModel::Store {
                         let cost = u64::from(self.scenario.basis.starting_prices.wholesale(good));
                         let account = layout.column(LayoutColumn::Retail {

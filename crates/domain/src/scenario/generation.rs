@@ -82,7 +82,8 @@ impl IndustrialPopulation {
                     grain_businesses += 1;
                     merchant
                 }
-                _ => false,
+                Good::Construction | Good::Housing | Good::Railway => false,
+                _ => firm >= Good::COUNT as u32 && firm % 6 == 1,
             })
             .map(|(firm, good)| enterprise::MerchantSite {
                 firm: Identity(u64::from(households + firm + 1)),
@@ -94,7 +95,13 @@ impl IndustrialPopulation {
                     _ if firm % 3 == 0 => 3,
                     _ => config.coverage,
                 },
-                margin_per_mille: PerMille::literal(250),
+                margin_per_mille: PerMille::literal(enterprise::MerchantSite::starting_margin(
+                    match good == Good::Bread && firm % 3 == 0 {
+                        true => enterprise::EnterpriseModel::Store,
+                        false => enterprise::EnterpriseModel::Distributor,
+                    },
+                    good,
+                )),
             })
             .partition(|site| {
                 site.good == Good::Bread

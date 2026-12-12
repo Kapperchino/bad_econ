@@ -195,6 +195,7 @@ impl<'a> TransitionCommit<'a> {
                     self.simulation.world.economy.config.map_size,
                     self.simulation.world.economy.config.commercial_networks,
                     &self.simulation.world.economy.config.broker_directory,
+                    self.simulation.world.economy.config.ring,
                 )
             });
         let spatial = match plan.transition {

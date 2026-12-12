@@ -46,8 +46,7 @@ fn listing_class(economy: &EconomyView<'_>, parameters: &EconomyParameters, buye
                 code_word::<ListingClass>(ListingClass::Factories),
             );
         } else if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain)) {
-            let sender =
-                market::producer_bids::sender(config, buyer, parameters.settlement_rotation);
+            let sender = market::producer_bids::sender(config, parameters, buyer);
             class = select(
                 sender == NO_ACTOR,
                 code_word::<ListingClass>(ListingClass::Distributors),

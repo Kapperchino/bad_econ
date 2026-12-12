@@ -67,6 +67,8 @@ pub mod finance;
 pub mod food;
 mod households;
 pub mod industry;
+pub mod network;
+pub mod position;
 pub mod landlords;
 mod payroll;
 mod prices;

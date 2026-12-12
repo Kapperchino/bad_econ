@@ -99,8 +99,7 @@ impl<'a> GroupedOrders<'a> {
                 let mut cursor = low;
                 let mut active = true;
                 let mut event = LocalWords::new(EVENT_WORDS);
-                let mut peer =
-                    PeerBalances::new(tables, economy, parameters, key, &*self.proposals, control);
+                let mut peer = PeerBalances::new(tables, economy, parameters, key);
                 let opening_stock = peer.available_stock();
                 let remainder = comptime!(
                     stage == EconomyStage::GroupExecute
@@ -204,8 +203,7 @@ impl<'a> GroupedOrders<'a> {
                     &*self.scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),
                 );
-                let mut peer =
-                    PeerBalances::new(tables, economy, parameters, key, &*self.proposals, control);
+                let mut peer = PeerBalances::new(tables, economy, parameters, key);
                 peer.offer(
                     tables,
                     economy,

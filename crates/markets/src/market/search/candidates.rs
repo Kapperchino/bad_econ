@@ -344,12 +344,7 @@ pub(crate) fn input_counterparty(
         && pricing::distributor(&economy.ledger, buyer)
         && !pricing::merchant(&economy.ledger, seller);
     let eligible = if farm_offer {
-        seller
-            == market::producer_bids::sender(
-                economy.ledger.config,
-                buyer,
-                parameters.settlement_rotation,
-            )
+        seller == market::producer_bids::sender(economy.ledger.config, parameters, buyer)
     } else {
         eligibility::counterparty(economy, buyer, seller, good, quote, trip)
     };
@@ -454,7 +449,6 @@ impl ScoringTarget {
 pub(super) struct OfferPrice {
     pub(super) quoted: u32,
     pub(super) budget: u32,
-    pub(super) seller_fare: u32,
     pub(super) days: u32,
 }
 
@@ -464,7 +458,6 @@ impl OfferPrice {
         OfferPrice {
             quoted: freight.buyer_price(quote) + fee,
             budget: freight.budget_price(quote) + fee,
-            seller_fare: freight.payment.seller_rate,
             days: freight.route.days,
         }
     }
@@ -472,7 +465,6 @@ impl OfferPrice {
     fn replace(&mut self, price: &OfferPrice) {
         self.quoted = price.quoted;
         self.budget = price.budget;
-        self.seller_fare = price.seller_fare;
         self.days = price.days;
     }
 }
@@ -565,7 +557,6 @@ impl OfferRequest {
             let mut price = OfferPrice {
                 quoted: supply.quote,
                 budget: supply.quote,
-                seller_fare: 0,
                 days: 0,
             };
             if !eligibility::household_purchase(
@@ -650,20 +641,10 @@ impl OfferRequest {
         let mut score = zero();
         let mut amount = zero();
         let mut wage = economy.ledger.number(Field::Wage, firm);
-        let quote = supply.quote;
         let mut inspect = true;
         if comptime!(market != MarketFlag::Labor) {
             let cash = purchasing_power;
-            inspect = !lt(cash, ticks(max(price.budget, 1), 0))
-                && (!supply.offered
-                    || pricing::FirmPricing::new(firm, parameters.traded_good()).offers_at_fare(
-                        tables,
-                        control,
-                        economy,
-                        id,
-                        quote,
-                        price.seller_fare,
-                    ));
+            inspect = !lt(cash, ticks(max(price.budget, 1), 0));
             if !inspect {
                 seen_supply = seen_supply || supply.offered;
             }

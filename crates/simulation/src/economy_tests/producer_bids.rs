@@ -60,6 +60,7 @@ pub(crate) mod tests {
                                 &input.bids,
                                 input.firms,
                                 u32::MAX,
+                                BidClearing::Mailbox,
                             )
                             .buyer,
                         );

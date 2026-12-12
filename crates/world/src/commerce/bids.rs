@@ -51,6 +51,8 @@ pub struct ProducerBids {
     pub bids: CubeTensor,
     pub sellers: CubeTensor,
     pub offers: CubeTensor,
+    pub deliveries: CubeTensor,
+    pub collection: CubeTensor,
     pub count: usize,
 }
 
@@ -61,6 +63,7 @@ impl ProducerBids {
         map_size: u32,
         networks: CommercialNetworks,
         brokers: &BrokerDirectory,
+        ring: u32,
     ) -> Self {
         let height = map_size.div_ceil(BID_ROWS);
         let mut firms: Vec<_> = match networks {
@@ -97,6 +100,8 @@ impl ProducerBids {
             bids: device.tensor(&bids),
             sellers: device.empty(actors.len().max(1)),
             offers: device.empty(ScatterGroups::words(actors.len(), 2 * actors.len())),
+            deliveries: device.empty(ScatterGroups::words(actors.len(), 2 * actors.len())),
+            collection: device.tensor(&vec![0; 2 * count.max(1) * (1 + ring as usize)]),
             count,
         }
     }

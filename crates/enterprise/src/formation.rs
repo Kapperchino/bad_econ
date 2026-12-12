@@ -151,7 +151,7 @@ fn open_enterprise(
     if entry.model != EnterpriseModel::Producer {
         state.set(Field::ReplacementCost, firm, entry.first_cost);
         state.set(Field::StockCoverage, firm, 3);
-        state.set(Field::RetailMargin, firm, 250);
+        state.set(Field::RetailMargin, firm, entry.margin);
     }
     state.retain_basic_recipe(firm);
     state.ownership.push(Ownership::new(Ownership {

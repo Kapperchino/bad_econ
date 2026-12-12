@@ -21,29 +21,20 @@ pub fn trip_rate(config: &EconomyConfig, distance: u32) -> u32 {
 #[derive(CubeType)]
 pub struct FreightPayment {
     pub account: u32,
-    pub seller_rate: u32,
     pub buyer_rate: u32,
 }
 
 #[cube]
 impl FreightPayment {
-    pub fn new(economy: &EconomyView<'_>, buyer: u32, seller: u32, distance: u32) -> Self {
-        let ledger = &economy.ledger;
-        let household = economy.actors.kind(buyer).is_household();
-        let pickup = !household
-            && (bad_econ_world::firms::distributor(ledger, buyer)
-                || (bad_econ_world::firms::shop(ledger, buyer)
-                    && !bad_econ_world::firms::distributor(ledger, seller)));
-        let delivery = !household && !pickup && bad_econ_world::firms::distributor(ledger, seller);
-        let fare = trip_rate(ledger.config, distance);
+    pub fn new(economy: &EconomyView<'_>, buyer: u32, distance: u32) -> Self {
+        let prepaid = !economy.actors.kind(buyer).is_household();
         FreightPayment {
             account: select(
-                delivery || pickup,
+                prepaid,
                 field_word(Field::DeliveryEscrow),
                 field_word(Field::CartagePayable),
             ),
-            seller_rate: select(delivery, fare, 0),
-            buyer_rate: select(pickup, fare, 0),
+            buyer_rate: select(prepaid, trip_rate(economy.ledger.config, distance), 0),
         }
     }
 
@@ -55,37 +46,9 @@ impl FreightPayment {
         .record(control)
     }
 
-    pub fn allocation(
-        &self,
-        trip: u32,
-        config: &EconomyConfig,
-        route: &Route,
-    ) -> FreightAllocation {
-        let networked = route.networked();
-        let road_due = select(
-            self.account == field_word(Field::CartagePayable),
-            trip_rate(config, trip),
-            0,
-        );
-        FreightAllocation {
-            buyer_rate: select(
-                networked,
-                select(self.buyer_rate > 0, route.fee, 0),
-                self.buyer_rate + road_due,
-            ),
-            seller_rate: select(
-                networked,
-                select(self.buyer_rate > 0, 0, route.fee),
-                self.seller_rate,
-            ),
-        }
+    pub fn fare(config: &EconomyConfig, trip: u32, route: &Route) -> u32 {
+        select(route.networked(), route.fee, trip_rate(config, trip))
     }
-}
-
-#[derive(CubeType)]
-pub struct FreightAllocation {
-    pub buyer_rate: u32,
-    pub seller_rate: u32,
 }
 
 #[cube]

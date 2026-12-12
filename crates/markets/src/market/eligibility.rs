@@ -81,21 +81,20 @@ pub(crate) fn counterparty(
         let buyer_kind = economy.actors.kind(buyer);
         let store = pricing::shop(&economy.ledger, seller);
         let factory = output > 0 && !pricing::merchant(&economy.ledger, seller);
+        let direct =
+            factory && production::outlets::sells_direct(&economy.ledger, &economy.actors, seller);
         if buyer_kind.is_household() {
             store
         } else if pricing::shop(&economy.ledger, buyer) {
             seller_is_dealer
+                || direct
                 || (factory
                     && economy.actors.capacity(buyer)
                         >= comptime!(EnterpriseModel::FACTORY_PURCHASE_CAPACITY))
         } else if buyer_is_dealer {
             !pricing::merchant(&economy.ledger, seller)
-        } else if good == good_word(Good::Grain) {
-            seller_is_dealer
-                || (buyer_kind.bits() == good_word(Good::Flour)
-                    && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
         } else {
-            factory || seller_is_dealer
+            seller_is_dealer || direct
         }
     } else if buyer_is_dealer {
         !seller_is_dealer

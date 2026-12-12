@@ -2,9 +2,7 @@ pub use bad_econ_world::buffers::*;
 
 pub use crate::market::work::PhaseBuffers;
 use crate::{EconomyStage, parameters::EconomyParameters};
-use bad_econ_compute::storage::layout::*;
 use bad_econ_compute::system::{AsBufferArg, ITEMS, System, Tiling};
-use bad_econ_domain::StoreNetwork;
 use burn_wgpu::CubeTensor;
 
 pub struct EconomyBuffers<'a> {
@@ -51,23 +49,6 @@ impl EconomyBuffers<'_> {
     }
 
     pub(crate) fn run(&self, stage: EconomyStage, count: usize, parameters: &EconomyParameters) {
-        let config = self.economy.config;
-        if matches!(
-            (stage, parameters.phase),
-            (EconomyStage::Local, bad_econ_domain::Phase::WorkPayment)
-        ) && config.store_network == StoreNetwork::Separate
-            && config.price_response > 0
-        {
-            crate::EconomySystem::launch_tiled(
-                self.economy.device,
-                Tiling::whole(
-                    ITEMS,
-                    (config.actors - config.first_firm).div_ceil(WORD_BITS) as usize,
-                    self.economy.device.workgroup(),
-                ),
-                |_| self.launch_input(EconomyStage::IndexStores, parameters),
-            );
-        }
         match (stage, parameters.phase) {
             (EconomyStage::Local, bad_econ_domain::Phase::Opening) => {
                 crate::phases::opening::launch(

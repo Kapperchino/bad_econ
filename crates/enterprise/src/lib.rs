@@ -8,6 +8,7 @@ pub mod formation;
 pub mod management;
 mod opportunities;
 pub mod ownership;
+mod placement;
 pub mod runtime;
 pub mod settlement;
 mod shares;
