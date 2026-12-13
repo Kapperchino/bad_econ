@@ -161,7 +161,7 @@ impl<'a> GroupedOrders<'a> {
                 }
                 if remainder {
                     self.scratch.set(
-                        scratch_slot(ScratchRegion::FILL_CURSORS, count, key),
+                        scratch_slot(ScratchRegion::FillCursors, count, key),
                         cursor,
                     );
                     cursor = low
@@ -196,7 +196,7 @@ impl<'a> GroupedOrders<'a> {
             if id
                 >= self
                     .scratch
-                    .get(scratch_slot(ScratchRegion::FILL_CURSORS, count, key))
+                    .get(scratch_slot(ScratchRegion::FillCursors, count, key))
             {
                 let actor = self.scratch.get(sorted.buyer(id));
                 let prior = KernelEventStatus::load(

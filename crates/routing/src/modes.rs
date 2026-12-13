@@ -72,9 +72,9 @@ where
     A: TransportMode + TransportRuntime,
     B: TransportMode + TransportRuntime,
 {
-    fn run(world: &World, stage: TransportStage) {
-        A::run(world, stage);
-        B::run(world, stage);
+    fn run(world: &World, stage: TransportStage) -> Result<()> {
+        A::run(world, stage)?;
+        B::run(world, stage)
     }
 
     fn open_trade(world: &mut World, session: TradeSession) -> Result<NetworkActivity> {
@@ -82,9 +82,9 @@ where
         Ok(first.either(B::open_trade(world, session)?))
     }
 
-    fn close_trade(world: &mut World, session: TradeSession) {
-        A::close_trade(world, session);
-        B::close_trade(world, session);
+    fn close_trade(world: &mut World, session: TradeSession) -> Result<()> {
+        A::close_trade(world, session)?;
+        B::close_trade(world, session)
     }
 
     fn haul(world: &World, buffers: HaulBuffers<'_>) -> Result<()> {
@@ -100,9 +100,9 @@ where
         A::plan(world, trade).either(B::plan(world, trade))
     }
 
-    fn snapshot(world: &World, trade: &TradeBooking<'_>) {
-        A::snapshot(world, trade);
-        B::snapshot(world, trade);
+    fn snapshot(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
+        A::snapshot(world, trade)?;
+        B::snapshot(world, trade)
     }
 
     fn book(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {

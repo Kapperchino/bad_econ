@@ -1,7 +1,7 @@
 use crate::*;
 
 #[cube]
-pub(crate) fn wealth_bin<L: ReadLedger>(ledger: &L, actor: u32, members: u32) -> u32 {
+pub(crate) fn wealth_bin(ledger: &Ledger<'_>, actor: u32, members: u32) -> u32 {
     let cash = divide(ledger.value(Field::Cash, actor), max(members, 1));
     let high = cash.extract(HIGH_WORD);
     let bits = select(

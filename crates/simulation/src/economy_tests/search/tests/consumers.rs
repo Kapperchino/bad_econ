@@ -210,10 +210,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                 state.set(Field::RetailOpen, firm, stock);
                 state.set(Field::Sales, firm, 0);
             }
-            device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&state.values)),
-            );
+            simulation.world.write_state(&state.values);
             CompareFirmQuotes::launch_tiled(
                 &device,
                 Tiling::whole(ITEMS, firms.len(), device.workgroup()),
@@ -570,10 +567,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
         }
         let initialize = || -> Result<Simulation> {
             let simulation = Simulation::new(scenario.clone(), device.clone())?;
-            simulation.world.device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&state.values)),
-            );
+            simulation.world.write_state(&state.values);
             Ok(simulation)
         };
         let mut full = initialize()?;

@@ -89,10 +89,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 Market::Consumer(good),
                 count,
             )?;
-            device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&state.values)),
-            );
+            simulation.world.write_state(&state.values);
             device.write(&simulation.world.economy.control, &[0; CONTROL_WORDS + 4]);
             device.write(
                 &simulation.subsystems.economy.market.searches.requests,
@@ -141,14 +138,14 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     ) => ConsumerReserves::Cached,
                     _ => reserves,
                 };
-                MarketSearch::launch_tiled(&device, dispatch, |_| {
-                    SearchLaunch::new(&simulation).search_input(
+                SearchLaunch::new(&simulation)
+                    .search_input(
                         simulation.world.economy.config.tables(),
                         parameters,
                         StatusReset::Full,
                         program,
                     )
-                });
+                    .launch(&simulation.world.hosted()?, dispatch);
                 SearchLaunch::new(&simulation).search_followups(
                     parameters,
                     StatusReset::Full,
@@ -195,10 +192,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 control[SEARCHES_WORD] = 0;
                 control[FAULT_WORD..FAULT_WORD + FAULT_KINDS].fill(0);
                 device.write(&simulation.world.economy.control, &control);
-                device.write(
-                    &simulation.world.economy.state,
-                    bytemuck::cast_slice(&encode(&remaining.values)),
-                );
+                simulation.world.write_state(&remaining.values);
             }
             match reserves {
                 ConsumerReserves::Ledger => expected = observations,

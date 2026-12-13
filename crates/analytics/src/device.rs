@@ -7,20 +7,21 @@ use super::model::{
 };
 use super::solver::IterationBuffers;
 use super::systems::{
-    CertificateRowTilesLaunch, CertificateRows, CertificateStatus, CertificateStatusTilesLaunch,
-    NormalizationTilesLaunch, ReciprocalReference, ReciprocalTilesLaunch, ResidualTilesLaunch,
-    SolutionBounds, SolutionBoundsTilesLaunch, SolutionError, SolutionErrorTilesLaunch,
-    SolutionResidual, VectorAddition, VectorNormalization, VectorRescaling,
+    CertificateRowTiles, CertificateStatusTiles, NormalizationTiles, ReciprocalTiles,
+    ResidualTiles, SolutionBoundsTiles, SolutionErrorTiles,
+};
+use super::systems::{
+    CertificateRowTilesLaunch, CertificateStatusTilesLaunch, NormalizationTilesLaunch,
+    ReciprocalTilesLaunch, ResidualTilesLaunch, SolutionBoundsTilesLaunch,
+    SolutionErrorTilesLaunch, bound_solution, certify_rows, certify_status, invert_reference,
+    launch_addition, launch_rescaling, measure_error, measure_residual, normalize_vector,
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::system::{CELL, FIELD, ITEM, WORD};
 pub use bad_econ_compute::{
-    Device,
-    gpu::floats,
-    parallel::reduction,
-    storage::layout::MIN_BUFFER_WORDS,
-    system::{System, Tiling},
+    Device, gpu::floats, parallel::reduction, storage::layout::MIN_BUFFER_WORDS, system::Tiling,
 };
+use bad_econ_core::system::dispatch;
 use burn::tensor::DType;
 use burn_wgpu::CubeTensor;
 use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
@@ -104,7 +105,7 @@ impl DeviceVector {
             .context("analytical vector dimensions disagree")?;
         let output = Self::empty(device, self.length);
         let control = AnalyticControl::new(device, self.length);
-        VectorAddition::add(device, &self.data, &other.data, &output.data, &control);
+        launch_addition(device, &self.data, &other.data, &output.data, &control);
         control.check(device)?;
         Ok(output)
     }
@@ -119,7 +120,7 @@ impl DeviceVector {
         let right = floats::reshape(&other.data, [2, self.length, 1]);
         let product = floats::reshape(&output.data, [2, 1, 1]);
         floats::matmul(device, &left, &right, &product)?;
-        VectorRescaling::rescale(device, &output.data, &control, scale.units());
+        launch_rescaling(device, &output.data, &control, scale.units());
         control.check(device)?;
         Ok(output)
     }
@@ -135,8 +136,9 @@ impl DeviceVector {
             .context("normalization requires an existing reference")?;
         let output = Self::empty(device, self.length);
         let control = AnalyticControl::new(device, self.length);
-        VectorNormalization::launch_tiled(
+        dispatch::<_, NormalizationTiles>(
             device,
+            normalize_vector,
             items(device, self.length).axis(WORD, 1),
             |binder| NormalizationTilesLaunch {
                 values: intervals(binder, &self.data, ITEM, self.length),
@@ -162,8 +164,9 @@ impl DeviceVector {
             .context("reciprocal reference requires an existing index")?;
         let output = Self::empty(device, 1);
         let control = AnalyticControl::new(device, 1);
-        ReciprocalReference::launch_tiled(
+        dispatch::<_, ReciprocalTiles>(
             device,
+            invert_reference,
             single().axis(CELL, self.length).axis(WORD, 1),
             |binder| ReciprocalTilesLaunch {
                 values: intervals(binder, &self.data, CELL, self.length),
@@ -217,7 +220,7 @@ impl DeviceOperator {
         let control = AnalyticControl::new(device, self.rows);
         let right = floats::reshape(&vector.data, [2, vector.length, 1]);
         floats::matmul(device, &self.data, &right, &output.data)?;
-        VectorRescaling::rescale(device, &output.data, &control, Scale::ONE.units());
+        launch_rescaling(device, &output.data, &control, Scale::ONE.units());
         control.check(device)?;
         Ok(output)
     }
@@ -243,10 +246,11 @@ impl DeviceOperator {
             &floats::reshape(&weights.data, [2, self.columns, 1]),
             &floats::reshape(&product.data, [2, self.rows, 1]),
         )?;
-        VectorRescaling::rescale(device, &product.data, control, Scale::ONE.units());
+        launch_rescaling(device, &product.data, control, Scale::ONE.units());
         let rows = device.empty((self.rows * CertificateWords::WORDS).max(CertificateWords::WORDS));
-        CertificateRows::launch_tiled(
+        dispatch::<_, CertificateRowTiles>(
             device,
+            certify_rows,
             items(device, self.rows).axis(FIELD, CertificateWords::WORDS),
             |binder| CertificateRowTilesLaunch {
                 product: intervals(binder, &product.data, ITEM, self.rows),
@@ -273,8 +277,9 @@ impl DeviceOperator {
             )?,
             DType::U32,
         );
-        CertificateStatus::launch_tiled(
+        dispatch::<_, CertificateStatusTiles>(
             device,
+            certify_status,
             Tiling::over(ITEM, 1, 1).axis(WORD, CertificateWords::WORDS),
             |binder| CertificateStatusTilesLaunch {
                 flags: binder.bind(&flags, &[WORD], &[CertificateWords::WORDS]),
@@ -325,8 +330,9 @@ impl DeviceOperator {
         })?;
         buffers.step(device, self, rhs, &control)?;
         let residuals = floats::empty(device, [self.rows]);
-        SolutionResidual::launch_tiled(
+        dispatch::<_, ResidualTiles>(
             device,
+            measure_residual,
             items(device, self.rows).axis(WORD, self.rows),
             |binder| ResidualTilesLaunch {
                 product: intervals(binder, &buffers.next, ITEM, self.rows),
@@ -350,8 +356,11 @@ impl DeviceOperator {
             DType::F32,
         );
         let error = floats::empty(device, [1]);
-        SolutionError::launch_tiled(device, single().axis(WORD, 1), |binder| {
-            SolutionErrorTilesLaunch {
+        dispatch::<_, SolutionErrorTiles>(
+            device,
+            measure_error,
+            single().axis(WORD, 1),
+            |binder| SolutionErrorTilesLaunch {
                 norm: binder.bind_as::<f32>(&norm, &[WORD], &[1]),
                 error: binder.bind_as::<f32>(&error, &[ITEM], &[1]),
                 status: control.status(binder),
@@ -359,11 +368,12 @@ impl DeviceOperator {
                 numerator: certificate.numerator,
                 denominator: certificate.denominator,
                 tolerance: budget.weighted_tolerance as f32,
-            }
-        });
+            },
+        );
         let output = DeviceVector::empty(device, self.rows);
-        SolutionBounds::launch_tiled(
+        dispatch::<_, SolutionBoundsTiles>(
             device,
+            bound_solution,
             items(device, self.rows).axis(WORD, self.rows),
             |binder| SolutionBoundsTilesLaunch {
                 estimate: intervals(binder, &buffers.current, ITEM, self.rows),

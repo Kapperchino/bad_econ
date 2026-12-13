@@ -790,8 +790,10 @@ dependencies = [
  "bad_econ_domain",
  "bad_econ_finance",
  "bad_econ_research",
+ "bad_econ_routing",
  "bad_econ_simulation",
  "bad_econ_viewer",
+ "bad_econ_world",
  "burn-wgpu",
  "bytemuck",
  "clap",
@@ -809,6 +811,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_routing",
  "bad_econ_world",
@@ -827,6 +830,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "burn",
  "burn-wgpu",
@@ -842,6 +846,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_world",
  "burn",
@@ -876,12 +881,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_econ_core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_compute",
+ "bad_econ_domain",
+ "bad_econ_macros",
+ "burn-wgpu",
+ "cubecl",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "bad_econ_demography"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_agents",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_world",
  "burn",
@@ -913,6 +934,7 @@ dependencies = [
  "anyhow",
  "bad_econ_agents",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_markets",
  "bad_econ_world",
@@ -932,6 +954,7 @@ dependencies = [
  "anyhow",
  "bad_econ_agents",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_markets",
  "bad_econ_world",
@@ -949,7 +972,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
+ "bad_econ_routing",
  "bad_econ_world",
  "burn-wgpu",
  "bytemuck",
@@ -963,6 +988,7 @@ dependencies = [
  "anyhow",
  "bad_econ_cartage",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_world",
  "burn",
@@ -975,12 +1001,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_econ_macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "bad_econ_markets"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_agents",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_routing",
  "bad_econ_world",
@@ -999,7 +1035,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
+ "bad_econ_routing",
  "bad_econ_world",
  "burn-wgpu",
  "bytemuck",
@@ -1027,6 +1065,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_demography",
  "bad_econ_domain",
  "bad_econ_economy",
@@ -1035,6 +1074,7 @@ dependencies = [
  "bad_econ_freight",
  "bad_econ_research",
  "bad_econ_routing",
+ "bad_econ_world",
  "burn",
  "burn-wgpu",
  "bytemuck",
@@ -1064,6 +1104,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_core",
  "bad_econ_domain",
  "burn",
  "burn-wgpu",

@@ -1,6 +1,8 @@
 use bad_econ_compute::system::{ITEM, WORD};
+use bad_econ_core::system::dispatch;
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::configuration::{Configuration, PropertyModel};
+use bad_econ_economy::shape::{LedgerShape, StoredShape};
 pub(super) mod commit;
 pub(super) mod entries;
 pub(super) mod growth;
@@ -18,7 +20,7 @@ use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
     storage::{layout::NO_ACTOR, tiles::Words, words::*},
-    system::{AsBufferArg, System, Tiling},
+    system::{AsBufferArg, Tiling},
 };
 use bad_econ_domain::{ActorRows, Economy, Field, Identity, Position, Scenario, State};
 use bad_econ_economy::layout::ActorLayout as A;
@@ -428,14 +430,18 @@ pub(super) fn apply(
     let elements = requests.meta.num_elements();
     let scratch_words = scratch.meta.num_elements();
     let tiling = || Tiling::over(ITEM, elements, device.workgroup());
-    IncomingClearing::launch_tiled(device, tiling().axis(WORD, scratch_words), |binder| {
-        IncomingClearInputLaunch {
+    dispatch::<_, IncomingClearInput>(
+        device,
+        clear_incoming,
+        tiling().axis(WORD, scratch_words),
+        |binder| IncomingClearInputLaunch {
             incoming: binder.bind(scratch, &[WORD], &[scratch_words]),
             actors: config.actors,
-        }
-    });
-    IncomingCounting::launch_tiled(
+        },
+    );
+    dispatch::<_, IncomingCountInput>(
         device,
+        count_incoming,
         tiling().axis(WORD, scratch_words.max(elements)),
         |binder| IncomingCountInputLaunch {
             requests: binder.bind(requests, &[WORD], &[elements]),
@@ -445,8 +451,9 @@ pub(super) fn apply(
     );
     let state_words = state.meta.num_elements();
     let actor_words = actors.meta.num_elements();
-    RegistryTransitions::launch_tiled(
+    dispatch::<_, TransitionInput>(
         device,
+        apply_transitions,
         tiling().axis(
             WORD,
             state_words
@@ -474,8 +481,9 @@ pub(super) fn patch_capacity(
     let words = actors.meta.num_elements();
     let count = requests.meta.num_elements();
     let output = device.empty(words);
-    CapacityPatching::launch_tiled(
+    dispatch::<_, CapacityInput>(
         device,
+        patch_capacities,
         Tiling::over(ITEM, words, device.workgroup()).axis(WORD, count),
         |binder| CapacityInputLaunch {
             actors: binder.bind(actors, &[ITEM], &[words]),
@@ -498,8 +506,9 @@ pub(super) fn extend_actors(
     let added = additions.meta.num_elements();
     let words = before + added;
     let output = device.empty(words);
-    ActorGrowth::launch_tiled(
+    dispatch::<_, ActorGrowthInput>(
         device,
+        append_actors,
         Tiling::over(ITEM, words, device.workgroup()).axis(WORD, before.max(added)),
         |binder| ActorGrowthInputLaunch {
             actors: binder.bind(actors, &[WORD], &[before]),

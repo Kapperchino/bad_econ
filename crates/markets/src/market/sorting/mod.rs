@@ -13,7 +13,11 @@ use bad_econ_compute::parallel::sort::sort_pairs;
 use bad_econ_compute::{
     Device, parallel,
     storage::{flags::CONSTRUCTED_EVENTS_WORD, rows::Columns, tiles::Words, words::ceildiv},
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, ITEMS, Members, Partitioning, Tiling},
+};
+use bad_econ_core::{
+    system,
+    system::{Config, dispatch},
 };
 use bad_econ_domain::{Good, Market};
 use burn_wgpu::CubeTensor;
@@ -131,16 +135,19 @@ pub fn sort_input_tile(
     clock: &CubeTensor,
     actors: u32,
 ) {
-    InputTile::launch_tiled(device, Tiling::whole(ITEMS, 128, 128), |_| {
-        InputTileInputLaunch {
+    dispatch::<_, InputTileInput>(
+        device,
+        tile_input_orders,
+        Tiling::whole(ITEMS, 128, 128),
+        |_| InputTileInputLaunch {
             searches: searches.buffer_arg(),
             proposals: proposals.buffer_arg(),
             scratch: scratch.buffer_arg(),
             control: control.buffer_arg(),
             clock: clock.buffer_arg(),
             count: actors,
-        }
-    });
+        },
+    );
 }
 
 #[cube]
@@ -252,33 +259,24 @@ struct InputTileInput {
     count: u32,
 }
 
-struct InputTile;
-
-#[cube]
-impl Kernel for InputTile {
-    type Input = InputTileInput;
-
-    fn execute(mut input: InputTileInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let orders = input.control[CONSTRUCTED_EVENTS_WORD];
-                let tile = InputTileOrders::new(
-                    &input.searches,
-                    &input.proposals,
-                    &input.clock,
-                    input.count,
-                );
-                sort_tile::<InputTileOrders<'_>>(
-                    &tile,
-                    &mut input.scratch,
-                    orders,
-                    INPUT_TILE,
-                    &members,
-                );
-                if members.unit == 0 {
-                    input.control[flags::RANGE_SLOTS_WORD] = orders;
-                }
+#[system(raw)]
+fn tile_input_orders(input: Config<InputTileInput>, space: &Partitioning) {
+    let mut input = input.value;
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let orders = input.control[CONSTRUCTED_EVENTS_WORD];
+            let tile =
+                InputTileOrders::new(&input.searches, &input.proposals, &input.clock, input.count);
+            sort_tile::<InputTileOrders<'_>>(
+                &tile,
+                &mut input.scratch,
+                orders,
+                INPUT_TILE,
+                &members,
+            );
+            if members.unit == 0 {
+                input.control[flags::RANGE_SLOTS_WORD] = orders;
             }
         }
     }
@@ -287,13 +285,16 @@ impl Kernel for InputTile {
 pub const CHECKOUT_TILE: usize = 4096;
 
 pub fn sort_checkout(device: &Device, scratch: &CubeTensor, control: &CubeTensor, count: u32) {
-    CheckoutTile::launch_tiled(device, Tiling::whole(ITEMS, 256, 256), |_| {
-        CheckoutTileInputLaunch {
+    dispatch::<_, CheckoutTileInput>(
+        device,
+        tile_checkout_orders,
+        Tiling::whole(ITEMS, 256, 256),
+        |_| CheckoutTileInputLaunch {
             scratch: scratch.buffer_arg(),
             control: control.buffer_arg(),
             count,
-        }
-    });
+        },
+    );
 }
 
 #[derive(CubeType)]
@@ -331,26 +332,21 @@ struct CheckoutTileInput {
     count: u32,
 }
 
-struct CheckoutTile;
-
-#[cube]
-impl Kernel for CheckoutTile {
-    type Input = CheckoutTileInput;
-
-    fn execute(mut input: CheckoutTileInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let orders = input.control[CONSTRUCTED_EVENTS_WORD];
-                let tile = CheckoutTileOrders { count: input.count };
-                sort_tile::<CheckoutTileOrders>(
-                    &tile,
-                    &mut input.scratch,
-                    orders,
-                    CHECKOUT_TILE,
-                    &members,
-                );
-            }
+#[system(raw)]
+fn tile_checkout_orders(input: Config<CheckoutTileInput>, space: &Partitioning) {
+    let mut input = input.value;
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let orders = input.control[CONSTRUCTED_EVENTS_WORD];
+            let tile = CheckoutTileOrders { count: input.count };
+            sort_tile::<CheckoutTileOrders>(
+                &tile,
+                &mut input.scratch,
+                orders,
+                CHECKOUT_TILE,
+                &members,
+            );
         }
     }
 }
@@ -427,8 +423,9 @@ pub fn sort_keys(
         parameters.sort_width = shift;
         let launch = |stage| {
             let groups = capacity.div_ceil(layout.source_workgroup as usize);
-            RadixSort::launch_tiled(
+            dispatch::<_, SortInput>(
                 device,
+                radix_sort_orders,
                 Tiling::whole(
                     ITEMS,
                     groups * layout.source_workgroup as usize,
@@ -492,28 +489,23 @@ struct SortDispatchInput {
     histogram_span: u32,
 }
 
-struct SortDispatch;
-
-#[cube]
-impl Kernel for SortDispatch {
-    type Input = SortDispatchInput;
-
-    fn execute(mut input: SortDispatchInput, space: &Partitioning) {
-        for group in space {
-            for _unit in &group {
-                let active = input.control[CONSTRUCTED_EVENTS_WORD];
-                let groups = ceildiv(active, comptime!(input.source_workgroup));
-                orders::store_dispatch(
-                    &mut input.dispatches,
-                    comptime!(orders::SORT_DISPATCH),
-                    groups,
-                );
-                orders::store_histogram_dispatches(
-                    &mut input.dispatches,
-                    input.bins * groups,
-                    comptime!(input.histogram_span),
-                );
-            }
+#[system(raw)]
+fn plan_sort_dispatch(input: Config<SortDispatchInput>, space: &Partitioning) {
+    let mut input = input.value;
+    for group in space {
+        for _unit in &group {
+            let active = input.control[CONSTRUCTED_EVENTS_WORD];
+            let groups = ceildiv(active, comptime!(input.source_workgroup));
+            orders::store_dispatch(
+                &mut input.dispatches,
+                comptime!(orders::SORT_DISPATCH),
+                groups,
+            );
+            orders::store_histogram_dispatches(
+                &mut input.dispatches,
+                input.bins * groups,
+                comptime!(input.histogram_span),
+            );
         }
     }
 }
@@ -525,15 +517,18 @@ fn prepare_sort_dispatch(
     layout: parallel::HistogramLayout,
     histogram_span: u32,
 ) {
-    SortDispatch::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-        SortDispatchInputLaunch {
+    dispatch::<_, SortDispatchInput>(
+        device,
+        plan_sort_dispatch,
+        Tiling::whole(ITEMS, 1, 1),
+        |_| SortDispatchInputLaunch {
             control: control.buffer_arg(),
             dispatches: dispatches.buffer_arg(),
             bins: layout.bins,
             source_workgroup: layout.source_workgroup,
             histogram_span,
-        }
-    });
+        },
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -558,20 +553,15 @@ struct SortInput {
     key_base: u32,
 }
 
-struct RadixSort;
-
-#[cube]
-impl Kernel for RadixSort {
-    type Input = SortInput;
-
-    fn execute(mut input: SortInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                if orders::faults_clear(&input.control) {
-                    let size = orders::RadixPassSize::new(&input.control, &members);
-                    input.sort(members.item, &size, &members);
-                }
+#[system(raw)]
+fn radix_sort_orders(input: Config<SortInput>, space: &Partitioning) {
+    let mut input = input.value;
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if orders::faults_clear(&input.control) {
+                let size = orders::RadixPassSize::new(&input.control, &members);
+                input.sort(members.item, &size, &members);
             }
         }
     }

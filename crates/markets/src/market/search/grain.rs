@@ -14,7 +14,7 @@ pub struct GrainSupply<'a> {
 
 #[cube]
 impl<'a> GrainSupply<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         GrainSupply::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -242,4 +242,78 @@ pub(super) fn search(
         }
     }
     trade
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(super) fn collect_grain_firms(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        GrainSupply::new(&search).collect_firms(&members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(super) fn refresh_grain_supply(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        GrainSupply::new(&search).refresh_supply(&members);
+    }
 }

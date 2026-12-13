@@ -39,6 +39,8 @@ enum Command {
     Run(RunArgs),
     #[command(about = "Print the scenario configuration")]
     Scenario(ExportArgs),
+    #[command(about = "Print the compiled day schedule and the reason for each step")]
+    ExplainSchedule(ScenarioArgs),
     #[command(about = "Measure startup and daily throughput")]
     Benchmark(BenchmarkArgs),
     #[cfg(feature = "viewer")]
@@ -274,6 +276,11 @@ fn main() -> Result<()> {
         Command::Scenario(args) => {
             write_output(args.output.as_deref(), args.scenario.scenario()?.config())
         }
+        Command::ExplainSchedule(args) => {
+            let simulation = Simulation::new(args.scenario()?, Device::headless(64)?)?;
+            print!("{}", simulation.explain_schedule());
+            Ok(())
+        }
         Command::Benchmark(args) => args.benchmark(),
         #[cfg(feature = "viewer")]
         Command::View(args) => args.open(bad_econ_viewer::ViewMode::Interactive),
@@ -417,7 +424,12 @@ impl RunArgs {
             .map(File::create)
             .transpose()?
             .map(BufWriter::new)
-            .map(|writer| (writer, NetworkReport::new(&simulation, self.structure_every)));
+            .map(|writer| {
+                (
+                    writer,
+                    NetworkReport::new(&simulation, self.structure_every),
+                )
+            });
         let start = Instant::now();
         (0..self.days).try_for_each(|_| -> Result<()> {
             simulation.advance()?;

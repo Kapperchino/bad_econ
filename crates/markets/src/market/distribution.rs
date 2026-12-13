@@ -2,7 +2,6 @@ use super::feedback::{FeedbackRecord, StapleJournal};
 pub use bad_econ_world::firms::{daily_handling_capacity, handling_demand};
 
 use crate::*;
-use bad_econ_compute::storage::codes::field_word;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::{
     Economy, RetailAccount, RetailHistory,
@@ -50,7 +49,7 @@ pub(crate) fn restock_ceiling(economy: &EconomyView<'_>, dealer: u32, good: u32)
     let own = u64::cast_from(pricing::posted_price(economy, dealer, good));
     let output = economy.actors.kind(dealer).bits();
     let rival = u64::cast_from(ledger.number_at(
-        pricing::retail_field(ledger.config, output, comptime!(RetailAccount::Rival)),
+        LedgerField::retail(ledger.config, output, comptime!(RetailAccount::Rival)),
         dealer,
     ));
     let scale = u64::cast_from(POLICY_SCALE);
@@ -110,12 +109,12 @@ impl FlourClearance {
                 .is(EnterpriseState::Operating)
         {
             let demand = ledger.value_at(
-                pricing::retail_field(config, good, comptime!(RetailAccount::Demand)),
+                LedgerField::retail(config, good, comptime!(RetailAccount::Demand)),
                 firm,
             );
             let coverage = pricing::secondary_coverage(ledger, firm) + config.ring;
             let target = times(demand, coverage);
-            let stock = ledger.value_at(good, firm);
+            let stock = ledger.good_value(GoodAccount::Inventory, good, firm);
             let reserve = select(
                 target.faults.is_empty(),
                 minimum(target.value, stock),
@@ -153,7 +152,7 @@ pub(crate) fn flour_reserve(
     let mut reserve = zero();
     if good == good_word(Good::Flour) {
         let output = economy.actors.kind(firm).bits();
-        let field = pricing::retail_field(ledger.config, good, comptime!(RetailAccount::Quote));
+        let field = LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Quote));
         let ask = ledger.number_at(field, firm);
         let clearance = FlourClearance::new(tables, ledger, firm, output, good, ask);
         reserve = select(clearance.marked_down, clearance.forecast_reserve, zero());
@@ -179,11 +178,16 @@ fn reviewing(firm: u32, day: u32) -> bool {
 pub fn survey_rivals(economy: &mut EconomyView<'_>, firm: u32, good: u32, day: u32) {
     let config = economy.ledger.config;
     let output = economy.actors.kind(firm).bits();
-    let rival_field = pricing::retail_field(config, good, comptime!(RetailAccount::Rival));
-    let demand_field = pricing::retail_field(config, good, comptime!(RetailAccount::Demand));
+    let rival_field = LedgerField::retail(config, good, comptime!(RetailAccount::Rival));
+    let demand_field = LedgerField::retail(config, good, comptime!(RetailAccount::Demand));
     let watched = good == output
         || !equal(economy.ledger.value_at(demand_field, firm), zero())
-        || !equal(economy.ledger.value_at(good, firm), zero());
+        || !equal(
+            economy
+                .ledger
+                .good_value(GoodAccount::Inventory, good, firm),
+            zero(),
+        );
     let refresh = pricing::merchant(&economy.ledger, firm) && watched && reviewing(firm, day);
     if refresh {
         let rivals = market::rivals::Rivals::around(&*economy, firm, good);
@@ -203,7 +207,7 @@ fn compete(economy: &mut EconomyView<'_>, unit_cost: u32, firm: u32, day: u32) {
     let output = economy.actors.kind(firm).bits();
     let ledger = &mut economy.ledger;
     let rival = ledger.number_at(
-        pricing::retail_field(ledger.config, output, comptime!(RetailAccount::Rival)),
+        LedgerField::retail(ledger.config, output, comptime!(RetailAccount::Rival)),
         firm,
     );
     let margin = ledger.number(Field::RetailMargin, firm);
@@ -335,7 +339,7 @@ impl RetailTerms {
 
     fn clear(&self, ledger: &mut Ledger<'_>, good: u32, floor: u32) {
         let config = ledger.config;
-        let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
+        let field = LedgerField::retail(config, good, comptime!(RetailAccount::Quote));
         let price = ledger.number_at(field, self.firm);
         let step = ceildiv(price * config.price_response, 20 * POLICY_SCALE);
         ledger.set_number_at(field, self.firm, max(price, floor + step) - step);
@@ -351,7 +355,7 @@ impl RetailTerms {
         let config = ledger.config;
         let incoming = ledger.good_value(GoodAccount::Transit, good, self.firm);
         if !equal(incoming, zero()) {
-            let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
+            let field = LedgerField::retail(config, good, comptime!(RetailAccount::Quote));
             let posted = ledger.number_at(field, self.firm);
             let target = self.quote(
                 tables,
@@ -376,8 +380,8 @@ impl RetailTerms {
     ) {
         let config = ledger.config;
         let firm = self.firm;
-        let stock = ledger.value_at(good, firm);
-        let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
+        let stock = ledger.good_value(GoodAccount::Inventory, good, firm);
+        let field = LedgerField::retail(config, good, comptime!(RetailAccount::Quote));
         let price = ledger.number_at(field, firm);
         if config.price_response > 0 && price > 0 {
             let stale = lt(volumes.target, stock)
@@ -419,7 +423,7 @@ impl RetailTerms {
                     );
                     let adjusted = select(goal > price, price + movement, price - movement);
                     let cost = ledger.number_at(
-                        pricing::retail_field(config, good, comptime!(RetailAccount::Cost)),
+                        LedgerField::retail(config, good, comptime!(RetailAccount::Cost)),
                         firm,
                     );
                     max(adjusted, min(cost, config.maximum_price))
@@ -440,24 +444,24 @@ pub fn open(tables: &MarketTables, economy: &mut EconomyView<'_>, control: &mut 
     let ledger = &mut economy.ledger;
     let config = ledger.config;
     ledger.set_number_at(
-        config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32),
+        LedgerField::history(config, RetailHistory::PriorUnfilled),
         firm,
         0,
     );
     ledger.set_number_at(
-        config.fields - comptime!(RetailHistory::ReplacementExpense.offset() as u32),
+        LedgerField::history(config, RetailHistory::ReplacementExpense),
         firm,
         0,
     );
     ledger.set_number(Field::BusinessRevenue, firm, 0);
     ledger.set_number(Field::PrimaryRetailUnfilled, firm, 0);
     for good in 1..Good::COUNT as u32 + 1 {
-        let orders = pricing::retail_field(config, good, comptime!(RetailAccount::Orders));
+        let orders = LedgerField::retail(config, good, comptime!(RetailAccount::Orders));
         ledger.set_number_at(orders, firm, 0);
-        let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
-        let quote_field = select(
+        let field = LedgerField::retail(config, good, comptime!(RetailAccount::Quote));
+        let quote_field = LedgerField::either(
             wholesale && good == terms.output,
-            field_word(Field::Price),
+            LedgerField::of(config, Field::Price),
             field,
         );
         let posted = ledger.number_at(quote_field, firm);
@@ -509,19 +513,24 @@ pub fn record(economy: &mut EconomyView<'_>, feedback: &mut [u32], good: u32, fi
 }
 
 #[cube]
-fn record_sales(economy: &mut EconomyView<'_>, feedback: &mut [u32], good: u32, firm: u32) -> Ticks {
+fn record_sales(
+    economy: &mut EconomyView<'_>,
+    feedback: &mut [u32],
+    good: u32,
+    firm: u32,
+) -> Ticks {
     let config = economy.ledger.config;
     let seller =
         pricing::merchant(&economy.ledger, firm) || economy.actors.kind(firm).bits() == good;
     let ledger = &mut economy.ledger;
     let sales = ledger.value(Field::Sales, firm);
-    let prior_sales = config.fields - comptime!(RetailHistory::PriorSales.offset() as u32);
+    let prior_sales = LedgerField::history(config, RetailHistory::PriorSales);
     let units = minus(sales, ledger.value_at(prior_sales, firm));
     ledger.set_at(prior_sales, firm, sales);
     if seller {
         ledger.increase_at(
             feedback,
-            pricing::retail_field(config, good, comptime!(RetailAccount::Sold)),
+            LedgerField::retail(config, good, comptime!(RetailAccount::Sold)),
             firm,
             units,
         );
@@ -541,10 +550,8 @@ fn record_orders(
     let output = economy.actors.kind(firm).bits();
     let terms = eligibility::TradeFields::new(&economy.actors, config, firm, good);
     let ledger = &mut economy.ledger;
-    let unfilled =
-        FeedbackRecord::at(market::feedback::unfilled_offset(firm)).count(&*feedback);
-    let prior_unfilled =
-        config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32);
+    let unfilled = FeedbackRecord::at(market::feedback::unfilled_offset(firm)).count(&*feedback);
+    let prior_unfilled = LedgerField::history(config, RetailHistory::PriorUnfilled);
     let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
     let rejected = if comptime!(config.store_network == StoreNetwork::Separate) {
         StapleJournal::new(config.actors).corrected(feedback, firm, legacy)
@@ -555,7 +562,7 @@ fn record_orders(
         ledger.increase(feedback, Field::PrimaryRetailUnfilled, firm, rejected);
     }
     ledger.set_at(prior_unfilled, firm, unfilled);
-    let orders = pricing::retail_field(config, good, comptime!(RetailAccount::Orders));
+    let orders = LedgerField::retail(config, good, comptime!(RetailAccount::Orders));
     let ordered = plus(units, rejected).record(feedback);
     ledger.increase_at(feedback, orders, firm, ordered);
     let price = ledger.number_at(terms.price, firm);
@@ -565,7 +572,7 @@ fn record_orders(
     let expense = times(units, cost).record(feedback);
     ledger.increase_at(
         feedback,
-        config.fields - comptime!(RetailHistory::ReplacementExpense.offset() as u32),
+        LedgerField::history(config, RetailHistory::ReplacementExpense),
         firm,
         expense,
     );
@@ -633,13 +640,13 @@ pub fn close(
     let capacity = daily_handling_capacity(&*economy, firm);
     let wholesale = pricing::distributor(&economy.ledger, firm) && config.price_response > 0;
     for good in 1..Good::COUNT as u32 + 1 {
-        let field = pricing::retail_field(config, good, comptime!(RetailAccount::Demand));
+        let field = LedgerField::retail(config, good, comptime!(RetailAccount::Demand));
         let requested = economy.ledger.value_at(
-            pricing::retail_field(config, good, comptime!(RetailAccount::Orders)),
+            LedgerField::retail(config, good, comptime!(RetailAccount::Orders)),
             firm,
         );
         let sold = economy.ledger.value_at(
-            pricing::retail_field(config, good, comptime!(RetailAccount::Sold)),
+            LedgerField::retail(config, good, comptime!(RetailAccount::Sold)),
             firm,
         );
         let observed = minimum(pricing::sensed_demand(control, requested, sold), capacity);
@@ -653,25 +660,23 @@ pub fn close(
                 demand,
                 stock: ledger.stock_with_transit(good, firm).record(control),
                 sold: ledger.value_at(
-                    pricing::retail_field(config, good, comptime!(RetailAccount::Sold)),
+                    LedgerField::retail(config, good, comptime!(RetailAccount::Sold)),
                     firm,
                 ),
                 price: ledger.number_at(
-                    pricing::retail_field(config, good, comptime!(RetailAccount::Quote)),
+                    LedgerField::retail(config, good, comptime!(RetailAccount::Quote)),
                     firm,
                 ),
                 cost: ledger.number_at(
-                    pricing::retail_field(config, good, comptime!(RetailAccount::Cost)),
+                    LedgerField::retail(config, good, comptime!(RetailAccount::Cost)),
                     firm,
                 ),
-                handling: minimum(terms.handling, ticks(config.maximum_price, 0))
-                    .extract(LOW_WORD),
+                handling: minimum(terms.handling, ticks(config.maximum_price, 0)).extract(LOW_WORD),
                 review: market::positions::reviewing(firm, good, day),
                 dormant: market::positions::dormant(config, good),
                 day,
             };
-            let position =
-                evidence.advance(market::positions::Position::load(ledger, firm, good));
+            let position = evidence.advance(market::positions::Position::load(ledger, firm, good));
             position.store(&mut economy.ledger, firm, good);
             match position.state.bits() {
                 PositionState::LIQUIDATING_WORD => {

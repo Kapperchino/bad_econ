@@ -1,0 +1,113 @@
+use super::{Column, ColumnId, ColumnSpan, Extents, KeyCount, TableLayout};
+use crate::policy::{Policy, PolicyEntry};
+
+const ROW_ALIGNMENT: usize = 64;
+
+pub trait TableName: 'static {
+    const NAME: &'static str;
+}
+
+pub trait Table: TableName {
+    fn schema() -> TableSchema;
+}
+
+pub trait Extension: 'static {
+    type Table: Table;
+
+    fn columns() -> Vec<ColumnSchema>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Removal {
+    Clear,
+    Heir,
+    Fault,
+    Drop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkSchema {
+    pub target: &'static str,
+    pub removal: Removal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationSchema {
+    pub source: &'static str,
+    pub target: &'static str,
+    pub slots: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ColumnSchema {
+    pub id: ColumnId,
+    pub words: u32,
+    pub extents: [KeyCount; 2],
+    pub link: Option<LinkSchema>,
+    pub policies: Vec<PolicyEntry>,
+    pub opening: Opening,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    Supplied,
+    Derived,
+}
+
+impl ColumnSchema {
+    pub fn new<C: Column>(id: ColumnId, extents: [KeyCount; 2], link: Option<LinkSchema>) -> Self {
+        Self {
+            id,
+            words: C::WORDS as u32,
+            extents,
+            link,
+            policies: Vec::new(),
+            opening: Opening::Derived,
+        }
+    }
+
+    pub fn opening(mut self) -> Self {
+        self.opening = Opening::Supplied;
+        self
+    }
+
+    pub fn policy<P: Policy>(mut self) -> Self {
+        self.policies.push(PolicyEntry::of::<P>());
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TableSchema {
+    pub name: &'static str,
+    pub spare_percent: u32,
+    pub relation: Option<RelationSchema>,
+    pub columns: Vec<ColumnSchema>,
+}
+
+impl TableSchema {
+    pub fn column(&self, id: ColumnId) -> Option<&ColumnSchema> {
+        self.columns.iter().find(|column| column.id == id)
+    }
+
+    pub fn layout(&self, extents: &Extents) -> TableLayout {
+        TableLayout::new(self.columns.iter().scan(0, |start, column| {
+            let [outer, inner] = column.extents.map(|count| extents.count(count));
+            let span = ColumnSpan {
+                column: column.id,
+                start: *start,
+                words: column.words,
+                outer,
+                inner,
+            };
+            *start += span.row_words();
+            Some(span)
+        }))
+    }
+
+    pub fn capacity(&self, rows: usize) -> usize {
+        (rows + rows * self.spare_percent as usize / 100)
+            .max(1)
+            .next_multiple_of(ROW_ALIGNMENT)
+    }
+}

@@ -1,4 +1,3 @@
-use crate::buffers::DeviceEconomy;
 use crate::flags;
 use crate::market::search::quotes::SEARCH_PLANE;
 
@@ -11,12 +10,17 @@ use bad_econ_compute::parallel::{
     scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
 };
 use bad_econ_compute::storage::rows::RecordView;
-use bad_econ_compute::system::{Kernel, Partitioning, Tiling};
+use bad_econ_compute::system::Tiling;
+use bad_econ_core::{system, system::Config};
 use bad_econ_domain::{
     Market,
     enterprise::{CommercialNetworks, EnterpriseState},
 };
 pub use bad_econ_world::commerce::bids::*;
+use bad_econ_world::{
+    host::{Books, Control, EconomyHost},
+    tables::{actor, firm},
+};
 use burn_wgpu::CubeTensor;
 
 const SURPLUS_VISITS: u32 = 32;
@@ -69,7 +73,7 @@ impl Bid {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BidRound {
     Open,
     Continue,
@@ -103,33 +107,35 @@ impl SellerDirectory {
 }
 
 pub fn collect(
-    bids: &ProducerBids,
-    gpu: DeviceEconomy<'_>,
+    host: &EconomyHost<'_>,
     spatial: &CubeTensor,
-    control: &CubeTensor,
     parameters: &EconomyParameters,
     round: BidRound,
     sellers: SellerDirectory,
 ) {
+    let config = host.config();
+    let bids = &config.producer_bids;
     if bids.count > 0 {
-        let device = gpu.device;
-        PublishBids::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, bids.count, device.workgroup()),
-            |_| PublishInputLaunch {
-                state: gpu.state.buffer_arg(),
-                actors: gpu.actors.buffer_arg(),
-                config: gpu.config.launch(),
-                tables: gpu.config.tables(),
-                spatial: spatial.buffer_arg(),
-                control: control.buffer_arg(),
-                firms: bids.firms.buffer_arg(),
-                bids: bids.bids.buffer_arg(),
-                inbox: gpu.config.market_table.buffer_arg(),
-                parameters: parameters.launch(),
-                round,
-            },
-        );
+        let device = host.device();
+        let listing = || Tiling::whole(ITEMS, bids.count, device.workgroup());
+        let publication = || PublishInputLaunch {
+            tables: config.tables(),
+            spatial: spatial.buffer_arg(),
+            firms: bids.firms.buffer_arg(),
+            bids: bids.bids.buffer_arg(),
+            inbox: config.market_table.buffer_arg(),
+            parameters: parameters.launch(),
+        };
+        match round {
+            BidRound::Open => {
+                host.dispatch::<_, PublishInput>(open_producer_bids, listing(), |_| publication())
+            }
+            BidRound::Continue => {
+                host.dispatch::<_, PublishInput>(continue_producer_bids, listing(), |_| {
+                    publication()
+                })
+            }
+        }
         let totals = BidTotals::new(bids.count, device.workgroup());
         match totals {
             BidTotals::Scanned => parallel::scan(
@@ -140,11 +146,10 @@ pub fn collect(
             ),
             BidTotals::Folded => (),
         }
-        IndexBids::launch_tiled(
-            device,
+        host.dispatch::<_, BidIndexInput>(
+            index_producer_bids,
             Tiling::whole(ITEMS, bids.count.max(BID_BORDERS), device.workgroup()),
             |_| BidIndexInputLaunch {
-                actors: gpu.actors.buffer_arg(),
                 firms: bids.firms.buffer_arg(),
                 bids: bids.bids.buffer_arg(),
                 totals,
@@ -152,12 +157,12 @@ pub fn collect(
         );
         let first_seller = match sellers {
             SellerDirectory::FarmsAndFirms => 0,
-            SellerDirectory::Firms => gpu.config.first_firm,
+            SellerDirectory::Firms => config.first_firm,
         };
-        let candidates = (gpu.config.actors - first_seller) as usize;
+        let candidates = (config.actors - first_seller) as usize;
         let clearing = BidClearing::of(parameters.market);
         let keys = match clearing {
-            BidClearing::Mailbox => 2 * gpu.config.actors as usize,
+            BidClearing::Mailbox => 2 * config.actors as usize,
             BidClearing::Collection => bids.count,
         };
         let offers = ScatterGroups::over(
@@ -166,77 +171,48 @@ pub fn collect(
             keys,
         );
         let queue = reserve(device, &bids.sellers, candidates.max(1));
-        let surplus = |limit| {
-            SubmitSurplus::launch_tiled(
-                device,
-                Tiling::whole(ITEMS, candidates, device.workgroup()),
-                |_| SurplusInputLaunch {
-                    state: gpu.state.buffer_arg(),
-                    actors: gpu.actors.buffer_arg(),
-                    config: gpu.config.launch(),
-                    tables: gpu.config.tables(),
-                    firms: bids.count as u32,
-                    first_seller,
-                    bids: bids.bids.buffer_arg(),
-                    offers: offers.buffer.buffer_arg(),
-                    control: control.buffer_arg(),
-                    sellers: queue.buffer_arg(),
-                    limit,
-                    parameters: parameters.launch(),
-                },
-            )
+        let each_seller = || Tiling::whole(ITEMS, candidates, device.workgroup());
+        let surplus = |limit| SurplusInputLaunch {
+            tables: config.tables(),
+            firms: bids.count as u32,
+            first_seller,
+            bids: bids.bids.buffer_arg(),
+            offers: offers.buffer.buffer_arg(),
+            sellers: queue.buffer_arg(),
+            limit,
+            parameters: parameters.launch(),
         };
-        let planes = || {
-            SubmitSurplusPlanes::launch_tiled(
-                device,
+        let submit = |limit| {
+            host.dispatch::<_, SurplusInput>(submit_seller_surplus, each_seller(), |_| {
+                surplus(limit)
+            })
+        };
+        let submit_planes = || {
+            host.dispatch::<_, SurplusInput>(
+                submit_surplus_by_plane,
                 Tiling::whole(
                     ITEMS,
                     candidates * SEARCH_PLANE as usize,
                     device.workgroup(),
                 ),
-                |_| PlaneInputLaunch {
-                    state: gpu.state.buffer_arg(),
-                    actors: gpu.actors.buffer_arg(),
-                    config: gpu.config.launch(),
-                    tables: gpu.config.tables(),
-                    firms: bids.count as u32,
-                    first_seller,
-                    bids: bids.bids.buffer_arg(),
-                    offers: offers.buffer.buffer_arg(),
-                    control: control.buffer_arg(),
-                    sellers: queue.buffer_arg(),
-                    parameters: parameters.launch(),
-                },
+                |_| surplus(u32::MAX),
             )
         };
         match SurplusSearch::new(
-            gpu.config.commercial_networks,
+            config.commercial_networks,
             device.capabilities.plane_width(),
             sellers,
         ) {
-            SurplusSearch::Threads => surplus(u32::MAX),
+            SurplusSearch::Threads => submit(u32::MAX),
             SurplusSearch::ThreadsThenPlanes => {
-                surplus(SURPLUS_VISITS);
-                planes();
+                submit(SURPLUS_VISITS);
+                submit_planes();
             }
             SurplusSearch::Planes => {
-                CollectSellers::launch_tiled(
-                    device,
-                    Tiling::whole(ITEMS, candidates, device.workgroup()),
-                    |_| SellerInputLaunch {
-                        state: gpu.state.buffer_arg(),
-                        actors: gpu.actors.buffer_arg(),
-                        config: gpu.config.launch(),
-                        tables: gpu.config.tables(),
-                        firms: bids.count as u32,
-                        first_seller,
-                        bids: bids.bids.buffer_arg(),
-                        offers: offers.buffer.buffer_arg(),
-                        sellers: queue.buffer_arg(),
-                        parameters: parameters.launch(),
-                    },
-                );
-                planes();
+                host.dispatch::<_, SurplusInput>(collect_surplus_sellers, each_seller(), |_| {
+                    surplus(u32::MAX)
+                });
+                submit_planes();
             }
         }
         match clearing {
@@ -247,16 +223,14 @@ pub fn collect(
                     second: Reduction::Minimum,
                 },
                 ScatterSink::Complement,
-                &gpu.config.market_table,
+                &config.market_table,
                 SinkOffsets {
                     primary: MAILBOX_START as u32,
                     secondary: 0,
                 },
             ),
             BidClearing::Collection => collection::settle(
-                bids,
-                gpu,
-                control,
+                host,
                 parameters,
                 &offers,
                 collection::Sellers {
@@ -404,191 +378,291 @@ impl BidBlocks {
 
 #[derive(CubeType, CubeLaunch)]
 struct PublishInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
     tables: MarketTables,
     spatial: Words,
-    control: Box<[u32]>,
     firms: Words,
     bids: Words,
     inbox: Words,
     parameters: EconomyParameters,
-    #[cube(comptime)]
-    round: BidRound,
 }
 
-struct PublishBids;
+#[system(threads)]
+#[access(reads(
+    Actor::active_method,
+    Actor::baking_remainder,
+    Actor::basic_labor_minutes,
+    Actor::basic_output_ticks,
+    Actor::cartage_payable,
+    Actor::cash,
+    Actor::construction_remaining,
+    Actor::crop_work,
+    Actor::demand,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::first_input,
+    Actor::first_input_cost,
+    Actor::food_need,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::grain_sales,
+    Actor::hours,
+    Actor::household_budget,
+    Actor::input_ticks,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::land_plots,
+    Actor::living_members,
+    Actor::mill_steam_access,
+    Actor::nutrition_need,
+    Actor::occupied_plots,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::plan,
+    Actor::price,
+    Actor::rail_built,
+    Actor::rail_ledger,
+    Actor::rent_arrears,
+    Actor::replacement_cost,
+    Firm::retail_demand,
+    Firm::retail_earmarked,
+    Actor::retail_margin,
+    Firm::retail_position,
+    Firm::retail_quote,
+    Firm::retail_rival,
+    Actor::sales,
+    Actor::second_input,
+    Actor::second_input_cost,
+    Actor::slots,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+fn open_producer_bids(
+    mut books: Books,
+    mut control: Control,
+    mut input: Config<PublishInput>,
+    members: Members,
+) {
+    input.value.parameters.refresh(&mut books.config);
+    publish_bid(
+        &books,
+        &mut control.words,
+        &mut input.value,
+        &members,
+        BidRound::Open,
+    );
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::active_method,
+    Actor::baking_remainder,
+    Actor::basic_labor_minutes,
+    Actor::basic_output_ticks,
+    Actor::cartage_payable,
+    Actor::cash,
+    Actor::construction_remaining,
+    Actor::crop_work,
+    Actor::demand,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::first_input,
+    Actor::first_input_cost,
+    Actor::food_need,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::grain_sales,
+    Actor::hours,
+    Actor::household_budget,
+    Actor::input_ticks,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::land_plots,
+    Actor::living_members,
+    Actor::mill_steam_access,
+    Actor::nutrition_need,
+    Actor::occupied_plots,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::plan,
+    Actor::price,
+    Actor::rail_built,
+    Actor::rail_ledger,
+    Actor::rent_arrears,
+    Actor::replacement_cost,
+    Firm::retail_demand,
+    Firm::retail_earmarked,
+    Actor::retail_margin,
+    Firm::retail_position,
+    Firm::retail_quote,
+    Firm::retail_rival,
+    Actor::sales,
+    Actor::second_input,
+    Actor::second_input_cost,
+    Actor::slots,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+fn continue_producer_bids(
+    mut books: Books,
+    mut control: Control,
+    mut input: Config<PublishInput>,
+    members: Members,
+) {
+    input.value.parameters.refresh(&mut books.config);
+    publish_bid(
+        &books,
+        &mut control.words,
+        &mut input.value,
+        &members,
+        BidRound::Continue,
+    );
+}
 
 #[cube]
-impl Kernel for PublishBids {
-    type Input = PublishInput;
-
-    fn execute(mut input: PublishInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let config = &input.config;
-                let tables = &input.tables;
-                let parameters = &input.parameters;
-                let control = &mut input.control;
-                let firms = &input.firms;
-                let table = BidTable::new(firms.len());
-                let slot = members.item;
-                let mut active = 0u32;
-                if slot < firms.len() {
-                    let firm = firms.get(slot);
-                    let mut economy = EconomyView::new(&input.state, &input.actors, config);
-                    let mut budget = zero();
-                    let mut quantity = zero();
-                    let mut unit_price = max_word();
-                    let open = comptime!(input.round == BidRound::Open)
-                        || control[flags::PREPARATION_ACTORS_WORD] > 0;
-                    if open
-                        && pricing::distributor(&economy.ledger, firm)
-                        && economy
-                            .ledger
-                            .code::<EnterpriseState>(firm)
-                            .is(EnterpriseState::Operating)
-                    {
-                        let order = PurchaseRequest::new(
-                            tables,
-                            &mut economy,
-                            &input.spatial,
-                            control,
-                            parameters,
-                            firm,
-                        );
-                        if order.search {
-                            budget = order.purchasing_power;
-                            quantity = order.wanted;
-                            if comptime!(
-                                matches!(config.commercial_networks, CommercialNetworks::Enabled)
-                                    || BidClearing::of(parameters.market)
-                                        == BidClearing::Collection
-                            ) {
-                                let good = parameters.traded_good();
-                                let price = pricing::posted_price(&economy, firm, good);
-                                unit_price = select(
-                                    price > 0,
-                                    market::distribution::restock_ceiling(&economy, firm, good),
-                                    tables.opening_price(good - 1),
-                                );
-                            }
-                            if comptime!(!matches!(
-                                config.commercial_networks,
-                                CommercialNetworks::Enabled
-                            )) {
-                                budget = minimum(budget, ticks(u32::MAX, 0));
-                            }
-                        }
-                    }
-                    active = u32::cast_from(!equal(budget, zero()));
-                    if active > 0 {
-                        let record = table.terms(slot);
-                        input
-                            .bids
-                            .set(record + comptime!(BidTerms::UNIT_PRICE as u32), unit_price);
-                        input.bids.set(
-                            record + comptime!(BidTerms::QUANTITY_LOW as u32),
-                            quantity.extract(LOW_WORD),
-                        );
-                        input.bids.set(
-                            record + comptime!(BidTerms::QUANTITY_HIGH as u32),
-                            quantity.extract(HIGH_WORD),
-                        );
-                        input.bids.set(
-                            record + comptime!(BidTerms::POWER_LOW as u32),
-                            budget.extract(LOW_WORD),
-                        );
-                        input.bids.set(
-                            record + comptime!(BidTerms::POWER_HIGH as u32),
-                            budget.extract(HIGH_WORD),
-                        );
-                    }
-                    let mailbox = comptime!(MAILBOX_START as u32) + firm;
-                    input.inbox.set(mailbox, 0);
-                    input.inbox.set(mailbox + config.actors, 0);
+fn publish_bid(
+    books: &Books,
+    control: &mut [u32],
+    input: &mut PublishInput,
+    members: &Members,
+    #[comptime] round: BidRound,
+) {
+    let config = &books.config;
+    let tables = &input.tables;
+    let parameters = &input.parameters;
+    let firms = &input.firms;
+    let table = BidTable::new(firms.len());
+    let slot = members.item;
+    let mut active = 0u32;
+    if slot < firms.len() {
+        let firm = firms.get(slot);
+        let mut economy = EconomyView::of(books);
+        let mut budget = zero();
+        let mut quantity = zero();
+        let mut unit_price = max_word();
+        let open =
+            comptime!(round == BidRound::Open) || control[flags::PREPARATION_ACTORS_WORD] > 0;
+        if open
+            && pricing::distributor(&economy.ledger, firm)
+            && economy
+                .ledger
+                .code::<EnterpriseState>(firm)
+                .is(EnterpriseState::Operating)
+        {
+            let order = PurchaseRequest::new(
+                tables,
+                &mut economy,
+                &input.spatial,
+                control,
+                parameters,
+                firm,
+            );
+            if order.search {
+                budget = order.purchasing_power;
+                quantity = order.wanted;
+                if comptime!(
+                    matches!(config.commercial_networks, CommercialNetworks::Enabled)
+                        || BidClearing::of(parameters.market) == BidClearing::Collection
+                ) {
+                    let good = parameters.traded_good();
+                    let price = pricing::posted_price(&economy, firm, good);
+                    unit_price = select(
+                        price > 0,
+                        market::distribution::restock_ceiling(&economy, firm, good),
+                        tables.opening_price(good - 1),
+                    );
                 }
-                let prefix = table.prefix();
-                let rank = parallel::scan_prefix(active, comptime!(parameters.scan), &members);
-                if slot < firms.len() {
-                    input.bids.set(prefix + slot, rank.inclusive);
-                }
-                if members.unit == 0 && members.group < ceildiv(firms.len(), members.width) {
-                    input.bids.set(table.block_total(members.group), rank.total);
+                if comptime!(!matches!(
+                    config.commercial_networks,
+                    CommercialNetworks::Enabled
+                )) {
+                    budget = minimum(budget, ticks(u32::MAX, 0));
                 }
             }
         }
+        active = u32::cast_from(!equal(budget, zero()));
+        if active > 0 {
+            let record = table.terms(slot);
+            input
+                .bids
+                .set(record + comptime!(BidTerms::UNIT_PRICE as u32), unit_price);
+            input.bids.set(
+                record + comptime!(BidTerms::QUANTITY_LOW as u32),
+                quantity.extract(LOW_WORD),
+            );
+            input.bids.set(
+                record + comptime!(BidTerms::QUANTITY_HIGH as u32),
+                quantity.extract(HIGH_WORD),
+            );
+            input.bids.set(
+                record + comptime!(BidTerms::POWER_LOW as u32),
+                budget.extract(LOW_WORD),
+            );
+            input.bids.set(
+                record + comptime!(BidTerms::POWER_HIGH as u32),
+                budget.extract(HIGH_WORD),
+            );
+        }
+        let mailbox = comptime!(MAILBOX_START as u32) + firm;
+        input.inbox.set(mailbox, 0);
+        input.inbox.set(mailbox + config.actors, 0);
+    }
+    let prefix = table.prefix();
+    let rank = parallel::scan_prefix(active, comptime!(parameters.scan), members);
+    if slot < firms.len() {
+        input.bids.set(prefix + slot, rank.inclusive);
+    }
+    if members.unit == 0 && members.group < ceildiv(firms.len(), members.width) {
+        input.bids.set(table.block_total(members.group), rank.total);
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct BidIndexInput {
-    actors: ActorTable,
     firms: Words,
     bids: Words,
     #[cube(comptime)]
     totals: BidTotals,
 }
 
-struct IndexBids;
-
-#[cube]
-impl Kernel for IndexBids {
-    type Input = BidIndexInput;
-
-    fn execute(mut input: BidIndexInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let firms = &input.firms;
-                let count = firms.len();
-                let table = BidTable::new(count);
-                let preceding =
-                    BidBlocks::new(&input.bids, &table, comptime!(input.totals), &members);
-                let slot = members.item;
-                let prefix = table.prefix();
-                if slot < comptime!(BID_BORDERS as u32) {
-                    let end = input.bids.get(table.row_border(slot));
-                    input.bids.set(
-                        table.bid_border(slot),
-                        table.bids_before(&input.bids, &preceding, end, &members),
-                    );
-                }
-                if slot < count {
-                    let end = input.bids.get(prefix + slot);
-                    let start = select(
-                        members.unit > 0,
-                        input.bids.get(prefix + max(slot, 1) - 1),
-                        0,
-                    );
-                    if end > start {
-                        let start =
-                            table.bids_before(&input.bids, &preceding, slot + 1, &members) - 1;
-                        let buyers = input.actors.clone();
-                        let buyer = firms.get(slot);
-                        let record = table.record(start);
-                        input
-                            .bids
-                            .set(record + comptime!(BidRecord::BUYER as u32), buyer);
-                        input
-                            .bids
-                            .set(record + comptime!(BidRecord::X as u32), buyers.x(buyer));
-                        input
-                            .bids
-                            .set(record + comptime!(BidRecord::Y as u32), buyers.y(buyer));
-                        let terms = table.terms(slot);
-                        #[unroll]
-                        for word in 0..comptime!(BID_FIELDS as u32) {
-                            input.bids.set(
-                                record + comptime!(BidRecord::TERMS as u32) + word,
-                                input.bids.get(terms + word),
-                            );
-                        }
-                    }
-                }
+#[system(threads)]
+fn index_producer_bids(books: Books, input: Config<BidIndexInput>, members: Members) {
+    let firms = &input.value.firms;
+    let mut bids = input.value.bids;
+    let count = firms.len();
+    let table = BidTable::new(count);
+    let preceding = BidBlocks::new(&bids, &table, comptime!(input.value.totals), &members);
+    let slot = members.item;
+    let prefix = table.prefix();
+    if slot < comptime!(BID_BORDERS as u32) {
+        let end = bids.get(table.row_border(slot));
+        bids.set(
+            table.bid_border(slot),
+            table.bids_before(&bids, &preceding, end, &members),
+        );
+    }
+    if slot < count {
+        let end = bids.get(prefix + slot);
+        let start = select(members.unit > 0, bids.get(prefix + max(slot, 1) - 1), 0);
+        if end > start {
+            let start = table.bids_before(&bids, &preceding, slot + 1, &members) - 1;
+            let buyer = firms.get(slot);
+            let record = table.record(start);
+            bids.set(record + comptime!(BidRecord::BUYER as u32), buyer);
+            bids.set(
+                record + comptime!(BidRecord::X as u32),
+                books.actors.x(buyer),
+            );
+            bids.set(
+                record + comptime!(BidRecord::Y as u32),
+                books.actors.y(buyer),
+            );
+            let terms = table.terms(slot);
+            #[unroll]
+            for word in 0..comptime!(BID_FIELDS as u32) {
+                bids.set(
+                    record + comptime!(BidRecord::TERMS as u32) + word,
+                    bids.get(terms + word),
+                );
             }
         }
     }
@@ -1035,85 +1109,105 @@ struct SellerOffer {
 
 #[derive(CubeType, CubeLaunch)]
 struct SurplusInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
     tables: MarketTables,
     firms: u32,
     first_seller: u32,
     bids: Words,
     offers: Words,
-    control: Box<[u32]>,
     sellers: Words,
     limit: u32,
     parameters: EconomyParameters,
 }
 
-struct SubmitSurplus;
-
-#[cube]
-impl Kernel for SubmitSurplus {
-    type Input = SurplusInput;
-
-    fn execute(mut input: SurplusInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let config = &input.config;
-                let tables = &input.tables;
-                let parameters = &input.parameters;
-                let bids = &input.bids;
-                let table = BidTable::new(input.firms);
-                let seller = input.first_seller + members.item;
-                let count = bids.get(table.bid_count());
-                let candidates = config.actors - input.first_seller;
-                if seller < config.actors {
-                    ScatterSlots::new(0u32, candidates).clear(&mut input.offers, members.item);
-                    input.sellers.set(members.item, 0u32);
-                }
-                if seller < config.actors && count > 0 {
-                    let mut economy = EconomyView::new(&input.state, &input.actors, config);
-                    let surplus = surplus_offer(tables, &economy, parameters, seller);
-                    if surplus.eligible {
-                        let good = parameters.traded_good();
-                        let offer = Ask::for_seller(
-                            tables,
-                            &economy,
-                            seller,
-                            good,
-                            parameters.settlement_rotation,
-                        );
-                        let choice = offer.best_bid(
-                            tables,
-                            &economy,
-                            &table,
-                            bids,
-                            count,
-                            input.limit,
-                            comptime!(BidClearing::of(parameters.market)),
-                        );
-                        let buyer = choice.buyer;
-                        if choice.exhausted {
-                            input.sellers.set(members.item, 1u32);
-                        } else if buyer != NO_ACTOR && offer.price > 0 {
-                            offer.notify(
-                                &mut economy,
-                                &mut input.control,
-                                &mut input.offers,
-                                parameters,
-                                &surplus,
-                                &SellerOffer {
-                                    item: members.item,
-                                    buyer,
-                                    slot: choice.slot,
-                                    claim: choice.claim,
-                                    candidates,
-                                },
-                            );
-                        }
-                    }
-                }
+#[system(threads)]
+#[access(reads(
+    Actor::baking_remainder,
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::cash,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::food_price,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::land_plots,
+    Actor::living_members,
+    Actor::nutrition_need,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+fn submit_seller_surplus(
+    mut books: Books,
+    mut control: Control,
+    mut input: Config<SurplusInput>,
+    members: Members,
+) {
+    input.value.parameters.refresh(&mut books.config);
+    let config = &books.config;
+    let tables = &input.value.tables;
+    let parameters = &input.value.parameters;
+    let bids = &input.value.bids;
+    let table = BidTable::new(input.value.firms);
+    let seller = input.value.first_seller + members.item;
+    let count = bids.get(table.bid_count());
+    let candidates = config.actors - input.value.first_seller;
+    if seller < config.actors {
+        ScatterSlots::new(0u32, candidates).clear(&mut input.value.offers, members.item);
+        input.value.sellers.set(members.item, 0u32);
+    }
+    if seller < config.actors && count > 0 {
+        let mut economy = EconomyView::of(&books);
+        let surplus = surplus_offer(tables, &economy, parameters, seller);
+        if surplus.eligible {
+            let good = parameters.traded_good();
+            let offer = Ask::for_seller(
+                tables,
+                &economy,
+                seller,
+                good,
+                parameters.settlement_rotation,
+            );
+            let choice = offer.best_bid(
+                tables,
+                &economy,
+                &table,
+                bids,
+                count,
+                input.value.limit,
+                comptime!(BidClearing::of(parameters.market)),
+            );
+            let buyer = choice.buyer;
+            if choice.exhausted {
+                input.value.sellers.set(members.item, 1u32);
+            } else if buyer != NO_ACTOR && offer.price > 0 {
+                offer.notify(
+                    &mut economy,
+                    &mut control.words,
+                    &mut input.value.offers,
+                    parameters,
+                    &surplus,
+                    &SellerOffer {
+                        item: members.item,
+                        buyer,
+                        slot: choice.slot,
+                        claim: choice.claim,
+                        candidates,
+                    },
+                );
             }
         }
     }
@@ -1149,125 +1243,136 @@ struct SurplusOffer {
     eligible: bool,
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct SellerInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
-    tables: MarketTables,
-    firms: u32,
-    first_seller: u32,
-    bids: Words,
-    offers: Words,
-    sellers: Words,
-    parameters: EconomyParameters,
-}
-
-struct CollectSellers;
-
-#[cube]
-impl Kernel for CollectSellers {
-    type Input = SellerInput;
-
-    fn execute(mut input: SellerInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let config = &input.config;
-                let tables = &input.tables;
-                let parameters = &input.parameters;
-                let table = BidTable::new(input.firms);
-                let seller = input.first_seller + members.item;
-                let count = input.bids.get(table.bid_count());
-                if seller < config.actors {
-                    ScatterSlots::new(0u32, config.actors - input.first_seller)
-                        .clear(&mut input.offers, members.item);
-                    input.sellers.set(members.item, 0u32);
-                }
-                if seller < config.actors && count > 0 {
-                    let economy = EconomyView::new(&input.state, &input.actors, config);
-                    if surplus_offer(tables, &economy, parameters, seller).eligible {
-                        input.sellers.set(members.item, 1u32);
-                    }
-                }
-            }
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::land_plots,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+fn collect_surplus_sellers(mut books: Books, mut input: Config<SurplusInput>, members: Members) {
+    input.value.parameters.refresh(&mut books.config);
+    let config = &books.config;
+    let table = BidTable::new(input.value.firms);
+    let seller = input.value.first_seller + members.item;
+    let count = input.value.bids.get(table.bid_count());
+    if seller < config.actors {
+        ScatterSlots::new(0u32, config.actors - input.value.first_seller)
+            .clear(&mut input.value.offers, members.item);
+        input.value.sellers.set(members.item, 0u32);
+    }
+    if seller < config.actors && count > 0 {
+        let economy = EconomyView::of(&books);
+        if surplus_offer(
+            &input.value.tables,
+            &economy,
+            &input.value.parameters,
+            seller,
+        )
+        .eligible
+        {
+            input.value.sellers.set(members.item, 1u32);
         }
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct PlaneInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
-    tables: MarketTables,
-    firms: u32,
-    first_seller: u32,
-    bids: Words,
-    offers: Words,
-    control: Box<[u32]>,
-    sellers: Words,
-    parameters: EconomyParameters,
-}
-
-struct SubmitSurplusPlanes;
-
-#[cube]
-impl Kernel for SubmitSurplusPlanes {
-    type Input = PlaneInput;
-
-    fn execute(mut input: PlaneInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let config = &input.config;
-                let tables = &input.tables;
-                let parameters = &input.parameters;
-                let bids = &input.bids;
-                let table = BidTable::new(input.firms);
-                let item = members.item / comptime!(SEARCH_PLANE);
-                let candidates = config.actors - input.first_seller;
-                let count = bids.get(table.bid_count());
-                if item < candidates && input.sellers.get(min(item, candidates - 1)) != 0 {
-                    let seller = input.first_seller + item;
-                    let mut economy = EconomyView::new(&input.state, &input.actors, config);
-                    let good = parameters.traded_good();
-                    let offer = Ask::for_seller(
-                        tables,
-                        &economy,
-                        seller,
-                        good,
-                        parameters.settlement_rotation,
-                    );
-                    let choice = offer.best_bid_plane(
-                        tables,
-                        &economy,
-                        &table,
-                        bids,
-                        count,
-                        comptime!(BidClearing::of(parameters.market)),
-                    );
-                    if choice.buyer != NO_ACTOR && offer.price > 0 && UNIT_POS_PLANE == 0 {
-                        let surplus = surplus_offer(tables, &economy, parameters, seller);
-                        offer.notify(
-                            &mut economy,
-                            &mut input.control,
-                            &mut input.offers,
-                            parameters,
-                            &surplus,
-                            &SellerOffer {
-                                item,
-                                buyer: choice.buyer,
-                                slot: choice.slot,
-                                claim: choice.claim,
-                                candidates,
-                            },
-                        );
-                    }
-                }
-            }
+#[system(threads)]
+#[access(reads(
+    Actor::baking_remainder,
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::cash,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::food_price,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::land_plots,
+    Actor::living_members,
+    Actor::nutrition_need,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+fn submit_surplus_by_plane(
+    mut books: Books,
+    mut control: Control,
+    mut input: Config<SurplusInput>,
+    members: Members,
+) {
+    input.value.parameters.refresh(&mut books.config);
+    let tables = &input.value.tables;
+    let parameters = &input.value.parameters;
+    let bids = &input.value.bids;
+    let table = BidTable::new(input.value.firms);
+    let item = members.item / comptime!(SEARCH_PLANE);
+    let candidates = books.config.actors - input.value.first_seller;
+    let count = bids.get(table.bid_count());
+    if item < candidates && input.value.sellers.get(min(item, candidates - 1)) != 0 {
+        let seller = input.value.first_seller + item;
+        let mut economy = EconomyView::of(&books);
+        let good = parameters.traded_good();
+        let offer = Ask::for_seller(
+            tables,
+            &economy,
+            seller,
+            good,
+            parameters.settlement_rotation,
+        );
+        let choice = offer.best_bid_plane(
+            tables,
+            &economy,
+            &table,
+            bids,
+            count,
+            comptime!(BidClearing::of(parameters.market)),
+        );
+        if choice.buyer != NO_ACTOR && offer.price > 0 && UNIT_POS_PLANE == 0 {
+            let surplus = surplus_offer(tables, &economy, parameters, seller);
+            offer.notify(
+                &mut economy,
+                &mut control.words,
+                &mut input.value.offers,
+                parameters,
+                &surplus,
+                &SellerOffer {
+                    item,
+                    buyer: choice.buyer,
+                    slot: choice.slot,
+                    claim: choice.claim,
+                    candidates,
+                },
+            );
         }
     }
 }

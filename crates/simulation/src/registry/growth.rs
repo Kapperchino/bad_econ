@@ -5,7 +5,7 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::snapshot::SnapshotCopy,
-    storage::layout::{TICK_WORDS, WORD_BYTES},
+    storage::layout::WORD_BYTES,
 };
 use bad_econ_domain::ActorRows;
 use bad_econ_economy::{
@@ -33,8 +33,7 @@ impl StateStride {
         }
     }
 
-    fn recovery(self, recovery: &Recovery, device: &Device, fields: usize) -> Recovery {
-        let words = self.rows() * fields * TICK_WORDS;
+    fn recovery(self, recovery: &Recovery, device: &Device, words: usize) -> Recovery {
         Recovery {
             audited: recovery.audited.extended(device, words),
             snapshot_copy: match self {
@@ -50,10 +49,11 @@ impl StateStride {
         let device = &simulation.world.device;
         let scenario = &simulation.world.scenario;
         let count = actors.len();
-        let previous_stride = simulation.world.economy.config.state_stride as usize;
+        let shape = simulation.world.economy.config.shape();
+        let previous_stride = shape.stride;
         let actor_bytes = count as u64 * ACTOR_GROWTH_BYTES;
         let state_bytes = |stride| {
-            let words = stride * scenario.fields() * TICK_WORDS;
+            let words = shape.with_stride(stride).words();
             ((words + simulation.world.recovery.audited.additional_words(words)) * WORD_BYTES)
                 as u64
         };
@@ -103,6 +103,7 @@ impl<'a> EntryCommit<'a> {
             &self.simulation.world.scenario,
             &self.simulation.world.metadata,
             &self.simulation.world.economy.state,
+            self.simulation.world.economy.config.shape(),
             &entries,
             &mut plan,
             next_identity,
@@ -111,10 +112,11 @@ impl<'a> EntryCommit<'a> {
         let count = batch.metadata.actors.len();
         let allocation = StateStride::allocate(self.simulation, &batch.metadata.actors)?;
         let stride = allocation.rows();
+        let shape = self.simulation.world.economy.config.shape().with_stride(stride);
         let state = batch.grow(
             &self.simulation.world.device,
             &self.simulation.world.economy.state,
-            self.simulation.world.scenario.fields(),
+            self.simulation.world.economy.config.shape(),
             allocation,
         );
         let mut settlement = registry::settlement::SettlementBatch::new(
@@ -122,6 +124,7 @@ impl<'a> EntryCommit<'a> {
             &self.simulation.world.scenario,
             &batch.metadata,
             &state,
+            shape,
             &entries.transitions,
             self.simulation.world.clock.day,
             &plan.migrations,
@@ -211,10 +214,13 @@ impl<'a> EntryCommit<'a> {
             _ => self.simulation.enterprises().grow_births(births)?,
         };
         match batch.formations.as_slice() {
-            [] => demography.extend_firms(&self.simulation.world.device, count),
+            [] => demography.extend_firms(&self.simulation.world.hosted()?, count),
             formations => {
-                demography =
-                    demography.form_households(&self.simulation.world.device, formations, count)?;
+                demography = demography.form_households(
+                    &self.simulation.world.hosted()?,
+                    formations,
+                    count,
+                )?;
             }
         }
         let research = self
@@ -222,7 +228,7 @@ impl<'a> EntryCommit<'a> {
             .subsystems
             .research
             .as_ref()
-            .map(|research| research.with_actors(&metadata.actors, stride as u32))
+            .map(|research| research.with_actors(&metadata.actors))
             .transpose()?;
 
         let market = self.simulation.subsystems.economy.market.resized(
@@ -252,7 +258,7 @@ impl<'a> EntryCommit<'a> {
                 recovery: allocation.recovery(
                     &world.recovery,
                     &world.device,
-                    world.scenario.fields(),
+                    shape.words(),
                 ),
             },
             subsystems: Subsystems {
@@ -276,6 +282,8 @@ impl<'a> EntryCommit<'a> {
             },
             migrations: plan.migrations,
             enterprise_requests,
+            turn: self.simulation.turn.clone(),
+            schedule: self.simulation.schedule.clone(),
         };
         next.world
             .device
@@ -293,9 +301,7 @@ impl<'a> EntryCommit<'a> {
         );
         let rings = ring_validation(Some(&ring_indices), settlement.as_ref());
         next.subsystems.demography.remap_workers_from(
-            &next.world.device,
-            &next.world.economy.state,
-            next.world.economy.config.state_stride,
+            &next.world.hosted()?,
             &self.simulation.subsystems.demography,
         );
         next.snapshot = next.observer().observe_with_control(rings)?;

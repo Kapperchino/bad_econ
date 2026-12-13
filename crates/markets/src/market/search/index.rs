@@ -302,7 +302,7 @@ pub(super) struct SupplierListings<'a> {
 
 #[cube]
 impl<'a> SupplierListings<'a> {
-    pub(super) fn of(input: &'a SearchInput) -> Self {
+    pub(super) fn of(input: &'a MarketSearch) -> Self {
         SupplierListings::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -344,7 +344,7 @@ pub struct SupplyIndex<'a> {
 
 #[cube]
 impl<'a> SupplyIndex<'a> {
-    pub(super) fn new(input: &'a SearchInput) -> Self {
+    pub(super) fn new(input: &'a MarketSearch) -> Self {
         SupplyIndex::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -482,7 +482,7 @@ impl<'a> SupplyIndex<'a> {
                 && self.program.options.directory != ShopDirectory::Reuse
         ) {
             ColumnsMut::<ScratchRegion>::new(&self.scratch, self.config.actors).set(
-                ScratchRegion::EMPTY_KEYS,
+                ScratchRegion::EmptyKeys,
                 member,
                 empty::key(self.config, x, y),
             );
@@ -526,7 +526,7 @@ impl<'a> SupplyIndex<'a> {
 
 #[cube]
 fn block_record(actors: u32, block: u32) -> usize {
-    (comptime!(ScratchRegion::BLOCK_STATS.column()) * actors
+    (comptime!(ScratchRegion::BlockStats.column()) * actors
         + block * comptime!(BlockRecord::WORDS as u32)) as usize
 }
 
@@ -615,5 +615,112 @@ impl<'a> SupplierBlock<'a> {
         self.distance(buyer) > self.config.search_radius
             || price == u32::MAX
             || lt(cash, ticks(price, 0))
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(super) fn index_suppliers(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        SupplyIndex::new(&search).build_supplier_index(&members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(super) fn list_input_offers(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        WholesaleOffers::new(&search).refresh_offers(&members);
+        SupplyIndex::new(&search).list_input_offers(&members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn fold_minimum_quotes(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        SupplyIndex::new(&search).fold_quotes(&members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn mask_shop_quotes(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let mut search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        let firms = SpatialView::single_cell(&search.spatial, &search.config).firm_count();
+        quotes::index_quote_masks(
+            &mut search.spatial,
+            firms,
+            comptime!(search.parameters.market),
+            &members,
+        );
     }
 }

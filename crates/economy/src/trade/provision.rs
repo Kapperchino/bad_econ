@@ -35,9 +35,9 @@ impl ProvisionMarket {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        exchange::begin_day(&*markets.world);
-        Modes::run(markets.world, TransportStage::Quotes);
-        crate::market::search::wholesale::publish(markets.world.gpu());
+        exchange::begin_day(&markets.world.hosted()?);
+        Modes::run(markets.world, TransportStage::Quotes)?;
+        crate::market::search::wholesale::publish(&markets.world.hosted()?);
         let session = TradeSession {
             execution: markets.runtime.modes.booking_execution,
             trace,
@@ -52,8 +52,8 @@ impl ProvisionMarket {
                 _ => true,
             })
             .try_for_each(|request| request.clear(markets, trace, evidence));
-        Modes::close_trade(markets.world, session);
-        result?;
+        let closed = Modes::close_trade(markets.world, session);
+        result.and(closed)?;
         let parameters =
             markets
                 .context()
@@ -161,7 +161,7 @@ impl ProvisionMarket {
             Provisioning::Standard | Provisioning::Choice | Provisioning::Nonfuel { .. },
         ) = (observes, self.provisioning)
         {
-            markets.feedback().publish_staple_observations();
+            markets.feedback().publish_staple_observations()?;
         }
         markets
             .feedback()
@@ -171,19 +171,10 @@ impl ProvisionMarket {
             markets.world.scenario.config().rent,
             self.provisioning,
         ) {
-            let parameters = markets.context().parameters(
-                Phase::ProvisionPurchase,
-                market,
-                markets.world.metadata.actors.len(),
-                MatchingRound::LAST,
-                self.provisioning,
-            )?;
-            markets.context().run_stage(
-                EconomyStage::HouseholdRent,
-                markets.world.metadata.actors.len(),
-                &parameters,
-                &markets.runtime.market.work.proposals,
-            );
+            markets
+                .world
+                .hosted()?
+                .run(crate::phases::actors::collect_household_rent);
         }
         Ok(())
     }

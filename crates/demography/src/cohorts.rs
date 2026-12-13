@@ -1,18 +1,17 @@
-use super::{kernels::*, read_record, tiles::*};
+use super::{kernels::*, read_record, tables::*};
 use anyhow::{Context, Result};
 use bad_econ_compute::gpu::random::mix;
-use bad_econ_compute::system::{HOUSEHOLD, WORD};
 use bad_econ_compute::{
-    Device,
     storage::{
-        codes::{assigned_row, code_word, field_word},
+        codes::{assigned_row, code_word},
         layout::TICK_WORDS,
         rows::tick_layout,
         tiles::Words,
         words::*,
     },
-    system::{AsBufferArg, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, HOUSEHOLD, Members, Tiling},
 };
+use bad_econ_core::{system, system::Config};
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
     Economy, Field,
@@ -20,10 +19,11 @@ use bad_econ_domain::{
     enterprise::EnterpriseState,
 };
 use bad_econ_world::{
-    configuration::{Configuration, EconomyConfig},
+    field::LedgerField,
+    host::{Books, EconomyHost},
     state::*,
+    tables::actor,
 };
-use cubecl::tile::TileTensor;
 
 tick_layout!(
     struct CohortTotals {
@@ -151,7 +151,7 @@ pub(super) fn advance(
         let older_adults = code_word::<AgeBand>(AgeBand::OlderAdult);
         let elders = code_word::<AgeBand>(AgeBand::Elder);
         for band in 0..AGE_BANDS {
-            let field = field_word(Field::Infants) + band;
+            let field = LedgerField::member(config, Field::Infants, band);
             let count = ledger.number_at(field, row);
             let mut remaining = count;
             let mut cumulative = 0u64;
@@ -179,12 +179,12 @@ pub(super) fn advance(
                 let total = events(count, cumulative, seed, band);
                 let died = total - allocated;
                 allocated = total;
-                let field = field_word(Field::BackgroundDeaths) + cause;
+                let field = LedgerField::member(config, Field::BackgroundDeaths, cause);
                 let deaths = plus(ledger.value_at(field, row), ticks(died, 0)).value;
                 ledger.set_at(field, row, deaths);
                 remaining -= died;
             }
-            let female_field = field_word(Field::FemaleInfants) + band;
+            let female_field = LedgerField::member(config, Field::FemaleInfants, band);
             let female = ledger.number_at(female_field, row);
             let surviving_female = share(remaining, female, count, seed, band + 12);
             let duration = match band {
@@ -250,46 +250,53 @@ pub(super) fn advance(
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct CohortObservationInput {
-    state: TileTensor<'static>,
-    config: EconomyConfig,
+struct CohortPartials {
     partials: Words,
     #[cube(comptime)]
     lanes: PartialLanes,
 }
 
-struct CohortObservation;
-
-#[cube]
-impl Kernel for CohortObservation {
-    type Input = CohortObservationInput;
-
-    fn execute(input: CohortObservationInput, space: &Partitioning) {
-        let state = StateTiles::of(&input.state.tile(space), input.config.state_stride);
-        let mut partials = input.partials;
-        for group in space {
-            for unit in &group {
-                let row = unit.origin(HOUSEHOLD) as u32;
-                let members = Members::of(space, &unit);
-                let totals = cohort_totals(&state, row, input.config.actors);
-                let partial = PartialRow::of(row, &members, input.lanes);
-                for metric in 0..CohortTotals::TICKS {
-                    let total = lane_sum_wide(totals[metric], &members, input.lanes);
-                    if partial.leader && row < input.config.actors {
-                        partials.set_amount(
-                            (partial.index * comptime!(CohortTotals::TICKS as u32) + metric as u32)
-                                * comptime!(TICK_WORDS as u32),
-                            ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
-                        );
-                    }
-                }
-            }
+#[system(threads)]
+#[access(reads(
+    Actor::background_deaths,
+    Actor::cartage_minutes,
+    Actor::cohort_births,
+    Actor::cohort_cold_exposure,
+    Actor::cohort_famine_exposure,
+    Actor::cold_deaths,
+    Actor::employed,
+    Actor::enterprise_status,
+    Actor::famine_deaths,
+    Actor::home_minutes,
+    Actor::hours,
+    Actor::household_budget,
+    Actor::inventory,
+    Actor::investment_firm,
+    Actor::land_plots,
+    Actor::living_members,
+    Actor::occupational_deaths,
+    Actor::older_adults,
+    Actor::young_adults
+))]
+fn count_cohorts(books: Books, mut input: Config<CohortPartials>, members: Members) {
+    let row = members.item;
+    let actors = books.config.actors;
+    let totals = cohort_totals(&Ledger::new(&books.words, &books.config), row, actors);
+    let partial = PartialRow::of(row, &members, input.value.lanes);
+    for metric in 0..CohortTotals::TICKS {
+        let total = lane_sum_wide(totals[metric], &members, input.value.lanes);
+        if partial.leader && row < actors {
+            input.value.partials.set_amount(
+                (partial.index * comptime!(CohortTotals::TICKS as u32) + metric as u32)
+                    * comptime!(TICK_WORDS as u32),
+                ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
+            );
         }
     }
 }
 
 #[cube]
-fn cohort_totals(ledger: &StateTiles, row: u32, actors: u32) -> Array<u64> {
+fn cohort_totals(ledger: &Ledger<'_>, row: u32, actors: u32) -> Array<u64> {
     let mut totals = Array::<u64>::new(CohortTotals::TICKS);
     #[unroll]
     for metric in 0..CohortTotals::TICKS {
@@ -316,7 +323,7 @@ fn cohort_totals(ledger: &StateTiles, row: u32, actors: u32) -> Array<u64> {
         totals[DEPENDENTS] = u64::cast_from(living - adults);
         for metric in 0..5u32 {
             totals[BIRTHS + metric as usize] =
-                native(ledger.value_at(field_word(Field::CohortBirths) + metric, row));
+                native(ledger.value_at(LedgerField::member(ledger.config, Field::CohortBirths, metric), row));
         }
         totals[WORK_MINUTES] = u64::cast_from(ledger.number(Field::Hours, row))
             + u64::cast_from(select(
@@ -339,28 +346,16 @@ fn cohort_totals(ledger: &StateTiles, row: u32, actors: u32) -> Array<u64> {
     totals
 }
 
-pub(super) fn totals(
-    device: &Device,
-    state: &CubeTensor,
-    config: &Configuration,
-) -> Result<CubeTensor> {
-    let rows = config.actors as usize;
+pub(super) fn totals(host: &EconomyHost<'_>) -> Result<CubeTensor> {
+    let device = host.device();
+    let rows = host.config().actors as usize;
     let lanes = PartialLanes::new(device);
     let partials = lanes.partials(device, rows);
-    let words = partials * CohortTotals::WORDS;
-    let state_words = state.meta.num_elements();
-    let totals = device.empty(words);
-    CohortObservation::launch_tiled(
-        device,
-        Tiling::over(
-            HOUSEHOLD,
-            rows.max(1).next_multiple_of(device.workgroup() as usize),
-            device.workgroup(),
-        )
-        .axis(WORD, state_words.max(words)),
-        |binder| CohortObservationInputLaunch {
-            state: binder.bind(state, &[WORD], &[state_words]),
-            config: config.launch(),
+    let totals = device.empty(partials * CohortTotals::WORDS);
+    host.dispatch::<_, CohortPartials>(
+        count_cohorts,
+        Tiling::whole(HOUSEHOLD, rows, device.workgroup()),
+        |_| CohortPartialsLaunch {
             partials: totals.buffer_arg(),
             lanes,
         },

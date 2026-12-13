@@ -2,27 +2,19 @@ use crate::*;
 use bad_econ_domain::RetailAccount;
 
 #[cube]
-pub fn retail_field(config: &EconomyConfig, good: u32, #[comptime] account: RetailAccount) -> u32 {
-    config.fields - comptime!(RetailAccount::FIELDS as u32)
-        + comptime!(account as u32 * Good::COUNT as u32)
-        + good
-        - 1
-}
-
-#[cube]
-pub fn cost_field(config: &EconomyConfig, output: u32, good: u32) -> u32 {
-    select(
+pub fn cost_field(config: &EconomyConfig, output: u32, good: u32) -> LedgerField {
+    LedgerField::either(
         output == good,
-        field_word(Field::ReplacementCost),
-        retail_field(config, good, comptime!(RetailAccount::Cost)),
+        LedgerField::of(config, Field::ReplacementCost),
+        LedgerField::retail(config, good, comptime!(RetailAccount::Cost)),
     )
 }
 
 #[derive(CubeType)]
 pub struct TradeFields {
-    pub stock: u32,
-    pub price: u32,
-    pub sales: u32,
+    pub stock: LedgerField,
+    pub price: LedgerField,
+    pub sales: LedgerField,
 }
 
 #[cube]
@@ -30,46 +22,46 @@ impl TradeFields {
     pub fn new(actors: &ActorTable, config: &EconomyConfig, seller: u32, good: u32) -> Self {
         let grain = good == good_word(Good::Grain) && actors.kind(seller).is_household();
         TradeFields {
-            stock: trade_stock_field(good),
-            price: select(
+            stock: trade_stock_field(config, good),
+            price: LedgerField::either(
                 grain,
-                field_word(Field::GrainQuote),
-                select(
+                LedgerField::of(config, Field::GrainQuote),
+                LedgerField::either(
                     good > 0
                         && !actors.kind(seller).is_household()
                         && actors.kind(seller).bits() != good,
-                    crate::columns::retail_field(config, good, comptime!(RetailAccount::Quote)),
-                    field_word(Field::Price),
+                    LedgerField::retail(config, good, comptime!(RetailAccount::Quote)),
+                    LedgerField::of(config, Field::Price),
                 ),
             ),
-            sales: select(
+            sales: LedgerField::either(
                 grain,
-                field_word(Field::GrainSales),
-                field_word(Field::Sales),
+                LedgerField::of(config, Field::GrainSales),
+                LedgerField::of(config, Field::Sales),
             ),
         }
     }
 }
 
 #[cube]
-pub fn trade_stock_field(good: u32) -> u32 {
-    select(
+pub fn trade_stock_field(config: &EconomyConfig, good: u32) -> LedgerField {
+    LedgerField::either(
         good == good_word(Good::Construction),
-        field_word(Field::Pipeline),
-        good,
+        LedgerField::of(config, Field::Pipeline),
+        LedgerField::good(config, GoodAccount::Inventory, good),
     )
 }
 
 pub const INPUT_SLOTS: u32 = 2;
 
 #[cube]
-pub fn input_good_field(slot: u32) -> u32 {
-    field_word(Field::FirstInput) + slot
+pub fn input_good_field(config: &EconomyConfig, slot: u32) -> LedgerField {
+    LedgerField::member(config, Field::FirstInput, slot)
 }
 
 #[cube]
-pub fn input_cost_field(slot: u32) -> u32 {
-    field_word(Field::FirstInputCost) + slot
+pub fn input_cost_field(config: &EconomyConfig, slot: u32) -> LedgerField {
+    LedgerField::member(config, Field::FirstInputCost, slot)
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -95,8 +87,8 @@ impl InputGoods {
         cost: Ticks,
     ) {
         for input in 0u32..INPUT_SLOTS {
-            if ledger.number_at(input_good_field(input), buyer) == good {
-                ledger.set_at(input_cost_field(input), buyer, cost);
+            if ledger.number_at(input_good_field(ledger.config, input), buyer) == good {
+                ledger.set_at(input_cost_field(ledger.config, input), buyer, cost);
             }
         }
         if crate::firms::merchant(&*ledger, buyer) {

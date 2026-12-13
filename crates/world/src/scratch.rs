@@ -19,16 +19,16 @@ pub enum ScratchRegion {
     StagingA = 10,
     StagingB = 11,
     Blocks = 12,
+    FillCursors = 13,
+    SortedMembers = 14,
+    EmptyKeys = 15,
+    BlockStats = 16,
+    IndexRanks = 17,
+    IndexBlocks = 18,
 }
 
 impl ScratchRegion {
-    pub const FILL_CURSORS: Self = Self::Totals;
-    pub const SORTED_MEMBERS: Self = Self::Totals;
-    pub const EMPTY_KEYS: Self = Self::RangeStarts;
-    pub const BLOCK_STATS: Self = Self::RangeLengths;
-    pub const INDEX_RANKS: Self = Self::Peers;
-    pub const INDEX_BLOCKS: Self = Self::Buyers;
-    const REGIONS: usize = Self::Blocks as usize + 1;
+    const REGIONS: usize = Self::IndexBlocks as usize + 1;
     const TAIL_WORDS: usize = 512;
 
     pub const fn start(self, count: usize) -> usize {

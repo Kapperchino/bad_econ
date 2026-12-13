@@ -1,22 +1,20 @@
 use super::{
-    access::{ActorWords, ResearchParameters, ResearchRow, ResearchWords},
-    kernels::{AttemptOutcome, ResearchInput, STRIKE_BIAS, StrikeParticipation, StrikeScore},
+    access::{ResearchParameters, ResearchRow, ResearchStore, ResearchWords, cap_plan},
+    kernels::{AttemptOutcome, STRIKE_BIAS, StrikeParticipation, StrikeScore, TrialInput},
     layout::*,
     nonlinear::{PROBABILITY_SCALE, hazard, sigmoid},
 };
-pub use bad_econ_compute::{
-    storage::{
-        codes::{Code, code_word, good_word_at},
-        rows::RowIndex,
-        tiles::Words,
-        words::*,
-    },
-    system::{Partitioning, WORD},
+pub use bad_econ_compute::storage::{
+    codes::{Code, code_word, good_word_at},
+    rows::RowIndex,
+    tiles::Words,
+    words::*,
 };
 use bad_econ_domain::{
     Field, Good, GoodAccount, MillModel, ProductionMethod,
     research::{AdoptionPolicy, Consent, HAZARD_LIMIT, RESEARCH_SCALE},
 };
+use bad_econ_world::{host::Books, state::Ledger};
 use cubecl::prelude::*;
 
 #[derive(CubeType, Clone, Copy)]
@@ -26,30 +24,22 @@ struct LabParticipants {
 }
 
 #[derive(CubeType)]
-pub(super) struct Laboratories {
-    main: ActorWords,
+pub(super) struct Laboratories<'a> {
+    main: Ledger<'a>,
     state: ResearchWords,
     parameters: ResearchParameters,
     records: ResearchWords,
-    table: Words,
-    samples: Words,
 }
 
 #[cube]
-impl Laboratories {
-    pub fn new(input: &mut ResearchInput, space: &Partitioning) -> Laboratories {
-        Laboratories {
-            main: ActorWords::main(input, space),
-            state: ResearchWords::state(input, space),
-            parameters: input.config.parameters.clone(),
-            records: ResearchWords::records(&input.config, space),
-            table: Words::of(&input.table.tile(space), WORD),
-            samples: Words::of(&input.samples.tile(space), WORD),
+impl<'a> Laboratories<'a> {
+    pub fn new(books: &'a Books, store: &ResearchStore) -> Self {
+        Laboratories::<'a> {
+            main: Ledger::new(&books.words, &books.config),
+            state: store.state.clone(),
+            parameters: store.parameters.clone(),
+            records: store.records.clone(),
         }
-    }
-
-    fn sample(&self, id: usize) -> f32 {
-        f32::reinterpret(self.samples.get(id as u32))
     }
 
     pub fn select_method(&mut self, id: usize) {
@@ -127,12 +117,41 @@ impl Laboratories {
                 .records
                 .number(&lab.definition, LabLayout::PRODUCTION_REQUIREMENTS);
             if (self.state.lab_access(&lab.saved) & required) != required {
-                self.main.cap_plan(
+                cap_plan(
+                    &mut self.main,
                     self.records.number(&lab.definition, LabLayout::OWNER),
                     zero(),
                 );
             }
         }
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct Trials<'a> {
+    main: Ledger<'a>,
+    state: ResearchWords,
+    parameters: ResearchParameters,
+    records: ResearchWords,
+    table: Words,
+    samples: Words,
+}
+
+#[cube]
+impl<'a> Trials<'a> {
+    pub fn new(books: &'a Books, input: &TrialInput) -> Self {
+        Trials::<'a> {
+            main: Ledger::new(&books.words, &books.config),
+            state: input.store.state.clone(),
+            parameters: input.store.parameters.clone(),
+            records: input.store.records.clone(),
+            table: input.table.clone(),
+            samples: input.samples.clone(),
+        }
+    }
+
+    fn sample(&self, id: usize) -> f32 {
+        f32::reinterpret(self.samples.get(id as u32))
     }
 
     pub fn strike(&mut self, id: usize) {

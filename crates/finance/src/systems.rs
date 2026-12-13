@@ -1,8 +1,12 @@
 use super::*;
 pub use bad_econ_compute::parallel::workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree};
 pub use bad_econ_compute::storage::tiles::Words;
-use bad_econ_compute::system::{Members, WORD};
-use cubecl::tile::Tile;
+use bad_econ_compute::system::Members;
+use bad_econ_core::{
+    system::{touch_read, touch_write},
+    table::ColumnMarker,
+};
+use bad_econ_world::tables::actor;
 
 #[derive(CubeType, Clone)]
 pub(super) struct Balances {
@@ -11,10 +15,20 @@ pub(super) struct Balances {
 
 #[cube]
 impl Balances {
-    pub fn of(tile: &Tile) -> Balances {
+    pub fn new(words: &Words) -> Balances {
         Balances {
-            words: Words::of(tile, WORD),
+            words: words.clone(),
         }
+    }
+
+    pub fn cash(&self, coordinate: u32) -> Ticks {
+        comptime!(touch_read(actor::cash::ID));
+        self.value(coordinate)
+    }
+
+    pub fn set_cash(&mut self, coordinate: u32, value: Ticks) {
+        comptime!(touch_write(actor::cash::ID));
+        self.set(coordinate, value);
     }
 
     pub fn value(&self, coordinate: u32) -> Ticks {

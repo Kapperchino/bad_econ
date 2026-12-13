@@ -6,7 +6,9 @@ use crate::commerce::{
     directory::BrokerDirectory,
 };
 use crate::fatigue::FatigueConfig;
+use crate::field::LedgerField;
 use crate::regions;
+use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
 use crate::transport::{Transport, TransportNetworks, TransportTables};
 use crate::{bargaining::BargainingConfig, recovery::CopyDirection, spatial::SpatialSegments};
 use bad_econ_compute::capabilities::{Backend, PlaneProfile};
@@ -18,7 +20,7 @@ use bad_econ_compute::{
     system::AsBufferArg,
 };
 use bad_econ_domain::{
-    ActorKind, ActorRows, BASE_FIELDS, Economy, Good, MillModel, Scenario, State, StoreNetwork,
+    ActorKind, ActorRows, Economy, Good, MillModel, RetailAccount, Scenario, State, StoreNetwork,
     calendar::{self, DAYS_PER_YEAR, Weather},
     commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS},
     enterprise::{CommercialNetworks, HouseholdProduction},
@@ -270,6 +272,8 @@ pub struct EconomyConfig {
     pub actors: u32,
     pub state_stride: u32,
     pub fields: u32,
+    pub firm_tail: u32,
+    pub final_sales: u32,
     pub ring: u32,
     pub grain_rounds: u32,
     pub first_firm: u32,
@@ -426,16 +430,26 @@ impl EconomyConfig {
         SpatialSegments::new(self.spatial_side * self.spatial_side, self.actors).query_members()
     }
 
-    pub fn coordinate(&self, field: u32, actor: u32) -> u32 {
-        field * self.state_stride + actor
+    pub fn shape(&self) -> StoredShape {
+        StoredShape {
+            stride: self.state_stride,
+            first_firm: self.first_firm / comptime!(FIRM_ALIGNMENT as u32)
+                * comptime!(FIRM_ALIGNMENT as u32),
+            firm_tail: self.firm_tail,
+            final_sales: self.final_sales,
+        }
     }
 
-    pub fn delivery_column(&self, good_index: u32, slot: u32) -> u32 {
-        BASE_FIELDS as u32 + good_index * self.ring + slot
+    pub fn brokerages(&self) -> u32 {
+        self.fields - self.firm_tail - comptime!(RetailAccount::FIELDS as u32)
     }
 
-    pub fn waiting_column(&self, delivery_column: u32) -> u32 {
-        delivery_column + Good::COUNT as u32 * self.ring
+    pub fn delivery_column(&self, good_index: u32, slot: u32) -> LedgerField {
+        LedgerField::shipment(self, good_index, slot)
+    }
+
+    pub fn waiting_column(&self, good_index: u32, slot: u32) -> LedgerField {
+        LedgerField::awaiting(self, good_index, slot)
     }
 }
 
@@ -493,6 +507,8 @@ pub struct Configuration {
     pub actors: u32,
     pub state_stride: u32,
     pub fields: u32,
+    pub firm_tail: u32,
+    pub final_sales: u32,
     pub ring: u32,
     pub grain_rounds: u32,
     pub first_firm: u32,
@@ -765,6 +781,17 @@ impl Configuration {
         self.market_opening.occupancy()
     }
 
+    pub fn shape(&self) -> LedgerShape {
+        LedgerShape {
+            stride: self.state_stride as usize,
+            first_firm: self.first_firm as usize / FIRM_ALIGNMENT * FIRM_ALIGNMENT,
+            ring: self.ring as usize,
+            fields: self.fields as usize,
+            firm_tail: self.firm_tail as usize,
+            final_sales: self.final_sales as usize,
+        }
+    }
+
     pub fn set_state_stride(&mut self, device: &Device, stride: u32) {
         self.market_opening.grow(device, stride);
         self.state_stride = stride;
@@ -970,6 +997,8 @@ impl Configuration {
             actors: state.actors.len() as u32,
             state_stride: state.actors.len() as u32,
             fields: scenario.fields() as u32,
+            firm_tail: crate::tables::firm_tail(scenario.layout()) as u32,
+            final_sales: crate::tables::final_sales(scenario.layout()) as u32,
             ring: scenario.ring() as u32,
             grain_rounds: grain_rounds as u32,
             first_firm: scenario.population_rows() as u32,
@@ -1141,6 +1170,8 @@ impl Configuration {
             actors,
             state_stride,
             fields,
+            firm_tail,
+            final_sales,
             ring,
             grain_rounds,
             first_firm,

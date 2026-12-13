@@ -3,10 +3,14 @@ use super::*;
 #[cfg(any(test, feature = "testing"))]
 use anyhow::Context;
 use bad_econ_compute::capabilities::Backend;
-use bad_econ_compute::system::{AsBufferArg, ITEM, ITEM_WORD, Kernel, Members, Partitioning};
+use bad_econ_compute::system::{AsBufferArg, ITEM, ITEM_WORD, Members, Partitioning};
 use bad_econ_compute::{
     parallel,
     storage::{rows::word_layout, tiles::Row},
+};
+use bad_econ_core::{
+    system,
+    system::{Config, dispatch},
 };
 use bad_econ_domain::demography::Sex;
 use cubecl::tile::TileTensor;
@@ -88,8 +92,9 @@ impl RecordBuffers<'_> {
             actors.div_ceil(device.workgroup() as usize),
         );
         let birth_words = births.meta.num_elements();
-        RecordCompaction::launch_tiled(
+        dispatch::<_, RecordCompactionInput>(
             device,
+            compact_records,
             Tiling::over(ITEM, actors, device.workgroup()),
             |binder| RecordCompactionInputLaunch {
                 requests: binder.bind(requests, &[ITEM], &[actors]),
@@ -127,8 +132,9 @@ pub fn upload_requests(device: &Device, records: &[PendingRecord], actors: usize
     let input = device.tensor(bytemuck::cast_slice(records));
     let requests = device.empty(actors);
     device.clear(&requests);
-    RequestExpansion::launch_tiled(
+    dispatch::<_, RequestInput>(
         device,
+        expand_requests,
         Tiling::over(ITEM, records.len(), device.workgroup()).axis(ITEM_WORD, PendingRecord::WORDS),
         |binder| RequestInputLaunch {
             records: binder.bind(
@@ -150,24 +156,19 @@ struct RequestInput {
     count: u32,
 }
 
-struct RequestExpansion;
-
-#[cube]
-impl Kernel for RequestExpansion {
-    type Input = RequestInput;
-
-    fn execute(input: RequestInput, space: &Partitioning) {
-        let records = input.records.tile(space);
-        let mut requests = input.requests;
-        for group in space {
-            for unit in &group {
-                if (unit.origin(ITEM) as u32) < input.count {
-                    let record = Row::of(&records.at(&unit), ITEM_WORD);
-                    requests.set(
-                        record.number(PendingRecord::ACTOR),
-                        record.number(PendingRecord::REQUEST),
-                    );
-                }
+#[system(raw)]
+fn expand_requests(input: Config<RequestInput>, space: &Partitioning) {
+    let input = input.value;
+    let records = input.records.tile(space);
+    let mut requests = input.requests;
+    for group in space {
+        for unit in &group {
+            if (unit.origin(ITEM) as u32) < input.count {
+                let record = Row::of(&records.at(&unit), ITEM_WORD);
+                requests.set(
+                    record.number(PendingRecord::ACTOR),
+                    record.number(PendingRecord::REQUEST),
+                );
             }
         }
     }
@@ -197,8 +198,6 @@ struct RecordCompactionInput {
     count: u32,
 }
 
-struct RecordCompaction;
-
 #[cube]
 pub fn count_records(mut input: ProposedRecord, space: &Partitioning) {
     let count = input.buffers.actors;
@@ -224,36 +223,33 @@ pub fn count_records(mut input: ProposedRecord, space: &Partitioning) {
     }
 }
 
-#[cube]
-impl Kernel for RecordCompaction {
-    type Input = RecordCompactionInput;
-
-    fn execute(input: RecordCompactionInput, space: &Partitioning) {
-        let requests = Words::of(&input.requests.tile(space), ITEM);
-        let births = Words::of(&input.births.tile(space), ITEM);
-        let scratch = input.scratch;
-        let mut output = input.output;
-        let count = input.count;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let actor = unit.origin(ITEM) as u32;
-                let block = group.coord(ITEM) as u32;
-                if actor == 0 {
-                    output.set(0, scratch.get(count + ceildiv(count, members.width) - 1));
-                }
-                let request = requests.get(actor);
-                let birth = births.get(actor);
-                let present = actor < count && (request > 0 || birth > 0);
-                if present {
-                    let slot = scratch.get(actor) - 1
-                        + select(block > 0, scratch.get(count + block - 1), 0u32);
-                    let base = slot * comptime!(PendingRecord::WORDS as u32)
-                        + comptime!(COUNT_WORDS as u32);
-                    output.set(base + comptime!(PendingRecord::ACTOR as u32), actor);
-                    output.set(base + comptime!(PendingRecord::REQUEST as u32), request);
-                    output.set(base + comptime!(PendingRecord::BIRTH as u32), birth);
-                }
+#[system(raw)]
+fn compact_records(input: Config<RecordCompactionInput>, space: &Partitioning) {
+    let input = input.value;
+    let requests = Words::of(&input.requests.tile(space), ITEM);
+    let births = Words::of(&input.births.tile(space), ITEM);
+    let scratch = input.scratch;
+    let mut output = input.output;
+    let count = input.count;
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let actor = unit.origin(ITEM) as u32;
+            let block = group.coord(ITEM) as u32;
+            if actor == 0 {
+                output.set(0, scratch.get(count + ceildiv(count, members.width) - 1));
+            }
+            let request = requests.get(actor);
+            let birth = births.get(actor);
+            let present = actor < count && (request > 0 || birth > 0);
+            if present {
+                let slot = scratch.get(actor) - 1
+                    + select(block > 0, scratch.get(count + block - 1), 0u32);
+                let base =
+                    slot * comptime!(PendingRecord::WORDS as u32) + comptime!(COUNT_WORDS as u32);
+                output.set(base + comptime!(PendingRecord::ACTOR as u32), actor);
+                output.set(base + comptime!(PendingRecord::REQUEST as u32), request);
+                output.set(base + comptime!(PendingRecord::BIRTH as u32), birth);
             }
         }
     }
@@ -262,6 +258,7 @@ impl Kernel for RecordCompaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bad_econ_compute::system::{Kernel, System};
 
     #[derive(CubeType, CubeLaunch)]
     struct RequestsInput {

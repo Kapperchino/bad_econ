@@ -115,7 +115,7 @@ fn supplied(ledger: &Ledger<'_>, firm: u32, units: u32, #[comptime] plan: Materi
     for index in 0..MATERIALS {
         funded = funded
             && !lt(
-                ledger.value_at(material(index), firm),
+                ledger.good_value(GoodAccount::Inventory, material(index), firm),
                 required(config, units, plan, index),
             );
     }
@@ -130,7 +130,7 @@ fn upkeep_reach(ledger: &Ledger<'_>, firm: u32, units: u32) -> u32 {
         let required =
             rail_network::material_units(&config.transport.rail, MaterialPlan::Maintenance, index);
         let stocked = ratio(
-            ledger.value_at(material(index), firm),
+            ledger.good_value(GoodAccount::Inventory, material(index), firm),
             comptime!(MaterialPlan::Maintenance.track_units()),
             max(required, 1),
         )
@@ -142,8 +142,11 @@ fn upkeep_reach(ledger: &Ledger<'_>, firm: u32, units: u32) -> u32 {
 
 #[cube]
 fn draw(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32, good: u32, amount: Ticks) {
-    let remaining = minus(ledger.value_at(good, firm), amount);
-    ledger.set_at(good, firm, remaining);
+    let remaining = minus(
+        ledger.good_value(GoodAccount::Inventory, good, firm),
+        amount,
+    );
+    ledger.set_good(GoodAccount::Inventory, good, firm, remaining);
     ledger.increase_good(control, GoodAccount::Used, good, firm, amount);
     ledger.increase(control, Field::Used, firm, amount);
 }
@@ -248,7 +251,9 @@ pub fn infrastructure(
                 affordable = minimum(
                     affordable,
                     divide(
-                        economy.ledger.value_at(material(index), firm),
+                        economy
+                            .ledger
+                            .good_value(GoodAccount::Inventory, material(index), firm),
                         rail_network::material_units(
                             &config.transport.rail,
                             MaterialPlan::Construction,

@@ -1,13 +1,14 @@
 use super::*;
-use crate::buffers::DeviceEconomy;
 use crate::parameters::{MarketClock, MarketClockLayout, clock_word};
 use bad_econ_domain::enumerated;
 pub use bad_econ_world::transport::rail::FreightBuffers;
 
 use crate::scratch::TailSlot;
 use bad_econ_compute::storage::rows::word_layout;
+use bad_econ_core::system::Config;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::ledger::TickLayout;
+use bad_econ_world::host::{Books, Control};
 
 pub const FREIGHT_RESOURCE_WORDS: usize = 11;
 pub const FREIGHT_ACCOUNT_WORDS: usize = 11;
@@ -151,10 +152,7 @@ pub mod trade;
 use super::CompanyRecord;
 use super::layout::{ROAD, RegionRecord, RouteCell};
 use bad_econ_compute::storage::codes::code_word;
-use booking::BookingRound;
-use capacity::{AccountSettlement, BalanceSnapshot, Initialization, Release, WordBalance};
-use claims::{ClaimCount, ClaimEmission, Resolution};
-use compaction::QueueScatter;
+use capacity::WordBalance;
 #[cfg(any(test, feature = "testing"))]
 pub use dispatch::launch;
 use dispatch::{
@@ -162,11 +160,9 @@ use dispatch::{
     queue_bookings,
 };
 pub use dispatch::{FreightLaunch, ResourceSelection, launch_buffered};
-use owners::ShareFold;
 pub use storage::{
-    ClaimPreparation, ClaimStorage, ClaimWork, admission_terms, freight_buffers,
-    prepare_market_claims, reserve_active_market, reserve_claims_for_replay, reserve_market_claims,
-    share_start, updated_buffers,
+    ClaimPreparation, ClaimStorage, ClaimWork, freight_buffers, prepare_market_claims,
+    reserve_active_market, reserve_claims_for_replay, reserve_market_claims, updated_buffers,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use storage::{claim_tensors, prepare_claims};
@@ -188,8 +184,8 @@ pub enum Stage {
     Accounts,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KernelStage {
+#[derive(Clone, Copy)]
+enum KernelStage {
     Snapshot,
     Initialize,
     Propose,
@@ -232,15 +228,23 @@ enum RetryRole {
     Idle,
 }
 
-impl KernelStage {
-    fn retry_role(self, execution: Execution) -> RetryRole {
-        match (self, execution.wave()) {
-            (Self::Commit, Wave::Initial) => RetryRole::Stage,
-            (Self::Fold(SharePhase::Commit), Wave::Initial) => RetryRole::Scatter,
-            _ => RetryRole::Idle,
+impl RetryRole {
+    fn booking(phase: SharePhase, execution: Execution) -> Self {
+        match (phase, execution.wave()) {
+            (SharePhase::Commit, Wave::Initial) => Self::Stage,
+            _ => Self::Idle,
         }
     }
 
+    fn folding(phase: SharePhase, execution: Execution) -> Self {
+        match (phase, execution.wave()) {
+            (SharePhase::Commit, Wave::Initial) => Self::Scatter,
+            _ => Self::Idle,
+        }
+    }
+}
+
+impl KernelStage {
     fn followups(self) -> &'static [KernelStage] {
         match self {
             Self::Initialize => &[Self::Queue],
@@ -379,100 +383,54 @@ impl FreightParameters {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub struct FreightSettlementInput {
-    pub state: Words,
-    pub actors: ActorTable,
-    pub spatial: Words,
-    pub config: EconomyConfig,
-    pub proposals: Words,
-    pub scratch: Words,
-    pub control: Box<[u32]>,
-    pub resources: Box<[u32]>,
-    pub accounts: Box<[u32]>,
-    pub bookings: Words,
-    pub queue: Words,
-    pub claims: Words,
-    pub claim_source: u32,
-    pub claim_capacity: u32,
-    pub progress: Box<[u32]>,
-    pub share_start: u32,
-    pub share_chunks: u32,
-    pub terms: AdmissionTerms,
-    pub parameters: FreightParameters,
+struct FreightMarket {
+    spatial: Words,
+    proposals: Words,
+    scratch: Words,
+    resources: Box<[u32]>,
+    accounts: Box<[u32]>,
+    bookings: Words,
+    queue: Words,
+    claims: Words,
+    claim_source: u32,
+    claim_capacity: u32,
+    progress: Box<[u32]>,
+    share_start: u32,
+    share_chunks: u32,
+    terms: AdmissionTerms,
+    parameters: FreightParameters,
     #[cube(comptime)]
-    pub stage: KernelStage,
+    fusion: DispatchFusion,
     #[cube(comptime)]
-    pub fusion: DispatchFusion,
+    resource_selection: ResourceSelection,
     #[cube(comptime)]
-    pub resource_selection: ResourceSelection,
-    #[cube(comptime)]
-    pub execution: Execution,
+    execution: Execution,
 }
 
-impl<'a> From<&'a mut FreightSettlementInputExpand> for &'a FreightSettlementInputExpand {
-    fn from(input: &'a mut FreightSettlementInputExpand) -> Self {
-        input
-    }
+#[derive(CubeType)]
+struct FreightSettlement {
+    books: Books,
+    control: Control,
+    market: FreightMarket,
 }
 
 #[cube]
-impl FreightSettlementInput {
-    fn settle_fused(&mut self, members: &Members) {
-        match comptime!((self.stage, self.fusion, self.execution.wave())) {
-            (KernelStage::ClaimTotal, DispatchFusion::Fused, _) => {
-                if members.item == 0 {
-                    admit_bookings(
-                        &mut self.progress,
-                        &mut self.control,
-                        &self.terms,
-                        comptime!(self.execution),
-                    );
-                }
-            }
-            (KernelStage::Queue, DispatchFusion::Fused, _) => {
-                if QueueScatter::new(self).writer(members) {
-                    queue_bookings(
-                        &mut self.progress,
-                        &self.control,
-                        members.width,
-                        self.share_chunks,
-                        comptime!(self.execution),
-                    );
-                }
-            }
-            (KernelStage::Release, DispatchFusion::Fused, Wave::Initial) => {
-                if members.item == 0 {
-                    queue_bookings(
-                        &mut self.progress,
-                        &self.control,
-                        members.width,
-                        self.share_chunks,
-                        comptime!(Execution::Buffered(Wave::Retry)),
-                    );
-                }
-            }
-            _ => {}
+impl FreightSettlement {
+    fn open(books: Books, control: Control, market: Config<FreightMarket>) -> FreightSettlement {
+        let mut market = market.value;
+        market.parameters.refresh(&books.config);
+        FreightSettlement {
+            books,
+            control,
+            market,
         }
     }
 
-    fn settle_freight(&self, invocation: u32, members: &Members) {
-        match comptime!(self.stage) {
-            KernelStage::Snapshot => BalanceSnapshot::new(self).run(invocation),
-            KernelStage::Initialize => Initialization::new(self).run(invocation, members),
-            KernelStage::Propose => {
-                BookingRound::new(self).run(comptime!(SharePhase::Claims), members)
-            }
-            KernelStage::Commit => {
-                BookingRound::new(self).run(comptime!(SharePhase::Commit), members)
-            }
-            KernelStage::EmitClaims => ClaimEmission::new(self).emit(invocation, members),
-            KernelStage::CountClaims => ClaimCount::new(self).run(invocation, members),
-            KernelStage::ClaimTotal => ClaimEmission::new(self).tally(invocation, members),
-            KernelStage::Queue => QueueScatter::new(self).run(members),
-            KernelStage::Fold(phase) => ShareFold::new(self).run(phase, members),
-            KernelStage::Resolve => Resolution::new(self).run(invocation),
-            KernelStage::Release => Release::new(self).run(invocation),
-            KernelStage::Accounts => AccountSettlement::new(self).run(invocation),
-        }
+    fn enabled(&self) -> bool {
+        execution_enabled(
+            &self.market.progress,
+            &self.control.words,
+            comptime!(self.market.execution),
+        )
     }
 }

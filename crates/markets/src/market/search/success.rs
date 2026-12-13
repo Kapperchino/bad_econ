@@ -1,11 +1,14 @@
 use super::*;
-use bad_econ_compute::Device;
-use bad_econ_compute::system::{AsBufferArg, ITEMS, Kernel, Partitioning, System, Tiling};
 use burn_wgpu::CubeTensor;
 
-pub fn assemble_successes(device: &Device, successes: &CubeTensor, count: usize, actors: u32) {
-    AssembleSuccesses::launch_tiled(
-        device,
+pub fn assemble_successes(
+    host: &EconomyHost<'_>,
+    successes: &CubeTensor,
+    count: usize,
+    actors: u32,
+) {
+    host.dispatch::<_, AssemblyInput>(
+        pack_successes,
         Tiling::whole(
             ITEMS,
             orders::search_blocks(count) * orders::COMPACTION_BLOCK as usize,
@@ -114,55 +117,41 @@ struct AssemblyInput {
     actors: u32,
 }
 
-struct AssembleSuccesses;
-
-#[cube]
-impl Kernel for AssembleSuccesses {
-    type Input = AssemblyInput;
-
-    fn execute(mut input: AssemblyInput, space: &Partitioning) {
-        let masks = SuccessBitmap::new(&input.successes, input.count, input.actors).mask_words();
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let position = members.item;
-                let mut bits =
-                    Shared::<[u32]>::new_slice(comptime!(orders::COMPACTION_BLOCK as usize));
-                let mut counts =
-                    Shared::<[u32]>::new_slice(comptime!((orders::COMPACTION_BLOCK / 32) as usize));
-                let mut flag = 0u32;
-                if position < input.count {
-                    flag = u32::cast_from(
-                        SuccessBitmap::new(&input.successes, input.count, input.actors)
-                            .flagged(position),
-                    );
-                }
-                bits[members.unit as usize] = flag << (members.unit % 32);
-                sync_cube();
-                if members.unit.is_multiple_of(32) {
-                    let mut mask = 0u32;
-                    #[unroll]
-                    for bit in 0..32u32 {
-                        mask |= bits[(members.unit + bit) as usize];
-                    }
-                    let word = position / 32;
-                    if word < masks {
-                        input.successes[word as usize] = mask;
-                    }
-                    counts[(members.unit / 32) as usize] = mask.count_ones();
-                }
-                sync_cube();
-                if members.unit == 0
-                    && members.group < ceildiv(input.count, orders::COMPACTION_BLOCK)
-                {
-                    let mut total = 0u32;
-                    #[unroll]
-                    for word in 0..comptime!(orders::COMPACTION_BLOCK / 32) {
-                        total += counts[word as usize];
-                    }
-                    input.successes[(masks + members.group) as usize] = total;
-                }
-            }
+#[system(threads)]
+fn pack_successes(input: Config<AssemblyInput>, members: Members) {
+    let mut input = input.value;
+    let masks = SuccessBitmap::new(&input.successes, input.count, input.actors).mask_words();
+    let position = members.item;
+    let mut bits = Shared::<[u32]>::new_slice(comptime!(orders::COMPACTION_BLOCK as usize));
+    let mut counts =
+        Shared::<[u32]>::new_slice(comptime!((orders::COMPACTION_BLOCK / 32) as usize));
+    let mut flag = 0u32;
+    if position < input.count {
+        flag = u32::cast_from(
+            SuccessBitmap::new(&input.successes, input.count, input.actors).flagged(position),
+        );
+    }
+    bits[members.unit as usize] = flag << (members.unit % 32);
+    sync_cube();
+    if members.unit.is_multiple_of(32) {
+        let mut mask = 0u32;
+        #[unroll]
+        for bit in 0..32u32 {
+            mask |= bits[(members.unit + bit) as usize];
         }
+        let word = position / 32;
+        if word < masks {
+            input.successes[word as usize] = mask;
+        }
+        counts[(members.unit / 32) as usize] = mask.count_ones();
+    }
+    sync_cube();
+    if members.unit == 0 && members.group < ceildiv(input.count, orders::COMPACTION_BLOCK) {
+        let mut total = 0u32;
+        #[unroll]
+        for word in 0..comptime!(orders::COMPACTION_BLOCK / 32) {
+            total += counts[word as usize];
+        }
+        input.successes[(masks + members.group) as usize] = total;
     }
 }

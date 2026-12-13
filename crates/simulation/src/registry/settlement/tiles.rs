@@ -7,7 +7,12 @@ use bad_econ_compute::storage::layout::TICK_WORDS;
 #[cfg(test)]
 use bad_econ_compute::storage::layout::decode;
 use bad_econ_compute::storage::layout::encode;
-use bad_econ_compute::system::{ITEM, Kernel, Members, Partitioning, System, Tiling, WORD};
+use bad_econ_compute::system::{ITEM, Members, Partitioning, Tiling, WORD};
+use bad_econ_core::{
+    system,
+    system::{Config, dispatch},
+};
+use bad_econ_economy::shape::{LedgerShape, StoredShape};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::{Tile, TileTensor};
@@ -32,7 +37,7 @@ impl GatheredTiles {
         device: &Device,
         state: &CubeTensor,
         indices: &CubeTensor,
-        stride: usize,
+        shape: LedgerShape,
         elements: usize,
     ) -> Result<Self> {
         let tiles = elements.div_ceil(WIDTH);
@@ -50,11 +55,11 @@ impl GatheredTiles {
         };
         let selection = || GatheredRowsLaunch {
             rows: rows as u32,
-            stride: stride as u32,
+            shape: shape.launch(),
             elements: elements as u32,
             halves: halves as u32,
         };
-        TileFlagging::launch_tiled(device, tiling(), |binder| FlagInputLaunch {
+        dispatch::<_, FlagInput>(device, flag_tiles, tiling(), |binder| FlagInputLaunch {
             state: binder.bind(state, &[WORD], &[state_words]),
             indices: binder.bind(indices, &[WORD], &[rows]),
             flags: binder.bind(&flags, &[WORD], &[flag_words]),
@@ -62,7 +67,7 @@ impl GatheredTiles {
             scan: ScanMode::new(device),
         });
         parallel::scan(device, &flags, 0, halves);
-        TileGather::launch_tiled(device, tiling(), |binder| GatherInputLaunch {
+        dispatch::<_, GatherInput>(device, gather_tiles, tiling(), |binder| GatherInputLaunch {
             state: binder.bind(state, &[WORD], &[state_words]),
             indices: binder.bind(indices, &[WORD], &[rows]),
             flags: binder.bind(&flags, &[WORD], &[flag_words]),
@@ -133,12 +138,19 @@ pub(super) struct TileChanges {
 }
 
 impl TileChanges {
-    pub fn apply(&self, device: &Device, state: &CubeTensor, indices: &CubeTensor, stride: usize) {
+    pub fn apply(
+        &self,
+        device: &Device,
+        state: &CubeTensor,
+        indices: &CubeTensor,
+        shape: LedgerShape,
+    ) {
         if let Some(records) = &self.records {
             let [packed_words, state_words, rows] =
                 [records, state, indices].map(|tensor| tensor.meta.num_elements());
-            TileScatter::launch_tiled(
+            dispatch::<_, ScatterInput>(
                 device,
+                scatter_tiles,
                 Tiling::over(ITEM, self.tiles * WIDTH, WIDTH as u32)
                     .axis(WORD, packed_words.max(state_words).max(rows)),
                 |binder| ScatterInputLaunch {
@@ -146,7 +158,7 @@ impl TileChanges {
                     state: binder.bind(state, &[WORD], &[state_words]),
                     indices: binder.bind(indices, &[WORD], &[rows]),
                     rows: rows as u32,
-                    stride: stride as u32,
+                    shape: shape.launch(),
                     elements: self.elements as u32,
                     tiles: self.tiles as u32,
                 },
@@ -158,7 +170,7 @@ impl TileChanges {
 #[derive(CubeType, CubeLaunch)]
 struct GatheredRows {
     rows: u32,
-    stride: u32,
+    shape: StoredShape,
     elements: u32,
     halves: u32,
 }
@@ -166,9 +178,8 @@ struct GatheredRows {
 #[cube]
 impl GatheredRows {
     fn value(&self, state: &Tile, indices: &Tile, id: u32) -> Ticks {
-        let selected = SelectedWords::new(Words::of(indices, WORD), self.rows, self.stride);
-        let value =
-            Words::of(state, WORD).amount(selected.coordinate(id) * comptime!(TICK_WORDS as u32));
+        let selected = SelectedWords::new(Words::of(indices, WORD), self.rows, self.shape);
+        let value = selected.load(&Words::of(state, WORD), id);
         select(id < self.elements, value, zero())
     }
 }
@@ -183,30 +194,25 @@ struct FlagInput {
     scan: ScanMode,
 }
 
-struct TileFlagging;
-
-#[cube]
-impl Kernel for TileFlagging {
-    type Input = FlagInput;
-
-    fn execute(mut input: FlagInput, space: &Partitioning) {
-        let state = input.state.tile(space);
-        let indices = input.indices.tile(space);
-        let mut flags = Words::of(&input.flags.tile_mut(space), WORD);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let tile = group.coord(ITEM) as u32;
-                let value = input
-                    .selection
-                    .value(&state, &indices, unit.origin(ITEM) as u32);
-                #[unroll]
-                for half in 0..2usize {
-                    let nonzero = u32::cast_from(value.extract(half) != 0);
-                    let present = parallel::scan_prefix(nonzero, comptime!(input.scan), &members);
-                    if members.unit == 0 {
-                        flags.set(2 * tile + half as u32, u32::cast_from(present.total > 0));
-                    }
+#[system(raw)]
+fn flag_tiles(input: Config<FlagInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let state = input.state.tile(space);
+    let indices = input.indices.tile(space);
+    let mut flags = Words::of(&input.flags.tile_mut(space), WORD);
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let tile = group.coord(ITEM) as u32;
+            let value = input
+                .selection
+                .value(&state, &indices, unit.origin(ITEM) as u32);
+            #[unroll]
+            for half in 0..2usize {
+                let nonzero = u32::cast_from(value.extract(half) != 0);
+                let present = parallel::scan_prefix(nonzero, comptime!(input.scan), &members);
+                if members.unit == 0 {
+                    flags.set(2 * tile + half as u32, u32::cast_from(present.total > 0));
                 }
             }
         }
@@ -223,42 +229,37 @@ struct GatherInput {
     selection: GatheredRows,
 }
 
-struct TileGather;
-
-#[cube]
-impl Kernel for TileGather {
-    type Input = GatherInput;
-
-    fn execute(mut input: GatherInput, space: &Partitioning) {
-        let state = input.state.tile(space);
-        let indices = input.indices.tile(space);
-        let flags = Words::of(&input.flags.tile(space), WORD);
-        let mut packed = Words::of(&input.packed.tile_mut(space), WORD);
-        let mut written = Words::of(&input.written.tile_mut(space), WORD);
-        let halves = input.selection.halves;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let tile = group.coord(ITEM) as u32;
-                let id = unit.origin(ITEM) as u32;
-                if id == 0 {
-                    written.set(0, flags.get(halves - 1));
+#[system(raw)]
+fn gather_tiles(input: Config<GatherInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let state = input.state.tile(space);
+    let indices = input.indices.tile(space);
+    let flags = Words::of(&input.flags.tile(space), WORD);
+    let mut packed = Words::of(&input.packed.tile_mut(space), WORD);
+    let mut written = Words::of(&input.written.tile_mut(space), WORD);
+    let halves = input.selection.halves;
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let tile = group.coord(ITEM) as u32;
+            let id = unit.origin(ITEM) as u32;
+            if id == 0 {
+                written.set(0, flags.get(halves - 1));
+            }
+            let value = input.selection.value(&state, &indices, id);
+            #[unroll]
+            for half in 0..2usize {
+                let index = 2 * tile + half as u32;
+                let inclusive = flags.get(index);
+                let preceding = select(index > 0, flags.get(index - 1), 0u32);
+                let flagged = index < halves && inclusive > preceding;
+                let leading = flagged && members.unit == 0;
+                let offset = (inclusive - 1) * RECORD as u32;
+                if leading {
+                    packed.set(offset, index);
                 }
-                let value = input.selection.value(&state, &indices, id);
-                #[unroll]
-                for half in 0..2usize {
-                    let index = 2 * tile + half as u32;
-                    let inclusive = flags.get(index);
-                    let preceding = select(index > 0, flags.get(index - 1), 0u32);
-                    let flagged = index < halves && inclusive > preceding;
-                    let leading = flagged && members.unit == 0;
-                    let offset = (inclusive - 1) * RECORD as u32;
-                    if leading {
-                        packed.set(offset, index);
-                    }
-                    if flagged {
-                        packed.set(offset + 1 + members.unit, value.extract(half));
-                    }
+                if flagged {
+                    packed.set(offset + 1 + members.unit, value.extract(half));
                 }
             }
         }
@@ -271,39 +272,31 @@ struct ScatterInput {
     state: TileTensor<'static>,
     indices: TileTensor<'static>,
     rows: u32,
-    stride: u32,
+    shape: StoredShape,
     elements: u32,
     tiles: u32,
 }
 
-struct TileScatter;
-
-#[cube]
-impl Kernel for TileScatter {
-    type Input = ScatterInput;
-
-    fn execute(mut input: ScatterInput, space: &Partitioning) {
-        let packed = Words::of(&input.packed.tile(space), WORD);
-        let mut state = Words::of(&input.state.tile_mut(space), WORD);
-        let selected = SelectedWords::new(
-            Words::of(&input.indices.tile(space), WORD),
-            input.rows,
-            input.stride,
-        );
-        let tick = comptime!(TICK_WORDS as u32);
-        for group in space {
-            for unit in &group {
-                let record = group.coord(ITEM) as u32;
-                let lane = unit.coord(ITEM) as u32;
-                let offset = record * RECORD as u32;
-                let id = packed.get(offset * tick) * WIDTH as u32 + lane;
-                let present = record < input.tiles && id < input.elements;
-                if present {
-                    state.set_amount(
-                        selected.coordinate(id) * tick,
-                        packed.amount((offset + 1 + lane) * tick),
-                    );
-                }
+#[system(raw)]
+fn scatter_tiles(input: Config<ScatterInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let packed = Words::of(&input.packed.tile(space), WORD);
+    let mut state = Words::of(&input.state.tile_mut(space), WORD);
+    let selected = SelectedWords::new(
+        Words::of(&input.indices.tile(space), WORD),
+        input.rows,
+        input.shape,
+    );
+    let tick = comptime!(TICK_WORDS as u32);
+    for group in space {
+        for unit in &group {
+            let record = group.coord(ITEM) as u32;
+            let lane = unit.coord(ITEM) as u32;
+            let offset = record * RECORD as u32;
+            let id = packed.get(offset * tick) * WIDTH as u32 + lane;
+            let present = record < input.tiles && id < input.elements;
+            if present {
+                selected.store(&mut state, id, packed.amount((offset + 1 + lane) * tick));
             }
         }
     }
@@ -318,6 +311,14 @@ mod tests {
         let device = bad_econ_compute::testing::device(64)?.metered();
         let stride = 80;
         let fields = 3;
+        let shape = LedgerShape {
+            stride,
+            first_firm: 0,
+            ring: 1,
+            fields: 400,
+            firm_tail: 350,
+            final_sales: 360,
+        };
         let rows = (1..stride).step_by(2).collect::<Vec<_>>();
         let indices = device.tensor(&rows.iter().map(|&row| row as u32).collect::<Vec<_>>());
         let positions = (0..fields)
@@ -331,7 +332,7 @@ mod tests {
         expected[*positions.last().unwrap()] = 9;
         let state = device.tensor(bytemuck::cast_slice(&encode(&expected)));
         let before = device.readbacks.bytes();
-        let tiles = GatheredTiles::read(&device, &state, &indices, stride, positions.len())?;
+        let tiles = GatheredTiles::read(&device, &state, &indices, shape, positions.len())?;
         let mut selected = tiles.unpack(positions.len());
         assert_eq!(
             selected,
@@ -342,7 +343,7 @@ mod tests {
         selected[5] = u64::MAX;
         let changes = tiles.changes(&device, &selected);
         assert_eq!(changes.tiles, 2);
-        changes.apply(&device, &state, &indices, stride);
+        changes.apply(&device, &state, &indices, shape);
         for (&position, &value) in positions.iter().zip(&selected) {
             expected[position] = value;
         }

@@ -1,0 +1,49 @@
+mod emit;
+mod granted;
+mod store;
+
+pub use bad_econ_compute::storage::tiles::{Words, WordsExpand};
+pub use emit::{Emit, StreamInput, StreamInputExpand, StreamInputLaunch};
+pub use granted::{Granted, GrantedHost};
+pub use store::{Counts, DISPATCH_GROUPS, StreamStore};
+
+use crate::table::Column;
+use cubecl::prelude::*;
+use std::fmt::Debug;
+
+pub trait Record: RecordLoad {
+    const NAME: &'static str;
+    const WORDS: usize;
+    type Host: Copy + Debug + PartialEq;
+
+    fn fields() -> Vec<FieldSpan>;
+    fn decode(words: &[u32], capacity: usize, row: usize) -> Self::Host;
+    fn encode(hosts: &[Self::Host], capacity: usize) -> Vec<u32>;
+}
+
+#[cube]
+pub trait RecordLoad: CubeType + Sized + 'static {
+    fn load(words: &Words, capacity: u32, row: u32) -> Self;
+    fn store(words: &mut Words, capacity: u32, row: u32, value: Self);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FieldSpan {
+    pub start: u32,
+    pub words: u32,
+}
+
+impl FieldSpan {
+    pub fn of<F: FieldMarker>() -> Self {
+        Self {
+            start: F::START as u32,
+            words: F::Value::WORDS as u32,
+        }
+    }
+}
+
+pub trait FieldMarker: 'static {
+    type Record: Record;
+    type Value: Column;
+    const START: usize;
+}

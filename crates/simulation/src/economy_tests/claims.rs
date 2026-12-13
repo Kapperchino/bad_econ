@@ -19,7 +19,7 @@ pub(crate) mod tests {
     use bad_econ_compute::system::{Partitioning, System};
     use bad_econ_domain::Identity;
     use bad_econ_domain::Market;
-    use bad_econ_domain::{HouseholdSeed, Scenario, ScenarioConfig};
+    use bad_econ_domain::{Experiment, HouseholdSeed, Scenario, ScenarioConfig};
     use bad_econ_freight::transport::railway::freight::owners::{ShareTotal, accrue_demand};
 
     const PROBE_CONTROL_WORDS: usize = bad_econ_economy::flags::CLAIM_CAPACITY_HIGH_WORD + 1;
@@ -317,10 +317,11 @@ pub(crate) mod tests {
             )?;
             let advance = |stage| {
                 launch(
-                    DeviceEconomy {
+                    &DeviceEconomy {
                         device: &device,
                         ..simulation.world.gpu()
-                    },
+                    }
+                    .hosted(&simulation.world.economy.control, 0),
                     crate::economy_tests::freight::freight_launch(
                         simulation.markets_ref(),
                         &parameters,
@@ -496,6 +497,13 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    fn probed_economy(device: &Device) -> Result<Simulation> {
+        Simulation::new(
+            Scenario::baseline(4, 42, Experiment::Concentrated)?,
+            device.clone(),
+        )
+    }
+
     struct ClaimSortProbe {
         buffers: FreightBuffers,
         control: CubeTensor,
@@ -544,11 +552,12 @@ pub(crate) mod tests {
             device.write(&self.control, &[0; PROBE_CONTROL_WORDS]);
         }
 
-        fn sort(&self, device: &Device, execution: Execution) {
+        fn sort(&self, economy: DeviceEconomy<'_>, execution: Execution) {
+            let host = economy.hosted(&self.control, 0);
             if let (Execution::Buffered(_), 1..) = (execution, self.buffers.claim_capacity) {
-                admit_claims(device, &self.buffers, &self.control, execution);
+                admit_claims(&host, &self.buffers, execution);
             }
-            sort_buffered(device, &self.buffers, &self.control, execution);
+            sort_buffered(&host, &self.buffers, execution);
         }
 
         fn outcome(&self, device: &Device) -> Result<Vec<u32>> {
@@ -577,15 +586,16 @@ pub(crate) mod tests {
     fn block_claim_sort_preserves_stable_indices_partial_tiles_and_output_parity_on_gpu()
     -> Result<()> {
         let device = bad_econ_compute::testing::device(64)?;
+        let simulation = probed_economy(&device)?;
         for capacity in [0usize, 1, 31, 2047, 2048, 2049, 5000, 8193] {
             for count in [0, capacity.min(1), capacity / 2, capacity] {
                 let merge = ClaimSortProbe::new(&device, capacity, count, SortMethod::Merge);
                 merge.reset(&device);
-                merge.sort(&device, Execution::Immediate(Wave::Initial));
+                merge.sort(simulation.world.gpu(), Execution::Immediate(Wave::Initial));
                 let expected = merge.outcome(&device)?;
                 let blocked = ClaimSortProbe::new(&device, capacity, count, SortMethod::Block2048);
                 blocked.reset(&device);
-                blocked.sort(&device, Execution::Immediate(Wave::Initial));
+                blocked.sort(simulation.world.gpu(), Execution::Immediate(Wave::Initial));
                 let actual = blocked.outcome(&device)?;
                 assert_eq!(
                     actual, expected,
@@ -601,6 +611,7 @@ pub(crate) mod tests {
     fn empty_claim_sort_skips_dispatches_and_small_blocks_keep_their_dispatch_on_gpu() -> Result<()>
     {
         let device = bad_econ_compute::testing::device(64)?;
+        let simulation = probed_economy(&device)?;
         for sorting in [SortMethod::Merge, SortMethod::Block2048] {
             let probe = ClaimSortProbe::new(&device, 0, 0, sorting);
             let dispatches = vec![0xa5a5a5a5; DISPATCH_WORDS];
@@ -611,7 +622,7 @@ pub(crate) mod tests {
             ] {
                 probe.reset(&device);
                 device.write(&probe.buffers.dispatches, &dispatches);
-                probe.sort(&device, execution);
+                probe.sort(simulation.world.gpu(), execution);
                 assert_eq!(device.read(&probe.buffers.dispatches)?, dispatches);
                 assert_eq!(device.read(&probe.buffers.claims)?, probe.initial);
                 assert_eq!(
@@ -623,7 +634,7 @@ pub(crate) mod tests {
         for capacity in [1, 128, SORT_TILE, SORT_TILE + 1] {
             let probe = ClaimSortProbe::new(&device, capacity, capacity, SortMethod::Block2048);
             probe.reset(&device);
-            probe.sort(&device, Execution::Immediate(Wave::Initial));
+            probe.sort(simulation.world.gpu(), Execution::Immediate(Wave::Initial));
             let dispatches = device.read(&probe.buffers.dispatches)?;
             assert_eq!(
                 dispatches[DispatchSlot::BlockSort.word()] as usize,
@@ -635,7 +646,7 @@ pub(crate) mod tests {
             );
             let expected = ClaimSortProbe::new(&device, capacity, capacity, SortMethod::Merge);
             expected.reset(&device);
-            expected.sort(&device, Execution::Immediate(Wave::Initial));
+            expected.sort(simulation.world.gpu(), Execution::Immediate(Wave::Initial));
             assert_eq!(probe.outcome(&device)?, expected.outcome(&device)?);
         }
         Ok(())
@@ -644,6 +655,7 @@ pub(crate) mod tests {
     #[test]
     fn block_claim_sort_preserves_disabled_retries_and_prior_gpu_faults() -> Result<()> {
         let device = bad_econ_compute::testing::device(64)?;
+        let simulation = probed_economy(&device)?;
         for execution in [
             Execution::Buffered(Wave::Initial),
             Execution::Buffered(Wave::Retry),
@@ -661,12 +673,12 @@ pub(crate) mod tests {
                         + bad_econ_compute::storage::flags::FAULT_KINDS]
                     .copy_from_slice(&faults.words());
                 device.write(&probe.control, &control);
-                probe.sort(&device, execution);
+                probe.sort(simulation.world.gpu(), execution);
                 match (execution, faults.is_empty()) {
                     (Execution::Buffered(Wave::Initial), true) => {
                         let merge = ClaimSortProbe::new(&device, 5000, 128, SortMethod::Merge);
                         merge.reset(&device);
-                        merge.sort(&device, execution);
+                        merge.sort(simulation.world.gpu(), execution);
                         assert_eq!(probe.outcome(&device)?, merge.outcome(&device)?);
                     }
                     _ => assert_eq!(device.read(&probe.buffers.claims)?, probe.initial),

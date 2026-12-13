@@ -5,7 +5,6 @@ use crate::market::orders::{
 };
 use crate::scratch::block_slot;
 use bad_econ_compute::parallel::scatter::ScatterSlots;
-use bad_econ_compute::system::{Kernel, Partitioning};
 
 #[cube]
 fn sample_slots(actors: u32) -> ScatterSlots {
@@ -72,7 +71,7 @@ pub struct OrderFilter<'a> {
 
 #[cube]
 impl<'a> OrderFilter<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         OrderFilter::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -240,7 +239,9 @@ fn empty_order(
         && !equal(proposal_quantity(proposals, actor), zero())
         && !economy.actors.kind(peer).is_household()
         && equal(
-            economy.ledger.value_at(parameters.traded_good(), peer),
+            economy
+                .ledger
+                .good_value(GoodAccount::Inventory, parameters.traded_good(), peer),
             zero(),
         )
         && clearing::empty_seller_safe(economy, parameters, peer)
@@ -283,10 +284,8 @@ pub(super) fn fold_finished(
 
 #[derive(CubeType, CubeLaunch)]
 pub struct FilteredBoundaryInput {
-    pub config: EconomyConfig,
     pub spatial: Words,
     pub scratch: Words,
-    pub control: Box<[u32]>,
     pub dispatches: Words,
     pub parameters: EconomyParameters,
     pub preparation_resets: u32,
@@ -294,41 +293,126 @@ pub struct FilteredBoundaryInput {
     pub shape: DispatchShape,
 }
 
-pub struct FilteredBoundary;
-
-#[cube]
-impl Kernel for FilteredBoundary {
-    type Input = FilteredBoundaryInput;
-
-    fn execute(input: FilteredBoundaryInput, space: &Partitioning) {
-        let mut config = input.config;
-        let mut parameters = input.parameters;
-        parameters.refresh(&mut config);
-        let spatial = input.spatial;
-        let scratch = input.scratch;
-        let mut tiles = DispatchTiles::shaped(
-            input.control,
-            input.dispatches,
-            input.preparation_resets,
-            comptime!(input.shape),
+#[system(threads)]
+pub fn fold_filtered_orders(
+    books: Books,
+    control: Control,
+    input: Config<FilteredBoundaryInput>,
+    members: Members,
+) {
+    let mut config = books.config;
+    let mut parameters = input.value.parameters;
+    parameters.refresh(&mut config);
+    let mut tiles = DispatchTiles::shaped(
+        control.words,
+        input.value.dispatches,
+        input.value.preparation_resets,
+        comptime!(input.value.shape),
+    );
+    if tiles.control[LATCH_WORD] == 0 {
+        fold_finished(
+            &config,
+            &input.value.spatial,
+            &input.value.scratch,
+            &mut tiles.control,
+            &parameters,
+            &members,
         );
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                if tiles.control[LATCH_WORD] == 0 {
-                    fold_finished(
-                        &config,
-                        &spatial,
-                        &scratch,
-                        &mut tiles.control,
-                        &parameters,
-                        &members,
-                    );
-                }
-                if members.unit == 0 && members.group == 0 {
-                    tiles.store_dispatches();
-                }
-            }
-        }
+    }
+    if members.unit == 0 && members.group == 0 {
+        tiles.store_dispatches();
+    }
+}
+
+#[system(threads)]
+#[access(reads(Actor::cash, Actor::sales))]
+pub(super) fn limit_stocked_orders(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        OrderFilter::new(&search).stock_limits(&members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::cash,
+    Actor::grain_quote,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::pipeline,
+    Actor::price,
+    Firm::retail_quote,
+    Actor::sales
+))]
+pub(super) fn filter_stocked_buyers(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        OrderFilter::new(&search).buyers(&members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::cash,
+    Actor::grain_quote,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::pipeline,
+    Actor::price,
+    Firm::retail_quote,
+    Actor::sales
+))]
+pub(super) fn filter_empty_orders(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        OrderFilter::new(&search).orders(&members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn count_filtered_orders(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        OrderFilter::new(&search).finish(&members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn fold_filtered_counts(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let mut search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        fold_finished(
+            &search.config,
+            &search.spatial,
+            &search.scratch,
+            &mut search.control,
+            &search.parameters,
+            &members,
+        );
     }
 }

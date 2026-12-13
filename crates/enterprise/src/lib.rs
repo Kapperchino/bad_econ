@@ -1,7 +1,12 @@
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::system::Partitioning;
-use bad_econ_world::buffers::DeviceEconomy;
+use bad_econ_core::{
+    system,
+    system::{Clock, Config},
+};
+use bad_econ_world::host::{Books, EconomyHost};
 use bad_econ_world::state::*;
+use bad_econ_world::tables::{actor, firm};
 pub mod acquisitions;
 mod assets;
 pub mod formation;
@@ -22,7 +27,7 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::codes::{KernelActorKind, code_word};
 use bad_econ_compute::{
     storage::words::*,
-    system::{AsBufferArg, Binder, ITEMS, Kernel, Members, System, Tiling, word_count},
+    system::{AsBufferArg, Binder, ITEMS, Members, Tiling, word_count},
 };
 use bad_econ_domain::{
     ActorKind, Field, Good, MOVING_FARE,
@@ -125,81 +130,163 @@ pub(crate) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
 
 #[derive(CubeType, CubeLaunch)]
 struct ProposalInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
     tables: MarketTables,
     spatial: Words,
     output: Words,
     records: RecordCountBuffers,
-    day: u32,
     entrepreneurship: u32,
 }
 
-struct EnterpriseProposals;
-struct EntryQuotes;
-
-#[cube]
-impl Kernel for EntryQuotes {
-    type Input = ProposalInput;
-
-    fn execute(mut input: ProposalInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                opportunities::prepare_quotes(
-                    &economy,
-                    &input.spatial,
-                    &mut input.records.scratch,
-                    input.day,
-                    &members,
-                );
-                bad_econ_markets::households::mobility::prepare_quotes(
-                    &input.tables,
-                    &mut economy,
-                    &input.spatial,
-                    &mut input.records.scratch,
-                    input.day,
-                    &members,
-                );
-            }
-        }
-    }
+#[system(threads)]
+#[access(reads(
+    Actor::basic_first_input,
+    Actor::basic_input_ticks,
+    Actor::basic_output_ticks,
+    Actor::basic_second_input,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+fn quote_enterprise_entries(
+    books: Books,
+    input: Config<ProposalInput>,
+    clock: Clock,
+    members: Members,
+) {
+    let mut proposal = input.value;
+    let mut economy = EconomyView::of(&books);
+    opportunities::prepare_quotes(
+        &economy,
+        &proposal.spatial,
+        &mut proposal.records.scratch,
+        clock.day(),
+        &members,
+    );
+    bad_econ_markets::households::mobility::prepare_quotes(
+        &proposal.tables,
+        &mut economy,
+        &proposal.spatial,
+        &mut proposal.records.scratch,
+        clock.day(),
+        &members,
+    );
 }
 
-#[cube]
-impl Kernel for EnterpriseProposals {
-    type Input = ProposalInput;
-
-    fn execute(input: ProposalInput, space: &Partitioning) {
-        count_records(propose_enterprises(input, space), space);
-    }
-}
-
-#[cube]
-fn propose_enterprises(mut input: ProposalInput, space: &Partitioning) -> ProposedRecord {
+#[system(raw)]
+#[access(
+    reads(
+        Actor::basic_input_ticks,
+        Actor::basic_labor_minutes,
+        Actor::basic_output_ticks,
+        Firm::brokerage,
+        Actor::cash,
+        Actor::cohort_delegate,
+        Actor::demand,
+        Actor::eligible_workers,
+        Actor::employed,
+        Actor::employer,
+        Actor::enterprise_model,
+        Actor::enterprise_status,
+        Actor::equity_invested,
+        Actor::estate_settled,
+        Actor::farm_hectares,
+        Actor::first_input_cost,
+        Actor::food_access,
+        Actor::food_need,
+        Actor::food_price,
+        Actor::grain_quote,
+        Actor::grain_reserve,
+        Actor::heating_need,
+        Actor::hours,
+        Actor::household_budget,
+        Actor::income_forecast,
+        Actor::input_ticks,
+        Actor::inventory,
+        Actor::investment_firm,
+        Actor::labor_minutes,
+        Actor::land_plots,
+        Actor::landlord,
+        Actor::living_members,
+        Actor::move_due,
+        Actor::nutrition_need,
+        Actor::occupied_plots,
+        Actor::older_adults,
+        Actor::operating_reserve,
+        Actor::output_ticks,
+        Actor::pending_capacity,
+        Actor::pipeline,
+        Actor::price,
+        Actor::project_status,
+        Actor::property_region,
+        Actor::rent_arrears,
+        Firm::retail_cost,
+        Firm::retail_demand,
+        Actor::retail_open,
+        Firm::retail_quote,
+        Actor::sales,
+        Actor::shortage,
+        Actor::slots,
+        Actor::stock_coverage,
+        Actor::wage,
+        Actor::young_adults
+    ),
+    writes(
+        Actor::investment_good,
+        Actor::move_target,
+        Actor::replacement_cost,
+        Actor::second_input_cost,
+        Actor::split_person
+    )
+)]
+fn propose_enterprises(
+    books: Books,
+    input: Config<ProposalInput>,
+    clock: Clock,
+    space: &Partitioning,
+) {
+    let mut proposal = input.value;
     let mut request = 0u32;
     for group in space {
         for unit in &group {
             let members = Members::of(space, &unit);
-            let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+            let mut economy = EconomyView::of(&books);
             request = requests(
-                &input.tables,
+                &proposal.tables,
                 &mut economy,
-                &input.spatial,
-                &input.records.scratch,
-                &mut input.output,
-                input.day,
-                input.entrepreneurship,
+                &proposal.spatial,
+                &proposal.records.scratch,
+                &mut proposal.output,
+                clock.day(),
+                proposal.entrepreneurship,
                 &members,
             );
         }
     }
-    ProposedRecord {
-        buffers: input.records,
-        request,
-    }
+    count_records(
+        ProposedRecord {
+            buffers: proposal.records,
+            request,
+        },
+        space,
+    );
 }
 
 #[cube]
@@ -410,28 +497,12 @@ fn requests(
     action.bits()
 }
 
-pub fn propose(
-    DeviceEconomy {
-        device,
-        state,
-        actors,
-        config,
-    }: DeviceEconomy<'_>,
-    spatial: &CubeTensor,
-    records: RecordBuffers<'_>,
-    day: u32,
-) {
-    bad_econ_markets::market::construction::refresh(DeviceEconomy {
-        device,
-        state,
-        actors,
-        config,
-    });
+pub fn propose(host: &EconomyHost<'_>, spatial: &CubeTensor, records: RecordBuffers<'_>) {
+    bad_econ_markets::market::construction::refresh(host);
+    let device = host.device();
+    let config = host.config();
     let elements = records.requests.meta.num_elements();
     let input = |_: &Binder<'_>| ProposalInputLaunch {
-        state: state.buffer_arg(),
-        actors: actors.buffer_arg(),
-        config: config.launch(),
         tables: config.tables(),
         spatial: spatial.buffer_arg(),
         output: records.requests.buffer_arg(),
@@ -441,10 +512,9 @@ pub fn propose(
             actors: word_count(records.births) as u32,
             scan: bad_econ_compute::parallel::ScanMode::new(device),
         },
-        day,
         entrepreneurship: config.entrepreneurship,
     };
     let tiling = || Tiling::whole(ITEMS, elements, device.workgroup());
-    EntryQuotes::launch_tiled(device, tiling(), input);
-    EnterpriseProposals::launch_tiled(device, tiling(), input);
+    host.dispatch::<_, ProposalInput>(quote_enterprise_entries, tiling(), input);
+    host.dispatch::<_, ProposalInput>(propose_enterprises, tiling(), input);
 }

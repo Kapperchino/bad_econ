@@ -1,13 +1,11 @@
 use super::{INPUT_SLOTS, input_good_field};
 
 use crate::*;
-use bad_econ_compute::storage::codes::field_word;
-use bad_econ_compute::storage::codes::good_column;
 use bad_econ_compute::storage::tiles::{LocalWords, WordStore, WordStoreExpand};
 
 #[derive(CubeType, Clone, Copy)]
 struct KernelLeg {
-    field: u32,
+    field: LedgerField,
     actor: u32,
     debit: Ticks,
     credit: Ticks,
@@ -18,12 +16,11 @@ struct KernelLeg {
 #[derive(CubeType)]
 struct EventBuilder<'a> {
     bundles: &'a mut LocalWords,
-    config: &'a EconomyConfig,
     position: usize,
 }
 #[cube]
 impl<'a> EventBuilder<'a> {
-    fn new(bundles: &'a mut LocalWords, config: &'a EconomyConfig, event: u32) -> Self {
+    fn new(bundles: &'a mut LocalWords, event: u32) -> Self {
         let position = event as usize * EVENT_WORDS;
         for slot in 0u32..MAX_LEGS as u32 {
             for word in 0..LEG_WORDS {
@@ -35,7 +32,6 @@ impl<'a> EventBuilder<'a> {
         }
         EventBuilder::<'a> {
             bundles,
-            config,
             position,
         }
     }
@@ -43,7 +39,7 @@ impl<'a> EventBuilder<'a> {
         let base = self.position;
         self.bundles.put(
             (base + LegLayout::COORDINATE) as u32,
-            self.config.coordinate(leg.field, leg.actor),
+            leg.field.posted(leg.actor),
         );
         self.bundles.put(
             (base + LegLayout::DEBIT_LOW) as u32,
@@ -76,7 +72,7 @@ impl<'a> EventBuilder<'a> {
         self.position += LEG_WORDS;
     }
 
-    fn transfer(&mut self, field: u32, actor: u32, debit: Ticks, credit: Ticks) {
+    fn transfer(&mut self, field: LedgerField, actor: u32, debit: Ticks, credit: Ticks) {
         self.leg(KernelLeg {
             field,
             actor,
@@ -89,7 +85,7 @@ impl<'a> EventBuilder<'a> {
 
     fn guarded(
         &mut self,
-        field: u32,
+        field: LedgerField,
         actor: u32,
         debit: Ticks,
         credit: Ticks,
@@ -119,7 +115,7 @@ pub fn construct(
     let config = economy.ledger.config;
     if actor < parameters.count {
         let other = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
-        let mut event = EventBuilder::new(bundles, config, 0u32);
+        let mut event = EventBuilder::new(bundles, 0u32);
         let quantity = proposal_quantity(proposals, actor);
         let trip = proposals.get(proposal_word(actor, ProposalLayout::DISTANCE));
         let zero = ticks(0u32, 0u32);
@@ -133,11 +129,16 @@ pub fn construct(
                         offered_wage = quantity.extract(LOW_WORD);
                     }
                     let wage = times32(offered_wage, labor * shifts);
-                    event.transfer(field_word(Field::Cash), other, wage, zero);
-                    event.transfer(field_word(Field::Escrow), other, zero, wage);
-                    event.transfer(field_word(Field::Slots), other, ticks(shifts, 0u32), zero);
+                    event.transfer(LedgerField::of(config, Field::Cash), other, wage, zero);
+                    event.transfer(LedgerField::of(config, Field::Escrow), other, zero, wage);
                     event.transfer(
-                        field_word(Field::Time),
+                        LedgerField::of(config, Field::Slots),
+                        other,
+                        ticks(shifts, 0u32),
+                        zero,
+                    );
+                    event.transfer(
+                        LedgerField::of(config, Field::Time),
                         actor,
                         ticks(
                             (labor + ceildiv(trip, config.commute_speed) * COMMUTE_LEGS) * shifts,
@@ -146,14 +147,14 @@ pub fn construct(
                         zero,
                     );
                     event.transfer(
-                        field_word(Field::Employer),
+                        LedgerField::of(config, Field::Employer),
                         actor,
                         zero,
                         ticks(other + 1u32, 0u32),
                     );
-                    event.transfer(field_word(Field::Due), actor, zero, wage);
+                    event.transfer(LedgerField::of(config, Field::Due), actor, zero, wage);
                     event.guarded(
-                        field_word(Field::Employed),
+                        LedgerField::of(config, Field::Employed),
                         actor,
                         zero,
                         ticks(shifts, 0u32),
@@ -161,13 +162,13 @@ pub fn construct(
                         comptime!(AuthorizationFlags::EQUAL),
                     );
                     event.transfer(
-                        field_word(Field::Hours),
+                        LedgerField::of(config, Field::Hours),
                         actor,
                         zero,
                         ticks(labor * shifts, 0u32),
                     );
                     event.transfer(
-                        field_word(Field::Pipeline),
+                        LedgerField::of(config, Field::Pipeline),
                         other,
                         zero,
                         ticks(
@@ -176,7 +177,7 @@ pub fn construct(
                         ),
                     );
                     event.guarded(
-                        field_word(Field::Wage),
+                        LedgerField::of(config, Field::Wage),
                         other,
                         zero,
                         zero,
@@ -185,14 +186,19 @@ pub fn construct(
                     );
                     let mut total_used = zero;
                     for input in 0u32..INPUT_SLOTS {
-                        let good = economy.ledger.number_at(input_good_field(input), other);
+                        let good = economy.ledger.number_at(input_good_field(config, input), other);
                         if good > 0 {
                             let amount =
                                 times(economy.ledger.value(Field::InputTicks, other), shifts)
                                     .record(control);
-                            event.transfer(good, other, amount, zero);
                             event.transfer(
-                                good_column(GoodAccount::Used, good),
+                                LedgerField::good(config, GoodAccount::Inventory, good),
+                                other,
+                                amount,
+                                zero,
+                            );
+                            event.transfer(
+                                LedgerField::good(config, GoodAccount::Used, good),
                                 other,
                                 zero,
                                 amount,
@@ -200,13 +206,13 @@ pub fn construct(
                             total_used = plus(total_used, amount).record(control);
                         }
                     }
-                    event.transfer(field_word(Field::Used), other, zero, total_used);
+                    event.transfer(LedgerField::of(config, Field::Used), other, zero, total_used);
                 }
                 MarketFlag::Payroll => {
                     let mut net = quantity;
                     let prior = economy.ledger.value(Field::GrossIncome, actor);
                     event.guarded(
-                        field_word(Field::GrossIncome),
+                        LedgerField::of(config, Field::GrossIncome),
                         actor,
                         zero,
                         quantity,
@@ -220,7 +226,7 @@ pub fn construct(
                         let after = PayrollAccrual::new(accrued, members, config, control);
                         net = minus(after.net, before.net);
                         event.guarded(
-                            field_word(Field::PayrollReserve),
+                            LedgerField::of(config, Field::PayrollReserve),
                             actor,
                             before.reserve,
                             after.reserve,
@@ -228,23 +234,23 @@ pub fn construct(
                             comptime!(AuthorizationFlags::EQUAL),
                         );
                         event.transfer(
-                            field_word(Field::TaxTreasury),
+                            LedgerField::of(config, Field::TaxTreasury),
                             actor,
                             zero,
                             minus(after.tax, before.tax),
                         );
                         event.transfer(
-                            field_word(Field::ChargeTreasury),
+                            LedgerField::of(config, Field::ChargeTreasury),
                             actor,
                             zero,
                             minus(after.charge, before.charge),
                         );
                     }
-                    event.transfer(field_word(Field::Escrow), other, quantity, zero);
-                    event.transfer(field_word(Field::Due), actor, quantity, zero);
-                    event.transfer(field_word(Field::Cash), actor, zero, net);
+                    event.transfer(LedgerField::of(config, Field::Escrow), other, quantity, zero);
+                    event.transfer(LedgerField::of(config, Field::Due), actor, quantity, zero);
+                    event.transfer(LedgerField::of(config, Field::Cash), actor, zero, net);
                     event.guarded(
-                        field_word(Field::Employer),
+                        LedgerField::of(config, Field::Employer),
                         actor,
                         zero,
                         zero,
@@ -255,15 +261,15 @@ pub fn construct(
                 MarketFlag::Input(InputMarket::Construction) => {
                     let price = economy.ledger.number(Field::Price, other);
                     let cost = times(quantity, price).record(control);
-                    event.transfer(field_word(Field::Cash), actor, cost, zero);
-                    event.transfer(field_word(Field::Cash), other, zero, cost);
-                    event.transfer(field_word(Field::Pipeline), other, quantity, zero);
-                    event.transfer(field_word(Field::Construction), actor, zero, quantity);
-                    event.transfer(field_word(Field::Sales), other, zero, quantity);
-                    event.transfer(field_word(Field::Purchased), actor, zero, quantity);
+                    event.transfer(LedgerField::of(config, Field::Cash), actor, cost, zero);
+                    event.transfer(LedgerField::of(config, Field::Cash), other, zero, cost);
+                    event.transfer(LedgerField::of(config, Field::Pipeline), other, quantity, zero);
+                    event.transfer(LedgerField::of(config, Field::Construction), actor, zero, quantity);
+                    event.transfer(LedgerField::of(config, Field::Sales), other, zero, quantity);
+                    event.transfer(LedgerField::of(config, Field::Purchased), actor, zero, quantity);
                     if economy.actors.kind(actor).produces(Good::Housing) {
                         event.transfer(
-                            field_word(Field::FirstInputCost),
+                            LedgerField::of(config, Field::FirstInputCost),
                             actor,
                             economy.ledger.value(Field::FirstInputCost, actor),
                             ticks(price, 0),

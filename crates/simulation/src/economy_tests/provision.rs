@@ -13,10 +13,7 @@ use bad_econ_economy::trade::provision::*;
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
-    use bad_econ_compute::{
-        gpu::tensor::state_values,
-        storage::layout::{TICK_WORDS, encode},
-    };
+    use bad_econ_compute::storage::layout::TICK_WORDS;
     use bad_econ_domain::{
         Experiment, Field, FirmSeed, HouseholdSeed, PerGood, PerMille, Population, Position,
         RetailAccount, Scenario, ScenarioConfig, State, Technique,
@@ -29,15 +26,7 @@ pub(crate) mod tests {
     const SITE: Position = Position { x: 500, y: 500 };
 
     pub(super) fn upload(simulation: &Simulation, state: &State) {
-        let words = encode(&state_values(
-            &state.values,
-            state.actors.len(),
-            simulation.world.economy.config.state_stride as usize,
-        ));
-        simulation.world.device.write(
-            &simulation.world.economy.state,
-            bytemuck::cast_slice(&words),
-        );
+        simulation.world.write_state(&state.values);
     }
 
     fn brokered_config(

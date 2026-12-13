@@ -125,11 +125,8 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         _ => (),
     }
     let mut simulation = Simulation::new(scenario, device(64)?)?;
-    simulation.world.device.write(
-        &simulation.world.economy.state,
-        bytemuck::cast_slice(&encode(&state.values)),
-    );
-    bad_econ_freight::transport::railway::refresh_quotes(&simulation.world);
+    simulation.world.write_state(&state.values);
+    bad_econ_freight::transport::railway::refresh_quotes(&simulation.world)?;
     match case {
         DeliveryScoreCase::PenaltyWrap => {
             simulation.world.economy.config.delivery_penalty = u32::MAX
@@ -337,7 +334,7 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
     ] {
         let mut simulation = Simulation::new(scenario, device.clone())?;
         simulation.advance()?;
-        bad_econ_freight::transport::railway::refresh_quotes(&simulation.world);
+        bad_econ_freight::transport::railway::refresh_quotes(&simulation.world)?;
         let findings = device.tensor(&[0; 4]);
         let count = simulation.world.metadata.actors.len();
         DeliveryFloorCheck::launch_tiled(

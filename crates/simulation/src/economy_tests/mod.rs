@@ -7,6 +7,7 @@ mod distribution;
 mod employment;
 mod exchange;
 mod freight;
+mod fusion;
 mod layout;
 mod orders;
 mod payroll;

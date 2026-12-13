@@ -2,11 +2,17 @@ use super::ITEM;
 use bad_econ_compute::{
     Device,
     storage::{codes::code_word, rows::word_layout, segments::Segmented, tiles::Words, words::*},
-    system::{AsBufferArg, Kernel, Partitioning, System, Tiling},
+    system::{AsBufferArg, Members, Tiling},
+};
+use bad_econ_core::{
+    system,
+    system::{Clock, Config},
 };
 use bad_econ_domain::{Field, State, enterprise::EnterpriseState};
-use bad_econ_world::configuration::{Configuration, EconomyConfig, HomeProduction};
+use bad_econ_world::configuration::HomeProduction;
+use bad_econ_world::host::{Books, EconomyHost};
 use bad_econ_world::state::*;
+use bad_econ_world::tables::actor;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::collections::BTreeMap;
@@ -61,9 +67,10 @@ impl OwnerGroups {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(CubeType, CubeLaunch)]
 struct OwnerTable {
     words: Words,
+    groups: u32,
 }
 
 #[cube]
@@ -76,6 +83,31 @@ impl OwnerTable {
     fn firm(&self, start: u32, index: u32) -> u32 {
         self.words.get(start + index)
     }
+
+    fn assign(&self, ledger: &mut Ledger<'_>, day: u32, group: u32) {
+        let config = ledger.config;
+        if group < self.groups && comptime!(config.home_production == HomeProduction::Available) {
+            let owner = self.field(group, OwnerGroup::OWNER);
+            let start = self.field(group, OwnerGroup::START);
+            let end = self.field(group, OwnerGroup::END);
+            let mut active = 0;
+            for offset in 0..end - start {
+                let firm = self.firm(start, (offset + day) % (end - start));
+                let status = ledger.code::<EnterpriseState>(firm);
+                if status.bits() != code_word::<EnterpriseState>(EnterpriseState::Closed)
+                    && active == 0
+                {
+                    active = firm + 1;
+                }
+            }
+            let living = ledger.value(Field::LivingMembers, owner);
+            ledger.set(
+                Field::InvestmentFirm,
+                owner,
+                ticks(select(equal(living, zero()), 0, active), 0),
+            );
+        }
+    }
 }
 
 pub struct EnterpriseManagement {
@@ -83,35 +115,14 @@ pub struct EnterpriseManagement {
     firms: CubeTensor,
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub struct AssignmentInput {
-    state: Words,
-    config: EconomyConfig,
-    firms: Words,
-    groups: u32,
-    day: u32,
-}
-
-#[cube]
-impl Kernel for EnterpriseManagement {
-    type Input = AssignmentInput;
-
-    fn execute(input: AssignmentInput, space: &Partitioning) {
-        let config = input.config;
-        let mut ledger = Ledger::new(&input.state, &config);
-        let firms = OwnerTable { words: input.firms };
-        for group in space {
-            for unit in &group {
-                assign(
-                    &mut ledger,
-                    &firms,
-                    input.groups,
-                    input.day,
-                    unit.origin(ITEM) as u32,
-                );
-            }
-        }
-    }
+#[system(threads)]
+#[access(
+    reads(Actor::enterprise_status, Actor::living_members),
+    writes(Actor::investment_firm)
+)]
+fn assign_owner_firms(books: Books, firms: Config<OwnerTable>, clock: Clock, members: Members) {
+    let mut ledger = Ledger::new(&books.words, &books.config);
+    firms.value.assign(&mut ledger, clock.day(), members.item);
 }
 
 impl EnterpriseManagement {
@@ -123,44 +134,16 @@ impl EnterpriseManagement {
         }
     }
 
-    pub fn assign(&self, device: &Device, state: &CubeTensor, config: &Configuration, day: u32) {
+    pub fn assign(&self, host: &EconomyHost<'_>) {
         if self.groups > 0 {
-            Self::launch_tiled(
-                device,
-                Tiling::over(ITEM, self.groups as usize, device.workgroup()),
-                |_| AssignmentInputLaunch {
-                    state: state.buffer_arg(),
-                    config: config.launch(),
-                    firms: self.firms.buffer_arg(),
+            host.dispatch::<_, OwnerTable>(
+                assign_owner_firms,
+                Tiling::over(ITEM, self.groups as usize, host.device().workgroup()),
+                |_| OwnerTableLaunch {
+                    words: self.firms.buffer_arg(),
                     groups: self.groups,
-                    day,
                 },
             );
         }
-    }
-}
-
-#[cube]
-fn assign(ledger: &mut Ledger<'_>, firms: &OwnerTable, groups: u32, day: u32, group: u32) {
-    let config = ledger.config;
-    if group < groups && comptime!(config.home_production == HomeProduction::Available) {
-        let owner = firms.field(group, OwnerGroup::OWNER);
-        let start = firms.field(group, OwnerGroup::START);
-        let end = firms.field(group, OwnerGroup::END);
-        let mut active = 0;
-        for offset in 0..end - start {
-            let firm = firms.firm(start, (offset + day) % (end - start));
-            let status = ledger.code::<EnterpriseState>(firm);
-            if status.bits() != code_word::<EnterpriseState>(EnterpriseState::Closed) && active == 0
-            {
-                active = firm + 1;
-            }
-        }
-        let living = ledger.value(Field::LivingMembers, owner);
-        ledger.set(
-            Field::InvestmentFirm,
-            owner,
-            ticks(select(equal(living, zero()), 0, active), 0),
-        );
     }
 }

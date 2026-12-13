@@ -1,24 +1,19 @@
 use super::*;
-use crate::buffers::DeviceEconomy;
-use bad_econ_compute::{
-    Device, parallel,
-    system::{Partitioning, System, Tiling, active_walk},
-};
+use bad_econ_compute::parallel;
 use bad_econ_domain::codes::word_codes;
 use burn_wgpu::CubeTensor;
 
 const SMALL_BATCH: u32 = 32;
 
 pub fn discovery_dispatch(
-    device: &Device,
-    config: &Configuration,
+    host: &EconomyHost<'_>,
     dispatches: &CubeTensor,
     buyers: SearchBuyers,
     width: u32,
 ) -> Tiling {
-    PrepareDiscovery::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-        PrepareDiscoveryInputLaunch {
-            config: config.launch(),
+    let config = host.config();
+    host.dispatch::<_, DiscoveryInput>(count_discoveries, Tiling::whole(ITEMS, 1, 1), |_| {
+        DiscoveryInputLaunch {
             tables: config.commercial_tables(),
             dispatches: dispatches.buffer_arg(),
             buyers,
@@ -33,34 +28,31 @@ pub fn discovery_dispatch(
 }
 
 pub fn allocate_grouped(
-    gpu: DeviceEconomy<'_>,
+    host: &EconomyHost<'_>,
     parameters: &EconomyParameters,
     buyers: SearchBuyers,
 ) {
-    let device = gpu.device;
-    let brokers = gpu.config.broker_directory.len();
-    CompactRequests::launch_tiled(
-        device,
-        Tiling::whole(ITEMS, brokers + 1, MAX_WORKGROUP_SIZE),
-        |_| CompactRequestsInputLaunch {
-            config: gpu.config.launch(),
-            tables: gpu.config.commercial_tables(),
+    let device = host.device();
+    let config = host.config();
+    host.dispatch::<_, RequestInput>(
+        group_requests,
+        Tiling::whole(ITEMS, config.broker_directory.len() + 1, MAX_WORKGROUP_SIZE),
+        |_| RequestInputLaunch {
+            tables: config.commercial_tables(),
             buyers,
             scan: parameters.scan,
         },
     );
-    AllocateGroups::launch_tiled(
-        device,
+    host.dispatch::<_, AllocationInput>(
+        allocate_requests,
         Tiling::whole(
             ITEMS,
-            (gpu.config.actors - gpu.config.first_firm).max(1) as usize
-                * device.workgroup() as usize,
+            (config.actors - config.first_firm).max(1) as usize * device.workgroup() as usize,
             device.workgroup(),
         )
         .persistent(device),
-        |_| AllocateGroupsInputLaunch {
-            config: gpu.config.launch(),
-            tables: gpu.config.commercial_tables(),
+        |_| AllocationInputLaunch {
+            tables: config.commercial_tables(),
             parameters: parameters.launch(),
             buyers,
         },
@@ -68,32 +60,21 @@ pub fn allocate_grouped(
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct PrepareDiscoveryInput {
-    config: EconomyConfig,
+struct DiscoveryInput {
     tables: MarketTables,
     dispatches: Words,
     #[cube(comptime)]
     buyers: SearchBuyers,
 }
 
-struct PrepareDiscovery;
-
-#[cube]
-impl Kernel for PrepareDiscovery {
-    type Input = PrepareDiscoveryInput;
-
-    fn execute(mut input: PrepareDiscoveryInput, space: &Partitioning) {
-        let tables = &input.tables;
-        for group in space {
-            for _unit in &group {
-                let count = match comptime!(input.buyers) {
-                    SearchBuyers::BrokerRetries => retries(&input.config, tables),
-                    SearchBuyers::Prepared => discoveries(&input.config, tables),
-                };
-                orders::store_dispatch(&mut input.dispatches, orders::DISCOVERY_DISPATCH, count);
-            }
-        }
-    }
+#[system(threads)]
+fn count_discoveries(books: Books, input: Config<DiscoveryInput>) {
+    let mut input = input.value;
+    let count = match comptime!(input.buyers) {
+        SearchBuyers::BrokerRetries => retries(&books.config, &input.tables),
+        SearchBuyers::Prepared => discoveries(&books.config, &input.tables),
+    };
+    orders::store_dispatch(&mut input.dispatches, orders::DISCOVERY_DISPATCH, count);
 }
 
 #[cube]
@@ -309,8 +290,7 @@ impl BatchVisitor for RequestCounts {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct CompactRequestsInput {
-    config: EconomyConfig,
+struct RequestInput {
     tables: MarketTables,
     #[cube(comptime)]
     buyers: SearchBuyers,
@@ -318,51 +298,41 @@ struct CompactRequestsInput {
     scan: parallel::ScanMode,
 }
 
-struct CompactRequests;
-
-#[cube]
-impl Kernel for CompactRequests {
-    type Input = CompactRequestsInput;
-
-    fn execute(mut input: CompactRequestsInput, space: &Partitioning) {
-        let config = &input.config;
-        let tables = &mut input.tables;
-        let table = PriceTable::new(config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let slot = members.item;
-                let count = tables.price_table
-                    [counter(config, comptime!(RequestQueue::of(input.buyers).count))];
-                let mut requests = RequestCounts::new(slot, config.brokers, comptime!(input.scan));
-                visit_queue::<RequestCounts>(
-                    config,
-                    tables,
-                    queue(config),
-                    count,
-                    &mut requests,
-                    comptime!(LIST_BATCH),
-                    &members,
-                );
-                if slot <= config.brokers {
-                    tables.price_table[table.request_groups().starts + slot as usize] =
-                        requests.below;
-                }
-                if slot < config.brokers {
-                    tables.commercial_mut().brokers[BrokerTable::new(config).row(slot)
-                        + comptime!(RequestQueue::of(input.buyers).size as usize)] = requests.rank;
-                }
-                if members.item == 0 {
-                    tables.price_table[table.requests()] = requests.listed;
-                    if comptime!(input.buyers == SearchBuyers::BrokerRetries) {
-                        tables.price_table[counter(config, comptime!(Counter::RetryRequests))] =
-                            requests.listed;
-                    }
-                }
-                requests.place(config, tables, queue(config), count, &members);
-            }
+#[system(threads)]
+fn group_requests(books: Books, mut input: Config<RequestInput>, members: Members) {
+    let config = &books.config;
+    let tables = &mut input.value.tables;
+    let table = PriceTable::new(config);
+    let slot = members.item;
+    let count = tables.price_table[counter(
+        config,
+        comptime!(RequestQueue::of(input.value.buyers).count),
+    )];
+    let mut requests = RequestCounts::new(slot, config.brokers, comptime!(input.value.scan));
+    visit_queue::<RequestCounts>(
+        config,
+        tables,
+        queue(config),
+        count,
+        &mut requests,
+        comptime!(LIST_BATCH),
+        &members,
+    );
+    if slot <= config.brokers {
+        tables.price_table[table.request_groups().starts + slot as usize] = requests.below;
+    }
+    if slot < config.brokers {
+        tables.commercial_mut().brokers[BrokerTable::new(config).row(slot)
+            + comptime!(RequestQueue::of(input.value.buyers).size as usize)] = requests.rank;
+    }
+    if members.item == 0 {
+        tables.price_table[table.requests()] = requests.listed;
+        if comptime!(input.value.buyers == SearchBuyers::BrokerRetries) {
+            tables.price_table[counter(config, comptime!(Counter::RetryRequests))] =
+                requests.listed;
         }
     }
+    requests.place(config, tables, queue(config), count, &members);
 }
 
 #[derive(CubeType)]
@@ -582,44 +552,39 @@ fn allocate_list(
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct AllocateGroupsInput {
-    config: EconomyConfig,
+struct AllocationInput {
     tables: MarketTables,
     parameters: EconomyParameters,
     #[cube(comptime)]
     buyers: SearchBuyers,
 }
 
-struct AllocateGroups;
-
-#[cube]
-impl Kernel for AllocateGroups {
-    type Input = AllocateGroupsInput;
-
-    fn execute(mut input: AllocateGroupsInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        let config = &input.config;
-        let tables = &mut input.tables;
-        let parameters = &input.parameters;
-        let requests = PriceTable::new(config).request_groups();
-        let listed = tables.price_table[requests.starts + config.brokers as usize];
-        for group in active_walk(space, listed) {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let slot = requests.key(tables, members.group);
-                if members.group == 0 || requests.key(tables, max(members.group, 1) - 1) != slot {
-                    allocate_broker(
-                        config,
-                        tables,
-                        parameters,
-                        slot,
-                        comptime!(input.buyers),
-                        &members,
-                    );
-                }
+#[system(raw)]
+fn allocate_requests(books: Books, input: Config<AllocationInput>, space: &Partitioning) {
+    let mut config = books.config;
+    let mut input = input.value;
+    input.parameters.refresh(&mut config);
+    let config = &config;
+    let tables = &mut input.tables;
+    let parameters = &input.parameters;
+    let requests = PriceTable::new(config).request_groups();
+    let listed = tables.price_table[requests.starts + config.brokers as usize];
+    for group in active_walk(space, listed) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let slot = requests.key(tables, members.group);
+            if members.group == 0 || requests.key(tables, max(members.group, 1) - 1) != slot {
+                allocate_broker(
+                    config,
+                    tables,
+                    parameters,
+                    slot,
+                    comptime!(input.buyers),
+                    &members,
+                );
             }
-            sync_cube();
         }
+        sync_cube();
     }
 }
 

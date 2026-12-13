@@ -35,7 +35,7 @@ pub struct LocalShops<'a> {
 
 #[cube]
 impl<'a> LocalShops<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         LocalShops::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -220,7 +220,7 @@ pub struct LocalSearch<'a> {
 
 #[cube]
 impl<'a> LocalSearch<'a> {
-    pub(super) fn new(input: &'a SearchInput) -> Self {
+    pub(super) fn new(input: &'a MarketSearch) -> Self {
         LocalSearch::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -449,5 +449,110 @@ impl<'a> LocalSearch<'a> {
                 members,
             );
         }
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(super) fn index_staple_shops(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        WholesaleOffers::new(&search).refresh_offers(&members);
+        LocalShops::new(&search).index_staple_shops(&members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(Actor::enterprise_model))]
+pub(super) fn index_local_shops(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        LocalShops::new(&search).index_pickups(&members);
+    }
+}
+
+#[system(raw)]
+#[access(reads(
+    Actor::enterprise_model,
+    Actor::grain_quote,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::pipeline,
+    Actor::price,
+    Firm::retail_quote,
+    Actor::sales
+))]
+pub(super) fn collect_staple_orders(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    let active = search.queued_groups(space);
+    for group in active_walk(space, active) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if search.running() {
+                LocalSearch::new(&search)
+                    .collect_local(comptime!(LocalCollection::Staple), &members);
+            }
+        }
+        sync_cube();
+    }
+}
+
+#[system(raw)]
+#[access(reads(Actor::enterprise_model))]
+pub(super) fn collect_local_orders(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    let active = search.queued_groups(space);
+    for group in active_walk(space, active) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if search.running() {
+                LocalSearch::new(&search)
+                    .collect_local(comptime!(LocalCollection::Local), &members);
+            }
+        }
+        sync_cube();
     }
 }

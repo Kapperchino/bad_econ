@@ -1,15 +1,19 @@
-use crate::buffers::DeviceEconomy;
 use crate::configuration::Configuration;
 use crate::transport::{Delivery, Mode, Route, TransportMode, travel_days};
 use crate::world::World;
 
 use crate::*;
+use anyhow::Result;
 use bad_econ_compute::Device;
 use bad_econ_compute::capabilities::{Platform, SIMDGROUP_WIDTH};
 use bad_econ_compute::storage::codes::code_word;
-use bad_econ_compute::system::{Kernel, Partitioning};
+use bad_econ_core::{system, system::Clock};
 use bad_econ_domain::enterprise::EnterpriseState;
-use bad_econ_domain::railway::{RailCapacityField, RouteStorage};
+use bad_econ_domain::railway::{MAINTENANCE_TRACK_UNITS, RailCapacityField, RouteStorage};
+use bad_econ_world::{
+    host::{Books, Control, EconomyHost},
+    tables::actor,
+};
 use burn_wgpu::CubeTensor;
 
 fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
@@ -53,173 +57,184 @@ pub enum RailStage {
     Close,
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum RailPass {
-    Infrastructure,
-    DormantDemand,
-    Access,
-    DirtyCarriers,
-    PrepareRoutes,
-    Routes,
-    RoutesPlane,
-    Quotes,
-    Inbound,
-    CompleteQuotes,
-    Close,
+#[system(threads)]
+#[access(
+    reads(
+        Actor::enterprise_model,
+        Actor::enterprise_status,
+        Actor::labor_minutes,
+        Actor::occupied_plots,
+        Actor::output_ticks,
+        Actor::plan,
+        Actor::slots
+    ),
+    writes(
+        Actor::crew_minutes,
+        Actor::goods_used,
+        Actor::inventory,
+        Actor::produced,
+        Actor::rail_built,
+        Actor::rail_capacity,
+        Actor::rail_ledger,
+        Actor::rail_operating,
+        Actor::rail_revenue,
+        Actor::unscaled_produced,
+        Actor::used
+    )
+)]
+fn operate_railways(books: Books, mut control: Control, clock: Clock, members: Members) {
+    let mut economy = EconomyView::of(&books);
+    infrastructure(
+        &mut economy,
+        &mut control.words,
+        &members,
+        clock.day() % comptime!(MAINTENANCE_TRACK_UNITS),
+    );
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct RailInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
-    control: Box<[u32]>,
-    cycle: u32,
-    #[cube(comptime)]
-    stage: RailPass,
+#[system(threads)]
+#[access(reads(Actor::inventory), writes(Actor::rail_ledger))]
+fn record_dormant_demand(books: Books, members: Members) {
+    dormant_demand(&mut Ledger::new(&books.words, &books.config), &members);
 }
 
-struct RailSystem;
-#[cube]
-impl Kernel for RailSystem {
-    type Input = RailInput;
+#[system(threads)]
+fn locate_nearest_stations(mut books: Books, members: Members) {
+    rail_network::refresh_access(
+        &mut books.config.transport.rail,
+        &books.actors,
+        books.config.actors,
+        &members,
+    );
+}
 
-    fn execute(mut input: RailInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let levels = LedgerColumn::new(&input.state, &input.config, Field::RailOperating);
-                match comptime!(input.stage) {
-                    RailPass::Infrastructure => infrastructure(
-                        &mut EconomyView::new(&input.state, &input.actors, &input.config),
-                        &mut input.control,
-                        &members,
-                        input.cycle,
+#[system(threads)]
+#[access(reads(Actor::rail_operating))]
+fn flag_dirty_carriers(mut books: Books, members: Members) {
+    let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
+    rail_network::mark_dirty_carriers(&mut books.config.transport.rail, &levels, &members);
+}
+
+#[system(threads)]
+#[access(reads(Actor::rail_operating))]
+fn prepare_carrier_routes(mut books: Books, members: Members) {
+    let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
+    rail_network::prepare_routes(&mut books.config.transport.rail, &levels, &members);
+}
+
+#[system(threads)]
+#[access(reads(Actor::rail_operating))]
+fn rebuild_carrier_routes(mut books: Books, members: Members) {
+    let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
+    rail_network::rebuild_routes(&mut books.config.transport.rail, &levels, &members);
+}
+
+#[system(threads)]
+#[access(reads(Actor::rail_operating))]
+fn rebuild_carrier_routes_in_planes(mut books: Books, members: Members) {
+    let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
+    rail_network::rebuild_routes_plane(&mut books.config.transport.rail, &levels, &members);
+}
+
+#[system(threads)]
+fn quote_rail_routes(mut books: Books, members: Members) {
+    rail_network::refresh_quotes(
+        &mut books.config.transport.rail,
+        books.config.ring,
+        books.config.shipment_speed,
+        &members,
+    );
+}
+
+#[system(threads)]
+fn mark_inbound_stations(mut books: Books, members: Members) {
+    rail_network::refresh_inbound(
+        &mut books.config.transport.rail,
+        books.config.ring,
+        &members,
+    );
+}
+
+#[system(threads)]
+fn complete_rail_quotes(mut books: Books, members: Members) {
+    rail_network::complete_quotes(&mut books.config.transport.rail, &members);
+}
+
+#[system(threads)]
+#[access(
+    reads(Actor::enterprise_status),
+    writes(
+        Actor::goods_used,
+        Actor::inventory,
+        Actor::rail_ledger,
+        Actor::rail_operating,
+        Actor::used
+    )
+)]
+fn close_railways(books: Books, mut control: Control, members: Members) {
+    close(
+        &mut Ledger::new(&books.words, &books.config),
+        &mut control.words,
+        &members,
+    );
+}
+
+pub fn launch(host: &EconomyHost<'_>, stage: RailStage) {
+    let device = host.device();
+    let config = host.config();
+    let topology = &config.transport.rail.topology;
+    let workgroup = device.workgroup();
+    let tiled = |count: u32| Tiling::whole(ITEMS, count as usize, workgroup);
+    if topology.company_count > 0 {
+        match stage {
+            RailStage::Infrastructure => {
+                host.run_tiled(operate_railways, tiled(topology.company_count * workgroup))
+            }
+            RailStage::DormantDemand => {
+                host.run_tiled(record_dormant_demand, tiled(topology.region_count))
+            }
+            RailStage::Access => host.run_tiled(locate_nearest_stations, tiled(config.actors)),
+            RailStage::Routes => {
+                host.run_tiled(
+                    flag_dirty_carriers,
+                    tiled(topology.company_count * workgroup),
+                );
+                host.run_tiled(prepare_carrier_routes, tiled(1));
+                match device.capabilities.platform {
+                    Platform::MetalSimdgroups => host.run_tiled(
+                        rebuild_carrier_routes_in_planes,
+                        tiled(topology.route_rows * ROUTE_PLANE),
                     ),
-                    RailPass::DormantDemand => {
-                        dormant_demand(&mut Ledger::new(&input.state, &input.config), &members)
+                    Platform::Metal | Platform::Wgpu => {
+                        host.run_tiled(rebuild_carrier_routes, tiled(topology.route_rows))
                     }
-                    RailPass::Access => rail_network::refresh_access(
-                        &mut input.config.transport.rail,
-                        &input.actors,
-                        input.config.actors,
-                        &members,
-                    ),
-                    RailPass::DirtyCarriers => rail_network::mark_dirty_carriers(
-                        &mut input.config.transport.rail,
-                        &levels,
-                        &members,
-                    ),
-                    RailPass::PrepareRoutes => rail_network::prepare_routes(
-                        &mut input.config.transport.rail,
-                        &levels,
-                        &members,
-                    ),
-                    RailPass::Routes => rail_network::rebuild_routes(
-                        &mut input.config.transport.rail,
-                        &levels,
-                        &members,
-                    ),
-                    RailPass::RoutesPlane => rail_network::rebuild_routes_plane(
-                        &mut input.config.transport.rail,
-                        &levels,
-                        &members,
-                    ),
-                    RailPass::Quotes => rail_network::refresh_quotes(
-                        &mut input.config.transport.rail,
-                        input.config.ring,
-                        input.config.shipment_speed,
-                        &members,
-                    ),
-                    RailPass::Inbound => rail_network::refresh_inbound(
-                        &mut input.config.transport.rail,
-                        input.config.ring,
-                        &members,
-                    ),
-                    RailPass::CompleteQuotes => {
-                        rail_network::complete_quotes(&mut input.config.transport.rail, &members)
-                    }
-                    RailPass::Close => close(
-                        &mut Ledger::new(&input.state, &input.config),
-                        &mut input.control,
-                        &members,
-                    ),
                 }
             }
-        }
-    }
-}
-
-pub fn launch(
-    DeviceEconomy {
-        device,
-        state,
-        actors,
-        config,
-    }: DeviceEconomy<'_>,
-    control: &CubeTensor,
-    stage: RailStage,
-    cycle: u32,
-) {
-    let topology = &config.transport.rail.topology;
-    if topology.company_count > 0 {
-        let routes = match device.capabilities.platform {
-            Platform::MetalSimdgroups => RailPass::RoutesPlane,
-            Platform::Metal | Platform::Wgpu => RailPass::Routes,
-        };
-        let planned = [RailPass::DirtyCarriers, RailPass::PrepareRoutes, routes];
-        let passes: &[RailPass] = match stage {
-            RailStage::Infrastructure => &[RailPass::Infrastructure],
-            RailStage::DormantDemand => &[RailPass::DormantDemand],
-            RailStage::Access => &[RailPass::Access],
-            RailStage::Routes => &planned,
-            RailStage::Quotes => match topology.indexing {
-                RouteStorage::Indexed => &[
-                    RailPass::Quotes,
-                    RailPass::Inbound,
-                    RailPass::CompleteQuotes,
-                ],
-                RouteStorage::Dense => &[RailPass::Quotes, RailPass::CompleteQuotes],
-            },
-            RailStage::Close => &[RailPass::Close],
-        };
-        for &stage in passes {
-            let count = match stage {
-                RailPass::Infrastructure | RailPass::DirtyCarriers => {
-                    topology.company_count * device.workgroup()
+            RailStage::Quotes => {
+                host.run_tiled(
+                    quote_rail_routes,
+                    tiled(topology.nodes * topology.nodes * config.ring),
+                );
+                match topology.indexing {
+                    RouteStorage::Indexed => {
+                        host.run_tiled(mark_inbound_stations, tiled(topology.nodes))
+                    }
+                    RouteStorage::Dense => (),
                 }
-                RailPass::Close => topology.company_count,
-                RailPass::DormantDemand => topology.region_count,
-                RailPass::Access => config.actors,
-                RailPass::Routes => topology.route_rows,
-                RailPass::RoutesPlane => topology.route_rows * ROUTE_PLANE,
-                RailPass::Inbound => topology.nodes,
-                RailPass::Quotes => topology.nodes * topology.nodes * config.ring,
-                RailPass::PrepareRoutes | RailPass::CompleteQuotes => 1,
-            };
-            RailSystem::launch_tiled(
-                device,
-                Tiling::whole(ITEMS, count as usize, device.workgroup()),
-                |_| RailInputLaunch {
-                    state: state.buffer_arg(),
-                    actors: actors.buffer_arg(),
-                    config: config.launch(),
-                    control: control.buffer_arg(),
-                    cycle,
-                    stage,
-                },
-            );
+                host.run_tiled(complete_rail_quotes, tiled(1));
+            }
+            RailStage::Close => host.run_tiled(close_railways, tiled(topology.company_count)),
         }
     }
 }
 
-pub fn run(world: &World, stage: RailStage) {
-    let cycle = world.clock.day % u64::from(bad_econ_domain::railway::MAINTENANCE_TRACK_UNITS);
-    launch(world.gpu(), &world.economy.control, stage, cycle as u32);
+pub fn run(world: &World, stage: RailStage) -> Result<()> {
+    launch(&world.hosted()?, stage);
+    Ok(())
 }
 
-pub fn refresh_quotes(world: &World) {
+pub fn refresh_quotes(world: &World) -> Result<()> {
     [RailStage::Access, RailStage::Routes, RailStage::Quotes]
         .into_iter()
-        .for_each(|stage| run(world, stage));
+        .try_for_each(|stage| run(world, stage))
 }

@@ -127,12 +127,12 @@ impl FirmPolicy {
         let mut cost = zero();
         #[unroll]
         for input in 0..2u32 {
-            if ledger.number_at(field_word(Field::FirstInput) + input, firm) > 0 {
+            if ledger.number_at(LedgerField::member(ledger.config, Field::FirstInput, input), firm) > 0 {
                 cost = plus(
                     cost,
                     times32(
                         inputs,
-                        ledger.number_at(field_word(Field::FirstInputCost) + input, firm),
+                        ledger.number_at(LedgerField::member(ledger.config, Field::FirstInputCost, input), firm),
                     ),
                 )
                 .record(control);
@@ -189,8 +189,7 @@ impl FirmPolicy {
         let firm = self.firm;
         let config = ledger.config;
         let replacement = ledger.value_at(
-            config.fields
-                - comptime!(bad_econ_domain::RetailHistory::ReplacementExpense.offset() as u32),
+            LedgerField::history(config, bad_econ_domain::RetailHistory::ReplacementExpense),
             firm,
         );
         let shifts = ledger.number(Field::Plan, firm) - ledger.number(Field::Slots, firm);
@@ -325,7 +324,7 @@ impl FirmPolicy {
         for input in 0..2u32 {
             let good = economy
                 .ledger
-                .number_at(comptime!(recipe.first_input() as u32) + input, firm);
+                .number_at(LedgerField::member(config, recipe.first_input(), input), firm);
             if good > 0 {
                 packets = minimum(
                     packets,
@@ -356,7 +355,7 @@ impl FirmPolicy {
         for input in 0..2u32 {
             let good = economy
                 .ledger
-                .number_at(field_word(Field::FirstInput) + input, firm);
+                .number_at(LedgerField::member(economy.ledger.config, Field::FirstInput, input), firm);
             if good > 0 {
                 available = available
                     && !lt(
@@ -379,11 +378,11 @@ impl FirmPolicy {
         if method > 0 && (!available || !equipped || constrained) {
             for field in 0..ProductionRecipe::FIELDS {
                 let basic = economy.ledger.value_at(
-                    comptime!(ProductionRecipe::Basic.labor() as u32) + field,
+                    LedgerField::member(economy.ledger.config, ProductionRecipe::Basic.labor(), field),
                     firm,
                 );
                 economy.ledger.set_at(
-                    comptime!(ProductionRecipe::Active.labor() as u32) + field,
+                    LedgerField::member(economy.ledger.config, ProductionRecipe::Active.labor(), field),
                     firm,
                     basic,
                 );

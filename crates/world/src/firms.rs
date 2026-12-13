@@ -173,7 +173,7 @@ pub fn daily_handling_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
 pub fn handling_demand(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Ticks {
     let ledger = &economy.ledger;
     let primary = economy.actors.kind(firm).bits();
-    let stock = ledger.value_at(primary, firm);
+    let stock = ledger.good_value(GoodAccount::Inventory, primary, firm);
     let mut demand = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
     if primary == good_word(Good::Grain) {
         let days = max(
@@ -190,10 +190,10 @@ pub fn handling_demand(economy: &EconomyView<'_>, control: &mut [u32], firm: u32
     for good in 1..Good::COUNT as u32 + 1 {
         if good != primary {
             let forecast = ledger.value_at(
-                crate::columns::retail_field(ledger.config, good, comptime!(RetailAccount::Demand)),
+                LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Demand)),
                 firm,
             );
-            let stock = ledger.value_at(good, firm);
+            let stock = ledger.good_value(GoodAccount::Inventory, good, firm);
             total = plus(total, minimum(stock, maximum(forecast, ticks(1, 0)))).record(control);
         }
     }

@@ -12,15 +12,15 @@ pub(super) struct Sellers {
 }
 
 pub(super) fn settle(
-    bids: &ProducerBids,
-    gpu: DeviceEconomy<'_>,
-    control: &CubeTensor,
+    host: &EconomyHost<'_>,
     parameters: &EconomyParameters,
     claims: &ScatterGroups,
     sellers: Sellers,
 ) {
-    let device = gpu.device;
-    let keys = bids.count * gpu.config.ring as usize;
+    let device = host.device();
+    let config = host.config();
+    let bids = &config.producer_bids;
+    let keys = bids.count * config.ring as usize;
     let sums = Folds {
         first: Reduction::Sum,
         second: Reduction::Sum,
@@ -45,27 +45,20 @@ pub(super) fn settle(
         keys,
     );
     let input = || ClaimInputLaunch {
-        state: gpu.state.buffer_arg(),
-        actors: gpu.actors.buffer_arg(),
-        config: gpu.config.launch(),
-        tables: gpu.config.tables(),
+        tables: config.tables(),
         firms: bids.count as u32,
         first_seller: sellers.first,
         bids: bids.bids.buffer_arg(),
         claims: claims.buffer.buffer_arg(),
         deliveries: deliveries.buffer.buffer_arg(),
         collection: bids.collection.buffer_arg(),
-        inbox: gpu.config.market_table.buffer_arg(),
-        control: control.buffer_arg(),
+        inbox: config.market_table.buffer_arg(),
         parameters: parameters.launch(),
     };
-    FillClaims::launch_tiled(
-        device,
-        Tiling::whole(ITEMS, bids.count, device.workgroup()),
-        |_| input(),
-    );
-    SettleClaims::launch_tiled(
-        device,
+    let each_bid = || Tiling::whole(ITEMS, bids.count, device.workgroup());
+    host.dispatch::<_, ClaimInput>(fill_grain_claims, each_bid(), |_| input());
+    host.dispatch::<_, ClaimInput>(
+        settle_grain_claims,
         Tiling::whole(ITEMS, sellers.candidates, device.workgroup()),
         |_| input(),
     );
@@ -79,11 +72,7 @@ pub(super) fn settle(
             secondary: 0,
         },
     );
-    ReceiveClaims::launch_tiled(
-        device,
-        Tiling::whole(ITEMS, bids.count, device.workgroup()),
-        |_| input(),
-    );
+    host.dispatch::<_, ClaimInput>(receive_grain_claims, each_bid(), |_| input());
 }
 
 #[cube]
@@ -150,9 +139,6 @@ impl ClaimLayout {
 
 #[derive(CubeType, CubeLaunch)]
 struct ClaimInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
     tables: MarketTables,
     firms: u32,
     first_seller: u32,
@@ -161,97 +147,88 @@ struct ClaimInput {
     deliveries: Words,
     collection: Words,
     inbox: Words,
-    control: Box<[u32]>,
     parameters: EconomyParameters,
 }
 
-struct FillClaims;
-
-#[cube]
-impl Kernel for FillClaims {
-    type Input = ClaimInput;
-
-    fn execute(mut input: ClaimInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let table = BidTable::new(input.firms);
-                let layout = ClaimLayout {
-                    firms: input.firms,
-                    ring: input.config.ring,
-                };
-                let slot = members.item;
-                if slot < input.bids.get(table.bid_count()) {
-                    let available = capacity(&Bid::load(&input.bids, &table, slot));
-                    let urgent = input.collection.get(layout.urgent(slot));
-                    let normal = input.collection.get(layout.normal(slot));
-                    input
-                        .collection
-                        .set(layout.urgent(slot), fill_ratio(available, urgent));
-                    input.collection.set(
-                        layout.normal(slot),
-                        fill_ratio(available - min(urgent, available), normal),
-                    );
-                }
-            }
-        }
+#[system(threads)]
+fn fill_grain_claims(books: Books, mut input: Config<ClaimInput>, members: Members) {
+    let table = BidTable::new(input.value.firms);
+    let layout = ClaimLayout {
+        firms: input.value.firms,
+        ring: books.config.ring,
+    };
+    let slot = members.item;
+    if slot < input.value.bids.get(table.bid_count()) {
+        let available = capacity(&Bid::load(&input.value.bids, &table, slot));
+        let urgent = input.value.collection.get(layout.urgent(slot));
+        let normal = input.value.collection.get(layout.normal(slot));
+        input
+            .value
+            .collection
+            .set(layout.urgent(slot), fill_ratio(available, urgent));
+        input.value.collection.set(
+            layout.normal(slot),
+            fill_ratio(available - min(urgent, available), normal),
+        );
     }
 }
 
-struct SettleClaims;
-
-#[cube]
-impl Kernel for SettleClaims {
-    type Input = ClaimInput;
-
-    fn execute(mut input: ClaimInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let config = &input.config;
-                let parameters = &input.parameters;
-                let candidates = config.actors - input.first_seller;
-                let item = members.item;
-                if item < candidates {
-                    let table = BidTable::new(input.firms);
-                    let layout = ClaimLayout {
-                        firms: input.firms,
-                        ring: config.ring,
-                    };
-                    let key = input.claims.get(item);
-                    let slot = max(key, 1) - 1;
-                    let urgent = select(key > 0, input.claims.get(candidates + item), 0u32);
-                    let normal = select(key > 0, input.claims.get(2 * candidates + item), 0u32);
-                    let filled = u64::cast_from(urgent)
-                        * u64::cast_from(input.collection.get(layout.urgent(slot)))
-                        + u64::cast_from(normal)
-                            * u64::cast_from(input.collection.get(layout.normal(slot)));
-                    let sold = u32::cast_from(filled / u64::cast_from(FILL_SCALE));
-                    let deliveries = ScatterSlots::new(0u32, candidates);
-                    if sold > 0 {
-                        let seller = input.first_seller + item;
-                        let buyer = Bid::load(&input.bids, &table, slot).buyer;
-                        let mut economy = EconomyView::new(&input.state, &input.actors, config);
-                        let proceeds =
-                            sell(&mut economy, &mut input.control, parameters, seller, sold);
-                        let band = ceildiv(
-                            economy.actors.distance(buyer, seller),
-                            config.shipment_speed,
-                        );
-                        deliveries.store(
-                            &mut input.deliveries,
-                            item,
-                            slot * config.ring + band,
-                            sold,
-                            proceeds,
-                        );
-                    } else {
-                        deliveries.clear(&mut input.deliveries, item);
-                    }
-                }
-            }
+#[system(threads)]
+#[access(
+    reads(Actor::grain_quote, Actor::price, Firm::retail_quote),
+    writes(
+        Actor::cash,
+        Actor::grain_sales,
+        Actor::inventory,
+        Actor::pipeline,
+        Actor::sales
+    )
+)]
+fn settle_grain_claims(
+    mut books: Books,
+    mut control: Control,
+    mut input: Config<ClaimInput>,
+    members: Members,
+) {
+    input.value.parameters.refresh(&mut books.config);
+    let config = &books.config;
+    let parameters = &input.value.parameters;
+    let candidates = config.actors - input.value.first_seller;
+    let item = members.item;
+    if item < candidates {
+        let table = BidTable::new(input.value.firms);
+        let layout = ClaimLayout {
+            firms: input.value.firms,
+            ring: config.ring,
+        };
+        let claims = &input.value.claims;
+        let collection = &input.value.collection;
+        let key = claims.get(item);
+        let slot = max(key, 1) - 1;
+        let urgent = select(key > 0, claims.get(candidates + item), 0u32);
+        let normal = select(key > 0, claims.get(2 * candidates + item), 0u32);
+        let filled = u64::cast_from(urgent) * u64::cast_from(collection.get(layout.urgent(slot)))
+            + u64::cast_from(normal) * u64::cast_from(collection.get(layout.normal(slot)));
+        let sold = u32::cast_from(filled / u64::cast_from(FILL_SCALE));
+        let deliveries = ScatterSlots::new(0u32, candidates);
+        if sold > 0 {
+            let seller = input.value.first_seller + item;
+            let buyer = Bid::load(&input.value.bids, &table, slot).buyer;
+            let mut economy = EconomyView::of(&books);
+            let proceeds = sell(&mut economy, &mut control.words, parameters, seller, sold);
+            let band = ceildiv(
+                economy.actors.distance(buyer, seller),
+                config.shipment_speed,
+            );
+            deliveries.store(
+                &mut input.value.deliveries,
+                item,
+                slot * config.ring + band,
+                sold,
+                proceeds,
+            );
+        } else {
+            deliveries.clear(&mut input.value.deliveries, item);
         }
     }
 }
@@ -365,56 +342,76 @@ impl Receipt {
     }
 }
 
-struct ReceiveClaims;
-
-#[cube]
-impl Kernel for ReceiveClaims {
-    type Input = ClaimInput;
-
-    fn execute(mut input: ClaimInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let config = &input.config;
-                let parameters = &input.parameters;
-                let table = BidTable::new(input.firms);
-                let layout = ClaimLayout {
-                    firms: input.firms,
-                    ring: config.ring,
-                };
-                let slot = members.item;
-                if slot < input.bids.get(table.bid_count()) {
-                    let buyer = Bid::load(&input.bids, &table, slot).buyer;
-                    let mut economy = EconomyView::new(&input.state, &input.actors, config);
-                    let mut receipt = Receipt::empty();
-                    for band in 0..config.ring {
-                        receipt.book(
-                            &mut economy,
-                            &mut input.control,
-                            parameters,
-                            buyer,
-                            band,
-                            input.collection.get(layout.delivered(slot, band)),
-                            input.collection.get(layout.paid(slot, band)),
-                        );
-                        input.collection.set(layout.delivered(slot, band), 0u32);
-                        input.collection.set(layout.paid(slot, band), 0u32);
-                    }
-                    input.collection.set(layout.urgent(slot), 0u32);
-                    input.collection.set(layout.normal(slot), 0u32);
-                    if !equal(receipt.units, zero()) {
-                        receipt.settle(&mut economy, &mut input.control, parameters, buyer);
-                        input
-                            .tables
-                            .mark_ring_occupancy(buyer, parameters.traded_good() - 1);
-                        input.inbox.set(
-                            comptime!(MAILBOX_START as u32) + buyer,
-                            parameters.matching_round + 1,
-                        );
-                    }
-                }
-            }
+#[system(threads)]
+#[access(
+    reads(
+        Actor::enterprise_model,
+        Actor::first_input,
+        Actor::inventory,
+        Actor::second_input
+    ),
+    writes(
+        Actor::awaiting_cartage,
+        Actor::cash,
+        Actor::delivery_escrow,
+        Actor::first_input_cost,
+        Actor::goods_transit,
+        Actor::purchased,
+        Actor::replacement_cost,
+        Firm::retail_cost,
+        Actor::road_freight,
+        Actor::second_input_cost,
+        Actor::shipments,
+        Actor::transit
+    )
+)]
+fn receive_grain_claims(
+    mut books: Books,
+    mut control: Control,
+    mut input: Config<ClaimInput>,
+    members: Members,
+) {
+    input.value.parameters.refresh(&mut books.config);
+    let config = &books.config;
+    let parameters = &input.value.parameters;
+    let table = BidTable::new(input.value.firms);
+    let layout = ClaimLayout {
+        firms: input.value.firms,
+        ring: config.ring,
+    };
+    let slot = members.item;
+    if slot < input.value.bids.get(table.bid_count()) {
+        let buyer = Bid::load(&input.value.bids, &table, slot).buyer;
+        let mut economy = EconomyView::of(&books);
+        let mut receipt = Receipt::empty();
+        for band in 0..config.ring {
+            receipt.book(
+                &mut economy,
+                &mut control.words,
+                parameters,
+                buyer,
+                band,
+                input.value.collection.get(layout.delivered(slot, band)),
+                input.value.collection.get(layout.paid(slot, band)),
+            );
+            input
+                .value
+                .collection
+                .set(layout.delivered(slot, band), 0u32);
+            input.value.collection.set(layout.paid(slot, band), 0u32);
+        }
+        input.value.collection.set(layout.urgent(slot), 0u32);
+        input.value.collection.set(layout.normal(slot), 0u32);
+        if !equal(receipt.units, zero()) {
+            receipt.settle(&mut economy, &mut control.words, parameters, buyer);
+            input
+                .value
+                .tables
+                .mark_ring_occupancy(buyer, parameters.traded_good() - 1);
+            input.value.inbox.set(
+                comptime!(MAILBOX_START as u32) + buyer,
+                parameters.matching_round + 1,
+            );
         }
     }
 }

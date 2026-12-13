@@ -117,13 +117,17 @@ pub struct HaulBuffers<'a> {
 }
 
 pub trait TransportRuntime {
-    fn run(_world: &World, _stage: TransportStage) {}
+    fn run(_world: &World, _stage: TransportStage) -> Result<()> {
+        Ok(())
+    }
 
     fn open_trade(_world: &mut World, _session: TradeSession) -> Result<NetworkActivity> {
         Ok(NetworkActivity::Dormant)
     }
 
-    fn close_trade(_world: &mut World, _session: TradeSession) {}
+    fn close_trade(_world: &mut World, _session: TradeSession) -> Result<()> {
+        Ok(())
+    }
 
     fn haul(_world: &World, _buffers: HaulBuffers<'_>) -> Result<()> {
         Ok(())
@@ -137,7 +141,9 @@ pub trait TransportRuntime {
         BookingPlan::Skipped
     }
 
-    fn snapshot(_world: &World, _trade: &TradeBooking<'_>) {}
+    fn snapshot(_world: &World, _trade: &TradeBooking<'_>) -> Result<()> {
+        Ok(())
+    }
 
     fn book(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<()> {
         Ok(())

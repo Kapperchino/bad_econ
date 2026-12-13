@@ -151,10 +151,8 @@ impl<'a> MarketContext<'a> {
                 BidRequest::Continue(parameters) => parameters,
             };
             crate::market::producer_bids::collect(
-                &self.markets.world.economy.config.producer_bids,
-                self.markets.world.gpu(),
+                &self.market_buffers().hosted(&parameters),
                 &self.markets.world.economy.spatial,
-                &self.markets.world.economy.control,
                 &parameters,
                 request.round(),
                 sellers,

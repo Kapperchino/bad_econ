@@ -1,8 +1,8 @@
-use bad_econ_compute::system::{ITEM, ITEM_WORD, LOAN, LOAN_WORD, OUTCOME_WORD, TICK_WORD, WORD};
+use bad_econ_core::schedule::{HostStage, Schedule};
 use bad_econ_domain::enumerated;
-use bad_econ_domain::{Phase, PhaseEvidence, ledger::Decision};
-use bad_econ_world::subsystem::{Slot, Step, Subsystem, Trace};
-use bad_econ_world::world::World;
+use bad_econ_domain::{Phase, ledger::Decision};
+use bad_econ_world::host::EconomyHost;
+use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem, Trace, Turn, hosted_stage};
 mod bank;
 mod credit;
 mod scan;
@@ -19,16 +19,19 @@ pub use bad_econ_compute::{
         layout::{TICK_WORDS, decode},
         words::*,
     },
-    system::{Binder, System, Tiling},
+    system::{AsBufferArg, ITEM, Tiling},
 };
 use bad_econ_domain::{Identity, codes::word_codes, finance::*, ledger::Coordinate};
-use bank::{BankAccounting, BankTilesLaunch};
+use bank::{
+    BankAuditInput, BankAuditInputLaunch, CreditInput, CreditInputLaunch, PortfolioLaunch,
+    audit_banks, collect_loans, issue_loans,
+};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::collections::BTreeMap;
 use support::{
-    SupportNeedTilesLaunch, SupportNeeds, SupportPlanTilesLaunch, SupportPlanning,
-    SupportPostTilesLaunch, SupportPosting,
+    SupportNeedInput, SupportNeedInputLaunch, SupportPlanInput, SupportPlanInputLaunch,
+    SupportPostInput, SupportPostInputLaunch, measure_support_needs, plan_support, post_support,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,129 +306,88 @@ impl FinanceRuntime {
             .context("financial state buffer is incomplete")
     }
 
-    pub fn phase(
-        &self,
-        device: &Device,
-        state: &CubeTensor,
-        day: u32,
-        stage: FinanceStage,
-    ) -> Result<usize> {
-        self.check_state(state)?;
-        let words = state.meta.shape()[0];
-        let totals = self.scanned.meta.shape()[0];
-        BankAccounting::launch_tiled(
-            device,
-            Tiling::over(ITEM, self.bank_count, device.workgroup())
-                .axis(ITEM_WORD, BankMeta::WORDS)
-                .axis(LOAN, self.loan_count)
-                .axis(LOAN_WORD, LoanMeta::WORDS)
-                .axis(WORD, words.max(totals))
-                .axis(OUTCOME_WORD, PhaseOutcome::WORDS),
-            |binder| BankTilesLaunch {
-                state: binder.bind(state, &[WORD], &[words]),
-                banks: binder.bind(
-                    &self.banks,
-                    &[ITEM, ITEM_WORD],
-                    &[self.bank_count, BankMeta::WORDS],
-                ),
-                loans: binder.bind(
-                    &self.loans,
-                    &[LOAN, LOAN_WORD],
-                    &[self.loan_count, LoanMeta::WORDS],
-                ),
-                totals: binder.bind(&self.scanned, &[WORD], &[totals]),
-                decisions: binder.bind(&self.decisions, &[LOAN], &[self.loan_count]),
-                outcomes: binder.bind(
-                    &self.outcomes,
-                    &[ITEM, OUTCOME_WORD],
-                    &[self.bank_count, PhaseOutcome::WORDS],
-                ),
-                day,
-                count: self.bank_count as u32,
-                loan_count: self.loan_count as u32,
-                stage,
-            },
-        );
+    fn portfolio(&self) -> PortfolioLaunch {
+        PortfolioLaunch {
+            banks: self.banks.buffer_arg(),
+            loans: self.loans.buffer_arg(),
+            outcomes: self.outcomes.buffer_arg(),
+            count: self.bank_count as u32,
+            loan_count: self.loan_count as u32,
+        }
+    }
+
+    fn credit(&self) -> CreditInputLaunch {
+        CreditInputLaunch {
+            portfolio: self.portfolio(),
+            decisions: self.decisions.buffer_arg(),
+        }
+    }
+
+    pub fn phase(&self, host: &EconomyHost<'_>, stage: FinanceStage) -> Result<usize> {
+        self.check_state(host.economy().state)?;
+        let device = host.device();
+        let tiling = Tiling::over(ITEM, self.bank_count, device.workgroup());
+        match stage {
+            FinanceStage::Opening => {
+                host.dispatch::<_, CreditInput>(collect_loans, tiling, |_| self.credit())
+            }
+            FinanceStage::Lending => {
+                host.dispatch::<_, CreditInput>(issue_loans, tiling, |_| self.credit())
+            }
+            FinanceStage::Audit => {
+                host.dispatch::<_, BankAuditInput>(audit_banks, tiling, |_| BankAuditInputLaunch {
+                    portfolio: self.portfolio(),
+                    totals: self.scanned.buffer_arg(),
+                })
+            }
+        }
         let tally = PhaseTally::read(device, &self.outcomes, self.bank_count)?;
         tally.faults()?;
         Ok(tally.events)
     }
 
-    pub fn support(&self, device: &Device, state: &CubeTensor) -> Result<usize> {
-        self.check_state(state)?;
+    pub fn support(&self, host: &EconomyHost<'_>) -> Result<usize> {
+        self.check_state(host.economy().state)?;
         self.support
             .as_ref()
-            .map_or(Ok(0), |program| self.distribute(device, state, program))
+            .map_or(Ok(0), |program| self.distribute(host, program))
     }
 
-    fn distribute(
-        &self,
-        device: &Device,
-        state: &CubeTensor,
-        program: &SupportProgram,
-    ) -> Result<usize> {
+    fn distribute(&self, host: &EconomyHost<'_>, program: &SupportProgram) -> Result<usize> {
+        let device = host.device();
+        let workgroup = device.workgroup();
         let count = program.count;
-        let words = state.meta.shape()[0];
-        let scanned = self.scanned.meta.shape()[0];
-        let recipients = |binder: &Binder<'_>| {
-            binder.bind(
-                &program.recipients,
-                &[ITEM, ITEM_WORD],
-                &[count, SupportMeta::WORDS],
-            )
-        };
-        SupportNeeds::launch_tiled(
-            device,
-            Tiling::over(ITEM, count, device.workgroup())
-                .axis(ITEM_WORD, SupportMeta::WORDS)
-                .axis(WORD, words)
-                .axis(TICK_WORD, TICK_WORDS),
-            |binder| SupportNeedTilesLaunch {
-                state: binder.bind(state, &[WORD], &[words]),
-                recipients: recipients(binder),
-                needs: binder.bind(&self.scanned, &[ITEM, TICK_WORD], &[count, TICK_WORDS]),
+        let groups = (count + 1).div_ceil(workgroup as usize);
+        host.dispatch::<_, SupportNeedInput>(
+            measure_support_needs,
+            Tiling::over(ITEM, count, workgroup),
+            |_| SupportNeedInputLaunch {
+                recipients: program.recipients.buffer_arg(),
+                needs: self.scanned.buffer_arg(),
                 count: count as u32,
             },
         );
-        self.scan(device, &program.scan)?;
-        let groups = (count + 1).div_ceil(device.workgroup() as usize);
-        SupportPlanning::launch_tiled(
-            device,
-            Tiling::over(
-                ITEM,
-                groups * device.workgroup() as usize,
-                device.workgroup(),
-            )
-            .axis(ITEM_WORD, SupportMeta::WORDS)
-            .axis(WORD, words.max(scanned))
-            .axis(TICK_WORD, TICK_WORDS)
-            .axis(OUTCOME_WORD, groups * PhaseOutcome::WORDS),
-            |binder| SupportPlanTilesLaunch {
-                state: binder.bind(state, &[WORD], &[words]),
-                recipients: recipients(binder),
-                scanned: binder.bind(&self.scanned, &[WORD], &[scanned]),
-                output: binder.bind(&self.output, &[ITEM, TICK_WORD], &[count + 1, TICK_WORDS]),
-                outcomes: binder.bind(
-                    &self.outcomes,
-                    &[OUTCOME_WORD],
-                    &[groups * PhaseOutcome::WORDS],
-                ),
+        self.scan(host, &program.scan)?;
+        host.dispatch::<_, SupportPlanInput>(
+            plan_support,
+            Tiling::over(ITEM, groups * workgroup as usize, workgroup),
+            |_| SupportPlanInputLaunch {
+                recipients: program.recipients.buffer_arg(),
+                scanned: self.scanned.buffer_arg(),
+                output: self.output.buffer_arg(),
+                outcomes: self.outcomes.buffer_arg(),
                 count: count as u32,
                 treasury: self.layout.treasury,
             },
         );
         let tally = PhaseTally::read(device, &self.outcomes, groups)?;
         tally.faults()?;
-        SupportPosting::launch_tiled(
-            device,
-            Tiling::over(ITEM, count + 1, device.workgroup())
-                .axis(ITEM_WORD, SupportMeta::WORDS)
-                .axis(WORD, words)
-                .axis(TICK_WORD, TICK_WORDS),
-            |binder| SupportPostTilesLaunch {
-                state: binder.bind(state, &[WORD], &[words]),
-                recipients: recipients(binder),
-                output: binder.bind(&self.output, &[ITEM, TICK_WORD], &[count + 1, TICK_WORDS]),
+        host.dispatch::<_, SupportPostInput>(
+            post_support,
+            Tiling::over(ITEM, count + 1, workgroup),
+            |_| SupportPostInputLaunch {
+                recipients: program.recipients.buffer_arg(),
+                output: self.output.buffer_arg(),
                 count: count as u32,
                 treasury: self.layout.treasury,
             },
@@ -433,19 +395,16 @@ impl FinanceRuntime {
         Ok(tally.events)
     }
 
-    fn scan<'a>(&'a self, device: &Device, plan: &scan::Scan) -> Result<&'a CubeTensor> {
-        plan.run(device, &self.scanned)?.into_result()?;
+    fn scan(&self, host: &EconomyHost<'_>, plan: &scan::Scan) -> Result<&CubeTensor> {
+        plan.run(host, &self.scanned)?.into_result()?;
         Ok(&self.scanned)
     }
 
-    pub fn observe(
-        &self,
-        device: &Device,
-        state: &CubeTensor,
-        day: u32,
-    ) -> Result<FinanceObservation> {
-        self.phase(device, state, day, FinanceStage::Audit)?;
-        let totals = self.scan(device, &self.bank_scan)?;
+    pub fn observe(&self, host: &EconomyHost<'_>) -> Result<FinanceObservation> {
+        self.phase(host, FinanceStage::Audit)?;
+        let device = host.device();
+        let state = host.economy().state;
+        let totals = self.scan(host, &self.bank_scan)?;
         let total = |channel: BankTotal| match self.bank_count {
             0 => Ok(0),
             count => read_tick(device, totals, channel as usize * count + count - 1),
@@ -494,34 +453,48 @@ fn read_tick(device: &Device, tensor: &CubeTensor, coordinate: usize) -> Result<
         .context("missing financial tick")
 }
 
-impl Subsystem for FinanceRuntime {
-    fn step(&mut self, world: &mut World, step: Step, evidence: &mut PhaseEvidence) -> Result<()> {
-        let lend = |stage, evidence: &mut PhaseEvidence| -> Result<()> {
-            evidence.events += self.phase(
-                &world.device,
-                &world.economy.state,
-                world.clock.kernel_day()?,
-                stage,
-            )?;
-            if let Trace::Record = step.trace {
-                evidence.decisions.extend(self.decisions(&world.device)?);
+impl Subsystem for FinanceRuntime {}
+
+type FinanceTurn<'a> = Turn<'a, Option<FinanceRuntime>>;
+
+impl FinanceRuntime {
+    pub fn schedule<C: Hosts<Option<Self>>>(schedule: &mut Schedule<C>) {
+        schedule
+            .stage("collect_loans", lending_stage(FinanceStage::Opening))
+            .within(Phase::Opening, Slot::Open);
+        schedule
+            .stage("issue_loans", lending_stage(FinanceStage::Lending))
+            .within(Phase::Proposal, Slot::Open);
+        schedule
+            .stage(
+                "support_households",
+                hosted_stage(|turn: FinanceTurn<'_>| {
+                    turn.runtime.iter().try_for_each(|finance| {
+                        let grants = finance.support(&turn.world.hosted()?)?;
+                        turn.evidence.events += grants;
+                        if let Trace::Record = turn.trace {
+                            turn.evidence
+                                .decisions
+                                .extend(std::iter::repeat_n(Decision::Accepted, grants));
+                        }
+                        Ok(())
+                    })
+                }),
+            )
+            .within(Phase::ProvisionPurchase, Slot::Open);
+    }
+}
+
+fn lending_stage<C: Hosts<Option<FinanceRuntime>>>(stage: FinanceStage) -> HostStage<C> {
+    hosted_stage(move |turn: FinanceTurn<'_>| {
+        turn.runtime.iter().try_for_each(|finance| {
+            turn.evidence.events += finance.phase(&turn.world.hosted()?, stage)?;
+            if let Trace::Record = turn.trace {
+                turn.evidence
+                    .decisions
+                    .extend(finance.decisions(&turn.world.device)?);
             }
             Ok(())
-        };
-        match (step.slot, step.phase) {
-            (Slot::Open, Phase::Opening) => lend(FinanceStage::Opening, evidence),
-            (Slot::Open, Phase::Proposal) => lend(FinanceStage::Lending, evidence),
-            (Slot::Open, Phase::ProvisionPurchase) => {
-                let grants = self.support(&world.device, &world.economy.state)?;
-                evidence.events += grants;
-                if let Trace::Record = step.trace {
-                    evidence
-                        .decisions
-                        .extend(std::iter::repeat_n(Decision::Accepted, grants));
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
+        })
+    })
 }

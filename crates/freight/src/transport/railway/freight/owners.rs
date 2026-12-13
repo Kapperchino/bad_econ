@@ -3,8 +3,36 @@ use super::capacity::WordBalance;
 use super::capacity::{AccountTable, ResourceTable};
 use super::compaction::RetryQueue;
 use super::*;
+use bad_econ_core::{system, system::Config};
+use bad_econ_world::host::{Books, Control};
 
 const SHARE_SPAN: u32 = 8;
+
+#[system(threads)]
+pub(super) fn fold_freight_claims(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        ShareFold::new(&settlement, SharePhase::Claims).run(SharePhase::Claims, &members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn fold_freight_commits(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        ShareFold::new(&settlement, SharePhase::Commit).run(SharePhase::Commit, &members);
+    }
+}
 
 #[cube]
 fn share_span(active: u32, chunks: u32) -> u32 {
@@ -125,15 +153,15 @@ pub struct ShareTable {
 
 #[cube]
 impl ShareTable {
-    pub(super) fn of(input: &FreightSettlementInput) -> ShareTable {
+    pub(super) fn of(input: &FreightSettlement) -> ShareTable {
         ShareTable {
-            queue: input.queue.clone(),
-            progress: input.progress.clone(),
-            start: input.share_start,
-            keys: input.config.transport.rail.region_count
-                + input.config.transport.rail.company_count,
-            chunks: input.share_chunks,
-            scan: comptime!(input.parameters.scan),
+            queue: input.market.queue.clone(),
+            progress: input.market.progress.clone(),
+            start: input.market.share_start,
+            keys: input.books.config.transport.rail.region_count
+                + input.books.config.transport.rail.company_count,
+            chunks: input.market.share_chunks,
+            scan: comptime!(input.market.parameters.scan),
         }
     }
 
@@ -251,12 +279,15 @@ pub struct ShareFold<'a> {
 
 #[cube]
 impl<'a> ShareFold<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement, #[comptime] phase: SharePhase) -> Self {
         ShareFold::<'a> {
-            config: &input.config,
-            control: input.control.clone(),
+            config: &input.books.config,
+            control: input.control.words.clone(),
             queue: BookingQueue::of(input),
-            retries: RetryQueue::of(input),
+            retries: RetryQueue::of(
+                input,
+                comptime!(RetryRole::folding(phase, input.market.execution)),
+            ),
             bookings: Bookings::of(input),
             resources: ResourceTable::of(input),
             accounts: AccountTable::of(input),

@@ -1,8 +1,10 @@
 use crate::configuration::EconomyConfig;
+use crate::field::LedgerField;
+use crate::host::Books;
 use crate::layout::ActorLayout;
 use crate::parameters::EconomyParameters;
 use bad_econ_compute::storage::{
-    codes::{Code, KernelActorKind, good_column},
+    codes::{Code, KernelActorKind},
     layout::LOW_WORD,
     tiles::Words,
     words::*,
@@ -25,6 +27,13 @@ impl<'a> EconomyView<'a> {
             actors: actors.clone(),
         }
     }
+
+    pub fn of(books: &'a Books) -> Self {
+        EconomyView::<'a> {
+            ledger: Ledger::new(&books.words, &books.config),
+            actors: books.actors.clone(),
+        }
+    }
 }
 
 #[derive(CubeType, Clone)]
@@ -43,6 +52,22 @@ impl<'a> Ledger<'a> {
         }
     }
 
+    pub fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks {
+        self.value_at(LedgerField::of(self.config, field), actor)
+    }
+
+    pub fn number(&self, #[comptime] field: Field, actor: u32) -> u32 {
+        self.value(field, actor).extract(LOW_WORD)
+    }
+
+    pub fn good_value(&self, #[comptime] account: GoodAccount, good: u32, actor: u32) -> Ticks {
+        self.value_at(LedgerField::good(self.config, account, good), actor)
+    }
+
+    pub fn code<E: StateCode>(&self, actor: u32) -> Code<E> {
+        Code::<E>::load(self.number(comptime!(E::FIELD), actor))
+    }
+
     pub fn stock_with_transit(&self, good: u32, actor: u32) -> CheckedTicks {
         plus(
             self.good_value(GoodAccount::Inventory, good, actor),
@@ -57,7 +82,7 @@ impl<'a> Ledger<'a> {
         actor: u32,
         amount: Ticks,
     ) {
-        self.set_at(good_column(account, good), actor, amount);
+        self.set_at(LedgerField::good(self.config, account, good), actor, amount);
     }
 
     pub fn increase_good(
@@ -68,34 +93,49 @@ impl<'a> Ledger<'a> {
         actor: u32,
         amount: Ticks,
     ) {
-        self.increase_at(control, good_column(account, good), actor, amount);
+        self.increase_at(
+            control,
+            LedgerField::good(self.config, account, good),
+            actor,
+            amount,
+        );
+    }
+
+    pub fn value_at(&self, field: LedgerField, actor: u32) -> Ticks {
+        field.load(&self.words, actor)
+    }
+
+    pub fn number_at(&self, field: LedgerField, actor: u32) -> u32 {
+        self.value_at(field, actor).extract(LOW_WORD)
     }
 
     pub fn set_code<E: StateCode>(&mut self, actor: u32, code: Code<E>) {
         self.set_number(comptime!(E::FIELD), actor, code.bits());
     }
 
-    pub fn set_at(&mut self, field: u32, actor: u32, amount: Ticks) {
-        store(
-            &mut self.words,
-            self.config.coordinate(field, actor),
-            amount,
-        );
+    pub fn set_at(&mut self, field: LedgerField, actor: u32, amount: Ticks) {
+        field.store(&mut self.words, actor, amount);
     }
 
     pub fn set(&mut self, #[comptime] field: Field, actor: u32, amount: Ticks) {
-        self.set_at(comptime!(field as u32), actor, amount);
+        self.set_at(LedgerField::of(self.config, field), actor, amount);
     }
 
-    pub fn set_number_at(&mut self, field: u32, actor: u32, amount: u32) {
+    pub fn set_number_at(&mut self, field: LedgerField, actor: u32, amount: u32) {
         self.set_at(field, actor, ticks(amount, 0));
     }
 
     pub fn set_number(&mut self, #[comptime] field: Field, actor: u32, amount: u32) {
-        self.set_number_at(comptime!(field as u32), actor, amount);
+        self.set(field, actor, ticks(amount, 0));
     }
 
-    pub fn increase_at(&mut self, control: &mut [u32], field: u32, actor: u32, amount: Ticks) {
+    pub fn increase_at(
+        &mut self,
+        control: &mut [u32],
+        field: LedgerField,
+        actor: u32,
+        amount: Ticks,
+    ) {
         let total = plus(self.value_at(field, actor), amount).record(control);
         self.set_at(field, actor, total);
     }
@@ -107,12 +147,16 @@ impl<'a> Ledger<'a> {
         actor: u32,
         amount: Ticks,
     ) {
-        self.increase_at(control, comptime!(field as u32), actor, amount);
+        self.increase_at(control, LedgerField::of(self.config, field), actor, amount);
     }
 
     pub fn inspect(&self, proposals: &mut Words, parameters: &EconomyParameters, id: u32) {
         if id < self.config.fields {
-            store(proposals, id, self.value_at(id, parameters.offset));
+            store(
+                proposals,
+                id,
+                self.value_at(LedgerField::any(self.config, id), parameters.offset),
+            );
         }
     }
 
@@ -131,7 +175,7 @@ impl<'a> Ledger<'a> {
 
     pub fn return_input(&mut self, control: &mut [u32], good: u32, actor: u32, amount: Ticks) {
         self.increase_good(control, GoodAccount::Inventory, good, actor, amount);
-        let used = good_column(GoodAccount::Used, good);
+        let used = LedgerField::good(self.config, GoodAccount::Used, good);
         self.set_at(used, actor, minus(self.value_at(used, actor), amount));
         self.set(
             Field::Used,
@@ -162,7 +206,7 @@ impl<'a> Ledger<'a> {
 #[expand(derive(Clone))]
 pub struct LedgerColumn {
     words: Words,
-    start: u32,
+    field: LedgerField,
 }
 
 #[cube]
@@ -170,63 +214,14 @@ impl LedgerColumn {
     pub fn new(words: &Words, config: &EconomyConfig, #[comptime] field: Field) -> Self {
         LedgerColumn {
             words: words.clone(),
-            start: config.coordinate(comptime!(field as u32), 0),
+            field: LedgerField::of(config, field),
         }
     }
 
     pub fn number(&self, actor: u32) -> u32 {
-        read_ticks(&self.words, self.start + actor).extract(LOW_WORD)
+        self.field.load(&self.words, actor).extract(LOW_WORD)
     }
 }
-
-#[cube]
-pub trait ReadLedger: CubeType {
-    fn value_at(&self, field: u32, actor: u32) -> Ticks;
-    fn number_at(&self, field: u32, actor: u32) -> u32;
-    fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks;
-    fn number(&self, #[comptime] field: Field, actor: u32) -> u32;
-    fn good_value(&self, #[comptime] account: GoodAccount, good: u32, actor: u32) -> Ticks;
-    fn code<E: StateCode>(&self, actor: u32) -> Code<E>;
-}
-
-#[macro_export]
-macro_rules! read_ledger {
-    ($ledger:ty, [$($generics:tt)*], $read:item) => {
-        #[cube]
-        impl<$($generics)*> ReadLedger for $ledger {
-            $read
-            fn number_at(&self, field: u32, actor: u32) -> u32 {
-                self.value_at(field, actor).extract(LOW_WORD)
-            }
-
-            fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks {
-                self.value_at(comptime!(field as u32), actor)
-            }
-
-            fn number(&self, #[comptime] field: Field, actor: u32) -> u32 {
-                self.number_at(comptime!(field as u32), actor)
-            }
-
-            fn good_value(&self, #[comptime] account: GoodAccount, good: u32, actor: u32) -> Ticks {
-                self.value_at(good_column(account, good), actor)
-            }
-
-            fn code<E: StateCode>(&self, actor: u32) -> Code<E> {
-                Code::<E>::load(self.number(comptime!(E::FIELD), actor))
-            }
-        }
-    };
-}
-
-pub use crate::read_ledger;
-
-read_ledger!(
-    Ledger<'a>,
-    ['a],
-    fn value_at(&self, field: u32, actor: u32) -> Ticks {
-        read_ticks(&self.words, self.config.coordinate(field, actor))
-    }
-);
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
@@ -301,9 +296,4 @@ impl ActorTable {
         let by = self.y(b);
         max(ax, bx) - min(ax, bx) + max(ay, by) - min(ay, by)
     }
-}
-
-#[cube]
-pub fn indexed_good_column(#[comptime] account: GoodAccount, index: u32) -> u32 {
-    comptime!(account.first_column() as u32) + index
 }

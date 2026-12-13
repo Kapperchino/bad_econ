@@ -11,7 +11,7 @@ pub fn capacity(ledger: &Ledger<'_>, firm: u32) -> Ticks {
         CommercialNetworks::Enabled
     )) {
         let units = ledger.value_at(
-            relationships::field(ledger.config, comptime!(CommercialAccount::BrokerageUnits)),
+            LedgerField::commercial(ledger.config, comptime!(CommercialAccount::BrokerageUnits)),
             firm,
         );
         available = positive(available, units);

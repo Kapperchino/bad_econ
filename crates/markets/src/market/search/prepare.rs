@@ -56,7 +56,7 @@ pub struct BuyerPreparation<'a> {
 
 #[cube]
 impl<'a> BuyerPreparation<'a> {
-    pub(super) fn new(input: &'a SearchInput) -> Self {
+    pub(super) fn new(input: &'a MarketSearch) -> Self {
         BuyerPreparation::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -409,14 +409,169 @@ impl<'a> BuyerPreparation<'a> {
         if comptime!(round != PreparationRound::Selected) {
             let economy = EconomyView::new(&self.state, &self.actors, self.config);
             let good = self.parameters.traded_good();
-            let transit = economy
-                .ledger
-                .value_at(TRANSIT_FIELDS as u32 + good - 1, id);
+            let transit = economy.ledger.good_value(GoodAccount::Transit, good, id);
             if !equal(transit, zero()) {
-                plus(economy.ledger.value_at(good, id), transit)
-                    .faults
-                    .record(&mut self.control);
+                plus(
+                    economy.ledger.good_value(GoodAccount::Inventory, good, id),
+                    transit,
+                )
+                .faults
+                .record(&mut self.control);
             }
         }
+    }
+}
+
+#[system(raw)]
+#[access(
+    reads(
+        Actor::active_method,
+        Actor::baking_remainder,
+        Actor::basic_labor_minutes,
+        Actor::basic_output_ticks,
+        Firm::brokerage,
+        Actor::cartage_payable,
+        Actor::cash,
+        Actor::construction_remaining,
+        Actor::crop_work,
+        Actor::delivery_escrow,
+        Actor::demand,
+        Actor::enterprise_model,
+        Actor::enterprise_status,
+        Actor::farm_hectares,
+        Actor::first_input,
+        Actor::first_input_cost,
+        Actor::food_need,
+        Actor::food_price,
+        Actor::goods_transit,
+        Actor::grain_quote,
+        Actor::grain_reserve,
+        Actor::grain_sales,
+        Actor::heating_need,
+        Actor::hours,
+        Actor::household_budget,
+        Actor::income_forecast,
+        Actor::input_ticks,
+        Actor::inventory,
+        Actor::labor_minutes,
+        Actor::land_plots,
+        Actor::landlord,
+        Actor::living_members,
+        Actor::maintenance_days,
+        Actor::maintenance_work,
+        Actor::mill_steam_access,
+        Actor::nutrition_need,
+        Actor::occupied_plots,
+        Actor::output_ticks,
+        Actor::pipeline,
+        Actor::plan,
+        Actor::price,
+        Actor::project_status,
+        Actor::rail_built,
+        Actor::rail_ledger,
+        Actor::rent_arrears,
+        Actor::replacement_cost,
+        Firm::retail_cost,
+        Firm::retail_demand,
+        Firm::retail_earmarked,
+        Actor::retail_open,
+        Firm::retail_position,
+        Firm::retail_quote,
+        Actor::sales,
+        Actor::second_input,
+        Actor::second_input_cost,
+        Actor::slots,
+        Actor::stock_coverage,
+        Actor::wage
+    ),
+    writes(Actor::bread_shop, Actor::food_access)
+)]
+pub(super) fn prepare_buyers(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let mut search = MarketSearch::open(books, control, input.value);
+    match comptime!(search.program.stage) {
+        SearchStage::Prepare(round) => {
+            let active = active_buyers(&search, round, space);
+            for group in active_walk(space, active) {
+                for unit in &group {
+                    let members = Members::of(space, &unit);
+                    if search.running() {
+                        prepare_round(&search, round, &members);
+                    }
+                }
+                sync_cube();
+            }
+        }
+        _ => (),
+    }
+}
+
+#[cube]
+fn active_buyers(
+    search: &MarketSearch,
+    #[comptime] round: PreparationRound,
+    space: &Partitioning,
+) -> u32 {
+    let work = comptime!(space.levels()[0].dimensions()[0]);
+    let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
+    match comptime!(round) {
+        PreparationRound::Selected => selected_groups(search, width),
+        _ => u32::MAX.runtime(),
+    }
+}
+
+#[cube]
+fn selected_groups(search: &MarketSearch, width: u32) -> u32 {
+    let cleared =
+        ceildiv(search.config.actors, 32) + ceildiv(search.config.actors, orders::COMPACTION_BLOCK);
+    ceildiv(
+        max(cleared, search.control[flags::PREPARATION_ACTORS_WORD]),
+        width,
+    )
+}
+
+#[cube]
+fn prepare_round(search: &MarketSearch, #[comptime] round: PreparationRound, members: &Members) {
+    match comptime!(round) {
+        PreparationRound::Selected => {
+            let groups = selected_groups(search, members.width);
+            if members.group < groups {
+                prepare_appended(search, round, groups * members.width, members);
+            }
+        }
+        _ => prepare_appended(search, round, search.config.actors, members),
+    }
+}
+
+#[cube]
+fn prepare_appended(
+    search: &MarketSearch,
+    #[comptime] round: PreparationRound,
+    span: u32,
+    members: &Members,
+) {
+    let prepared = BuyerPreparation::new(search).prepare_buyer(members.item, span, round);
+    let actors = search.config.actors;
+    AppendLists::of(search).append_item(
+        comptime!(AppendList::Jobs),
+        comptime!(round.append_block()),
+        members.item,
+        actors,
+        prepared.job,
+        members,
+    );
+    if comptime!(round == PreparationRound::Capture) {
+        AppendLists::of(search).append_item(
+            comptime!(AppendList::Candidates),
+            comptime!(AppendBlock::Group),
+            members.item,
+            actors,
+            prepared.candidate,
+            members,
+        );
     }
 }

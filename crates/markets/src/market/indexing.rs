@@ -1,59 +1,72 @@
 use crate::*;
-use bad_econ_compute::system::{Kernel, Partitioning};
+use bad_econ_compute::system::Partitioning;
+use bad_econ_core::{system, system::Config};
 use bad_econ_domain::{RetailAccount, enterprise::EnterpriseState};
+use bad_econ_world::host::{Books, Control};
+use bad_econ_world::tables::{actor, firm};
 
 #[derive(CubeType, CubeLaunch)]
 pub struct IndexInput {
-    pub config: EconomyConfig,
     pub spatial: Words,
     pub scratch: Words,
-    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
 }
 
-pub struct MarketIndex;
-
-#[cube]
-impl Kernel for MarketIndex {
-    type Input = IndexInput;
-
-    fn execute(input: IndexInput, space: &Partitioning) {
-        store_members(store_offsets(input, space), space);
-    }
-}
-
-#[cube]
-fn store_offsets(mut input: IndexInput, space: &Partitioning) -> IndexInput {
-    input.parameters.refresh(&mut input.config);
+#[system(raw)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::slots,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub fn index_market_sellers(
+    mut books: Books,
+    control: Control,
+    mut input: Config<IndexInput>,
+    space: &Partitioning,
+) {
+    input.value.parameters.refresh(&mut books.config);
     for group in space {
         for unit in &group {
             let members = Members::of(space, &unit);
-            if input.control[LATCH_WORD] == 0 {
+            if market::is_open(&control.words) {
                 index_offsets(
-                    &input.config,
-                    &mut input.spatial,
-                    &mut input.scratch,
-                    &input.parameters,
+                    &books.config,
+                    &mut input.value.spatial,
+                    &mut input.value.scratch,
+                    &input.value.parameters,
                     members.item,
                     &members,
                 );
             }
         }
     }
-    input
-}
-
-#[cube]
-fn store_members(mut input: IndexInput, space: &Partitioning) {
     for group in space {
         for unit in &group {
             let members = Members::of(space, &unit);
-            if input.control[LATCH_WORD] == 0 {
+            if market::is_open(&control.words) {
                 index_fill(
-                    &input.config,
-                    &mut input.spatial,
-                    &mut input.scratch,
-                    &input.parameters,
+                    &books.config,
+                    &mut input.value.spatial,
+                    &mut input.value.scratch,
+                    &input.value.parameters,
                     members.item,
                     &members,
                 );
@@ -113,7 +126,7 @@ pub(super) fn discoverable(
                                 .is_multiple_of(economy.ledger.config.retail_rotation)
                                 || !equal(
                                     economy.ledger.value_at(
-                                        pricing::retail_field(
+                                        LedgerField::retail(
                                             economy.ledger.config,
                                             good,
                                             comptime!(RetailAccount::Demand),
@@ -201,12 +214,12 @@ pub fn index_count(
 
 #[cube]
 fn index_rank(config: &EconomyConfig, member: u32) -> u32 {
-    scratch_slot(ScratchRegion::INDEX_RANKS, config.actors, member)
+    scratch_slot(ScratchRegion::IndexRanks, config.actors, member)
 }
 
 #[cube]
 fn index_block(config: &EconomyConfig, block: u32) -> u32 {
-    scratch_slot(ScratchRegion::INDEX_BLOCKS, config.actors, block)
+    scratch_slot(ScratchRegion::IndexBlocks, config.actors, block)
 }
 
 #[cube]

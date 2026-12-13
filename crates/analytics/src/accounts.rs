@@ -3,10 +3,12 @@ use super::device::{DeviceOperator, DeviceSolution, DeviceVector};
 use super::kernels::{ComparisonWords, SignedIntervalWords, SignedWords};
 use super::model::{Contraction, Diagnostic, Scale, SolveBudget, SparseMatrix, TickEstimate};
 use super::request::AnalysisRequest;
-use super::systems::{ComparisonTilesLaunch, ValueComparison};
+use super::systems::ComparisonTiles;
+use super::systems::{ComparisonTilesLaunch, compare_values};
 use anyhow::{Context, Result};
+use bad_econ_compute::Device;
 use bad_econ_compute::system::{FIELD, ITEM, WORD};
-use bad_econ_compute::{Device, system::System};
+use bad_econ_core::system::dispatch;
 use serde::{Deserialize, Serialize};
 
 struct DeviceResearch {
@@ -252,8 +254,9 @@ pub(super) fn comparator(
     let living = TickEstimate::admit(living)?;
     let output = device.empty(ComparisonWords::WORDS);
     let control = AnalyticControl::new(device, 1);
-    ValueComparison::launch_tiled(
+    dispatch::<_, ComparisonTiles>(
         device,
+        compare_values,
         single().axis(FIELD, ComparisonWords::WORDS).axis(WORD, 1),
         |binder| ComparisonTilesLaunch {
             requirement: intervals(binder, &requirement.data, ITEM, 1),

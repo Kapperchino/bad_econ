@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 bad_econ_compute.workspace = true
+bad_econ_core.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_world.workspace = true
 anyhow.workspace = true
@@ -14,4 +15,5 @@ bytemuck.workspace = true
 cubecl.workspace = true
 
 [dev-dependencies]
+bad_econ_routing.workspace = true
 bad_econ_compute = { workspace = true, features = ["testing"] }

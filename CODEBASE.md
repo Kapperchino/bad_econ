@@ -60,20 +60,22 @@ rust-toolchain.toml   pinned toolchain
 
 ## Crate layers
 
-Each crate depends only on crates above it in this table. Every crate below `compute` also uses `compute` and `domain`, so the table leaves those out. Package names carry a `bad_econ_` prefix, so `crates/domain` is `bad_econ_domain`.
+Each crate depends only on crates above it in this table. Every crate below `core` also uses `core`, `compute` and `domain`, so the table leaves those out. Package names carry a `bad_econ_` prefix, so `crates/domain` is `bad_econ_domain`.
 
 | Crate | Depends on | Role | Start reading at |
 | --- | --- | --- | --- |
 | `domain` | nothing | Scenarios, state, goods, checkpoints, observations and deterministic arithmetic. No GPU code. | `scenario.rs`, `state.rs`, `goods.rs`, `phase.rs` |
 | `compute` | domain | GPU device, kernel launching, parallel primitives, word storage and audited snapshots. | `gpu/device.rs`, `gpu/system.rs` |
-| `analytics` | compute, domain | Input-output solver behind the `analyze` command. Independent of the simulation. | `request.rs` |
-| `world` | compute, domain | The `World` every subsystem shares, the `Subsystem` trait, the GPU ledger view, configuration, the actor registry protocol, the commercial exchange layout and the transport contract. | `world.rs`, `subsystem.rs`, `state.rs`, `transport/` |
+| `macros` | nothing | The `#[table]`, `#[relation]`, `#[extension]`, `#[record]` and `#[system]` macros. | `table.rs`, `system.rs` |
+| `core` | compute, macros | Tables, systems, streams, operators and the schedule compiler. It knows nothing about households, firms or goods. | `table/`, `system/`, `schedule/`, `world/` |
+| `analytics` | core, compute, domain | Input-output solver behind the `analyze` command. Independent of the simulation. | `request.rs` |
+| `world` | core | The `World` every subsystem shares, the `Actor` and `Firm` tables, the `Subsystem` trait, the GPU ledger view, configuration, the actor registry protocol, the commercial exchange layout and the transport contract. | `world.rs`, `subsystem.rs`, `state.rs`, `transport/` |
 | `cartage` | world | The road mode, `Roads`. | `road.rs`, `roads.rs` |
 | `freight` | cartage, world | The rail mode, `Railways`. | `transport/railway/mod.rs` |
 | `routing` | cartage, freight, world | Composes the modes into `Modes` and builds their networks. | `modes.rs` |
 | `agents` | world | What one actor does on its own: household food, heating and home production; firm production; property. | `households/`, `production/`, `property/` |
 | `markets` | agents, routing, world | How actors meet: search, orders, pricing, settlement and accounting, plus consumption, employment and mobility. | `market/mod.rs`, `market/search/mod.rs`, `settlement/` |
-| `economy` | markets, agents, world | The economy subsystem: the fused economy kernel, daily phases and market rounds. | `runtime.rs`, `systems.rs`, `phases/mod.rs`, `trade/` |
+| `economy` | markets, agents, world | The economy subsystem: its systems and schedule, daily phases and market rounds. | `runtime.rs`, `systems.rs`, `phases/mod.rs`, `trade/` |
 | `demography` | agents, world | Births, aging, food needs and deaths. | `runtime.rs`, `kernels.rs` |
 | `enterprise` | markets, agents, world | Firm formation, management, ownership, dividends, estates and acquisitions. | `runtime.rs`, `lib.rs` |
 | `finance` | world | Banks, loans and household support. | `lib.rs` |
@@ -102,6 +104,7 @@ Lower crates are re-exported upward so that kernel code can use short paths. `ag
 - After the named fields come one block per good for goods used, in transit, consumed and produced. `StateLayout` adds the scenario-dependent columns, including the delivery ring with one slot per good for each travel day.
 - Every value is a **tick**, a `u64`. Kernels work on 32-bit words, so on the device a tick is two words (`TickLayout { low, high }`).
 - On the device the columns are spaced by `state_stride`, which can be larger than the actor count. Large worlds reserve spare rows this way so new actors can be added without moving columns.
+- On the device the state has two parts. Columns that every actor can hold are stored for every row. Most retail columns and the broker accounts are stored only from the first firm row on, rounded down to a multiple of 256. `LedgerShape` in `world/src/shape.rs` converts between this and `State::values`, and rejects a state in which a household holds one of those columns. Deliveries stay with every actor, because a closing firm passes its shipments to its shareholders.
 - `State::digest()` hashes the state. Golden tests and `--determinism verified` compare digests.
 
 ### Scenario, state and simulation
@@ -127,17 +130,12 @@ Lower crates are re-exported upward so that kernel code can use short paths. `ag
 
 ## One simulated day
 
-`Simulation::advance()` runs one day. The loop lives in `simulation/src/runtime/lifecycle.rs`.
+`Simulation::advance()` runs one day. `simulation/src/runtime/lifecycle.rs` runs the nine phases in order, and each phase runs the stages that a compiled schedule placed in it.
 
-```text
-for phase in [Opening, Observation, Proposal, Commitment, WorkPayment,
-              ProvisionPurchase, PhysicalClose, AccountsDecisions, Audit]:
-    for slot in [Prepare, Open, Main, Close]:
-        for subsystem in [economy, demography, enterprise, research, finance]:
-            subsystem.step(world, Step { phase, slot, trace }, evidence)
-```
-
-Fault flags are cleared between `Prepare` and `Open`. The lifecycle checks them after `Main` or `Close` where a phase requires it.
+- Each subsystem registers its own named stages, such as `collect_loans` or `plan_production`, through a `schedule` function. `simulation/src/runtime/day.rs` collects them and compiles the schedule when the simulation starts.
+- Four anchor stages split each phase: `clear_faults`, `start_work`, `settle_work` and `check_faults`. `.within(phase, slot)` places a stage relative to them. `Slot::Prepare` is before the faults are cleared, `Open` is before the main work, `Main` is the work itself, and `Close` is after it.
+- Stages that conflict and have no declared order keep the order they were registered in.
+- `cargo run --release -- explain-schedule` prints the compiled order and the reason for each step.
 
 ### The Subsystem trait
 
@@ -145,13 +143,12 @@ Fault flags are cleared between `Prepare` and `Open`. The lifecycle checks them 
 
 ```rust
 pub trait Subsystem {
-    fn step(&mut self, world: &mut World, step: Step, evidence: &mut PhaseEvidence) -> Result<()>;
     fn preserve(&self, _world: &World, _direction: CopyDirection) -> Result<()> { Ok(()) }
     fn record(&self, _world: &World, _direction: CopyDirection, _state: &mut State) -> Result<()> { Ok(()) }
 }
 ```
 
-- `step` does the subsystem's work for one phase and slot. Most combinations do nothing.
+- `hosted_stage` wraps a function over a `Turn`: the world, the subsystem's runtime, the trace setting and the phase evidence.
 - `preserve` saves or restores the subsystem's own audited buffers.
 - `record` writes the subsystem's part of a downloaded `State`.
 - `Option<T>` implements the trait, which is how the optional research and finance subsystems are held.
@@ -174,7 +171,7 @@ pub trait Subsystem {
 
 In every phase the economy's `Prepare` slot sets the day's heating need from the weather and refreshes construction demand, and research enqueues its work in `Open` and after selected phases. The property and landlord kernels run alongside the per-actor step in the phases that have one.
 
-The per-actor economy logic is in `economy/src/phases/mod.rs`. `EconomyRuntime` in `economy/src/runtime.rs` chooses which steps run in which phase (`LocalStep::plan`).
+The per-actor economy logic is in `economy/src/phases/mod.rs`. `EconomyRuntime::schedule` in `economy/src/runtime.rs` registers the stages of each phase.
 
 ### Markets
 
@@ -243,27 +240,31 @@ The simulation uses Burn and CubeCL. Functions marked `#[cube]` are Rust that Cu
 - `admit` and `reclaim_memory` enforce the `MemoryBudget` taken from the adapter. `MemoryEstimate::of(&scenario)` rejects a scenario that will not fit before anything is allocated.
 - `capabilities` records the backend and the plane width. A few stages have plane variants that are used only when planes are 32 lanes wide.
 
-### Kernels
+### Systems
 
-A kernel is a type that implements `Kernel` from `compute/src/gpu/system.rs`:
+A system is a `#[system]` function together with the columns it touches. The macro generates its kernel, its bindings and its launch:
 
 ```rust
-#[cube]
-pub trait Kernel: Send + Sync + 'static {
-    type Input: LaunchArg;
-    fn execute(input: Self::Input, space: &Partitioning);
+#[system(over = Actor, per = EachGood)]
+#[access(writes(shipments, inventory, goods_transit), faults(TransitUnderflow))]
+pub fn land_deliveries(mut row: ActorRow, good: At<EachGood>, clock: Clock) {
+    let slot = clock.slot::<RingSlot>();
+    let delivery = row.shipments(good, slot);
+    if !equal(delivery, zero()) {
+        row.add_inventory(good, delivery);
+        row.sub_goods_transit(good, delivery);
+        row.set_shipments(good, slot, zero());
+    }
 }
 ```
 
-Every `Kernel` is a `System` and is launched with `launch_tiled`:
+- `over = Table` runs once per row. With `per = Key` it runs once per row and key, and the keys of one row sit in adjacent lanes.
+- `threads` runs once per thread of a tiling that the caller supplies. `raw` gives the body the whole `Partitioning`, for kernels tuned by hand.
+- `#[access]` takes `reads`, `writes`, `faults`, `index`, and `every(Table)` for a system that chooses its columns at run time. Expanding a kernel that touches an undeclared column panics with the system and column name.
+- A kernel is expanded only when it is missing from the shader cache. To check declarations, set `CUBECL_ENVIRONMENT` to an unused name. `BAD_ECON_TRACK_WRITES=1` also compares the state before and after every launch. It is slow, and tests that cap readback bytes fail under it.
+- Economy systems take `Books`, `Control` and `Tables` from `world/src/host.rs` and are launched through `EconomyHost`.
 
-```rust
-OpeningSystem::launch_tiled(
-    device,
-    Tiling::whole(ITEMS, count, device.workgroup()),
-    |_| OpeningInputLaunch { state: state.buffer_arg(), config: config.launch(), control: control.buffer_arg(), day, stage },
-);
-```
+The compute primitives still implement `Kernel` from `compute/src/gpu/system.rs` directly and are launched with `launch_tiled`. Both kinds describe their work with a `Tiling`:
 
 - `Tiling::over(dimension, extent, width)` describes the work: how many items, on which named dimension, in workgroups of which width.
 - `.axis(dimension, extent)` declares further dimensions of the bound buffers.
@@ -289,15 +290,7 @@ OpeningSystem::launch_tiled(
 
 `compute/src/gpu/snapshot.rs` implements the audited copy. `AuditedBuffer` holds the copy and `SnapshotCopy` saves it. On devices with 32-lane plane operations the save is sparse: it skips blocks of the delivery ring that are known to be empty.
 
-### The fused economy kernel
-
-Most economy work goes through one kernel, `EconomySystem` in `economy/src/systems.rs`.
-
-- Its input, `EconomyInput`, binds the state, the actor table, the configuration, market tables, the spatial index, two scratch buffers, the control buffer and per-launch `EconomyParameters`.
-- `EconomyStage` in `markets/src/stage.rs` names the entry points: `Local`, `FirmRent`, `HouseholdRent`, `Inspect`, the order grouping and settlement stages, range scans and input quotes.
-- The stage is a compile-time value. Each stage compiles to its own shader, but all stages share one input layout and one body of code.
-- `EconomyStage::Local` calls `ActorDay::advance`, the per-actor logic for the current phase.
-- Stages gated as `StageGate::OpenMarket` run only while the control buffer marks the market open.
+### The ledger
 
 Inside a kernel, state is read and written through `EconomyView` and `Ledger` from `world/src/state.rs`:
 
@@ -306,6 +299,8 @@ let cash = economy.ledger.value(Field::Cash, id);
 economy.ledger.set(Field::BusinessOpeningCash, id, cash);
 let stock = economy.ledger.good_value(GoodAccount::Inventory, kind.bits(), id);
 ```
+
+When the good or slot is only known at run time, `LedgerField` in `world/src/field.rs` names the cell. It knows which columns it can reach, so these accesses are checked against `#[access]` too.
 
 `EconomyConfig` in `world/src/configuration.rs` is the scenario as the GPU sees it. `EconomyParameters` in `world/src/parameters.rs` carries the phase, day, market, round and counts of one launch.
 
@@ -346,7 +341,8 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 
 | Module | Holds |
 | --- | --- |
-| `world.rs`, `subsystem.rs`, `clock.rs`, `recovery.rs`, `faults.rs` | `World`, `Subsystem`, `Slot`, `Step`, the clock, audited buffers and fault checks. |
+| `world.rs`, `subsystem.rs`, `clock.rs`, `recovery.rs`, `faults.rs` | `World`, `Subsystem`, `Slot`, `Turn`, the clock, audited buffers and fault checks. |
+| `tables.rs`, `field.rs`, `shape.rs`, `host.rs` | The `Actor` and `Firm` tables, `LedgerField`, how columns are stored on the device, and `EconomyHost`, which launches systems. |
 | `buffers.rs`, `state.rs`, `layout.rs`, `columns.rs`, `scratch.rs`, `flags.rs` | The economy tensors, `EconomyView` and `Ledger`, actor and summary layouts, scratch regions, control-word positions. |
 | `configuration.rs`, `parameters.rs`, `policy.rs` | `Configuration` and `EconomyConfig`, `EconomyParameters`, constants such as `MATCHING_ROUNDS`. |
 | `spatial.rs`, `regions.rs` | The spatial index and the 16×16 regional directory. |
@@ -373,9 +369,9 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 
 ### economy
 
-- `runtime.rs`: `EconomyRuntime`, its `Subsystem` implementation and the per-phase step plan.
-- `systems.rs`: `EconomySystem`, the fused kernel.
-- `phases/`: `ActorDay` and the opening kernel.
+- `runtime.rs`: `EconomyRuntime`, its `Subsystem` implementation and the stages it registers.
+- `systems.rs`: the market systems, and which one each `EconomyStage` launches.
+- `phases/`: `ActorDay` and the per-actor systems of each phase.
 - `trade/`: `Markets`, `MarketContext`, `MarketClearing`, `MarketRound`, preparation, submission, sellers, settlement, `ProvisionMarket` and feedback.
 - `buffers.rs`: binds the economy buffers to a stage launch.
 
@@ -389,7 +385,7 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 ### simulation
 
 - `lib.rs`: `Simulation`. Its public surface is `new`, `from_checkpoint`, `advance`, `phase`, `command`, `observe`, `inspect`, `download`, `checkpoint` and `set_shop_discovery`.
-- `runtime/`: `lifecycle.rs` (the day loop, faults, replay), `checkpoint.rs` (`StateTransfer`), `memory.rs` (`MemoryEstimate`), `mod.rs` (`RuntimeState`, `SimulationCommand`, `PhaseTiming`).
+- `runtime/`: `lifecycle.rs` (running the phases, faults, replay), `day.rs` (the compiled schedule), `checkpoint.rs` (`StateTransfer`), `memory.rs` (`MemoryEstimate`), `mod.rs` (`RuntimeState`, `SimulationCommand`, `PhaseTiming`).
 - `registry/`: registry growth, described above.
 - `reporting/`: `observation.rs` (`Observer`) and `company_report.rs` (the viewer's company ranking).
 - `economy_tests/`, `demography_tests.rs`, `enterprise_tests.rs`: unit tests that need a whole `Simulation`.
@@ -443,6 +439,7 @@ Markets and the economy reach transport only through `routing`.
 | `scenario` | Print the generated or loaded scenario configuration. |
 | `benchmark` | Measure startup and daily throughput. |
 | `analyze` | Run an analysis request. |
+| `explain-schedule` | Print the compiled day schedule and why each stage is where it is. |
 | `view` | Open the viewer. Needs `--features viewer`. |
 | `view-check` | Drive the viewer through its self-check. Needs `--features viewer`. |
 
@@ -559,6 +556,8 @@ Golden tests in `tests/golden.rs` hash the state and the snapshot after each day
 ```sh
 BAD_ECON_BLESS=1 cargo test --locked --test integration -- --test-threads=1 golden::
 ```
+
+Reference tests in `tests/reference.rs` compare a digest of every changed column after each phase, for three days of five scenarios, with `tests/reference/*.json`. When a change alters results by accident, the first differing phase and column point to the cause. Regenerate them with `BAD_ECON_BLESS_REFERENCE=1`.
 
 A few tests are `#[ignore]` because they are slow or large: a billion people as cohorts, five harvests at 10,000 people, a buffer above 2 GiB, and two throughput benchmarks.
 

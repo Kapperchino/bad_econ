@@ -1,0 +1,49 @@
+use super::{Record, Words};
+use crate::system::{SystemParam, Unit};
+use cubecl::prelude::*;
+use std::marker::PhantomData;
+
+#[derive(CubeType, CubeLaunch, Clone)]
+#[expand(derive(Clone))]
+pub struct StreamInput {
+    pub words: Words,
+    pub capacity: u32,
+    pub flags: u32,
+    pub count_word: u32,
+    pub base: u32,
+}
+
+#[derive(CubeType)]
+pub struct Emit<R: 'static> {
+    words: Words,
+    capacity: u32,
+    flags: u32,
+    slot: u32,
+    #[cube(comptime)]
+    record: PhantomData<R>,
+}
+
+#[cube]
+impl<R: Record> Emit<R> {
+    pub fn over(stream: &StreamInput, slot: u32) -> Emit<R> {
+        Emit::<R> {
+            words: stream.words.clone(),
+            capacity: stream.capacity,
+            flags: stream.flags,
+            slot,
+            record: comptime!(PhantomData),
+        }
+    }
+
+    pub fn emit(&mut self, record: R) {
+        self.words.set(self.slot, 1);
+        let mut records = self.words.window(self.flags);
+        R::store(&mut records, self.capacity, self.slot, record);
+    }
+}
+
+impl<R: Record> SystemParam for Emit<R> {
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        Emit::<R>::__expand_over(unit.scope(), &unit.emitted(R::NAME), unit.item())
+    }
+}

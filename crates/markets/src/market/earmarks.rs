@@ -4,8 +4,8 @@ use bad_econ_domain::RetailAccount;
 const SHARE_SCALE: u32 = 1_000_000;
 
 #[cube]
-fn earmarked_field(config: &EconomyConfig, good: u32) -> u32 {
-    pricing::retail_field(config, good, comptime!(RetailAccount::Earmarked))
+fn earmarked_field(config: &EconomyConfig, good: u32) -> LedgerField {
+    LedgerField::retail(config, good, comptime!(RetailAccount::Earmarked))
 }
 
 #[cube]
@@ -25,7 +25,7 @@ pub fn stock_target(
     } else {
         let position = market::positions::Position::load(ledger, firm, good);
         let demand = ledger.value_at(
-            pricing::retail_field(config, good, comptime!(RetailAccount::Demand)),
+            LedgerField::retail(config, good, comptime!(RetailAccount::Demand)),
             firm,
         );
         let coverage = pricing::MerchantCoverage::new(ledger, firm, day);
@@ -64,7 +64,7 @@ fn claim(
         good == output,
         ledger.value(Field::Demand, firm),
         ledger.value_at(
-            pricing::retail_field(config, good, comptime!(RetailAccount::Demand)),
+            LedgerField::retail(config, good, comptime!(RetailAccount::Demand)),
             firm,
         ),
     );
@@ -104,6 +104,9 @@ pub fn spendable(
     good: u32,
     power: Ticks,
 ) -> Ticks {
-    let kept = min(ledger.number_at(earmarked_field(ledger.config, good), firm), SHARE_SCALE);
+    let kept = min(
+        ledger.number_at(earmarked_field(ledger.config, good), firm),
+        SHARE_SCALE,
+    );
     ratio(power, SHARE_SCALE - kept, SHARE_SCALE).record(control)
 }

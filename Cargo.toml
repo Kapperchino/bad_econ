@@ -12,6 +12,8 @@ rust-version = "1.97.1"
 bad_econ_agents = { path = "crates/agents" }
 bad_econ_analytics = { path = "crates/analytics" }
 bad_econ_compute = { path = "crates/compute" }
+bad_econ_core = { path = "crates/core" }
+bad_econ_macros = { path = "crates/macros" }
 bad_econ_demography = { path = "crates/demography" }
 bad_econ_domain = { path = "crates/domain" }
 bad_econ_economy = { path = "crates/economy" }
@@ -43,9 +45,12 @@ mimalloc = "0.1.52"
 objc2 = "0.6"
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 pollster = "1.0.1"
+proc-macro2 = "1"
+quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+syn = { version = "2", features = ["full"] }
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
 windows = { version = "=0.62.2", default-features = false, features = ["Win32_Graphics_Dxgi"] }
 
@@ -80,6 +85,8 @@ bad_econ_compute = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_finance.workspace = true
 bad_econ_research.workspace = true
+bad_econ_routing.workspace = true
+bad_econ_world.workspace = true
 sha2.workspace = true
 
 [[test]]

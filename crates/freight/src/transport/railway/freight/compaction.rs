@@ -1,8 +1,37 @@
 use super::booking::BookingQueue;
 use super::*;
 use crate::scratch::{TailSlot, block_slot, tail_slot};
+use bad_econ_core::{system, system::Config};
+use bad_econ_world::host::{Books, Control};
 
 const QUEUE_RUN: u32 = 16;
+
+#[system(threads)]
+pub(super) fn queue_freight_bookings(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let mut settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        QueueScatter::new(&settlement).run(&members);
+    }
+    match comptime!(settlement.market.fusion) {
+        DispatchFusion::Fused => {
+            if QueueScatter::new(&settlement).writer(&members) {
+                queue_bookings(
+                    &mut settlement.market.progress,
+                    &settlement.control.words,
+                    members.width,
+                    settlement.market.share_chunks,
+                    comptime!(settlement.market.execution),
+                );
+            }
+        }
+        DispatchFusion::Deferred => {}
+    }
+}
 
 #[derive(CubeType)]
 pub struct Staging {
@@ -16,13 +45,13 @@ pub struct Staging {
 
 #[cube]
 impl Staging {
-    pub(super) fn of(input: &FreightSettlementInput) -> Staging {
+    pub(super) fn of(input: &FreightSettlement) -> Staging {
         Staging {
-            scratch: input.scratch.clone(),
-            progress: input.progress.clone(),
-            actors: input.config.actors,
-            count: input.parameters.count,
-            scan: comptime!(input.parameters.scan),
+            scratch: input.market.scratch.clone(),
+            progress: input.market.progress.clone(),
+            actors: input.books.config.actors,
+            count: input.market.parameters.count,
+            scan: comptime!(input.market.parameters.scan),
         }
     }
 
@@ -115,12 +144,12 @@ pub(super) struct RetryQueue {
 
 #[cube]
 impl RetryQueue {
-    pub(super) fn of(input: &FreightSettlementInput) -> RetryQueue {
+    pub(super) fn of(input: &FreightSettlement, #[comptime] role: RetryRole) -> RetryQueue {
         RetryQueue {
             staging: Staging::of(input),
             queue: BookingQueue::of(input),
-            progress: input.progress.clone(),
-            role: comptime!(input.stage.retry_role(input.execution)),
+            progress: input.market.progress.clone(),
+            role,
         }
     }
 
@@ -194,14 +223,14 @@ pub struct QueueScatter<'a> {
 
 #[cube]
 impl<'a> QueueScatter<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement) -> Self {
         QueueScatter::<'a> {
-            parameters: &input.parameters,
-            control: input.control.clone(),
-            progress: input.progress.clone(),
+            parameters: &input.market.parameters,
+            control: input.control.words.clone(),
+            progress: input.market.progress.clone(),
             staging: Staging::of(input),
             queue: BookingQueue::of(input),
-            fusion: comptime!(input.fusion),
+            fusion: comptime!(input.market.fusion),
         }
     }
 

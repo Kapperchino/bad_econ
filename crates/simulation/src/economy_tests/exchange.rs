@@ -27,7 +27,6 @@ use bad_econ_economy::market::search::stage::SearchStage;
 use bad_econ_economy::market::search::stage::StatusReset;
 use bad_econ_economy::market::search::*;
 use bad_econ_economy::prelude::*;
-use bad_econ_economy::stage::EconomyStage;
 
 pub(crate) mod tests {
     use super::commissions::post_commissions;
@@ -306,7 +305,7 @@ pub(crate) mod tests {
         let padded = device.tensor(&[table.as_slice(), guard.as_slice()].concat());
         simulation.world.economy.config.price_table =
             bad_econ_compute::gpu::tensor::word_slice(&padded, 0, table.len());
-        restore_topology(&simulation.world);
+        restore_topology(&simulation.world.hosted()?);
         assert!(firms > 0);
         assert_eq!(device.read(&padded)?[table.len()..], guard);
         Ok(())
@@ -1048,11 +1047,9 @@ pub(crate) mod tests {
                 Market::Labor,
                 simulation.world.economy.config.actors as usize,
             )?;
-            simulation.markets_ref().context().run_stage(
-                EconomyStage::Local,
-                parameters.count as usize,
-                &parameters,
-                &simulation.subsystems.economy.market.work.proposals,
+            bad_econ_economy::phases::actors::advance(
+                &simulation.world.hosted()?,
+                parameters.phase,
             );
             let state = simulation.download()?;
             assert_eq!(
@@ -1087,7 +1084,7 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation =
             Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
-        begin_day(&simulation.world);
+        begin_day(&simulation.world.hosted()?);
         let live = simulation.world.economy.config.portfolios.clone();
         let directory = simulation.world.economy.config.broker_table.clone();
         let quotes = simulation.world.economy.config.price_table.clone();
@@ -1130,10 +1127,7 @@ pub(crate) mod tests {
     #[test]
     fn steady_broker_costs_converge_and_idle_days_preserve_the_rate_on_gpu() -> anyhow::Result<()> {
         use bad_econ_compute::gpu::tensor::word_slice;
-        use bad_econ_domain::{
-            RetailAccount,
-            commerce::{REFERRAL_EXPENSE, TURNOVER},
-        };
+        use bad_econ_domain::commerce::{REFERRAL_EXPENSE, TURNOVER};
         let mut config = tools_market()?.config().clone();
         config.distributors[0].handling_minutes = 3;
         config.distributors[0].units_per_shift = 2;
@@ -1144,14 +1138,21 @@ pub(crate) mod tests {
         state.set(Field::Wage, broker, 10);
         state.set(Field::RetailMargin, broker, 100);
         state.set(Field::RetailOpen, broker, 100);
-        let field = scenario.fields() - RetailAccount::FIELDS - CommercialAccount::FIELDS
-            + CommercialAccount::BrokerageUnits as usize;
+        let field = scenario
+            .layout()
+            .column(bad_econ_domain::LayoutColumn::Commercial(CommercialAccount::BrokerageUnits));
         let device = bad_econ_compute::testing::device(64)?;
         let simulation = Simulation::from_state(scenario, state, device.clone())?;
         let history = &simulation.world.economy.config.portfolios;
         let units = word_slice(
             &simulation.world.economy.state,
-            2 * (field * simulation.world.economy.config.state_stride as usize + broker),
+            2 * simulation
+                .world
+                .economy
+                .config
+                .shape()
+                .cell(field, broker)
+                .expect("brokers are firms"),
             2,
         );
         let mut previous = 25u32;
@@ -1160,13 +1161,13 @@ pub(crate) mod tests {
             device.write(&word_slice(history, row + TURNOVER, 2), &[24000, 0]);
             device.write(&word_slice(history, row + REFERRAL_EXPENSE, 2), &[30, 0]);
             device.write(&units, &[60, 0]);
-            begin_day(&simulation.world);
+            begin_day(&simulation.world.hosted()?);
             let rate = device.read_range(history, row, 1)?[0];
             assert!((previous..=55).contains(&rate), "{previous} -> {rate}");
             previous = rate;
         }
         assert_eq!(previous, 55);
-        begin_day(&simulation.world);
+        begin_day(&simulation.world.hosted()?);
         assert_eq!(device.read_range(history, row, 1)?, [55]);
         assert_eq!(device.read_range(history, row + TURNOVER, 4)?, [0; 4]);
         Ok(())
@@ -1187,7 +1188,7 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
         for _ in 0..14 {
-            begin_day(&simulation.world);
+            begin_day(&simulation.world.hosted()?);
         }
         let history = simulation.world.economy.config.portfolios.clone();
         assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [14]);
@@ -1204,7 +1205,7 @@ pub(crate) mod tests {
         profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::List))?;
         assert!(device.read_range(&simulation.world.economy.config.broker_table, at, 1)?[0] > 0);
         device.write(&word_slice(&history, row + TURNOVER, 2), &[10000, 0]);
-        begin_day(&simulation.world);
+        begin_day(&simulation.world.hosted()?);
         assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [0]);
         Ok(())
     }
@@ -1266,52 +1267,48 @@ pub(crate) mod tests {
             config.actors as usize,
         )?;
         let program = stage.program(config);
-        MarketSearch::launch_tiled(
-            &simulation.world.device,
+        SearchInputLaunch {
+            tables: config.commercial_tables(),
+            spatial: simulation.world.economy.spatial.buffer_arg(),
+            proposals: simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .proposals
+                .buffer_arg(),
+            searches: simulation
+                .subsystems
+                .economy
+                .market
+                .searches
+                .requests
+                .buffer_arg(),
+            successes: simulation
+                .subsystems
+                .economy
+                .market
+                .searches
+                .successes
+                .buffer_arg(),
+            scratch: simulation
+                .subsystems
+                .economy
+                .market
+                .work
+                .scratch
+                .buffer_arg(),
+            parameters: parameters.launch(),
+            status_reset: StatusReset::Active,
+            program,
+        }
+        .launch(
+            &simulation.world.hosted()?,
             Tiling::whole(
                 ITEMS,
                 config.actors as usize,
                 simulation.world.device.workgroup(),
             ),
-            |_| SearchInputLaunch {
-                state: simulation.world.economy.state.buffer_arg(),
-                actors: simulation.world.economy.actors.buffer_arg(),
-                config: config.launch(),
-                tables: config.commercial_tables(),
-                spatial: simulation.world.economy.spatial.buffer_arg(),
-                proposals: simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .work
-                    .proposals
-                    .buffer_arg(),
-                searches: simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .searches
-                    .requests
-                    .buffer_arg(),
-                successes: simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .searches
-                    .successes
-                    .buffer_arg(),
-                scratch: simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .work
-                    .scratch
-                    .buffer_arg(),
-                control: simulation.world.economy.control.buffer_arg(),
-                parameters: parameters.launch(),
-                status_reset: StatusReset::Active,
-                program,
-            },
         );
         Ok(())
     }
@@ -1448,7 +1445,7 @@ pub(crate) mod tests {
                 actors,
             )?;
             locate_customers(
-                &simulation.world,
+                &simulation.world.hosted()?,
                 &mut simulation.subsystems.economy.market,
                 &parameters,
             )?;
@@ -1614,7 +1611,7 @@ pub(crate) mod tests {
             assert_eq!(reserved.get(Field::RetailOpen, broker as usize), 49);
         }
         post_commissions(
-            &simulation.world,
+            &simulation.world.hosted()?,
             &simulation.subsystems.economy.market,
             bad_econ_compute::parallel::ScanMode::new(&device),
             SellerRecovery::Scheduled,
@@ -1765,7 +1762,7 @@ pub(crate) mod tests {
         device.write(&word_slice(&config.broker_table, reserved, 1), &[2]);
         put(Column::Settlement, BrokerSettlement::New as u32);
         post_commissions(
-            &simulation.world,
+            &simulation.world.hosted()?,
             &simulation.subsystems.economy.market,
             bad_econ_compute::parallel::ScanMode::new(&device),
             SellerRecovery::Scheduled,

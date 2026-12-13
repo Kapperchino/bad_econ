@@ -1,4 +1,4 @@
-use super::access::{ResearchParameters, ResearchParametersLaunch};
+use super::access::ResearchParametersLaunch;
 use super::actor_index;
 use anyhow::Result;
 pub use bad_econ_compute::storage::rows::{row_layout, word_layout};
@@ -10,7 +10,6 @@ use bad_econ_domain::{
 };
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 
 macro_rules! state_layout {
     ($rows:ident, $record:ident { $($field:ident : $ty:ty => $constant:ident),+ $(,)? }) => {
@@ -92,19 +91,12 @@ pub struct Header {
 impl Header {
     pub const WORDS: usize = size_of::<Self>() / size_of::<u32>();
 
-    pub fn launch(self, state_stride: u32, mills: MillModel) -> ResearchParametersLaunch {
+    pub fn launch(self, mills: MillModel) -> ResearchParametersLaunch {
         ResearchParametersLaunch {
             mills,
-            state_stride,
             tables: self.tables.launch(Self::WORDS as u32),
         }
     }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub struct KernelResearchConfig {
-    pub parameters: ResearchParameters,
-    pub records: TileTensor<'static>,
 }
 
 row_layout!(LabLayoutRows, LabLayout {

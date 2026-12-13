@@ -86,7 +86,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
             ),
             &[queue.len() as u32, 0, 0],
         );
-        allocate_grouped(simulation.world.gpu(), &parameters, group);
+        allocate_grouped(&simulation.world.hosted()?, &parameters, group);
         let allocated = device.read(&region)?;
         let mut remaining = capacities.map(|units| units - 15);
         for buyer in (rotation..active_end).chain(2..rotation) {

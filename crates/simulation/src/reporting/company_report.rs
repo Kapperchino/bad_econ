@@ -61,8 +61,13 @@ fn column_words(
 ) -> WordRange<'_> {
     WordRange {
         tensor: &simulation.world.economy.state,
-        start: (column.into().get() * simulation.world.economy.config.state_stride as usize
-            + rows.start)
+        start: simulation
+            .world
+            .economy
+            .config
+            .shape()
+            .cell(column, rows.start)
+            .expect("every actor holds this column")
             * TICK_WORDS,
         words: rows.len() * TICK_WORDS,
     }

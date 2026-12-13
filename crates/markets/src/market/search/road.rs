@@ -49,7 +49,7 @@ pub struct RoadCandidates<'a> {
 
 #[cube]
 impl<'a> RoadCandidates<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         RoadCandidates::<'a> {
             actors: input.actors.clone(),
             config: &input.config,
@@ -189,5 +189,18 @@ pub(super) fn query(
     empty::Offer {
         actor: chosen,
         trip,
+    }
+}
+
+#[system(threads)]
+pub(super) fn prepare_road_tiles(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        RoadCandidates::new(&search).prepare(&members);
     }
 }

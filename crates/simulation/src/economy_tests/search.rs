@@ -26,7 +26,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{Simulation, Trace};
     use anyhow::Result;
-    use bad_econ_compute::{parallel::ScanMode, storage::layout::encode, testing::device};
+    use bad_econ_compute::{parallel::ScanMode, testing::device};
     use bad_econ_domain::{
         Experiment, FirmSeed, HouseholdSeed, Market, PerGood, Phase, Population, Position,
         Scenario, State, Technique, enterprise::HouseholdProduction,

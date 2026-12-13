@@ -3,7 +3,7 @@ use bad_econ_economy::trade::*;
 pub(crate) mod tests {
     use crate::{Simulation, Trace};
     use anyhow::{Context, Result};
-    use bad_econ_compute::storage::layout::encode;
+    
     use bad_econ_compute::testing::device;
     use bad_econ_domain::ledger::Decision;
     use bad_econ_domain::*;
@@ -78,10 +78,7 @@ pub(crate) mod tests {
                     }
                 }
                 state.set(case.field, case.actor, u64::MAX);
-                simulation.world.device.write(
-                    &simulation.world.economy.state,
-                    bytemuck::cast_slice(&encode(&state.values)),
-                );
+                simulation.world.write_state(&state.values);
                 messages.push(simulation.phase(case.phase, trace).unwrap_err().to_string());
                 assert_eq!(simulation.download()?, initial);
             }
@@ -273,10 +270,7 @@ pub(crate) mod tests {
             }
             state.set(Field::LaborMinutes, 9, u64::from(u32::MAX));
             state.set(Field::EquipmentCondition, 9, u64::from(u32::MAX));
-            simulation.world.device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&state.values)),
-            );
+            simulation.world.write_state(&state.values);
             let mut evidence = PhaseEvidence::default();
             let result = simulation.markets().clearing().run_market(
                 bad_econ_economy::trade::MarketTurn::standard(

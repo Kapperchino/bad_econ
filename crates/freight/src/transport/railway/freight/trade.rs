@@ -45,14 +45,13 @@ impl<'a> FreightTrade<'a> {
         }
     }
 
-    fn launch(&self, world: &World, stage: Stage, execution: Execution) {
+    fn launch(&self, world: &World, stage: Stage, execution: Execution) -> Result<()> {
         launch_buffered(
-            world.gpu(),
+            &world.hosted()?,
             FreightLaunch {
                 spatial: &world.economy.spatial,
                 proposals: self.trade.proposals,
                 scratch: self.trade.scratch,
-                control: &world.economy.control,
                 parameters: &self.trade.parameters,
             },
             stage,
@@ -62,12 +61,13 @@ impl<'a> FreightTrade<'a> {
                 Execution::Immediate(_) => ResourceSelection::AllFirms,
             },
         );
+        Ok(())
     }
 
-    pub fn snapshot(&self, world: &World) {
-        if let Some(execution) = self.execution(world) {
-            self.launch(world, Stage::Snapshot, execution);
-        }
+    pub fn snapshot(&self, world: &World) -> Result<()> {
+        self.execution(world).map_or(Ok(()), |execution| {
+            self.launch(world, Stage::Snapshot, execution)
+        })
     }
 
     pub fn book(&self, world: &mut World) -> Result<()> {
@@ -78,7 +78,7 @@ impl<'a> FreightTrade<'a> {
     fn book_with(&self, world: &mut World, execution: Execution) -> Result<()> {
         let fusion = DispatchFusion::of(execution, ClaimStorage::new(&world.economy.config));
         for &stage in ClaimStorage::booking_stages(fusion) {
-            self.launch(world, stage, execution);
+            self.launch(world, stage, execution)?;
         }
         if let Execution::Buffered(_) = execution {
             self.finish(world)?;
@@ -93,7 +93,7 @@ impl<'a> FreightTrade<'a> {
             self.trade.session.execution,
         ) {
             (Trace::Discard, NetworkActivity::Dormant, _) => {
-                self.commit(world, Execution::Immediate(Wave::Initial));
+                self.commit(world, Execution::Immediate(Wave::Initial))?;
                 BookingProgress::Searching
             }
             (Trace::Discard, _, BookingExecution::Buffered) => {
@@ -102,7 +102,7 @@ impl<'a> FreightTrade<'a> {
             }
             _ => self.finish_immediate(world)?,
         };
-        self.launch(world, Stage::Accounts, self.initial());
+        self.launch(world, Stage::Accounts, self.initial())?;
         Ok(progress)
     }
 
@@ -117,15 +117,15 @@ impl<'a> FreightTrade<'a> {
         }
         let storage = ClaimStorage::new(&world.economy.config);
         for &execution in storage.executions() {
-            self.prepare_retry(world, execution);
+            self.prepare_retry(world, execution)?;
             let fusion = match execution.wave() {
                 Wave::Initial => DispatchFusion::of(execution, counted),
                 Wave::Retry => DispatchFusion::of(execution, storage),
             };
             for &stage in storage.stages(fusion) {
-                self.launch(world, stage, execution);
+                self.launch(world, stage, execution)?;
             }
-            self.commit(world, execution);
+            self.commit(world, execution)?;
         }
         Ok(())
     }
@@ -135,7 +135,7 @@ impl<'a> FreightTrade<'a> {
         let mut progress = BookingProgress::Searching;
         while let Some(wave) = next_wave {
             let execution = Execution::Immediate(wave);
-            self.prepare_retry(world, execution);
+            self.prepare_retry(world, execution)?;
             let ClaimPreparation { claims, searches } = prepare_market_claims(
                 &world.device,
                 &mut world.economy.config,
@@ -147,26 +147,30 @@ impl<'a> FreightTrade<'a> {
             };
             if let ClaimWork::Ready = claims {
                 for stage in [Stage::EmitClaims, Stage::SortClaims, Stage::Resolve] {
-                    self.launch(world, stage, execution);
+                    self.launch(world, stage, execution)?;
                 }
             }
-            self.commit(world, execution);
+            self.commit(world, execution)?;
             next_wave = wave.next(claims);
         }
         Ok(progress)
     }
 
-    fn prepare_retry(&self, world: &World, execution: Execution) {
-        if let Wave::Retry = execution.wave() {
-            let fusion = DispatchFusion::of(execution, ClaimStorage::new(&world.economy.config));
-            for &stage in ClaimStorage::retry_stages(fusion) {
-                self.launch(world, stage, execution);
+    fn prepare_retry(&self, world: &World, execution: Execution) -> Result<()> {
+        match execution.wave() {
+            Wave::Initial => Ok(()),
+            Wave::Retry => {
+                let fusion =
+                    DispatchFusion::of(execution, ClaimStorage::new(&world.economy.config));
+                ClaimStorage::retry_stages(fusion)
+                    .iter()
+                    .try_for_each(|&stage| self.launch(world, stage, execution))
             }
         }
     }
 
-    fn commit(&self, world: &World, execution: Execution) {
-        self.launch(world, Stage::Commit, execution);
-        self.launch(world, Stage::Release, execution);
+    fn commit(&self, world: &World, execution: Execution) -> Result<()> {
+        self.launch(world, Stage::Commit, execution)?;
+        self.launch(world, Stage::Release, execution)
     }
 }

@@ -153,6 +153,7 @@ impl<'a> TransitionCommit<'a> {
             &self.simulation.world.scenario,
             &self.simulation.world.metadata,
             &self.simulation.world.economy.state,
+            self.simulation.world.economy.config.shape(),
             births,
             self.simulation.world.clock.day,
             &plan.migrations,

@@ -4,6 +4,7 @@ use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::prelude::*;
 use bad_econ_freight::transport::railway::CompanyRecord;
 use bad_econ_freight::transport::railway::freight::capacity::CapacityRequest;
+use bad_econ_freight::transport::railway::freight::claim_tensors;
 use bad_econ_freight::transport::railway::freight::dispatch::ResourceSelection;
 use bad_econ_freight::transport::railway::freight::dispatch::launch;
 use bad_econ_freight::transport::railway::freight::dispatch::launch_buffered;
@@ -14,7 +15,6 @@ use bad_econ_freight::transport::railway::freight::storage::claim_work;
 use bad_econ_freight::transport::railway::freight::storage::prepare_market_claims;
 use bad_econ_freight::transport::railway::freight::storage::reserve_claims_for_replay;
 use bad_econ_freight::transport::railway::freight::*;
-use bad_econ_freight::transport::railway::freight::{admission_terms, claim_tensors, share_start};
 use bad_econ_freight::transport::railway::layout::RegionRecord;
 use bad_econ_freight::transport::railway::layout::RouteCell;
 use bad_econ_freight::transport::railway::layout::*;
@@ -30,7 +30,6 @@ pub(crate) fn freight_launch<'a>(
         spatial: &markets.world.economy.spatial,
         proposals: &markets.runtime.market.work.proposals,
         scratch: &markets.runtime.market.work.scratch,
-        control: &markets.world.economy.control,
         parameters,
     }
 }
@@ -160,8 +159,17 @@ pub(crate) mod tests {
     }
 
     #[derive(CubeType, CubeLaunch)]
+    struct ProbedFreight {
+        actors: ActorTable,
+        config: EconomyConfig,
+        control: Box<[u32]>,
+        resources: Box<[u32]>,
+        bookings: Words,
+    }
+
+    #[derive(CubeType, CubeLaunch)]
     struct FitCheckInput {
-        freight: FreightSettlementInput,
+        freight: ProbedFreight,
         quantity_low: u32,
         quantity_high: u32,
         workers: u32,
@@ -245,7 +253,7 @@ pub(crate) mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct CandidateWalkInput {
-        freight: FreightSettlementInput,
+        freight: ProbedFreight,
         company: u32,
     }
 
@@ -365,7 +373,6 @@ pub(crate) mod tests {
 
     struct FitFixture {
         simulation: Simulation,
-        parameters: bad_econ_economy::parameters::EconomyParameters,
         output: burn_wgpu::CubeTensor,
         workers: u32,
     }
@@ -481,7 +488,7 @@ pub(crate) mod tests {
 
     impl FitFixture {
         fn new(route: FitRoute, workgroup: u32, workers: u32) -> Result<Self> {
-            use bad_econ_compute::storage::layout::encode;
+            
             let scenario = route.scenario()?;
             let device = bad_econ_compute::testing::device(workgroup)?;
             let simulation = Simulation::new(scenario.clone(), device.clone())?;
@@ -502,21 +509,12 @@ pub(crate) mod tests {
                 state.set(Field::RailBuilt, firm, built);
                 state.set(Field::RailOperating, firm, built);
             }
-            device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&state.values)),
-            );
+            simulation.world.write_state(&state.values);
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                bad_econ_freight::transport::railway::run(&simulation.world, stage);
+                bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
             }
-            let parameters = simulation.markets_ref().context().first_round_parameters(
-                Phase::ProvisionPurchase,
-                Market::Input(Good::Bread),
-                state.actors.len(),
-            )?;
             Ok(Self {
                 simulation,
-                parameters,
                 output: device.empty(workers as usize * 4),
                 workers,
             })
@@ -541,46 +539,14 @@ pub(crate) mod tests {
             );
         }
 
-        fn freight(&self) -> FreightSettlementInputLaunch {
-            let simulation = &self.simulation;
-            let device = &simulation.world.device;
-            let buffers = &simulation.world.economy.config.transport.rail.freight;
-            FreightSettlementInputLaunch {
-                state: simulation.world.economy.state.buffer_arg(),
-                actors: simulation.world.economy.actors.buffer_arg(),
-                spatial: simulation.world.economy.spatial.buffer_arg(),
-                config: simulation.world.economy.config.launch(),
-                proposals: simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .work
-                    .proposals
-                    .buffer_arg(),
-                scratch: simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .work
-                    .scratch
-                    .buffer_arg(),
-                control: simulation.world.economy.control.buffer_arg(),
-                resources: buffers.resources.buffer_arg(),
-                accounts: buffers.accounts.buffer_arg(),
+        fn freight(&self) -> ProbedFreightLaunch {
+            let economy = &self.simulation.world.economy;
+            ProbedFreightLaunch {
+                actors: economy.actors.buffer_arg(),
+                config: economy.config.launch(),
+                control: economy.control.buffer_arg(),
+                resources: economy.config.transport.rail.freight.resources.buffer_arg(),
                 bookings: self.output.buffer_arg(),
-                queue: buffers.queue.buffer_arg(),
-                claims: buffers.claims.buffer_arg(),
-                claim_source: claims::settlement_source(buffers),
-                claim_capacity: buffers.claim_capacity as u32,
-                progress: buffers.progress.buffer_arg(),
-                share_start: share_start(buffers) as u32,
-                share_chunks: buffers.share_chunks as u32,
-                terms: admission_terms(buffers, device),
-                parameters: (&self.parameters).into(),
-                stage: KernelStage::Propose,
-                fusion: DispatchFusion::Deferred,
-                resource_selection: ResourceSelection::AllFirms,
-                execution: Execution::Immediate(Wave::Initial),
             }
         }
 
@@ -856,7 +822,7 @@ pub(crate) mod tests {
         )?;
         assert_eq!(original[base + 4], 2);
         for _ in 0..2 {
-            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
             assert_eq!(
                 device.read(
                     &simulation
@@ -891,7 +857,7 @@ pub(crate) mod tests {
         suspended[operating] = 0;
         suspended[operating + 1] = 0;
         device.write(&simulation.world.economy.state, &suspended);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
         let stopped = device.read(
             &simulation
                 .world
@@ -905,8 +871,8 @@ pub(crate) mod tests {
         assert_eq!(stopped[base + 2], u32::MAX);
         assert_eq!(stopped[base + 4], 0);
         device.write(&simulation.world.economy.state, &state);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
         assert_eq!(
             device.read(
                 &simulation
@@ -961,8 +927,8 @@ pub(crate) mod tests {
                 .companies,
             &companies,
         );
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
         assert_eq!(
             device.read(
                 &simulation
@@ -1078,7 +1044,7 @@ pub(crate) mod tests {
 
     impl FreightFixture {
         fn new(source: Seller, load: FreightLoad, buyers: usize, workgroup: u32) -> Result<Self> {
-            use bad_econ_compute::storage::layout::encode;
+            
             use bad_econ_domain::Market;
             use bad_econ_domain::{HouseholdSeed, Position, ScenarioConfig};
             let mut config: ScenarioConfig =
@@ -1202,10 +1168,7 @@ pub(crate) mod tests {
                     false => EventStatus::Rejected as u32,
                 };
             }
-            device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&state.values)),
-            );
+            simulation.world.write_state(&state.values);
             device.write(
                 &simulation.subsystems.economy.market.work.proposals,
                 &proposals,
@@ -1213,7 +1176,7 @@ pub(crate) mod tests {
             device.write(&simulation.subsystems.economy.market.work.scratch, &scratch);
             device.write(&simulation.world.economy.control, &control);
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                bad_econ_freight::transport::railway::run(&simulation.world, stage);
+                bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
             }
             device.write(
                 &simulation
@@ -1256,10 +1219,11 @@ pub(crate) mod tests {
 
         fn advance(&self, stage: Stage, execution: Execution) {
             launch_buffered(
-                DeviceEconomy {
+                &DeviceEconomy {
                     device: &self.device,
                     ..self.simulation.world.gpu()
-                },
+                }
+                .hosted(&self.simulation.world.economy.control, 0),
                 crate::economy_tests::freight::freight_launch(
                     self.simulation.markets_ref(),
                     &self.parameters,
@@ -1292,15 +1256,16 @@ pub(crate) mod tests {
             accepted,
             delivered_buyers,
         } = FreightFixture::new(source, load, buyers, workgroup)?;
-        use bad_econ_compute::storage::layout::decode;
+        
         let delivered = delivered_buyers.len();
         let wave = std::cell::Cell::new(execution);
         let advance = |stage| {
             launch_buffered(
-                DeviceEconomy {
+                &DeviceEconomy {
                     device: &device,
                     ..simulation.world.gpu()
-                },
+                }
+                .hosted(&simulation.world.economy.control, 0),
                 crate::economy_tests::freight::freight_launch(
                     simulation.markets_ref(),
                     &parameters,
@@ -1480,7 +1445,7 @@ pub(crate) mod tests {
             FaultFlags::empty()
         );
         let mut actual = state.clone();
-        actual.values = decode(&device.read(&simulation.world.economy.state)?);
+        actual.values = simulation.world.read_state()?;
         assert_eq!(
             actual.get(Field::Cash, seller),
             state.get(Field::Cash, seller)
@@ -1776,10 +1741,11 @@ pub(crate) mod tests {
             device.write(&buffers.counters, &progress);
             device.write(&buffers.dispatches, &dispatches);
             launch_buffered(
-                DeviceEconomy {
+                &DeviceEconomy {
                     device: &device,
                     ..simulation.world.gpu()
-                },
+                }
+                .hosted(&simulation.world.economy.control, 0),
                 crate::economy_tests::freight::freight_launch(
                     simulation.markets_ref(),
                     &parameters,
@@ -1859,10 +1825,11 @@ pub(crate) mod tests {
             simulation.world.economy.config.actors as usize,
         )?;
         launch(
-            DeviceEconomy {
+            &DeviceEconomy {
                 device: &device,
                 ..simulation.world.gpu()
-            },
+            }
+            .hosted(&simulation.world.economy.control, 0),
             crate::economy_tests::freight::freight_launch(simulation.markets_ref(), &parameters),
             Stage::Snapshot,
         );
@@ -1911,10 +1878,11 @@ pub(crate) mod tests {
                 Stage::Accounts,
             ] {
                 launch_buffered(
-                    DeviceEconomy {
+                    &DeviceEconomy {
                         device: &device,
                         ..simulation.world.gpu()
-                    },
+                    }
+                    .hosted(&simulation.world.economy.control, 0),
                     crate::economy_tests::freight::freight_launch(
                         simulation.markets_ref(),
                         &parameters,
@@ -1963,10 +1931,11 @@ pub(crate) mod tests {
         );
         device.write(&buffers.counters, &[7, 11, 17, 0, 13]);
         launch_buffered(
-            DeviceEconomy {
+            &DeviceEconomy {
                 device: &device,
                 ..simulation.world.gpu()
-            },
+            }
+            .hosted(&simulation.world.economy.control, 0),
             crate::economy_tests::freight::freight_launch(simulation.markets_ref(), &parameters),
             Stage::Queue,
             Execution::Buffered(Wave::Retry),
@@ -1989,7 +1958,7 @@ pub(crate) mod tests {
             device.write(&simulation.world.economy.control, &control);
             device.write(&buffers.counters, &[7, 3]);
             launch_buffered(
-                simulation.world.gpu(),
+                &simulation.world.hosted()?,
                 crate::economy_tests::freight::freight_launch(
                     simulation.markets_ref(),
                     &parameters,

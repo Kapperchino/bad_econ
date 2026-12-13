@@ -1,80 +1,70 @@
 use super::kernels::{OccupationalExposure, probability_draw};
 use super::{
-    DemographyParameters, DemographyPolicy, HouseholdRange, LIVING, NO_WORKER, PERSON_DRAWS,
-    PersonLayout as P,
+    DemographyParameters, HouseholdRange, LIVING, NO_WORKER, PERSON_DRAWS, PersonLayout as P,
+    Policy,
 };
-use bad_econ_compute::capabilities::PlaneWidth;
-use bad_econ_compute::parallel::{Reduction, ScanMode, reduce};
-use bad_econ_compute::system::{DRAW, HOUSEHOLD, PEOPLE, RANGE_WORD, TABLE, WORD};
 use bad_econ_compute::{
     Device,
-    storage::{
-        codes::{Code, good_column},
-        layout::{LOW_WORD, TICK_WORDS},
-        tiles::{Row, Words, coordinates},
-        words::*,
-    },
-    system::{Members, Partitioning},
+    capabilities::PlaneWidth,
+    parallel::{Reduction, ScanMode, reduce},
+    storage::{tiles::Words, words::*},
+    system::{AsBufferArg, Members},
 };
-use bad_econ_domain::{Field, Good, GoodAccount, codes::StateCode};
-use bad_econ_world::state::{ReadLedger, ReadLedgerExpand, read_ledger};
+use bad_econ_domain::Good;
+use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::Tile;
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
 pub(super) struct PersonRecord {
-    tile: Tile,
+    words: Words,
     base: u32,
 }
 
 #[cube]
 impl PersonRecord {
-    fn words(&self) -> Words {
-        Words::of(&self.tile, PEOPLE)
-    }
-
     pub fn number(&self, #[comptime] field: usize) -> u32 {
-        self.words().get(self.base + comptime!(field as u32))
+        self.words.get(self.base + comptime!(field as u32))
     }
 
     pub fn amount(&self, #[comptime] field: usize) -> Ticks {
-        self.words().amount(self.base + comptime!(field as u32))
+        self.words.amount(self.base + comptime!(field as u32))
     }
 
     pub fn set_number(&mut self, #[comptime] field: usize, value: u32) {
-        let mut words = self.words();
-        words.set(self.base + comptime!(field as u32), value);
+        self.words.set(self.base + comptime!(field as u32), value);
     }
 
     pub fn copy_from(&mut self, source: &PersonRecord) {
-        let mut words = self.words();
-        let origin = source.words();
         #[unroll]
         for word in 0..P::WORDS {
-            words.set(
+            self.words.set(
                 self.base + comptime!(word as u32),
-                origin.get(source.base + comptime!(word as u32)),
+                source.words.get(source.base + comptime!(word as u32)),
             );
         }
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 pub(super) struct People {
-    tile: Tile,
+    words: Words,
+}
+
+impl People {
+    pub fn launch(people: &CubeTensor) -> PeopleLaunch {
+        PeopleLaunch {
+            words: people.buffer_arg(),
+        }
+    }
 }
 
 #[cube]
 impl People {
-    pub fn of(tile: &Tile) -> People {
-        People { tile: tile.clone() }
-    }
-
     pub fn at(&self, person: u32) -> PersonRecord {
         PersonRecord {
-            tile: self.tile.clone(),
+            words: self.words.clone(),
             base: person * comptime!(P::WORDS as u32),
         }
     }
@@ -92,13 +82,6 @@ pub(super) struct MemberSpan {
 
 #[cube]
 impl MemberSpan {
-    pub fn of(range: &Row) -> MemberSpan {
-        MemberSpan {
-            start: range.number(HouseholdRange::START),
-            count: range.number(HouseholdRange::COUNT),
-        }
-    }
-
     pub fn holds(&self, person: u32) -> bool {
         self.count > 0 && person >= self.start && person - self.start < self.count
     }
@@ -124,70 +107,70 @@ impl MemberSpan {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 pub(super) struct RangeTable {
-    tile: Tile,
+    words: Words,
+}
+
+impl RangeTable {
+    pub fn launch(ranges: &CubeTensor) -> RangeTableLaunch {
+        RangeTableLaunch {
+            words: ranges.buffer_arg(),
+        }
+    }
 }
 
 #[cube]
 impl RangeTable {
-    pub fn of(tile: &Tile) -> RangeTable {
-        RangeTable { tile: tile.clone() }
-    }
-
-    fn field(&self, household: u32, #[comptime] field: usize) -> u32 {
-        self.tile.values().read::<u32>(
-            comptime!(vec![HOUSEHOLD, RANGE_WORD]),
-            &coordinates(household, comptime!(field as u32)),
-        )
+    pub fn span(&self, household: u32) -> MemberSpan {
+        MemberSpan {
+            start: self.start(household),
+            count: self.count(household),
+        }
     }
 
     pub fn start(&self, household: u32) -> u32 {
-        self.field(household, HouseholdRange::START)
+        self.words.get(
+            household * comptime!(HouseholdRange::WORDS as u32)
+                + comptime!(HouseholdRange::START as u32),
+        )
     }
 
     pub fn count(&self, household: u32) -> u32 {
-        self.field(household, HouseholdRange::COUNT)
+        self.words.get(
+            household * comptime!(HouseholdRange::WORDS as u32)
+                + comptime!(HouseholdRange::COUNT as u32),
+        )
+    }
+
+    pub fn set(&mut self, household: u32, span: MemberSpan) {
+        let base = household * comptime!(HouseholdRange::WORDS as u32);
+        self.words
+            .set(base + comptime!(HouseholdRange::START as u32), span.start);
+        self.words
+            .set(base + comptime!(HouseholdRange::COUNT as u32), span.count);
     }
 }
 
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub(super) struct Births {
-    tile: Tile,
-}
-
-#[cube]
-impl Births {
-    pub fn of(tile: &Tile) -> Births {
-        Births { tile: tile.clone() }
-    }
-
-    pub fn get(&self, household: u32) -> u32 {
-        Words::of(&self.tile, HOUSEHOLD).get(household)
-    }
-
-    pub fn set(&mut self, household: u32, value: u32) {
-        let mut words = Words::of(&self.tile, HOUSEHOLD);
-        words.set(household, value);
-    }
-}
-
-#[derive(CubeType, Clone)]
+#[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 pub(super) struct Samples {
-    tile: Tile,
+    words: Words,
+}
+
+impl Samples {
+    pub fn launch(samples: &CubeTensor) -> SamplesLaunch {
+        SamplesLaunch {
+            words: samples.buffer_arg(),
+        }
+    }
 }
 
 #[cube]
 impl Samples {
-    pub fn of(tile: &Tile) -> Samples {
-        Samples { tile: tile.clone() }
-    }
-
     pub fn value(&self, index: u32) -> f32 {
-        f32::reinterpret(Words::of(&self.tile, DRAW).get(index))
+        f32::reinterpret(self.words.get(index))
     }
 
     pub fn person(&self, person: u32, #[comptime] draw: usize) -> f32 {
@@ -202,57 +185,54 @@ impl Samples {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 pub(super) struct PolicyTables {
     pub parameters: DemographyParameters,
-    food: Tile,
-    background: Tile,
-    occupational: Tile,
-    vulnerability: Tile,
-    cold_vulnerability: Tile,
+    food: Words,
+    background: Words,
+    occupational: Words,
+    vulnerability: Words,
+    cold_vulnerability: Words,
 }
 
-#[cube]
-fn table_entry(table: &Tile, index: u32) -> u32 {
-    Words::of(table, TABLE).get(index)
+impl PolicyTables {
+    pub fn launch(policy: &Policy) -> PolicyTablesLaunch {
+        PolicyTablesLaunch {
+            parameters: policy.parameters.launch(),
+            food: policy.food.buffer_arg(),
+            background: policy.background.buffer_arg(),
+            occupational: policy.occupational.buffer_arg(),
+            vulnerability: policy.vulnerability.buffer_arg(),
+            cold_vulnerability: policy.cold_vulnerability.buffer_arg(),
+        }
+    }
 }
 
 #[cube]
 impl PolicyTables {
-    pub fn of(policy: &DemographyPolicy, space: &Partitioning) -> PolicyTables {
-        PolicyTables {
-            parameters: policy.parameters.clone(),
-            food: policy.food.tile(space),
-            background: policy.background.tile(space),
-            occupational: policy.occupational.tile(space),
-            vulnerability: policy.vulnerability.tile(space),
-            cold_vulnerability: policy.cold_vulnerability.tile(space),
-        }
-    }
-
     pub fn food(&self, band: u32) -> u32 {
-        table_entry(&self.food, band)
+        self.food.get(band)
     }
 
     pub fn background(&self, band: u32) -> u32 {
-        table_entry(&self.background, band)
+        self.background.get(band)
     }
 
     pub fn occupational(&self, good: u32) -> u32 {
-        table_entry(&self.occupational, good)
+        self.occupational.get(good)
     }
 
     pub fn occupational_good(&self, #[comptime] good: Good) -> u32 {
-        table_entry(&self.occupational, comptime!(good.index() as u32))
+        self.occupational.get(comptime!(good.index() as u32))
     }
 
     pub fn vulnerability(&self, band: u32) -> u32 {
-        table_entry(&self.vulnerability, band)
+        self.vulnerability.get(band)
     }
 
     pub fn cold_vulnerability(&self, band: u32) -> u32 {
-        table_entry(&self.cold_vulnerability, band)
+        self.cold_vulnerability.get(band)
     }
 
     pub(super) fn household_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
@@ -269,40 +249,6 @@ impl PolicyTables {
         )
     }
 }
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub(super) struct StateTiles {
-    tile: Tile,
-    stride: u32,
-}
-
-#[cube]
-impl StateTiles {
-    pub fn of(tile: &Tile, stride: u32) -> StateTiles {
-        StateTiles {
-            tile: tile.clone(),
-            stride,
-        }
-    }
-
-    fn word(&self, field: u32, actor: u32) -> u32 {
-        (field * self.stride + actor) * comptime!(TICK_WORDS as u32)
-    }
-
-    pub fn set_number(&mut self, #[comptime] field: Field, actor: u32, value: u32) {
-        let mut words = Words::of(&self.tile, WORD);
-        words.set_amount(self.word(comptime!(field as u32), actor), ticks(value, 0));
-    }
-}
-
-read_ledger!(
-    StateTiles,
-    [],
-    fn value_at(&self, field: u32, actor: u32) -> Ticks {
-        Words::of(&self.tile, WORD).amount(self.word(field, actor))
-    }
-);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum PartialLanes {

@@ -433,10 +433,7 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
             .set(Field::Price, seller, 1 + (seller % 11) as u64);
     }
     device.write(&simulation.world.economy.actors, &actors);
-    device.write(
-        &simulation.world.economy.state,
-        bytemuck::cast_slice(&encode(&probe.state.values)),
-    );
+    simulation.world.write_state(&probe.state.values);
     let buyers = 192;
     let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
     control[SEARCHES_WORD] = buyers as u32;
@@ -465,25 +462,24 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
     let search = |groups, scan| -> Result<Vec<u32>> {
         device.write(&simulation.subsystems.economy.market.work.proposals, &empty);
         device.clear(&simulation.subsystems.economy.market.searches.successes);
-        MarketSearch::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, (buyers + groups as usize) * 32, 32),
-            |_| {
-                SearchLaunch::new(&simulation).search_input(
-                    simulation.world.economy.config.commercial_tables(),
-                    EconomyParameters {
-                        scan,
-                        ..probe.parameters
-                    },
-                    StatusReset::Full,
-                    SearchStage::Match(MatchPlan {
-                        source: SupplySource::State,
-                        queue: JobQueue::Searches,
-                    })
-                    .program(&simulation.world.economy.config),
-                )
-            },
-        );
+        SearchLaunch::new(&simulation)
+            .search_input(
+                simulation.world.economy.config.commercial_tables(),
+                EconomyParameters {
+                    scan,
+                    ..probe.parameters
+                },
+                StatusReset::Full,
+                SearchStage::Match(MatchPlan {
+                    source: SupplySource::State,
+                    queue: JobQueue::Searches,
+                })
+                .program(&simulation.world.economy.config),
+            )
+            .launch(
+                &simulation.world.hosted()?,
+                Tiling::whole(ITEMS, (buyers + groups as usize) * 32, 32),
+            );
         device.read_range(
             &simulation.subsystems.economy.market.work.proposals,
             ProposalLayout::WORDS,
@@ -538,7 +534,7 @@ fn regional_wholesale_search_finds_unsampled_stock_at_delivered_prices_on_gpu() 
     let sampled_seller = sampled.proposal[ProposalLayout::ACTOR];
     assert_ne!(sampled_seller, NO_ACTOR);
     assert_eq!(probe.state.get(Field::Price, sampled_seller as usize), 20);
-    wholesale::publish(probe.simulation.world.gpu());
+    wholesale::publish(&probe.simulation.world.hosted()?);
     for seller in [local, alternate, distant] {
         for execution in [SearchExecution::Plane, SearchExecution::Shared] {
             let order = probe.actor_outcome(execution, 32, CacheRefresh::Reset, buyer)?;
@@ -553,11 +549,8 @@ fn regional_wholesale_search_finds_unsampled_stock_at_delivered_prices_on_gpu() 
     }
     probe.state.set(Field::Steel, local, 100);
     probe.state.set(Field::Sales, distant, 0);
-    probe.simulation.world.device.write(
-        &probe.simulation.world.economy.state,
-        bytemuck::cast_slice(&encode(&probe.state.values)),
-    );
-    wholesale::publish(probe.simulation.world.gpu());
+    probe.simulation.world.write_state(&probe.state.values);
+    wholesale::publish(&probe.simulation.world.hosted()?);
     let reopened = probe.actor_outcome(SearchExecution::Plane, 32, CacheRefresh::Reset, buyer)?;
     assert_eq!(reopened.proposal[ProposalLayout::ACTOR], local as u32);
     Ok(())
@@ -644,22 +637,18 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
         state.set(Field::Price, firm, 10 + (firm % 7) as u64 * 19);
     }
     let device = &simulation.world.device;
-    let opening = encode(&state.values);
+    let opening = state.values.clone();
     for firm in (1..state.actors.len()).step_by(3) {
         state.set(Field::Steel, firm, 0);
     }
     for firm in (1..state.actors.len()).step_by(5) {
         state.set(Field::Sales, firm, 10);
     }
-    let live = encode(&state.values);
     let config = simulation.world.scenario.config();
     let quotes = device.empty(2 * (state.actors.len() - 1));
-    device.write(
-        &simulation.world.economy.state,
-        bytemuck::cast_slice(&opening),
-    );
-    wholesale::publish(simulation.world.gpu());
-    device.write(&simulation.world.economy.state, bytemuck::cast_slice(&live));
+    simulation.world.write_state(&opening);
+    wholesale::publish(&simulation.world.hosted()?);
+    simulation.world.write_state(&state.values);
     for budget in [30u32, 100, 15, 80] {
         let expected = (1..state.actors.len())
             .map(|buyer| {

@@ -14,7 +14,7 @@ impl<'a> StateTransfer<'a> {
     }
 
     fn read_state(&mut self, direction: CopyDirection) -> Result<Vec<u64>> {
-        let mut values = match direction {
+        let cells = match direction {
             CopyDirection::Save => {
                 let mut ticks = Vec::new();
                 self.simulation
@@ -28,15 +28,12 @@ impl<'a> StateTransfer<'a> {
                 &self.simulation.world.economy.state,
             )?,
         };
-        let count = self.simulation.world.metadata.actors.len();
-        let stride = self.simulation.world.economy.config.state_stride as usize;
-        if stride != count {
-            for field in 1..self.simulation.world.scenario.fields() {
-                values.copy_within(field * stride..field * stride + count, field * count);
-            }
-            values.truncate(count * self.simulation.world.scenario.fields());
-        }
-        Ok(values)
+        let world = &self.simulation.world;
+        Ok(world
+            .economy
+            .config
+            .shape()
+            .load(&cells, world.metadata.actors.len()))
     }
 
     pub(crate) fn state_snapshot(&mut self, direction: CopyDirection) -> Result<State> {
@@ -68,8 +65,7 @@ impl<'a> StateTransfer<'a> {
                 &self.simulation.world.device,
                 &self.simulation.world.economy.state,
                 &self.simulation.world.recovery.audited,
-                self.simulation.world.economy.config.state_stride as usize,
-                self.simulation.world.scenario.layout(),
+                self.simulation.world.economy.config.shape().ring_words(),
             ),
             CopyDirection::Restore => {
                 self.simulation.world.recovery.audited.restore(

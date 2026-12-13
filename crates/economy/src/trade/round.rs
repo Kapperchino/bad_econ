@@ -8,7 +8,7 @@ use super::{
 };
 use super::{Markets, MarketsRef};
 use crate::{
-    EconomyStage, EconomySystem, StageExtent, flags,
+    EconomyStage, StageExtent, flags,
     market::{
         MarketStart,
         demand::ConsumerReserves,
@@ -29,9 +29,10 @@ use anyhow::Result;
 use bad_econ_compute::{
     gpu::control::ControlWords,
     storage::flags::CONSTRUCTED_EVENTS_WORD,
-    system::{ITEMS, System, Tiling},
+    system::{ITEMS, Tiling},
 };
 use bad_econ_domain::{Good, Market, Phase, StoreNetwork};
+use bad_econ_world::host::EconomyHost;
 
 #[derive(Clone, Copy)]
 pub struct MarketRound {
@@ -188,8 +189,7 @@ impl MarketRound {
     ) -> RangeEvidence {
         match evidence {
             RangeEvidence::Pending => orders::prepare_folded_dispatch(
-                &markets.world.device,
-                &markets.world.economy.control,
+                &markets.context().market_buffers().hosted(&self.parameters),
                 &markets.runtime.market.searches.dispatches,
                 self.count,
                 &markets.runtime.market.work.scratch,
@@ -232,12 +232,10 @@ impl MarketRound {
             .indirect(&markets.runtime.market.searches.dispatches, offset),
             _ => Tiling::whole(ITEMS, invocations, device.workgroup()),
         };
-        EconomySystem::launch_tiled(device, dispatch, |_| {
-            markets
-                .context()
-                .market_buffers()
-                .launch_input(stage, &self.parameters)
-        });
+        markets
+            .context()
+            .market_buffers()
+            .launch(stage, dispatch, &self.parameters);
     }
 
     pub(super) fn complete_matching(
@@ -313,6 +311,13 @@ impl MarketRound {
         })
     }
 
+    pub(super) fn host<'m>(&self, markets: MarketsRef<'m>) -> EconomyHost<'m> {
+        markets
+            .world
+            .gpu()
+            .hosted(&markets.world.economy.control, self.parameters.day)
+    }
+
     pub(super) fn finish_commercial(self, markets: MarketsRef<'_>) {
         use crate::market::search::exchange;
         if exchange::applies(
@@ -328,7 +333,7 @@ impl MarketRound {
                 _ => exchange::SellerRecovery::Scheduled,
             };
             exchange::finish(
-                markets.world,
+                &self.host(markets),
                 &markets.runtime.market,
                 &self.parameters,
                 recovery,

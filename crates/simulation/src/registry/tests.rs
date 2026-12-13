@@ -212,7 +212,7 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
         .subsystems
         .enterprise
         .ownership
-        .distribute(original.world.gpu(), &original.world.economy.control);
+        .distribute(&original.world.hosted()?);
     assert_eq!(
         original.download()?.get(Field::Cash, 2),
         total_cash + dividends
@@ -412,12 +412,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
         .finance
         .as_ref()
         .context("finance runtime")?
-        .phase(
-            &gpu.world.device,
-            &gpu.world.economy.state,
-            29,
-            FinanceStage::Lending,
-        )?;
+        .phase(&gpu.world.hosted()?, FinanceStage::Lending)?;
     gpu.enterprises().commit_enterprises()?;
     observed(&mut gpu)?;
     let waiting = gpu.download()?;
@@ -436,12 +431,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
         .finance
         .as_ref()
         .context("finance runtime")?
-        .phase(
-            &gpu.world.device,
-            &gpu.world.economy.state,
-            60,
-            FinanceStage::Opening,
-        )?;
+        .phase(&gpu.world.hosted()?, FinanceStage::Opening)?;
     gpu.enterprises().commit_enterprises()?;
     observed(&mut gpu)?;
     let settled = gpu.download()?;
@@ -564,7 +554,7 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
             .subsystems
             .demography
             .grow_births(
-                &gpu.world.device,
+                &gpu.world.hosted()?,
                 &pending,
                 expected.next_identity,
                 &gpu.subsystems.economy.market.work.scratch,
@@ -712,7 +702,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
         .subsystems
         .demography
         .grow_births(
-            &reference.world.device,
+            &reference.world.hosted()?,
             &pending,
             expected.next_identity,
             &reference.subsystems.economy.market.work.scratch,
@@ -766,7 +756,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     assert!(
         gpu.subsystems
             .demography
-            .form_households(&gpu.world.device, &invalid, gpu.actors().len() + 1)
+            .form_households(&gpu.world.hosted()?, &invalid, gpu.actors().len() + 1)
             .is_err()
     );
     assert_eq!(gpu.download()?, before);
@@ -900,7 +890,7 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
             .subsystems
             .demography
             .grow_births(
-                &reference.world.device,
+                &reference.world.hosted()?,
                 &pending,
                 expected.next_identity,
                 &reference.subsystems.economy.market.work.scratch,

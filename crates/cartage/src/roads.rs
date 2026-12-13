@@ -64,9 +64,7 @@ impl TransportMode for Roads {
 impl TransportRuntime for Roads {
     fn haul(world: &World, buffers: HaulBuffers<'_>) -> Result<()> {
         dispatch(
-            world.gpu(),
-            &world.economy.control,
-            world.clock.kernel_day()?,
+            &world.hosted()?,
             world.scenario.config().seed,
             buffers.manifest,
             buffers.roster,

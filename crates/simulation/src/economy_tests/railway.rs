@@ -96,7 +96,7 @@ pub(crate) mod tests {
                 Checkpoint::new(&scenario, &initial)?,
                 bad_econ_compute::testing::device(64)?,
             )?;
-            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
             let stations = scenario.config().railway.stations();
             let target = stations
                 .iter()
@@ -207,13 +207,12 @@ pub(crate) mod tests {
             );
             for stage in [RailStage::Routes, RailStage::Quotes] {
                 launch(
-                    DeviceEconomy {
+                    &DeviceEconomy {
                         config: &config,
                         ..simulation.world.gpu()
-                    },
-                    &simulation.world.economy.control,
+                    }
+                    .hosted(&simulation.world.economy.control, 0),
                     stage,
-                    0,
                 );
             }
             Self::read(&simulation.world.device, &config.transport.rail)
@@ -245,7 +244,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -> Result<()> {
-        use bad_econ_compute::storage::layout::encode;
+        
         use bad_econ_domain::Checkpoint;
 
         let scenario = Scenario::new(serde_json::from_str(include_str!(
@@ -265,9 +264,9 @@ pub(crate) mod tests {
         let dirty = u32::from(RouteCacheState::Dirty);
         let clean = u32::from(RouteCacheState::Clean);
         assert_eq!(route_cache_states(&simulation)?, [unknown, unknown]);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
         assert_eq!(route_cache_states(&simulation)?, [dirty, dirty]);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
         assert_eq!(route_cache_states(&simulation)?, [dirty, clean]);
         let original = RailTables::read(
             &simulation.world.device,
@@ -302,7 +301,7 @@ pub(crate) mod tests {
             &marked.quotes,
         );
         for stage in [RailStage::Routes, RailStage::Routes, RailStage::Quotes] {
-            bad_econ_freight::transport::railway::run(&simulation.world, stage);
+            bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
         }
         assert_eq!(route_cache_states(&simulation)?, [clean, clean]);
         assert_eq!(
@@ -335,11 +334,8 @@ pub(crate) mod tests {
             &original.quotes,
         );
         state.set(Field::RailOperating, operators[1], 0);
-        simulation.world.device.write(
-            &simulation.world.economy.state,
-            bytemuck::cast_slice(&encode(&state.values)),
-        );
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        simulation.world.write_state(&state.values);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
         assert_eq!(
             RailTables::read(
                 &simulation.world.device,
@@ -347,11 +343,11 @@ pub(crate) mod tests {
             )?,
             original
         );
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
         assert_eq!(route_cache_states(&simulation)?, [dirty, dirty]);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
         assert_eq!(route_cache_states(&simulation)?, [clean, dirty]);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
         assert_eq!(route_cache_states(&simulation)?, [clean, clean]);
         let suspended = RailTables::read(
             &simulation.world.device,
@@ -360,12 +356,9 @@ pub(crate) mod tests {
         assert_eq!(suspended, RailTables::rebuilt(&simulation, &state)?);
         assert_ne!(suspended, original);
         state.set(Field::RailOperating, operators[1], 1);
-        simulation.world.device.write(
-            &simulation.world.economy.state,
-            bytemuck::cast_slice(&encode(&state.values)),
-        );
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        simulation.world.write_state(&state.values);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
         assert_eq!(
             RailTables::read(
                 &simulation.world.device,
@@ -386,7 +379,7 @@ pub(crate) mod tests {
     #[test]
     fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on_gpu()
     -> Result<()> {
-        use bad_econ_compute::storage::layout::encode;
+        
         use bad_econ_domain::{Checkpoint, railway::RailSharing};
 
         let mut config: bad_econ_domain::ScenarioConfig =
@@ -400,8 +393,8 @@ pub(crate) mod tests {
             Checkpoint::new(&scenario, &state)?,
             bad_econ_compute::testing::device(64)?,
         )?;
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
         assert_eq!(
             RailTables::read(
                 &simulation.world.device,
@@ -418,13 +411,10 @@ pub(crate) mod tests {
             state.set(Field::RailBuilt, firm, 1);
             state.set(Field::RailOperating, firm, 1);
         }
-        simulation.world.device.write(
-            &simulation.world.economy.state,
-            bytemuck::cast_slice(&encode(&state.values)),
-        );
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        simulation.world.write_state(&state.values);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
         let private = RailTables::read(
             &simulation.world.device,
             &simulation.world.economy.config.transport.rail,
@@ -515,8 +505,8 @@ pub(crate) mod tests {
                 .device
                 .read(&rebuilt.transport.rail.companies.access_rights)?
         );
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
         let shared = RailTables::read(
             &simulation.world.device,
             &simulation.world.economy.config.transport.rail,
@@ -529,7 +519,7 @@ pub(crate) mod tests {
     #[test]
     fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu() -> Result<()>
     {
-        use bad_econ_compute::storage::layout::encode;
+        
         use bad_econ_domain::{
             Checkpoint,
             railway::{RailAgreement, RailSharing},
@@ -582,7 +572,7 @@ pub(crate) mod tests {
                     bad_econ_compute::testing::device(workgroup)?,
                 )?;
                 for stage in [RailStage::Routes, RailStage::Quotes] {
-                    bad_econ_freight::transport::railway::run(&simulation.world, stage);
+                    bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
                 }
                 let companies = operators.len();
                 let cache = companies * CompanyRecord::WORDS + 2 + companies;
@@ -642,12 +632,12 @@ pub(crate) mod tests {
                         firm,
                         1 - state.get(Field::RailOperating, firm),
                     );
-                    simulation.world.device.write(
-                        &simulation.world.economy.state,
-                        bytemuck::cast_slice(&encode(&state.values)),
-                    );
+                    simulation.world.write_state(&state.values);
                     let expected = RailTables::rebuilt(&simulation, &state)?;
-                    bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+                    bad_econ_freight::transport::railway::run(
+                        &simulation.world,
+                        RailStage::Routes,
+                    )?;
                     let flags = match access {
                         Access::Private => match owner {
                             0 => [dirty, clean],
@@ -705,7 +695,10 @@ pub(crate) mod tests {
                             .routes,
                         &actual,
                     );
-                    bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+                    bad_econ_freight::transport::railway::run(
+                        &simulation.world,
+                        RailStage::Quotes,
+                    )?;
                     assert_eq!(
                         RailTables::read(
                             &simulation.world.device,
@@ -713,7 +706,10 @@ pub(crate) mod tests {
                         )?,
                         expected
                     );
-                    bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+                    bad_econ_freight::transport::railway::run(
+                        &simulation.world,
+                        RailStage::Routes,
+                    )?;
                     assert_eq!(
                         simulation.world.device.read_range(
                             &simulation
@@ -838,7 +834,7 @@ pub(crate) mod tests {
                     RailStage::Routes,
                     RailStage::Quotes,
                 ] {
-                    bad_econ_freight::transport::railway::run(&simulation.world, stage);
+                    bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
                 }
                 simulation.world.faults().check()?;
                 let mismatches = device.tensor(&[0]);
@@ -861,7 +857,7 @@ pub(crate) mod tests {
     #[test]
     fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_gpu()
     -> Result<()> {
-        use bad_econ_compute::storage::{flags::FAULT_WORD, layout::encode};
+        use bad_econ_compute::storage::flags::FAULT_WORD;
         use bad_econ_domain::Market;
 
         #[derive(Clone, Copy, Debug)]
@@ -884,10 +880,7 @@ pub(crate) mod tests {
                 Market::Input(Good::Bread),
                 count,
             )?;
-            device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&initial.values)),
-            );
+            simulation.world.write_state(&initial.values);
             let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
             device.write(&simulation.world.economy.control, &control);
             simulation
@@ -987,14 +980,13 @@ pub(crate) mod tests {
                 build_with_stations(&device, &scenario, &state, &stations, storage);
             for stage in [RailStage::Routes, RailStage::Quotes] {
                 launch(
-                    DeviceEconomy {
+                    &DeviceEconomy {
                         device: &device,
                         config: &config,
                         ..simulation.world.gpu()
-                    },
-                    &simulation.world.economy.control,
+                    }
+                    .hosted(&simulation.world.economy.control, 0),
                     stage,
-                    0,
                 );
             }
             config.transport.rail

@@ -61,7 +61,7 @@ impl TransportMode for Railways {
 }
 
 impl TransportRuntime for Railways {
-    fn run(world: &World, stage: TransportStage) {
+    fn run(world: &World, stage: TransportStage) -> Result<()> {
         match stage {
             TransportStage::Quotes => refresh_quotes(world),
             TransportStage::Operations => super::run(world, RailStage::Infrastructure),
@@ -91,9 +91,9 @@ impl TransportRuntime for Railways {
         Ok(activity)
     }
 
-    fn close_trade(world: &mut World, session: TradeSession) {
+    fn close_trade(world: &mut World, session: TradeSession) -> Result<()> {
         if let (BookingExecution::Buffered, Trace::Discard) = (session.execution, session.trace) {
-            super::run(world, RailStage::DormantDemand);
+            super::run(world, RailStage::DormantDemand)?;
         }
         world
             .economy
@@ -101,6 +101,7 @@ impl TransportRuntime for Railways {
             .transport
             .rail
             .replace_route_availability(RouteAvailability::Available);
+        Ok(())
     }
 
     fn booking(scenario: &Scenario) -> BookingPlan {
@@ -116,7 +117,7 @@ impl TransportRuntime for Railways {
             .map_or(BookingPlan::Skipped, |_| BookingPlan::Booked)
     }
 
-    fn snapshot(world: &World, trade: &TradeBooking<'_>) {
+    fn snapshot(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
         FreightTrade::new(trade).snapshot(world)
     }
 

@@ -7,8 +7,8 @@ pub const DEAD_STOCK_DAYS: u32 = 60;
 pub const CLEARANCE_DAYS: u32 = 60;
 
 #[cube]
-fn position_field(config: &EconomyConfig, good: u32) -> u32 {
-    pricing::retail_field(config, good, comptime!(RetailAccount::Position))
+fn position_field(config: &EconomyConfig, good: u32) -> LedgerField {
+    LedgerField::retail(config, good, comptime!(RetailAccount::Position))
 }
 
 #[cube]
@@ -34,9 +34,7 @@ impl Position {
     pub fn load(ledger: &Ledger<'_>, firm: u32, good: u32) -> Position {
         let word = ledger.number_at(position_field(ledger.config, good), firm);
         Position {
-            state: Code::<PositionState>::load(
-                word & comptime!((1u32 << PositionState::BITS) - 1),
-            ),
+            state: Code::<PositionState>::load(word & comptime!((1u32 << PositionState::BITS) - 1)),
             sold: (word & comptime!(PositionState::SOLD_FLAG)) != 0,
             since: word >> comptime!(PositionState::SINCE_SHIFT),
         }

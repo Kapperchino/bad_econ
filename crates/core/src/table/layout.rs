@@ -1,0 +1,81 @@
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ColumnId {
+    pub table: &'static str,
+    pub name: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ColumnSpan {
+    pub column: ColumnId,
+    pub start: u32,
+    pub words: u32,
+    pub outer: u32,
+    pub inner: u32,
+}
+
+impl ColumnSpan {
+    pub fn keys(&self) -> u32 {
+        self.outer * self.inner
+    }
+
+    pub fn row_words(&self) -> u32 {
+        self.keys() * self.words
+    }
+
+    pub fn word(&self, stride: usize, row: usize, [outer, inner]: [usize; 2]) -> usize {
+        let key = outer * self.inner as usize + inner;
+        (self.start as usize + key * self.words as usize) * stride + row * self.words as usize
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableLayout {
+    spans: Arc<[ColumnSpan]>,
+    digest: u64,
+}
+
+impl Hash for TableLayout {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.digest.hash(state);
+    }
+}
+
+impl TableLayout {
+    pub fn new(spans: impl IntoIterator<Item = ColumnSpan>) -> Self {
+        let spans = spans.into_iter().collect::<Arc<[ColumnSpan]>>();
+        let mut hasher = DefaultHasher::new();
+        spans.hash(&mut hasher);
+        Self {
+            digest: hasher.finish(),
+            spans,
+        }
+    }
+
+    pub fn spans(&self) -> &[ColumnSpan] {
+        &self.spans
+    }
+
+    pub fn row_words(&self) -> usize {
+        self.spans
+            .iter()
+            .map(|span| span.row_words() as usize)
+            .sum()
+    }
+
+    pub fn span(&self, column: ColumnId) -> ColumnSpan {
+        self.spans
+            .iter()
+            .copied()
+            .find(|span| span.column == column)
+            .unwrap_or_else(|| panic!("{}::{} is not declared here", column.table, column.name))
+    }
+
+    pub fn retain(&self, keep: impl Fn(ColumnId) -> bool) -> Self {
+        Self::new(self.spans.iter().copied().filter(|span| keep(span.column)))
+    }
+}

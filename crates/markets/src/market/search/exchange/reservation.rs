@@ -65,7 +65,7 @@ pub struct BrokerReservations<'a> {
 
 #[cube]
 impl<'a> BrokerReservations<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         BrokerReservations::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -114,7 +114,7 @@ impl<'a> BrokerReservations<'a> {
                 );
                 ledger.increase_at(
                     &mut self.control,
-                    relationships::field(config, comptime!(CommercialAccount::BrokerageUnits)),
+                    LedgerField::commercial(config, comptime!(CommercialAccount::BrokerageUnits)),
                     broker.actor,
                     used,
                 );
@@ -545,4 +545,69 @@ fn request_holdings(
         );
     }
     held
+}
+
+#[system(raw)]
+pub(crate) fn queue_broker_shortfalls(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    let active = search.queued_groups(space);
+    for group in active_walk(space, active) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if search.running() {
+                BrokerReservations::new(&search).queue_shortfalls(&members);
+            }
+        }
+    }
+}
+
+#[system(threads)]
+pub(crate) fn retry_broker_capacity(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        BrokerReservations::new(&search).retry_capacity(&members);
+    }
+}
+
+#[system(raw)]
+pub(crate) fn publish_broker_orders(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    let active = search.queued_groups(space);
+    for group in active_walk(space, active) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if search.running() {
+                BrokerReservations::new(&search).publish(&members);
+            }
+        }
+    }
+}
+
+#[system(threads)]
+#[access(writes(Firm::brokerage, Actor::retail_open))]
+pub(crate) fn reserve_broker_labor(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        BrokerReservations::new(&search).reserve(&members);
+    }
 }

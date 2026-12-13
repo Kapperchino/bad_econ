@@ -1,23 +1,20 @@
 use super::{
-    access::{ResearchParameters, ResearchWords, record_mismatch},
-    kernels::{AttemptOutcome, ResearchInput, STRIKE_SCORE_SPAN, StrikeParticipation},
+    access::{ResearchParameters, ResearchStore, ResearchWords, record_mismatch},
+    kernels::{AttemptOutcome, STRIKE_SCORE_SPAN, StrikeParticipation, SummaryInput},
     layout::*,
     nonlinear::PROBABILITY_SCALE,
 };
-pub use bad_econ_compute::{
-    storage::{
-        codes::{code_word, good_word_at},
-        layout::TICK_WORDS,
-        tiles::Words,
-        words::*,
-    },
-    system::{Partitioning, WORD},
+pub use bad_econ_compute::storage::{
+    codes::{code_word, good_word_at},
+    layout::TICK_WORDS,
+    tiles::Words,
+    words::*,
 };
 use bad_econ_domain::{Good, research::RESEARCH_SCALE};
 use cubecl::prelude::*;
 
 #[derive(CubeType)]
-pub(super) struct Monitor {
+pub(super) struct Tally {
     state: ResearchWords,
     parameters: ResearchParameters,
     records: ResearchWords,
@@ -26,13 +23,13 @@ pub(super) struct Monitor {
 }
 
 #[cube]
-impl Monitor {
-    pub fn new(input: &mut ResearchInput, space: &Partitioning) -> Monitor {
-        Monitor {
-            state: ResearchWords::state(input, space),
-            parameters: input.config.parameters.clone(),
-            records: ResearchWords::records(&input.config, space),
-            output: Words::of(&input.output.tile_mut(space), WORD),
+impl Tally {
+    pub fn new(input: &SummaryInput) -> Tally {
+        Tally {
+            state: input.store.state.clone(),
+            parameters: input.store.parameters.clone(),
+            records: input.store.records.clone(),
+            output: input.output.clone(),
             shards: input.shards,
         }
     }
@@ -185,8 +182,26 @@ impl Monitor {
         }
         total
     }
+}
 
-    pub fn audit(&mut self, id: usize, control: &mut [u32]) {
+#[derive(CubeType)]
+pub(super) struct Auditor {
+    state: ResearchWords,
+    parameters: ResearchParameters,
+    records: ResearchWords,
+}
+
+#[cube]
+impl Auditor {
+    pub fn new(store: &ResearchStore) -> Auditor {
+        Auditor {
+            state: store.state.clone(),
+            parameters: store.parameters.clone(),
+            records: store.records.clone(),
+        }
+    }
+
+    pub fn audit(&self, id: usize, control: &mut [u32]) {
         self.audit_lab(id, control);
         self.audit_project(id, control);
         self.audit_machine(id, control);

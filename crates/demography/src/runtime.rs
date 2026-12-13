@@ -1,10 +1,17 @@
-use super::households::{FormationInputLaunch, FormationRecord, HouseholdFormationSystem};
+use super::households::{FormationInput, FormationInputLaunch, FormationRecord, split_households};
+use super::kernels::{HouseholdRegistry, HouseholdRegistryLaunch};
 use super::*;
-use bad_econ_domain::PhaseEvidence;
+use bad_econ_core::schedule::{HostStage, Schedule};
 use bad_econ_world::recovery::CopyDirection;
 use bad_econ_world::registry::HouseholdFormation;
-use bad_econ_world::subsystem::{Slot, Step, Subsystem};
+use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem, Turn, hosted_stage};
 use bad_econ_world::world::World;
+
+fn household_stage<C: Hosts<DemographyRuntime>>(
+    run: fn(&DemographyRuntime, &EconomyHost<'_>) -> Result<()>,
+) -> HostStage<C> {
+    hosted_stage(move |turn: Turn<'_, DemographyRuntime>| run(turn.runtime, &turn.world.hosted()?))
+}
 
 #[derive(Clone)]
 pub struct DemographyRuntime {
@@ -48,14 +55,6 @@ impl DemographyRuntime {
         })
     }
 
-    fn bind_ranges(&self, binder: &Binder<'_>) -> TileTensorLaunch {
-        binder.bind(
-            &self.ranges,
-            &[HOUSEHOLD, RANGE_WORD],
-            &[self.range_counts.len(), HouseholdRange::WORDS],
-        )
-    }
-
     fn successor(
         &self,
         device: &Device,
@@ -80,86 +79,89 @@ impl DemographyRuntime {
         }
     }
 
-    fn launch(
-        &self,
-        DeviceEconomy {
-            device,
-            state,
-            actors,
-            config,
-        }: DeviceEconomy<'_>,
-        control: &CubeTensor,
-        day: u64,
-        stage: Stage,
-    ) -> Result<()> {
-        let count = self.range_counts.len();
-        let model = self.model;
-        let samples = match stage {
-            Stage::Mortality => bad_econ_compute::gpu::random::samples(
-                device,
-                self.seed,
-                day,
-                bad_econ_compute::gpu::random::Stream::Demography,
-                model.mortality_draws(self.count, count),
-            )?,
-            _ => bad_econ_compute::gpu::floats::empty(device, [0]),
-        };
+    fn registry(&self) -> HouseholdRegistryLaunch {
+        HouseholdRegistryLaunch {
+            people: People::launch(&self.people),
+            ranges: RangeTable::launch(&self.ranges),
+            policy: PolicyTables::launch(&self.policy),
+            births: self.births.buffer_arg(),
+            model: self.model,
+        }
+    }
+
+    fn households(&self, device: &Device) -> Tiling {
+        Tiling::over(HOUSEHOLD, self.range_counts.len(), device.workgroup())
+    }
+
+    fn mark_dirty(&self) {
         *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
-        let day = u32::try_from(day)?;
-        let people = self.people.meta.num_elements();
-        let draws = samples.meta.num_elements();
-        HouseholdDemography::launch_tiled(
-            device,
-            Tiling::over(HOUSEHOLD, count, device.workgroup())
-                .axis(RANGE_WORD, HouseholdRange::WORDS)
-                .axis(PEOPLE, people)
-                .axis(DRAW, draws)
-                .axis(TABLE, self.policy.table_extent()),
-            |binder| DemographyInputLaunch {
-                state: state.buffer_arg(),
-                actors: actors.buffer_arg(),
-                config: config.launch(),
-                people: binder.bind(&self.people, &[PEOPLE], &[people]),
-                ranges: self.bind_ranges(binder),
-                policy: self.policy.launch(binder),
-                births: binder.bind(&self.births, &[HOUSEHOLD], &[count]),
-                samples: binder.bind(&samples, &[DRAW], &[draws]),
-                control: control.buffer_arg(),
-                day,
-                stage,
-                model,
-            },
-        );
+    }
+
+    fn visit_households<S: System>(&self, host: &EconomyHost<'_>, system: S) {
+        self.mark_dirty();
+        host.dispatch::<_, HouseholdRegistry>(system, self.households(host.device()), |_| {
+            self.registry()
+        });
+    }
+
+    fn age_households<S: System>(&self, host: &EconomyHost<'_>, system: S) -> Result<()> {
+        let samples = bad_econ_compute::gpu::random::samples(
+            host.device(),
+            self.seed,
+            u64::from(host.core().moment.day),
+            bad_econ_compute::gpu::random::Stream::Demography,
+            self.model
+                .mortality_draws(self.count, self.range_counts.len()),
+        )?;
+        self.mark_dirty();
+        host.dispatch::<_, MortalityInput>(system, self.households(host.device()), |_| {
+            MortalityInputLaunch {
+                registry: self.registry(),
+                samples: Samples::launch(&samples),
+            }
+        });
         Ok(())
     }
-    pub fn before(
-        &self,
-        economy: DeviceEconomy<'_>,
-        control: &CubeTensor,
-        phase: Phase,
-        day: u64,
-    ) -> Result<()> {
-        match phase {
-            Phase::Observation => self.launch(economy, control, day, Stage::Observation),
-            Phase::PhysicalClose => self.launch(economy, control, day, Stage::Requirements),
-            _ => Ok(()),
+
+    pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
+        schedule
+            .stage("observe_households", household_stage(Self::observe))
+            .within(Phase::Observation, Slot::Prepare);
+        schedule
+            .stage("assess_food", household_stage(Self::assess_food))
+            .within(Phase::PhysicalClose, Slot::Prepare);
+        scenario.config().food.iter().for_each(|_| {
+            schedule
+                .stage("plan_diets", household_stage(Self::plan_diets))
+                .within(Phase::WorkPayment, Slot::Close);
+        });
+        schedule
+            .stage("age_population", household_stage(Self::age))
+            .within(Phase::PhysicalClose, Slot::Close);
+    }
+
+    pub fn observe(&self, host: &EconomyHost<'_>) -> Result<()> {
+        self.visit_households(host, observe_households);
+        Ok(())
+    }
+
+    fn assess_food(&self, host: &EconomyHost<'_>) -> Result<()> {
+        self.visit_households(host, assess_food_requirements);
+        Ok(())
+    }
+
+    fn plan_diets(&self, host: &EconomyHost<'_>) -> Result<()> {
+        self.visit_households(host, plan_household_diets);
+        Ok(())
+    }
+
+    pub fn age(&self, host: &EconomyHost<'_>) -> Result<()> {
+        match self.model {
+            PopulationModel::Cohorts => self.age_households(host, age_cohorts),
+            PopulationModel::Individuals => self.age_households(host, age_people),
         }
     }
-    pub fn after(
-        &self,
-        economy: DeviceEconomy<'_>,
-        control: &CubeTensor,
-        phase: Phase,
-        day: u64,
-    ) -> Result<()> {
-        match (phase, economy.config.food.rationing) {
-            (Phase::WorkPayment, FoodRationing::Tiered) => {
-                self.launch(economy, control, day, Stage::Diet)
-            }
-            (Phase::PhysicalClose, _) => self.launch(economy, control, day, Stage::Mortality),
-            _ => Ok(()),
-        }
-    }
+
     pub fn copy(&self, device: &Device, direction: CopyDirection) {
         let mut snapshot = self.snapshot.lock().expect("person snapshot state");
         match (direction, *snapshot) {
@@ -190,59 +192,30 @@ impl DemographyRuntime {
             .map(|person| person.person(&state.actors))
             .collect()
     }
-    pub fn observation(
-        &self,
-        device: &Device,
-        state: &CubeTensor,
-        config: &bad_econ_world::configuration::Configuration,
-    ) -> Result<PopulationObservation> {
-        let buffer = self.observation_totals(device, state, config)?;
-        self.observation_from_words(&device.read(&buffer)?)
+    pub fn observation(&self, host: &EconomyHost<'_>) -> Result<PopulationObservation> {
+        let buffer = self.observation_totals(host)?;
+        self.observation_from_words(&host.device().read(&buffer)?)
     }
 
-    pub fn observation_totals(
-        &self,
-        device: &Device,
-        state: &CubeTensor,
-        config: &bad_econ_world::configuration::Configuration,
-    ) -> Result<CubeTensor> {
+    pub fn observation_totals(&self, host: &EconomyHost<'_>) -> Result<CubeTensor> {
         match self.model {
-            PopulationModel::Cohorts => cohorts::totals(device, state, config),
-            PopulationModel::Individuals => self.individual_totals(device, state, config),
+            PopulationModel::Cohorts => cohorts::totals(host),
+            PopulationModel::Individuals => self.individual_totals(host),
         }
     }
-    fn individual_totals(
-        &self,
-        device: &Device,
-        state: &CubeTensor,
-        config: &bad_econ_world::configuration::Configuration,
-    ) -> Result<CubeTensor> {
+
+    fn individual_totals(&self, host: &EconomyHost<'_>) -> Result<CubeTensor> {
+        let device = host.device();
         let lanes = PartialLanes::new(device);
         let partials = lanes.partials(device, self.count);
-        let words = partials * PersonTotals::WORDS;
-        let state_words = state.meta.num_elements();
-        let buffer = device.empty(words);
+        let buffer = device.empty(partials * PersonTotals::WORDS);
         let output = device.empty(PersonTotals::WORDS);
-        PopulationCounting::launch_tiled(
-            device,
-            Tiling::over(
-                PERSON,
-                self.count
-                    .max(1)
-                    .next_multiple_of(device.workgroup() as usize),
-                device.workgroup(),
-            )
-            .axis(PERSON_WORD, PersonLayout::WORDS)
-            .axis(WORD, state_words.max(words)),
-            |binder| PopulationInputLaunch {
-                state: binder.bind(state, &[WORD], &[state_words]),
-                people: binder.bind(
-                    &self.people,
-                    &[PERSON, PERSON_WORD],
-                    &[self.count, PersonLayout::WORDS],
-                ),
+        host.dispatch::<_, PopulationInput>(
+            count_people,
+            Tiling::whole(PERSON, self.count, device.workgroup()),
+            |_| PopulationInputLaunch {
+                people: People::launch(&self.people),
                 partials: buffer.buffer_arg(),
-                config: config.launch(),
                 parameters: self.policy.parameters.launch(),
                 count: self.count as u32,
                 lanes,
@@ -267,12 +240,12 @@ impl DemographyRuntime {
             sums.handle,
             burn::tensor::DType::U32,
         );
-        PopulationTotals::launch_tiled(
-            device,
+        host.dispatch::<_, PopulationTotalsInput>(
+            fold_population_totals,
             Tiling::over(METRIC, PersonTotals::WORDS, device.workgroup()),
-            |binder| PopulationTotalsInputLaunch {
+            |_| PopulationTotalsInputLaunch {
                 sums: sums.buffer_arg(),
-                output: binder.bind(&output, &[METRIC], &[PersonTotals::WORDS]),
+                output: output.buffer_arg(),
             },
         );
         Ok(output)
@@ -303,13 +276,7 @@ impl DemographyRuntime {
             cold_exposure: totals.cold_exposure.into(),
         })
     }
-    pub fn remap_workers_from(
-        &self,
-        device: &Device,
-        state: &CubeTensor,
-        stride: u32,
-        previous: &Self,
-    ) {
+    pub fn remap_workers_from(&self, host: &EconomyHost<'_>, previous: &Self) {
         if !bad_econ_compute::gpu::tensor::same_buffer(&self.people, &previous.people) {
             let remapping = match self
                 .range_counts
@@ -320,24 +287,14 @@ impl DemographyRuntime {
                 true => WorkerRemapping::Formations,
                 false => WorkerRemapping::Births,
             };
-            let households = self.range_counts.len();
-            let state_words = state.meta.num_elements();
-            let people = self.people.meta.num_elements();
-            let previous_people = previous.people.meta.num_elements();
-            WorkerRemappingSystem::launch_tiled(
-                device,
-                Tiling::over(HOUSEHOLD, households, device.workgroup())
-                    .axis(RANGE_WORD, HouseholdRange::WORDS)
-                    .axis(PEOPLE, people.max(previous_people))
-                    .axis(WORD, state_words),
-                |binder| WorkerRemappingInputLaunch {
-                    state: binder.bind(state, &[WORD], &[state_words]),
-                    previous_people: binder.bind(&previous.people, &[PEOPLE], &[previous_people]),
-                    people: binder.bind(&self.people, &[PEOPLE], &[people]),
-                    previous_ranges: previous.bind_ranges(binder),
-                    ranges: self.bind_ranges(binder),
-                    stride,
-                    count: households as u32,
+            host.dispatch::<_, WorkerRegistry>(
+                remap_workers,
+                self.households(host.device()),
+                |_| WorkerRegistryLaunch {
+                    people: People::launch(&self.people),
+                    ranges: RangeTable::launch(&self.ranges),
+                    previous_people: People::launch(&previous.people),
+                    previous_ranges: RangeTable::launch(&previous.ranges),
                     parameters: self.policy.parameters.launch(),
                     remapping,
                 },
@@ -346,11 +303,12 @@ impl DemographyRuntime {
     }
     pub fn grow_births(
         &self,
-        device: &Device,
+        host: &EconomyHost<'_>,
         births: &[PendingRecord],
         next_identity: NextIdentity,
         scratch: &CubeTensor,
     ) -> Result<Self> {
+        let device = host.device();
         let newborns = births.iter().filter(|record| record.birth.sex().is_some());
         let count = self.count + newborns.clone().count();
         let actors = self.range_counts.len();
@@ -369,81 +327,63 @@ impl DemographyRuntime {
         );
         let groups = actors.div_ceil(device.workgroup() as usize);
         let words = self.count * PersonLayout::WORDS;
-        let grown_words = grown.people.meta.num_elements();
-        BirthCounting::launch_tiled(
-            device,
-            Tiling::over(
-                HOUSEHOLD,
-                groups.max(1) * device.workgroup() as usize,
-                device.workgroup(),
-            ),
-            |binder| BirthCountInputLaunch {
-                births: binder.bind(&self.births, &[HOUSEHOLD], &[actors]),
+        host.dispatch::<_, BirthCountInput>(
+            count_births,
+            Tiling::whole(HOUSEHOLD, actors, device.workgroup()),
+            |_| BirthCountInputLaunch {
+                births: self.births.buffer_arg(),
                 scratch: scratch.buffer_arg(),
                 count: actors as u32,
             },
         );
         bad_econ_compute::parallel::scan(device, scratch, actors, groups);
-        BirthRanges::launch_tiled(
-            device,
-            Tiling::over(HOUSEHOLD, actors, device.workgroup())
-                .axis(RANGE_WORD, HouseholdRange::WORDS),
-            |binder| BirthRangeInputLaunch {
-                old: self.bind_ranges(binder),
-                births: binder.bind(&self.births, &[HOUSEHOLD], &[actors]),
+        host.dispatch::<_, BirthRangeInput>(extend_member_ranges, self.households(device), |_| {
+            BirthRangeInputLaunch {
+                old: RangeTable::launch(&self.ranges),
+                births: self.births.buffer_arg(),
                 scratch: scratch.buffer_arg(),
-                ranges: grown.bind_ranges(binder),
+                ranges: RangeTable::launch(&grown.ranges),
                 count: actors as u32,
-            },
-        );
-        PopulationGrowth::launch_tiled(
-            device,
-            Tiling::over(PEOPLE, words, device.workgroup())
-                .axis(HOUSEHOLD, actors)
-                .axis(RANGE_WORD, HouseholdRange::WORDS),
-            |binder| PopulationGrowthInputLaunch {
-                source: binder.bind(&self.people, &[PEOPLE], &[words]),
+            }
+        });
+        host.dispatch::<_, PopulationGrowthInput>(
+            shift_people,
+            Tiling::over(PEOPLE, words, device.workgroup()),
+            |_| PopulationGrowthInputLaunch {
+                source: self.people.buffer_arg(),
                 target: grown.people.buffer_arg(),
                 audited: grown.audited.buffer_arg(),
-                old_ranges: self.bind_ranges(binder),
-                new_ranges: grown.bind_ranges(binder),
+                old_ranges: RangeTable::launch(&self.ranges),
+                new_ranges: RangeTable::launch(&grown.ranges),
                 words: words as u32,
             },
         );
-        NewbornInitialization::launch_tiled(
-            device,
-            Tiling::over(HOUSEHOLD, actors, device.workgroup())
-                .axis(RANGE_WORD, HouseholdRange::WORDS)
-                .axis(PEOPLE, grown_words),
-            |binder| NewbornInputLaunch {
-                target: binder.bind(&grown.people, &[PEOPLE], &[grown_words]),
-                audited: binder.bind(&grown.audited, &[PEOPLE], &[grown_words]),
-                old_ranges: self.bind_ranges(binder),
-                new_ranges: grown.bind_ranges(binder),
-                births: binder.bind(&self.births, &[HOUSEHOLD], &[actors]),
+        host.dispatch::<_, NewbornInput>(register_newborns, self.households(device), |_| {
+            NewbornInputLaunch {
+                target: People::launch(&grown.people),
+                audited: People::launch(&grown.audited),
+                old_ranges: RangeTable::launch(&self.ranges),
+                new_ranges: RangeTable::launch(&grown.ranges),
+                births: self.births.buffer_arg(),
                 next_low: next_identity.word() as u32,
                 next_high: (next_identity.word() >> 32) as u32,
                 count: actors as u32,
-            },
-        );
+            }
+        });
         device.admit("person registry allocation", 0)?;
         Ok(grown)
     }
-    pub fn extend_firms(&mut self, device: &Device, count: usize) {
+    pub fn extend_firms(&mut self, host: &EconomyHost<'_>, count: usize) {
+        let device = host.device();
         let ranges = device.empty(count * HouseholdRange::WORDS);
         let births = device.empty(count);
-        FirmRegistryExtension::launch_tiled(
-            device,
-            Tiling::over(HOUSEHOLD, count, device.workgroup())
-                .axis(RANGE_WORD, HouseholdRange::WORDS),
-            |binder| FirmExtensionInputLaunch {
-                previous: self.bind_ranges(binder),
-                ranges: binder.bind(
-                    &ranges,
-                    &[HOUSEHOLD, RANGE_WORD],
-                    &[count, HouseholdRange::WORDS],
-                ),
-                births: binder.bind(&births, &[HOUSEHOLD], &[count]),
+        host.dispatch::<_, FirmExtensionInput>(
+            extend_firm_registry,
+            Tiling::over(HOUSEHOLD, count, device.workgroup()),
+            |_| FirmExtensionInputLaunch {
+                previous: RangeTable::launch(&self.ranges),
+                ranges: RangeTable::launch(&ranges),
+                births: births.buffer_arg(),
                 people: self.count as u32,
                 previous_count: self.range_counts.len() as u32,
                 count: count as u32,
@@ -461,28 +401,29 @@ impl DemographyRuntime {
 impl DemographyRuntime {
     pub fn form_households(
         &self,
-        device: &Device,
+        host: &EconomyHost<'_>,
         formations: &[HouseholdFormation],
         actors: usize,
     ) -> Result<Self> {
         match self.model {
             PopulationModel::Cohorts => {
                 let mut grown = self.clone();
-                grown.extend_firms(device, actors);
+                grown.extend_firms(host, actors);
                 Ok(grown)
             }
             PopulationModel::Individuals => {
-                self.form_individual_households(device, formations, actors)
+                self.form_individual_households(host, formations, actors)
             }
         }
     }
 
     fn form_individual_households(
         &self,
-        device: &Device,
+        host: &EconomyHost<'_>,
         formations: &[HouseholdFormation],
         actors: usize,
     ) -> Result<Self> {
+        let device = host.device();
         let required =
             (self.count.max(1) * PersonLayout::WORDS * 2 + actors * 3) as u64 * WORD_BYTES as u64;
         device.admit("household formation", required)?;
@@ -514,19 +455,16 @@ impl DemographyRuntime {
             device.tensor(&vec![0; actors]),
             PersonSnapshot::Dirty,
         );
-        let people = self.people.meta.num_elements();
-        HouseholdFormationSystem::launch_tiled(
-            device,
-            Tiling::over(HOUSEHOLD, actors.max(households), device.workgroup())
-                .axis(RANGE_WORD, HouseholdRange::WORDS)
-                .axis(PEOPLE, people),
-            |binder| FormationInputLaunch {
-                source: binder.bind(&self.people, &[PEOPLE], &[people]),
-                target: binder.bind(&next.people, &[PEOPLE], &[people]),
-                previous: self.bind_ranges(binder),
-                ranges: next.bind_ranges(binder),
+        host.dispatch::<_, FormationInput>(
+            split_households,
+            Tiling::over(HOUSEHOLD, actors.max(households), device.workgroup()),
+            |_| FormationInputLaunch {
+                source: People::launch(&self.people),
+                target: People::launch(&next.people),
+                previous: RangeTable::launch(&self.ranges),
+                ranges: RangeTable::launch(&next.ranges),
                 formations: records.buffer_arg(),
-                faults: binder.bind(&faults, &[HOUSEHOLD], &[households]),
+                faults: faults.buffer_arg(),
                 count: households as u32,
                 formations_count: formations.len() as u32,
             },
@@ -545,24 +483,6 @@ impl DemographyRuntime {
 }
 
 impl Subsystem for DemographyRuntime {
-    fn step(&mut self, world: &mut World, step: Step, _evidence: &mut PhaseEvidence) -> Result<()> {
-        match step.slot {
-            Slot::Prepare => self.before(
-                world.gpu(),
-                &world.economy.control,
-                step.phase,
-                world.clock.day,
-            ),
-            Slot::Close => self.after(
-                world.gpu(),
-                &world.economy.control,
-                step.phase,
-                world.clock.day,
-            ),
-            Slot::Open | Slot::Main => Ok(()),
-        }
-    }
-
     fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
         self.copy(&world.device, direction);
         Ok(())

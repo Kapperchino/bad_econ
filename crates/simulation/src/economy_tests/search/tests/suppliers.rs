@@ -103,23 +103,25 @@ impl EmptyPreparationBuffers {
     ) -> Result<EmptyPreparationState> {
         let device = &simulation.world.device;
         let capacity = simulation.world.economy.config.actors as usize;
-        let mut scratch = vec![u32::MAX; self.scratch.meta.num_elements()];
+        let mut words = vec![u32::MAX; self.scratch.meta.num_elements()];
         for member in 0..self.count {
-            scratch[4 * member] = match member % 7 {
+            words[4 * member] = match member % 7 {
                 0 => 0,
                 _ => (member as u32 * 17) % 1000 + 1,
             };
-            scratch[4 * member + 1] = member as u32;
-            scratch[4 * member + 2] = 0;
-            scratch[4 * member + 3] = (member % 4) as u32;
-            scratch[5 * capacity + member] = match (keys, member % 8) {
-                (EmptyKeys::Ties, _) => 16_383,
-                (EmptyKeys::Mixed, 0) => 16_383,
-                _ => (member as u32 * 193) % 31,
-            };
-            scratch[7 * capacity + member] = (self.count - member - 1) as u32;
+            words[4 * member + 1] = member as u32;
+            words[4 * member + 2] = 0;
+            words[4 * member + 3] = (member % 4) as u32;
+            words[scratch::ScratchRegion::EmptyKeys.start(capacity) + member] =
+                match (keys, member % 8) {
+                    (EmptyKeys::Ties, _) => 16_383,
+                    (EmptyKeys::Mixed, 0) => 16_383,
+                    _ => (member as u32 * 193) % 31,
+                };
+            words[scratch::ScratchRegion::SortedMembers.start(capacity) + member] =
+                (self.count - member - 1) as u32;
         }
-        device.write(&self.scratch, &scratch);
+        device.write(&self.scratch, &words);
         device.write(
             &self.searches,
             &vec![u32::MAX; self.searches.meta.num_elements()],
@@ -153,7 +155,7 @@ fn plane_empty_bounds_match_scalar_trees_flat_blocks_and_rail_access_on_gpu() ->
     let scenario = Scenario::industrial(8192, 42, Experiment::Transport)?;
     for workgroup in [32, 64, 256] {
         let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
-        bad_econ_freight::transport::railway::run(&simulation.world, railway::RailStage::Access);
+        bad_econ_freight::transport::railway::run(&simulation.world, railway::RailStage::Access)?;
         simulation.world.economy.config.spatial_side = 1;
         for capacity in [1024, 8192] {
             simulation.world.economy.config.actors = capacity;
@@ -226,7 +228,11 @@ fn bitonic_empty_sort_matches_across_scan_modes_and_preserves_stocked_order_on_g
                             .filter(|member| (member % 4) & 1 != 0)
                             .map(|member| member as u32)
                             .collect::<Vec<_>>();
-                        assert_eq!(bitonic.scratch[7 * capacity + count], expected.len() as u32);
+                        assert_eq!(
+                            bitonic.scratch
+                                [scratch::ScratchRegion::SortedMembers.start(capacity) + count],
+                            expected.len() as u32
+                        );
                         assert_eq!(
                             bitonic.searches[17 * capacity..17 * capacity + expected.len()],
                             expected

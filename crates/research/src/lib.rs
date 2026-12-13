@@ -1,8 +1,12 @@
 use bad_econ_compute::gpu::device::WordRange;
-use bad_econ_compute::system::{AsBufferArg, WORD, WORK};
-use bad_econ_domain::PhaseEvidence;
+use bad_econ_compute::gpu::random::Stream;
+use bad_econ_compute::system::{AsBufferArg, WORK};
+use bad_econ_core::schedule::{HostStage, Schedule};
+use bad_econ_core::system::System;
+use bad_econ_world::buffers::DeviceEconomy;
+use bad_econ_world::host::EconomyHost;
 use bad_econ_world::recovery::CopyDirection;
-use bad_econ_world::subsystem::{Slot, Step, Subsystem};
+use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem, Turn, hosted_stage};
 use bad_econ_world::world::World;
 mod access;
 mod capacity;
@@ -14,7 +18,8 @@ mod projects;
 mod snapshot;
 
 use self::{
-    kernels::{ResearchInputLaunch, ResearchStage, ResearchSystem, StageOutput},
+    access::{ResearchStore, ResearchStoreLaunch, ResearchWords},
+    kernels::*,
     layout::*,
 };
 use anyhow::{Context, Result, anyhow};
@@ -22,7 +27,7 @@ pub use bad_econ_compute::{
     Device,
     gpu::control::{ControlBuffer, ControlWords},
     storage::{flags::CONTROL_WORDS, layout::TICK_WORDS},
-    system::{System, Tiling, word_count},
+    system::{Tiling, word_count},
 };
 use bad_econ_domain::arithmetic::hex;
 use bad_econ_domain::{Identity, MillModel, Phase, Row, Scenario, State, research::*};
@@ -36,26 +41,12 @@ pub use snapshot::{
 };
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
-pub enum PhaseSlot {
-    Before,
-    After,
-}
-
 struct EncodedResearch {
     header: Header,
     configuration: Vec<u32>,
     state: Vec<u32>,
     work_items: usize,
     configuration_hash: String,
-}
-
-struct ResearchLaunch<'a> {
-    control: &'a CubeTensor,
-    main: &'a CubeTensor,
-    state: &'a CubeTensor,
-    stage: ResearchStage,
-    day: u32,
 }
 
 fn append(words: &mut Vec<u32>, values: &[u32]) -> Result<u32> {
@@ -239,7 +230,6 @@ impl EncodedResearch {
 pub struct ResearchRuntime {
     mills: MillModel,
     header: Header,
-    state_stride: u32,
     configuration: CubeTensor,
     state: CubeTensor,
     audited: CubeTensor,
@@ -247,7 +237,6 @@ pub struct ResearchRuntime {
     summary: CubeTensor,
     summary_shards: CubeTensor,
     control: ControlBuffer,
-    dummy: CubeTensor,
     work_items: usize,
     state_words: usize,
     configuration_hash: String,
@@ -283,7 +272,6 @@ impl ResearchRuntime {
         let runtime = Self {
             mills: scenario.config().mill_model(),
             header: encoded.header,
-            state_stride: initial.actors.len() as u32,
             configuration: device.tensor(&encoded.configuration[Header::WORDS..]),
             state: device.tensor(&encoded.state),
             audited: device.empty(encoded.state.len()),
@@ -292,7 +280,6 @@ impl ResearchRuntime {
             summary_shards: device
                 .empty(SummaryLayout::WORDS * encoded.work_items.div_ceil(128).clamp(1, 256)),
             control: ControlBuffer::new(device),
-            dummy: device.tensor(&[0; 2]),
             work_items: encoded.work_items,
             state_words: encoded.state.len(),
             configuration_hash: encoded.configuration_hash,
@@ -303,12 +290,13 @@ impl ResearchRuntime {
     }
 
     pub fn restore(
-        device: &Device,
+        economy: DeviceEconomy<'_>,
         config: &ResearchConfig,
         scenario: &Scenario,
         initial: &State,
         snapshot: &ResearchSnapshot,
     ) -> Result<Self> {
+        let device = economy.device;
         let runtime = Self::new(device, config, scenario, initial)?;
         let admitted = snapshot.profile == RESEARCH_PROFILE
             && snapshot.table_hash == RESEARCH_TABLE_HASH
@@ -318,111 +306,53 @@ impl ResearchRuntime {
             .then_some(())
             .context("research checkpoint profile, table, configuration or shape mismatch")?;
         device.write(&runtime.state, &snapshot.words);
-        runtime.run(device, &runtime.dummy, &[ResearchStage::Audit], 0)?;
-        (runtime.summary(device)? == snapshot.summary)
+        runtime.control.clear(device);
+        runtime.visit(&economy.hosted(runtime.control.tensor(), 0), audit_research);
+        runtime.control.check(device)?;
+        (runtime.summary(economy)? == snapshot.summary)
             .then_some(())
             .context("research checkpoint summary mismatch")?;
         runtime.save_audited(device)?;
         Ok(runtime)
     }
 
-    fn run(
-        &self,
-        device: &Device,
-        main: &CubeTensor,
-        stages: &[ResearchStage],
-        day: u32,
-    ) -> Result<()> {
-        match stages {
-            [] => Ok(()),
-            stages => {
-                self.control.clear(device);
-                self.enqueue(device, main, self.control.tensor(), stages, day)?;
-                self.control.check(device)
-            }
+    fn store(&self, state: &CubeTensor) -> ResearchStoreLaunch {
+        ResearchStoreLaunch {
+            parameters: self.header.launch(self.mills),
+            records: ResearchWords::launch(&self.configuration),
+            state: ResearchWords::launch(state),
         }
     }
 
-    fn enqueue(
-        &self,
-        device: &Device,
-        main: &CubeTensor,
-        control: &CubeTensor,
-        stages: &[ResearchStage],
-        day: u32,
-    ) -> Result<()> {
-        stages.iter().try_for_each(|&stage| {
-            self.dispatch(
-                device,
-                ResearchLaunch {
-                    main,
-                    state: &self.state,
-                    control,
-                    stage,
-                    day,
-                },
-            )
-        })
+    fn tiling(&self, device: &Device) -> Tiling {
+        Tiling::over(WORK, self.work_items, device.workgroup())
     }
 
-    fn dispatch(&self, device: &Device, launch: ResearchLaunch<'_>) -> Result<()> {
-        let samples = match launch.stage.stream() {
-            Some(stream) => bad_econ_compute::gpu::random::samples(
-                device,
-                u64::from(self.header.seed),
-                u64::from(launch.day),
-                stream,
-                [self.work_items],
-            )?,
-            None => bad_econ_compute::gpu::floats::empty(device, [0]),
-        };
-        let output = match launch.stage.output() {
-            StageOutput::Shards => &self.summary_shards,
-            StageOutput::Summary => &self.summary,
-        };
-        let count = match launch.stage.output() {
-            StageOutput::Shards => word_count(output) / TICK_WORDS,
-            StageOutput::Summary => self.work_items,
-        };
-        let operands = [
-            launch.main,
-            launch.state,
-            &self.configuration,
-            &self.table,
-            &samples,
-            output,
-        ];
-        let span = operands
-            .iter()
-            .map(|tensor| word_count(tensor))
-            .max()
-            .unwrap_or(1);
-        ResearchSystem::launch_tiled(
-            device,
-            Tiling::over(WORK, count, device.workgroup()).axis(WORD, span),
-            |binder| ResearchInputLaunch {
-                main: binder.bind(launch.main, &[WORD], &[word_count(launch.main)]),
-                state: binder.bind(launch.state, &[WORD], &[word_count(launch.state)]),
-                config: KernelResearchConfigLaunch {
-                    parameters: self.header.launch(self.state_stride, self.mills),
-                    records: binder.bind(
-                        &self.configuration,
-                        &[WORD],
-                        &[word_count(&self.configuration)],
-                    ),
-                },
-                table: binder.bind(&self.table, &[WORD], &[word_count(&self.table)]),
-                samples: binder.bind(&samples, &[WORD], &[word_count(&samples)]),
-                output: binder.bind(output, &[WORD], &[word_count(output)]),
-                control: launch.control.buffer_arg(),
-                shards: (word_count(output) / SummaryLayout::WORDS) as u32,
-                stage: launch.stage,
-            },
-        );
-        match launch.stage.output() {
-            StageOutput::Shards => self.reduce_shards(device, launch.control),
-            StageOutput::Summary => Ok(()),
-        }
+    fn visit<S: System>(&self, host: &EconomyHost<'_>, system: S) {
+        host.dispatch::<_, ResearchStore>(system, self.tiling(host.device()), |_| {
+            self.store(&self.state)
+        });
+    }
+
+    fn experiment<S: System>(
+        &self,
+        host: &EconomyHost<'_>,
+        system: S,
+        stream: Stream,
+    ) -> Result<()> {
+        let samples = bad_econ_compute::gpu::random::samples(
+            host.device(),
+            u64::from(self.header.seed),
+            u64::from(host.core().moment.day),
+            stream,
+            [self.work_items],
+        )?;
+        host.dispatch::<_, TrialInput>(system, self.tiling(host.device()), |_| TrialInputLaunch {
+            store: self.store(&self.state),
+            table: self.table.buffer_arg(),
+            samples: samples.buffer_arg(),
+        });
+        Ok(())
     }
 
     fn reduce_shards(&self, device: &Device, control: &CubeTensor) -> Result<()> {
@@ -447,11 +377,7 @@ impl ResearchRuntime {
         Ok(())
     }
 
-    pub fn with_actors(
-        &self,
-        actors: &bad_econ_domain::ActorRows,
-        state_stride: u32,
-    ) -> Result<Self> {
+    pub fn with_actors(&self, actors: &bad_econ_domain::ActorRows) -> Result<Self> {
         self.capacity_limits
             .iter()
             .find(|limit| actors.at(limit.actor).capacity != limit.maximum)
@@ -464,7 +390,6 @@ impl ResearchRuntime {
                 ))
             })?;
         Ok(Self {
-            state_stride,
             header: Header {
                 actors: u32::try_from(actors.len())?,
                 ..self.header
@@ -473,43 +398,76 @@ impl ResearchRuntime {
         })
     }
 
-    fn stages(phase: Phase, slot: PhaseSlot) -> &'static [ResearchStage] {
-        match (slot, phase) {
-            (PhaseSlot::Before, Phase::PhysicalClose) => {
-                &[ResearchStage::Maintenance, ResearchStage::Attempt]
-            }
-            (PhaseSlot::After, Phase::Opening) => &[ResearchStage::Opening],
-            (PhaseSlot::After, Phase::Observation) => &[ResearchStage::Strike],
-            (PhaseSlot::After, Phase::Proposal) => &[
-                ResearchStage::ProductionReadiness,
-                ResearchStage::MachineCapacity,
-                ResearchStage::StockCapacity,
-            ],
-            (PhaseSlot::After, Phase::PhysicalClose) => {
-                &[ResearchStage::MachineClose, ResearchStage::StockClose]
-            }
-            (PhaseSlot::After, Phase::Audit) => &[ResearchStage::Audit],
-            _ => &[],
-        }
+    pub fn schedule<C: Hosts<Option<Self>>>(schedule: &mut Schedule<C>) {
+        schedule
+            .stage(
+                "open_research",
+                research_stage(|research, host| {
+                    research.visit(host, open_research);
+                    Ok(())
+                }),
+            )
+            .within(Phase::Opening, Slot::Close);
+        schedule
+            .stage(
+                "call_strikes",
+                research_stage(|research, host| {
+                    research.experiment(host, call_strikes, Stream::Strikes)
+                }),
+            )
+            .within(Phase::Observation, Slot::Close);
+        schedule
+            .stage(
+                "cap_plans",
+                research_stage(|research, host| {
+                    research.visit(host, require_mastered_methods);
+                    research.visit(host, cap_machine_plans);
+                    research.visit(host, cap_extraction_plans);
+                    Ok(())
+                }),
+            )
+            .within(Phase::Proposal, Slot::Close);
+        schedule
+            .stage(
+                "run_laboratories",
+                research_stage(|research, host| {
+                    research.visit(host, maintain_machines);
+                    research.experiment(host, attempt_discoveries, Stream::Research)
+                }),
+            )
+            .within(Phase::PhysicalClose, Slot::Open);
+        schedule
+            .stage(
+                "wear_equipment",
+                research_stage(|research, host| {
+                    research.visit(host, wear_machines);
+                    research.visit(host, regrow_stocks);
+                    Ok(())
+                }),
+            )
+            .within(Phase::PhysicalClose, Slot::Close);
+        schedule
+            .stage(
+                "audit_research",
+                research_stage(|research, host| {
+                    research.visit(host, audit_research);
+                    Ok(())
+                }),
+            )
+            .within(Phase::Audit, Slot::Main);
     }
 
-    pub fn enqueue_phase(
+    fn summarize_state(
         &self,
-        device: &Device,
-        main: &CubeTensor,
-        control: &CubeTensor,
-        phase: Phase,
-        slot: PhaseSlot,
-        day: u32,
-    ) -> Result<()> {
-        self.enqueue(device, main, control, Self::stages(phase, slot), day)
-    }
-
-    fn summarize_state(&self, device: &Device, state: &CubeTensor) -> Result<ResearchSummary> {
+        economy: DeviceEconomy<'_>,
+        state: &CubeTensor,
+    ) -> Result<ResearchSummary> {
+        let device = economy.device;
+        let control = self.control.tensor();
         self.control.clear(device);
-        self.summary_buffer(device, state, self.control.tensor())?;
+        self.summary_buffer(&economy.hosted(control, 0), state, control)?;
         let [control, words] = device.read_ranges([
-            WordRange::prefix(self.control.tensor(), CONTROL_WORDS),
+            WordRange::prefix(control, CONTROL_WORDS),
             WordRange::prefix(&self.summary, SummaryLayout::WORDS),
         ])?;
         ControlWords::from(control).faults()?;
@@ -518,25 +476,31 @@ impl ResearchRuntime {
 
     fn summary_buffer(
         &self,
-        device: &Device,
+        host: &EconomyHost<'_>,
         state: &CubeTensor,
         control: &CubeTensor,
     ) -> Result<&CubeTensor> {
-        self.dispatch(
-            device,
-            ResearchLaunch {
-                main: &self.dummy,
-                control,
-                state,
-                stage: ResearchStage::Summary,
-                day: 0,
+        let device = host.device();
+        let words = word_count(&self.summary_shards);
+        host.dispatch::<_, SummaryInput>(
+            summarize_research,
+            Tiling::over(WORK, words / TICK_WORDS, device.workgroup()),
+            |_| SummaryInputLaunch {
+                store: self.store(state),
+                output: self.summary_shards.buffer_arg(),
+                shards: (words / SummaryLayout::WORDS) as u32,
             },
-        )?;
+        );
+        self.reduce_shards(device, control)?;
         Ok(&self.summary)
     }
 
-    pub fn observation_buffer(&self, device: &Device, control: &CubeTensor) -> Result<&CubeTensor> {
-        self.summary_buffer(device, &self.state, control)
+    pub fn observation_buffer(
+        &self,
+        host: &EconomyHost<'_>,
+        control: &CubeTensor,
+    ) -> Result<&CubeTensor> {
+        self.summary_buffer(host, &self.state, control)
     }
 
     pub fn decode_summary(words: &[u32]) -> ResearchSummary {
@@ -544,8 +508,8 @@ impl ResearchRuntime {
         summary.research_summary()
     }
 
-    pub fn summary(&self, device: &Device) -> Result<ResearchSummary> {
-        self.summarize_state(device, &self.state)
+    pub fn summary(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSummary> {
+        self.summarize_state(economy, &self.state)
     }
 
     fn snapshot_from(&self, words: Vec<u32>, summary: ResearchSummary) -> ResearchSnapshot {
@@ -558,14 +522,14 @@ impl ResearchRuntime {
         }
     }
 
-    pub fn snapshot(&self, device: &Device) -> Result<ResearchSnapshot> {
-        let words = device.read(&self.state)?;
-        Ok(self.snapshot_from(words, self.summary(device)?))
+    pub fn snapshot(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSnapshot> {
+        let words = economy.device.read(&self.state)?;
+        Ok(self.snapshot_from(words, self.summary(economy)?))
     }
 
-    pub fn audited_snapshot(&self, device: &Device) -> Result<ResearchSnapshot> {
-        let summary = self.summarize_state(device, &self.audited)?;
-        Ok(self.snapshot_from(device.read(&self.audited)?, summary))
+    pub fn audited_snapshot(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSnapshot> {
+        let summary = self.summarize_state(economy, &self.audited)?;
+        Ok(self.snapshot_from(economy.device.read(&self.audited)?, summary))
     }
 
     pub fn save_audited(&self, device: &Device) -> Result<()> {
@@ -580,29 +544,17 @@ impl ResearchRuntime {
     }
 }
 
-impl Subsystem for ResearchRuntime {
-    fn step(&mut self, world: &mut World, step: Step, _evidence: &mut PhaseEvidence) -> Result<()> {
-        let enqueue = |slot| {
-            self.enqueue_phase(
-                &world.device,
-                &world.economy.state,
-                &world.economy.control,
-                step.phase,
-                slot,
-                world.clock.kernel_day()?,
-            )
-        };
-        match (step.slot, step.phase) {
-            (Slot::Open, _) => enqueue(PhaseSlot::Before),
-            (Slot::Main, Phase::Audit)
-            | (
-                Slot::Close,
-                Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose,
-            ) => enqueue(PhaseSlot::After),
-            _ => Ok(()),
-        }
-    }
+fn research_stage<C: Hosts<Option<ResearchRuntime>>>(
+    run: fn(&ResearchRuntime, &EconomyHost<'_>) -> Result<()>,
+) -> HostStage<C> {
+    hosted_stage(move |turn: Turn<'_, Option<ResearchRuntime>>| {
+        turn.runtime
+            .iter()
+            .try_for_each(|research| run(research, &turn.world.hosted()?))
+    })
+}
 
+impl Subsystem for ResearchRuntime {
     fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
         match direction {
             CopyDirection::Save => self.save_audited(&world.device),
@@ -612,8 +564,8 @@ impl Subsystem for ResearchRuntime {
 
     fn record(&self, world: &World, direction: CopyDirection, state: &mut State) -> Result<()> {
         state.research = Some(match direction {
-            CopyDirection::Save => self.snapshot(&world.device),
-            CopyDirection::Restore => self.audited_snapshot(&world.device),
+            CopyDirection::Save => self.snapshot(world.gpu()),
+            CopyDirection::Restore => self.audited_snapshot(world.gpu()),
         }?);
         Ok(())
     }
@@ -622,7 +574,9 @@ impl Subsystem for ResearchRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bad_econ_compute::storage::layout::encode;
     use bad_econ_domain::{Experiment, Good};
+    use bad_econ_world::{configuration::Configuration, layout::ActorMetadataRows};
 
     #[test]
     fn research_growth_preserves_capacity_constraints_without_gpu_readback() -> Result<()> {
@@ -651,8 +605,20 @@ mod tests {
             ..ResearchConfig::default()
         };
         let device = bad_econ_compute::testing::device(64)?.metered();
+        let economy = DeviceEconomy {
+            device: &device,
+            state: &device.tensor(bytemuck::cast_slice(&encode(&initial.values))),
+            actors: &device
+                .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words()),
+            config: &Configuration::new(
+                &device,
+                &scenario,
+                &initial,
+                &bad_econ_routing::Transports,
+            ),
+        };
         let runtime = ResearchRuntime::new(&device, &config, &scenario, &initial)?;
-        let expected = runtime.snapshot(&device)?;
+        let expected = runtime.snapshot(economy)?;
         let readback = device.readbacks.bytes();
         let mut actors = initial.actors.clone();
         let mut addition = actors.at(firms[0]);
@@ -665,18 +631,18 @@ mod tests {
                 + 1,
         );
         actors.extend([addition]);
-        let grown = runtime.with_actors(&actors, actors.len() as u32)?;
+        let grown = runtime.with_actors(&actors)?;
         assert_eq!(grown.header.actors as usize, actors.len());
         assert_eq!(device.readbacks.bytes(), readback);
-        assert_eq!(grown.snapshot(&device)?, expected);
-        assert_eq!(grown.audited_snapshot(&device)?, expected);
+        assert_eq!(grown.snapshot(economy)?, expected);
+        assert_eq!(grown.audited_snapshot(economy)?, expected);
         for firm in firms {
             let mut changed = actors.clone();
             let mut actor = changed.at(firm);
             actor.capacity += 1;
             changed.set(firm, actor);
             let error = grown
-                .with_actors(&changed, changed.len() as u32)
+                .with_actors(&changed)
                 .err()
                 .context("a research capacity change is refused")?
                 .to_string();

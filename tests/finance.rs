@@ -1,7 +1,43 @@
 use anyhow::Result;
-use bad_econ_compute::testing as support;
-use bad_econ_domain::{Identity, finance::*, ledger::Coordinate};
+use bad_econ_compute::{storage::flags::CONTROL_WORDS, testing as support};
+use bad_econ_domain::{Experiment, Identity, Scenario, finance::*, ledger::Coordinate};
 use bad_econ_finance::*;
+use bad_econ_world::{
+    buffers::DeviceEconomy, configuration::Configuration, host::EconomyHost,
+    layout::ActorMetadataRows,
+};
+use burn_wgpu::CubeTensor;
+
+struct Economy<'a> {
+    device: &'a Device,
+    config: Configuration,
+    actors: CubeTensor,
+    control: CubeTensor,
+}
+
+impl<'a> Economy<'a> {
+    fn new(device: &'a Device) -> Result<Self> {
+        let scenario = Scenario::baseline(4, 42, Experiment::Baseline)?;
+        let initial = scenario.initial()?;
+        Ok(Self {
+            device,
+            config: Configuration::new(device, &scenario, &initial, &bad_econ_routing::Transports),
+            actors: device
+                .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words()),
+            control: device.empty(CONTROL_WORDS),
+        })
+    }
+
+    fn host<'b>(&'b self, state: &'b CubeTensor, day: u32) -> EconomyHost<'b> {
+        DeviceEconomy {
+            device: self.device,
+            state,
+            actors: &self.actors,
+            config: &self.config,
+        }
+        .hosted(&self.control, day)
+    }
+}
 
 fn actors(count: usize) -> Vec<FinancialActor> {
     (0..count)
@@ -69,12 +105,13 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
         &[Identity(1)],
     )?;
     let layout = config.layout(1)?;
+    let economy = Economy::new(&device)?;
     let runtime = FinanceRuntime::new(&device, &config, layout, &actors(1))?;
     let initial = std::iter::once(20)
         .chain(config.initial_values())
         .collect::<Vec<_>>();
     let state = device.tensor(&words(&initial));
-    runtime.phase(&device, &state, 0, FinanceStage::Lending)?;
+    runtime.phase(&economy.host(&state, 0), FinanceStage::Lending)?;
     let issued = ticks(device.read(&state)?);
     assert_eq!(issued[0], 60);
     assert_eq!(issued[layout.banks as usize], 60);
@@ -83,13 +120,13 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
         FinanceStateView::new(&config, layout, &issued, 0)?.cash + issued[0],
         120
     );
-    runtime.phase(&device, &state, 1, FinanceStage::Opening)?;
-    let day_one = runtime.observe(&device, &state, 1)?;
+    runtime.phase(&economy.host(&state, 1), FinanceStage::Opening)?;
+    let day_one = runtime.observe(&economy.host(&state, 1))?;
     assert_eq!(day_one.principal, 40);
     assert_eq!(day_one.interest_due, 4);
-    runtime.phase(&device, &state, 1, FinanceStage::Opening)?;
-    assert_eq!(runtime.observe(&device, &state, 1)?, day_one);
-    runtime.phase(&device, &state, 2, FinanceStage::Opening)?;
+    runtime.phase(&economy.host(&state, 1), FinanceStage::Opening)?;
+    assert_eq!(runtime.observe(&economy.host(&state, 1))?, day_one);
+    runtime.phase(&economy.host(&state, 2), FinanceStage::Opening)?;
     let settled = ticks(device.read(&state)?);
     assert_eq!(settled[0], 12);
     assert_eq!(settled[layout.banks as usize], 108);
@@ -98,7 +135,7 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
         settled[layout.loan(LoanField::Status, 0)],
         LoanStatus::Repaid as u64
     );
-    assert_eq!(runtime.observe(&device, &state, 2)?.principal, 0);
+    assert_eq!(runtime.observe(&economy.host(&state, 2))?.principal, 0);
     assert_eq!(
         FinanceStateView::new(&config, layout, &settled, 2)?.cash + settled[0],
         120
@@ -132,9 +169,10 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
         &[1, 2, 3, 4].map(Identity),
     )?;
     let layout = config.layout(4)?;
+    let economy = Economy::new(&device)?;
     let runtime = FinanceRuntime::new(&device, &config, layout, &actors(4))?;
     let state = device.tensor(&words(&[0, 0, 0, 0, capacity]));
-    runtime.support(&device, &state)?;
+    runtime.support(&economy.host(&state, 0))?;
     let result = ticks(device.read(&state)?);
     let total = needs.iter().map(|&need| u128::from(need)).sum::<u128>();
     let mut prefix = 0_u128;
@@ -153,7 +191,6 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
 
 #[test]
 fn loan_arithmetic_fault_restores_the_simulations_entire_audited_boundary() -> Result<()> {
-    use bad_econ_domain::{Experiment, Scenario};
     use bad_econ_simulation::{Simulation, runtime::RuntimeState};
     let mut scenario = Scenario::baseline(3, 42, Experiment::Baseline)?
         .config()

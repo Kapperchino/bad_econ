@@ -9,10 +9,9 @@ use crate::{
         indexing, orders,
         search::{
             self, BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid,
-            JobQueue, LaunchContext, LocalCollection, MarketSearch, MatchPlan, OfferList,
-            OrderCollection, Population, PreparationRound, ProgramOptions, SearchBuyers,
-            SearchInputLaunch, SearchStage, StapleShops, StatusReset, SupplySource, Workgroup,
-            exchange::Propagation,
+            JobQueue, LaunchContext, LocalCollection, MatchPlan, OfferList, OrderCollection,
+            Population, PreparationRound, ProgramOptions, SearchBuyers, SearchInputLaunch,
+            SearchStage, StapleShops, StatusReset, SupplySource, Workgroup, exchange::Propagation,
         },
         sorting::CHECKOUT_TILE,
     },
@@ -26,7 +25,7 @@ use bad_econ_compute::capabilities::{Backend, Platform};
 use bad_econ_compute::system::ITEMS;
 use bad_econ_compute::{
     parallel::{self, ScanMode},
-    system::{AsBufferArg, System, Tiling},
+    system::{AsBufferArg, Tiling},
 };
 use bad_econ_domain::{Good, Market, StoreNetwork, commerce::PORTFOLIO_SLOTS};
 
@@ -254,25 +253,27 @@ impl OrderSearch {
             parallel::scan(
                 &markets.world.device,
                 &markets.runtime.market.work.scratch,
-                self.round.count,
+                scratch::ScratchRegion::IndexBlocks.start(self.round.count),
                 self.members
                     .div_ceil(markets.world.device.workgroup() as usize),
             );
-            indexing::MarketIndex::launch_tiled(
-                &markets.world.device,
-                Tiling::whole(
-                    ITEMS,
-                    self.members.max(cells + 1),
-                    markets.world.device.workgroup(),
-                ),
-                |_| indexing::IndexInputLaunch {
-                    config: markets.world.economy.config.launch(),
-                    spatial: markets.world.economy.spatial.buffer_arg(),
-                    scratch: markets.runtime.market.work.scratch.buffer_arg(),
-                    control: markets.world.economy.control.buffer_arg(),
-                    parameters: self.round.parameters.launch(),
-                },
-            );
+            markets
+                .context()
+                .market_buffers()
+                .hosted(&self.round.parameters)
+                .dispatch::<_, indexing::IndexInput>(
+                    indexing::index_market_sellers,
+                    Tiling::whole(
+                        ITEMS,
+                        self.members.max(cells + 1),
+                        markets.world.device.workgroup(),
+                    ),
+                    |_| indexing::IndexInputLaunch {
+                        spatial: markets.world.economy.spatial.buffer_arg(),
+                        scratch: markets.runtime.market.work.scratch.buffer_arg(),
+                        parameters: self.round.parameters.launch(),
+                    },
+                );
         }
     }
 
@@ -309,7 +310,7 @@ impl OrderSearch {
             (brokers, self.round.round.index())
         {
             search::exchange::locate_customers(
-                &*markets.world,
+                &markets.world.hosted()?,
                 &mut markets.runtime.market,
                 &self.round.parameters,
             )?;
@@ -429,25 +430,25 @@ impl OrderSearch {
         self.dispatch(markets, SearchStage::Filter(FilterStep::Finish));
         let device = &markets.world.device;
         let count = self.round.count;
-        search::FilteredBoundary::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup()),
-            |_| search::FilteredBoundaryInputLaunch {
-                config: markets.world.economy.config.launch(),
-                spatial: markets.world.economy.spatial.buffer_arg(),
-                scratch: markets.runtime.market.work.scratch.buffer_arg(),
-                control: markets.world.economy.control.buffer_arg(),
-                dispatches: markets.runtime.market.searches.dispatches.buffer_arg(),
-                parameters: self.round.parameters.launch(),
-                preparation_resets: orders::preparation_resets(count),
-                shape: orders::DispatchShape::new(device, count),
-            },
-        );
+        self.round
+            .host(markets)
+            .dispatch::<_, search::FilteredBoundaryInput>(
+                search::fold_filtered_orders,
+                Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup()),
+                |_| search::FilteredBoundaryInputLaunch {
+                    spatial: markets.world.economy.spatial.buffer_arg(),
+                    scratch: markets.runtime.market.work.scratch.buffer_arg(),
+                    dispatches: markets.runtime.market.searches.dispatches.buffer_arg(),
+                    parameters: self.round.parameters.launch(),
+                    preparation_resets: orders::preparation_resets(count),
+                    shape: orders::DispatchShape::new(device, count),
+                },
+            );
     }
 
     fn allocate_broker_requests(&self, markets: MarketsRef<'_>) {
         search::exchange::allocate_grouped(
-            markets.world.gpu(),
+            &self.round.host(markets),
             &self.round.parameters,
             self.buyers,
         );
@@ -475,7 +476,7 @@ impl OrderSearch {
 
     fn scan_successes(&self, markets: MarketsRef<'_>) {
         search::assemble_successes(
-            &markets.world.device,
+            &self.round.host(markets),
             &markets.runtime.market.searches.successes,
             self.round.count,
             markets.world.economy.config.actors,
@@ -521,22 +522,23 @@ impl OrderSearch {
             Workgroup::Fixed(size) => size,
         };
         let count = self.round.count;
-        search::AppendBoundary::launch_tiled(
-            device,
-            self.grid(markets, launch.grid, workgroup),
-            |_| search::BoundaryInputLaunch {
-                scratch: markets.runtime.market.work.scratch.buffer_arg(),
-                searches: markets.runtime.market.searches.requests.buffer_arg(),
-                control: markets.world.economy.control.buffer_arg(),
-                dispatches: markets.runtime.market.searches.dispatches.buffer_arg(),
-                actors: markets.world.economy.config.actors,
-                preparation_resets: orders::preparation_resets(count),
-                set,
-                scan: self.round.parameters.scan,
-                collection: self.collection,
-                shape: orders::DispatchShape::new(device, count),
-            },
-        );
+        self.round
+            .host(markets)
+            .dispatch::<_, search::BoundaryInput>(
+                search::gather_prepared_buyers,
+                self.grid(markets, launch.grid, workgroup),
+                |_| search::BoundaryInputLaunch {
+                    scratch: markets.runtime.market.work.scratch.buffer_arg(),
+                    searches: markets.runtime.market.searches.requests.buffer_arg(),
+                    dispatches: markets.runtime.market.searches.dispatches.buffer_arg(),
+                    actors: markets.world.economy.config.actors,
+                    preparation_resets: orders::preparation_resets(count),
+                    set,
+                    scan: self.round.parameters.scan,
+                    collection: self.collection,
+                    shape: orders::DispatchShape::new(device, count),
+                },
+            );
     }
 
     fn launch(&self, markets: MarketsRef<'_>, stage: SearchStage) {
@@ -570,24 +572,20 @@ impl OrderSearch {
             self.program_options(markets),
             lanes,
         );
-        MarketSearch::launch_tiled(
-            &markets.world.device,
+        SearchInputLaunch {
+            tables: markets.world.economy.config.commercial_tables(),
+            spatial: markets.world.economy.spatial.buffer_arg(),
+            proposals: markets.runtime.market.work.proposals.buffer_arg(),
+            searches: markets.runtime.market.searches.requests.buffer_arg(),
+            successes: markets.runtime.market.searches.successes.buffer_arg(),
+            scratch: markets.runtime.market.work.scratch.buffer_arg(),
+            parameters: self.round.parameters.launch(),
+            program,
+            status_reset,
+        }
+        .launch(
+            &self.round.host(markets),
             self.grid(markets, launch.grid, workgroup),
-            |_| SearchInputLaunch {
-                state: markets.world.economy.state.buffer_arg(),
-                actors: markets.world.economy.actors.buffer_arg(),
-                config: markets.world.economy.config.launch(),
-                tables: markets.world.economy.config.commercial_tables(),
-                spatial: markets.world.economy.spatial.buffer_arg(),
-                proposals: markets.runtime.market.work.proposals.buffer_arg(),
-                searches: markets.runtime.market.searches.requests.buffer_arg(),
-                successes: markets.runtime.market.searches.successes.buffer_arg(),
-                scratch: markets.runtime.market.work.scratch.buffer_arg(),
-                control: markets.world.economy.control.buffer_arg(),
-                parameters: self.round.parameters.launch(),
-                program,
-                status_reset,
-            },
         );
     }
 
@@ -679,8 +677,7 @@ impl OrderSearch {
             )
             .indirect(dispatches, slot),
             Grid::Discovery(buyers) => search::exchange::discovery_dispatch(
-                device,
-                &markets.world.economy.config,
+                &self.round.host(markets),
                 dispatches,
                 buyers,
                 workgroup,

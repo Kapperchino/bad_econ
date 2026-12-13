@@ -3,7 +3,11 @@ use bad_econ_compute::{
     Device,
     gpu::tensor,
     storage::{rows::word_layout, tiles::Words},
-    system::{Kernel, Partitioning, System, Tiling},
+    system::{Partitioning, Tiling},
+};
+use bad_econ_core::{
+    system,
+    system::{Config, dispatch},
 };
 use bad_econ_domain::{ActorRows, Scenario};
 use bad_econ_economy::layout::ActorLayout;
@@ -35,8 +39,9 @@ pub(crate) fn patch_actors(
     let output = device.empty(words);
     tensor::copy(device, source, &output);
     let records = device.tensor(bytemuck::cast_slice(&patches));
-    MetadataPatching::launch_tiled(
+    dispatch::<_, PatchInput>(
         device,
+        patch_metadata,
         Tiling::over(ITEM, patches.len(), device.workgroup())
             .axis(ITEM_WORD, ActorPatch::WORDS)
             .axis(WORD, words),
@@ -62,27 +67,22 @@ struct PatchInput {
     stride: u32,
 }
 
-struct MetadataPatching;
-
-#[cube]
-impl Kernel for MetadataPatching {
-    type Input = PatchInput;
-
-    fn execute(mut input: PatchInput, space: &Partitioning) {
-        let patches = input.patches.tile(space);
-        let mut actors = Words::of(&input.actors.tile_mut(space), WORD);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(ITEM) as u32) < input.count {
-                    let record = Words::of(&patches.at(&unit), ITEM_WORD);
-                    let actor = record.get(comptime!(ActorPatch::INDEX as u32));
-                    #[unroll]
-                    for field in 0..ActorLayout::WORDS {
-                        actors.set(
-                            field as u32 * input.stride + actor,
-                            record.get(comptime!(ActorPatch::METADATA as u32) + field as u32),
-                        );
-                    }
+#[system(raw)]
+fn patch_metadata(input: Config<PatchInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let patches = input.patches.tile(space);
+    let mut actors = Words::of(&input.actors.tile_mut(space), WORD);
+    for group in space {
+        for unit in &group {
+            if (unit.origin(ITEM) as u32) < input.count {
+                let record = Words::of(&patches.at(&unit), ITEM_WORD);
+                let actor = record.get(comptime!(ActorPatch::INDEX as u32));
+                #[unroll]
+                for field in 0..ActorLayout::WORDS {
+                    actors.set(
+                        field as u32 * input.stride + actor,
+                        record.get(comptime!(ActorPatch::METADATA as u32) + field as u32),
+                    );
                 }
             }
         }

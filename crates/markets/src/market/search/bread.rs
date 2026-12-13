@@ -15,7 +15,7 @@ pub struct BreadCheckout<'a> {
 
 #[cube]
 impl<'a> BreadCheckout<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         BreadCheckout::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -145,7 +145,7 @@ impl<'a> BreadCheckout<'a> {
             self.control[flags::BREAD_FILLED_WORD] = 1;
         }
         ColumnsMut::<ScratchRegion>::new(&self.scratch, self.config.actors).set(
-            ScratchRegion::FILL_CURSORS,
+            ScratchRegion::FillCursors,
             seller,
             fill.cursor,
         );
@@ -182,4 +182,106 @@ impl<'a> BreadCheckout<'a> {
 struct CheckoutFill {
     remaining: u32,
     cursor: u32,
+}
+
+#[system(raw)]
+#[access(
+    reads(
+        Actor::basic_output_ticks,
+        Firm::brokerage,
+        Actor::enterprise_model,
+        Actor::enterprise_status,
+        Actor::food_need,
+        Actor::grain_quote,
+        Actor::grain_reserve,
+        Actor::labor_minutes,
+        Actor::output_ticks,
+        Actor::price,
+        Actor::replacement_cost,
+        Firm::retail_cost,
+        Firm::retail_demand,
+        Actor::retail_open,
+        Firm::retail_quote,
+        Actor::stock_coverage,
+        Actor::wage
+    ),
+    writes(
+        Actor::cash,
+        Actor::grain_sales,
+        Actor::inventory,
+        Actor::pipeline,
+        Actor::retail_sold_final,
+        Actor::sales
+    )
+)]
+pub(super) fn fill_bread_orders(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    let active = search.control[flags::RANGE_SLOTS_WORD];
+    for group in active_walk(space, active) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if search.running() {
+                BreadCheckout::new(&search).fill(&members);
+            }
+        }
+    }
+}
+
+#[system(threads)]
+#[access(
+    reads(
+        Actor::basic_output_ticks,
+        Firm::brokerage,
+        Actor::enterprise_model,
+        Actor::enterprise_status,
+        Actor::food_need,
+        Actor::grain_quote,
+        Actor::grain_reserve,
+        Actor::grain_sales,
+        Actor::labor_minutes,
+        Actor::output_ticks,
+        Actor::pipeline,
+        Actor::price,
+        Actor::replacement_cost,
+        Firm::retail_cost,
+        Firm::retail_demand,
+        Actor::retail_open,
+        Firm::retail_quote,
+        Actor::retail_sold_final,
+        Actor::sales,
+        Actor::stock_coverage,
+        Actor::wage
+    ),
+    writes(Actor::cash, Actor::food_price, Actor::inventory, Actor::purchased)
+)]
+pub(super) fn post_bread_orders(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let mut search = MarketSearch::open(books, control, input.value);
+    fold_range_evidence(&mut search, &members);
+    if search.running() {
+        BreadCheckout::new(&search).post(&members);
+    }
+}
+
+#[cube]
+fn fold_range_evidence(search: &mut MarketSearch, members: &Members) {
+    if members.group == 0 {
+        let jobs = orders::job_count(&search.control, flags::RANGE_SLOTS_WORD);
+        settlement::batch::fold_evidence(
+            &mut search.scratch,
+            &mut search.control,
+            search.parameters.count,
+            jobs,
+            members,
+        );
+    }
 }

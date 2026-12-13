@@ -13,7 +13,7 @@ pub(crate) mod tests {
     };
     use bad_econ_compute::capabilities::PlaneWidth;
     use bad_econ_compute::{
-        gpu::{control::ControlWords, tensor},
+        gpu::control::ControlWords,
         storage::layout::encode,
         testing::device,
     };
@@ -38,14 +38,7 @@ pub(crate) mod tests {
                 state.values[(TRANSIT_FIELDS + good) * count + actor] = amount;
                 state.set(Field::Transit, actor, amount);
             }
-            simulation.world.device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&bad_econ_compute::gpu::tensor::state_values(
-                    &state.values,
-                    count,
-                    simulation.world.economy.config.state_stride as usize,
-                ))),
-            );
+            simulation.world.write_state(&state.values);
             let mask = simulation
                 .world
                 .recovery
@@ -68,19 +61,16 @@ pub(crate) mod tests {
                 .world
                 .device
                 .empty(count.div_ceil(workgroup as usize) * HISTOGRAM_BINS as usize);
-            ActorValidation::launch_tiled(
-                &simulation.world.device,
+            let host = simulation.world.hosted()?;
+            host.dispatch::<_, ValidationInput>(
+                audit_actor_ledgers,
                 dispatch(
                     workgroup,
                     count.div_ceil(workgroup as usize),
                     Good::COUNT + 1,
                 ),
                 |_| ValidationInputLaunch {
-                    state: simulation.world.economy.state.buffer_arg(),
-                    actors: simulation.world.economy.actors.buffer_arg(),
-                    config: simulation.world.economy.config.launch(),
                     tables: simulation.world.economy.config.tables(),
-                    control: simulation.world.economy.control.buffer_arg(),
                     ring_mask: mask.buffer_arg(),
                     histograms: histograms.buffer_arg(),
                     ring_tracking: tracking,
@@ -97,15 +87,12 @@ pub(crate) mod tests {
                 .world
                 .device
                 .tensor(&(0..count as u32).collect::<Vec<_>>());
-            SelectedValidation::launch_tiled(
-                &simulation.world.device,
+            host.dispatch::<_, SelectedValidationInput>(
+                audit_selected_rings,
                 dispatch(workgroup, count.div_ceil(workgroup as usize), Good::COUNT),
                 |_| SelectedValidationInputLaunch {
-                    state: simulation.world.economy.state.buffer_arg(),
                     indices: indices.buffer_arg(),
-                    config: simulation.world.economy.config.launch(),
                     tables: simulation.world.economy.config.tables(),
-                    control: simulation.world.economy.control.buffer_arg(),
                     ring_mask: mask.buffer_arg(),
                     ring_tracking: RingTracking::Observed,
                     ring_seeding: RingSeeding::Seeded,
@@ -441,14 +428,7 @@ pub(crate) mod tests {
                         );
                     }
                 }
-                simulation.world.device.write(
-                    &simulation.world.economy.state,
-                    bytemuck::cast_slice(&encode(&tensor::state_values(
-                        &initial.values,
-                        initial.actors.len(),
-                        simulation.world.economy.config.state_stride as usize,
-                    ))),
-                );
+                simulation.world.write_state(&initial.values);
                 let poison = match amounts {
                     Amounts::Wide => u32::MAX,
                     Amounts::Overflow => 0,

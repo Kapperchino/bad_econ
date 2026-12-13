@@ -1,13 +1,14 @@
-use crate::buffers::DeviceEconomy;
-
 use crate::*;
 use bad_econ_compute::storage::rows::{RecordView, word_layout};
-use bad_econ_compute::system::{Kernel, Partitioning};
+use bad_econ_core::{system, system::Config};
 use bad_econ_domain::{
     landlords::{EXPANSION_OCCUPANCY_PERCENT, MAINTENANCE_DAYS},
     property::CONSTRUCTION_WORK_PER_PLOT,
 };
-use burn_wgpu::CubeTensor;
+use bad_econ_world::{
+    host::{Books, Control, EconomyHost},
+    tables::{Actor, ActorRow, actor},
+};
 
 word_layout!(RentalAccountRecord {
     firm: u32 => FIRM,
@@ -15,117 +16,136 @@ word_layout!(RentalAccountRecord {
     end: u32 => END,
 });
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum RentalStage {
-    Reset,
-    Supply,
-    Allocate,
-    Accounts,
-}
-
 #[derive(CubeType, CubeLaunch)]
-struct RentalInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
-    control: Box<[u32]>,
+struct RentalScan {
     #[cube(comptime)]
-    stage: RentalStage,
-    #[cube(comptime)]
-    scan: parallel::ScanMode,
+    mode: parallel::ScanMode,
 }
 
-struct RentalBusinesses;
+#[system(over = Actor)]
+#[access(writes(housing_available, landlord))]
+fn reset_rentals(mut row: ActorRow) {
+    row.set_housing_available(zero());
+    row.set_landlord(zero());
+}
 
-#[cube]
-impl Kernel for RentalBusinesses {
-    type Input = RentalInput;
-
-    fn execute(mut input: RentalInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                let group = match comptime!(input.stage) {
-                    RentalStage::Allocate | RentalStage::Accounts => members.group,
-                    _ => members.item,
-                };
-                let count = match comptime!(input.stage) {
-                    RentalStage::Reset => input.config.actors,
-                    _ => input.config.rental_businesses,
-                };
-                if group < count {
-                    match comptime!(input.stage) {
-                        RentalStage::Reset => {
-                            economy.ledger.set_number(Field::HousingAvailable, group, 0);
-                            economy.ledger.set_number(Field::Landlord, group, 0);
-                        }
-                        RentalStage::Supply => {
-                            RentalGroup::new(&input.config, group)
-                                .open(&mut input.control, &mut economy.ledger);
-                        }
-                        RentalStage::Allocate => {
-                            RentalGroup::new(&input.config, group).allocate(
-                                &mut input.control,
-                                &mut economy,
-                                input.scan,
-                                &members,
-                            );
-                        }
-                        RentalStage::Accounts => {
-                            RentalGroup::new(&input.config, group).settle(
-                                &mut input.control,
-                                &mut economy,
-                                &members,
-                            );
-                        }
-                    }
-                }
-            }
-        }
+#[system(threads)]
+#[access(
+    reads(Actor::enterprise_status, Actor::occupied_plots, Actor::output_ticks),
+    writes(
+        Actor::goods_used,
+        Actor::inventory,
+        Actor::maintenance_days,
+        Actor::produced,
+        Actor::unscaled_produced,
+        Actor::used
+    )
+)]
+fn open_rentals(books: Books, mut control: Control, members: Members) {
+    if members.item < books.config.rental_businesses {
+        let mut economy = EconomyView::of(&books);
+        RentalGroup::new(&books.config, members.item).open(&mut control.words, &mut economy.ledger);
     }
 }
 
-pub fn launch(
-    DeviceEconomy {
-        device,
-        state,
-        actors,
-        config,
-    }: DeviceEconomy<'_>,
-    control: &CubeTensor,
-    phase: Phase,
+#[system(threads)]
+#[access(
+    reads(
+        Actor::cash,
+        Actor::first_input_cost,
+        Actor::input_ticks,
+        Actor::land_plots,
+        Actor::living_members,
+        Actor::occupied_plots,
+        Actor::output_ticks
+    ),
+    writes(
+        Actor::goods_used,
+        Actor::housing_available,
+        Actor::inventory,
+        Actor::landlord,
+        Actor::price,
+        Actor::sales,
+        Actor::used
+    )
+)]
+fn allocate_rentals(
+    books: Books,
+    mut control: Control,
+    scan: Config<RentalScan>,
+    members: Members,
 ) {
-    let stages: &[RentalStage] = match (config.rental_businesses, phase) {
-        (0, _) => &[],
-        (_, Phase::Observation) => &[
-            RentalStage::Reset,
-            RentalStage::Supply,
-            RentalStage::Allocate,
-        ],
-        (_, Phase::AccountsDecisions) => &[RentalStage::Accounts],
-        _ => &[],
-    };
-    for &stage in stages {
-        let count = match stage {
-            RentalStage::Reset => config.actors as usize,
-            RentalStage::Allocate | RentalStage::Accounts => {
-                config.rental_businesses as usize * device.workgroup() as usize
-            }
-            _ => config.rental_businesses as usize,
-        };
-        RentalBusinesses::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, count, device.workgroup()),
-            |_| RentalInputLaunch {
-                state: state.buffer_arg(),
-                actors: actors.buffer_arg(),
-                config: config.launch(),
-                control: control.buffer_arg(),
-                stage,
-                scan: parallel::ScanMode::new(device),
-            },
+    if members.group < books.config.rental_businesses {
+        let mut economy = EconomyView::of(&books);
+        RentalGroup::new(&books.config, members.group).allocate(
+            &mut control.words,
+            &mut economy,
+            comptime!(scan.value.mode),
+            &members,
         );
+    }
+}
+
+#[system(threads)]
+#[access(
+    reads(
+        Actor::business_opening_rent,
+        Actor::enterprise_model,
+        Actor::enterprise_status,
+        Actor::first_input_cost,
+        Actor::input_ticks,
+        Actor::land_plots,
+        Actor::living_members,
+        Actor::maintenance_days,
+        Actor::maintenance_work,
+        Actor::occupied_plots,
+        Actor::output_ticks,
+        Actor::property_region
+    ),
+    writes(
+        Actor::business_closing_cash,
+        Actor::business_revenue,
+        Actor::cash,
+        Actor::construction_days_remaining,
+        Actor::construction_remaining,
+        Actor::demand,
+        Actor::housing_available,
+        Actor::operating_reserve,
+        Actor::project_status,
+        Actor::rent_pending,
+        Actor::rental_income,
+        Actor::requested_plots,
+        Actor::reserved_plots,
+        Actor::sales,
+        Actor::unfilled
+    )
+)]
+fn settle_rentals(books: Books, mut control: Control, members: Members) {
+    if members.group < books.config.rental_businesses {
+        let mut economy = EconomyView::of(&books);
+        RentalGroup::new(&books.config, members.group).settle(
+            &mut control.words,
+            &mut economy,
+            &members,
+        );
+    }
+}
+
+pub fn launch(host: &EconomyHost<'_>, phase: Phase) {
+    let device = host.device();
+    let width = device.workgroup();
+    let businesses = host.config().rental_businesses as usize;
+    let grouped = || Tiling::whole(ITEMS, businesses * width as usize, width);
+    match (businesses, phase) {
+        (1.., Phase::Observation) => {
+            host.run(reset_rentals);
+            host.run_tiled(open_rentals, Tiling::whole(ITEMS, businesses, width));
+            host.dispatch::<_, RentalScan>(allocate_rentals, grouped(), |_| RentalScanLaunch {
+                mode: parallel::ScanMode::new(device),
+            });
+        }
+        (1.., Phase::AccountsDecisions) => host.run_tiled(settle_rentals, grouped()),
+        _ => {}
     }
 }
 
@@ -462,6 +482,7 @@ impl RentalGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffers::DeviceEconomy;
     use crate::configuration::Configuration;
     use anyhow::Result;
     use bad_econ_compute::{
@@ -525,13 +546,13 @@ mod tests {
             let control = ControlBuffer::new(&device);
             let mut actual = initial.clone();
             launch(
-                DeviceEconomy {
+                &DeviceEconomy {
                     device: &device,
                     state: &state,
                     actors: &actors,
                     config: &config,
-                },
-                control.tensor(),
+                }
+                .hosted(control.tensor(), 0),
                 Phase::Observation,
             );
             actual.values = decode(&device.read(&state)?);
@@ -539,13 +560,13 @@ mod tests {
             actual.set(Field::LivingMembers, departed, 0);
             device.write(&state, bytemuck::cast_slice(&encode(&actual.values)));
             launch(
-                DeviceEconomy {
+                &DeviceEconomy {
                     device: &device,
                     state: &state,
                     actors: &actors,
                     config: &config,
-                },
-                control.tensor(),
+                }
+                .hosted(control.tensor(), 0),
                 Phase::AccountsDecisions,
             );
             actual.values = decode(&device.read(&state)?);
@@ -591,13 +612,13 @@ mod tests {
         let state = device.tensor(bytemuck::cast_slice(&encode(&overflow.values)));
         let control = ControlBuffer::new(&device);
         launch(
-            DeviceEconomy {
+            &DeviceEconomy {
                 device: &device,
                 state: &state,
                 actors: &actors,
                 config: &config,
-            },
-            control.tensor(),
+            }
+            .hosted(control.tensor(), 0),
             Phase::AccountsDecisions,
         );
         assert!(

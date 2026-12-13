@@ -13,7 +13,7 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     storage::{tiles::Words, words::*},
-    system::{System, Tiling},
+    system::Tiling,
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;

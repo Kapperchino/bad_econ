@@ -1,7 +1,5 @@
 use super::*;
-use bad_econ_compute::storage::codes::field_word;
-use bad_econ_compute::storage::codes::good_column;
-use bad_econ_compute::system::{Kernel, Partitioning, active_walk};
+use bad_econ_compute::system::{Partitioning, active_walk};
 
 #[derive(CubeType)]
 struct UniformBalance {
@@ -11,7 +9,7 @@ struct UniformBalance {
 
 #[cube]
 impl UniformBalance {
-    fn new(ledger: &Ledger<'_>, field: u32, peer: u32, amount: Ticks) -> Self {
+    fn new(ledger: &Ledger<'_>, field: LedgerField, peer: u32, amount: Ticks) -> Self {
         UniformBalance {
             initial: ledger.value_at(field, peer),
             amount,
@@ -74,25 +72,40 @@ impl LaborBalances {
         let second_input = select(second > 0, input, zero());
         let total_input = plus(first_input, second_input);
         LaborBalances {
-            cash: UniformBalance::new(ledger, field_word(Field::Cash), peer, wage),
-            escrow: UniformBalance::new(ledger, field_word(Field::Escrow), peer, wage),
-            slots: UniformBalance::new(ledger, field_word(Field::Slots), peer, ticks(1, 0)),
-            pipeline: UniformBalance::new(ledger, field_word(Field::Pipeline), peer, output),
-            stock: UniformBalance::new(ledger, first, peer, first_input),
-            second_stock: UniformBalance::new(ledger, second, peer, second_input),
+            cash: UniformBalance::new(ledger, LedgerField::of(ledger.config, Field::Cash), peer, wage),
+            escrow: UniformBalance::new(ledger, LedgerField::of(ledger.config, Field::Escrow), peer, wage),
+            slots: UniformBalance::new(ledger, LedgerField::of(ledger.config, Field::Slots), peer, ticks(1, 0)),
+            pipeline: UniformBalance::new(ledger, LedgerField::of(ledger.config, Field::Pipeline), peer, output),
+            stock: UniformBalance::new(
+                ledger,
+                LedgerField::good(ledger.config, GoodAccount::Inventory, first),
+                peer,
+                first_input,
+            ),
+            second_stock: UniformBalance::new(
+                ledger,
+                LedgerField::good(ledger.config, GoodAccount::Inventory, second),
+                peer,
+                second_input,
+            ),
             first_used: UniformBalance::new(
                 ledger,
-                good_column(GoodAccount::Used, max(first, 1)),
+                LedgerField::good(ledger.config, GoodAccount::Used, max(first, 1)),
                 peer,
                 first_input,
             ),
             second_used: UniformBalance::new(
                 ledger,
-                good_column(GoodAccount::Used, max(second, 1)),
+                LedgerField::good(ledger.config, GoodAccount::Used, max(second, 1)),
                 peer,
                 second_input,
             ),
-            used: UniformBalance::new(ledger, field_word(Field::Used), peer, total_input.value),
+            used: UniformBalance::new(
+                ledger,
+                LedgerField::of(ledger.config, Field::Used),
+                peer,
+                total_input.value,
+            ),
             first,
             second,
             faults: total_input.faults,
@@ -134,7 +147,12 @@ impl LaborBalances {
         ledger.set(Field::Pipeline, peer, self.pipeline.credited(accepted));
         ledger.set(Field::Used, peer, self.used.credited(accepted));
         if self.first > 0 {
-            ledger.set_at(self.first, peer, self.stock.debited(accepted));
+            ledger.set_good(
+                GoodAccount::Inventory,
+                self.first,
+                peer,
+                self.stock.debited(accepted),
+            );
             ledger.set_good(
                 GoodAccount::Used,
                 self.first,
@@ -143,7 +161,12 @@ impl LaborBalances {
             );
         }
         if self.second > 0 {
-            ledger.set_at(self.second, peer, self.second_stock.debited(accepted));
+            ledger.set_good(
+                GoodAccount::Inventory,
+                self.second,
+                peer,
+                self.second_stock.debited(accepted),
+            );
             ledger.set_good(
                 GoodAccount::Used,
                 self.second,
@@ -160,44 +183,89 @@ pub enum LaborExecution {
     Deferred,
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub struct LaborInput {
-    pub state: Words,
-    pub config: EconomyConfig,
-    pub proposals: Words,
-    pub scratch: Words,
-    pub control: Box<[u32]>,
-    pub parameters: EconomyParameters,
-    #[cube(comptime)]
-    pub execution: LaborExecution,
+#[cube]
+fn settle_labor_jobs(
+    mut books: Books,
+    mut control: Control,
+    mut input: SettlementInput,
+    space: &Partitioning,
+    #[comptime] execution: LaborExecution,
+) {
+    input.parameters.refresh(&mut books.config);
+    let active = orders::job_count(&control.words, RANGE_SLOTS_WORD);
+    for group in active_walk(space, active) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            settle_labor(
+                &mut EconomyView::of(&books).ledger,
+                &mut input.proposals,
+                &mut input.scratch,
+                &mut control.words,
+                &input.parameters,
+                execution,
+                &members,
+            );
+        }
+        sync_cube();
+    }
 }
 
-pub struct LaborSettlement;
+#[system(raw)]
+#[access(
+    reads(
+        Actor::first_input,
+        Actor::input_ticks,
+        Actor::labor_minutes,
+        Actor::output_ticks,
+        Actor::second_input,
+        Actor::wage
+    ),
+    writes(
+        Actor::cash,
+        Actor::escrow,
+        Actor::goods_used,
+        Actor::inventory,
+        Actor::pipeline,
+        Actor::slots,
+        Actor::used
+    )
+)]
+pub fn settle_labor_orders(
+    books: Books,
+    control: Control,
+    input: Config<SettlementInput>,
+    space: &Partitioning,
+) {
+    settle_labor_jobs(books, control, input.value, space, LaborExecution::Complete);
+}
 
-#[cube]
-impl Kernel for LaborSettlement {
-    type Input = LaborInput;
-
-    fn execute(mut input: LaborInput, space: &Partitioning) {
-        input.parameters.refresh(&mut input.config);
-        let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
-        for group in active_walk(space, active) {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let mut ledger = Ledger::new(&input.state, &input.config);
-                settle_labor(
-                    &mut ledger,
-                    &mut input.proposals,
-                    &mut input.scratch,
-                    &mut input.control,
-                    &input.parameters,
-                    comptime!(input.execution),
-                    &members,
-                );
-            }
-            sync_cube();
-        }
-    }
+#[system(raw)]
+#[access(
+    reads(
+        Actor::first_input,
+        Actor::input_ticks,
+        Actor::labor_minutes,
+        Actor::output_ticks,
+        Actor::second_input,
+        Actor::wage
+    ),
+    writes(
+        Actor::cash,
+        Actor::escrow,
+        Actor::goods_used,
+        Actor::inventory,
+        Actor::pipeline,
+        Actor::slots,
+        Actor::used
+    )
+)]
+pub fn settle_labor_to_capacity(
+    books: Books,
+    control: Control,
+    input: Config<SettlementInput>,
+    space: &Partitioning,
+) {
+    settle_labor_jobs(books, control, input.value, space, LaborExecution::Deferred);
 }
 
 #[cube]
@@ -276,7 +344,7 @@ fn settle_labor(
         if members.unit == 0 {
             if comptime!(execution == LaborExecution::Deferred) {
                 scratch.set(
-                    scratch_slot(ScratchRegion::FILL_CURSORS, count, peer),
+                    scratch_slot(ScratchRegion::FillCursors, count, peer),
                     min(cursor, end),
                 );
             }

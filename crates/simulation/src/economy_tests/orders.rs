@@ -30,6 +30,7 @@ pub(crate) mod tests {
     };
     use bad_econ_economy::scratch::scratch_words;
     use bad_econ_economy::{EconomyStage, layout::ProposalLayout};
+    use bad_econ_world::host::EconomyHost;
     use burn_wgpu::CubeTensor;
 
     #[derive(CubeType, CubeLaunch)]
@@ -194,25 +195,24 @@ pub(crate) mod tests {
             );
             preserved()?;
         }
-        search::MarketSearch::launch_tiled(
-            &simulation.world.device,
-            Tiling::whole(ITEMS, count, simulation.world.device.workgroup()),
-            |_| {
-                SearchLaunch::new(&simulation).search_input(
-                    simulation.world.economy.config.tables(),
-                    parameters,
-                    search::StatusReset::Full,
-                    search::SearchStage::Compact.program(&simulation.world.economy.config),
-                )
-            },
-        );
+        SearchLaunch::new(&simulation)
+            .search_input(
+                simulation.world.economy.config.tables(),
+                parameters,
+                search::StatusReset::Full,
+                search::SearchStage::Compact.program(&simulation.world.economy.config),
+            )
+            .launch(
+                &simulation.world.hosted()?,
+                Tiling::whole(ITEMS, count, simulation.world.device.workgroup()),
+            );
         preserved()
     }
 
     #[test]
     fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
         use crate::Simulation;
-        use bad_econ_compute::storage::layout::{TICK_WORDS, encode};
+        use bad_econ_compute::storage::layout::TICK_WORDS;
         use bad_econ_domain::{Experiment, Market, Scenario};
         #[derive(Clone, Copy)]
         enum FeedbackCase {
@@ -304,10 +304,7 @@ pub(crate) mod tests {
             scratch[buyers..buyers + 3].copy_from_slice(&[64, 37, 3]);
             scratch[statuses..statuses + count].fill(EventStatus::Rejected as u32);
             scratch[statuses + 37] = EventStatus::Accepted as u32;
-            simulation.world.device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&initial.values)),
-            );
+            simulation.world.write_state(&initial.values);
             simulation.world.device.write(
                 &simulation.subsystems.economy.market.work.feedback,
                 &feedback,
@@ -507,7 +504,8 @@ pub(crate) mod tests {
     }
 
     impl ProposalCase {
-        fn check(&self, device: &Device) -> Result<()> {
+        fn check(&self, host: &EconomyHost<'_>) -> Result<()> {
+            let device = host.device();
             let count = self.count;
             let queue = (0..count)
                 .rev()
@@ -576,7 +574,7 @@ pub(crate) mod tests {
             prepare_dispatch(device, &control, &dispatches, count);
             launch(ProposalStage::RecordSearch);
             bad_econ_economy::market::search::assemble_successes(
-                device,
+                host,
                 &successes,
                 count,
                 count as u32,
@@ -637,9 +635,12 @@ pub(crate) mod tests {
     #[test]
     fn proposal_compaction_preserves_rotated_order_and_sparse_partial_blocks_on_gpu() -> Result<()>
     {
-        let workgroup = 64;
-        let device = bad_econ_compute::testing::device(workgroup)?;
-        for scan in [ScanMode::Shared, ScanMode::new(&device)] {
+        let simulation = crate::Simulation::new(
+            bad_econ_domain::Scenario::baseline(97, 42, bad_econ_domain::Experiment::Baseline)?,
+            bad_econ_compute::testing::device(64)?,
+        )?;
+        let host = simulation.world.hosted()?;
+        for scan in [ScanMode::Shared, ScanMode::new(host.device())] {
             for count in [1, 31, 32, 33, 255, 256, 257, 1025, 65537] {
                 let mut rotations = vec![0, 1 % count, count / 2, count - 1];
                 rotations.sort_unstable();
@@ -656,7 +657,7 @@ pub(crate) mod tests {
                             scan,
                             density,
                         }
-                        .check(&device)?;
+                        .check(&host)?;
                     }
                 }
             }

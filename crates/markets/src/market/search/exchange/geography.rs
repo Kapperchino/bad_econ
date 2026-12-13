@@ -1,9 +1,7 @@
 use super::*;
 use crate::market::work::MarketWork;
-use crate::world::World;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_compute::system::{Kernel, Partitioning};
 use bad_econ_domain::ledger::TickLayout;
 
 const EPOCH_DAYS: u32 = 30;
@@ -254,187 +252,164 @@ fn owns(key: u32, members: &Members) -> bool {
 
 #[derive(CubeType, CubeLaunch)]
 struct LocateInput {
-    actors: ActorTable,
-    config: EconomyConfig,
     tables: MarketTables,
     searches: Words,
-    control: Box<[u32]>,
     tallies: Words,
     keys: u32,
     groups: u32,
     parameters: EconomyParameters,
 }
 
-struct LocateCustomers;
-
-#[cube]
-impl Kernel for LocateCustomers {
-    type Input = LocateInput;
-
-    fn execute(mut input: LocateInput, space: &Partitioning) {
-        let mut config = input.config;
-        let mut parameters = input.parameters;
-        parameters.refresh(&mut config);
-        let actors = input.actors;
-        let searches = input.searches;
-        let mut tallies = input.tallies;
-        let table = CustomerTallies { keys: input.keys };
-        let good = parameters.traded_good();
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let count = input.control[SEARCHES_WORD];
-                let chunk = locate_chunk(count, input.groups);
-                let start = min(members.group * chunk, count);
-                let end = min(start + chunk, count);
-                let mut key = select(start < end, members.unit, input.keys);
-                while key < input.keys {
-                    table.clear(&mut tallies, members.group, key);
-                    key += members.width;
+#[system(threads)]
+fn tally_customers(books: Books, control: Control, input: Config<LocateInput>, members: Members) {
+    let mut input = input.value;
+    let mut config = books.config;
+    let mut parameters = input.parameters;
+    parameters.refresh(&mut config);
+    let searches = input.searches;
+    let mut tallies = input.tallies;
+    let table = CustomerTallies { keys: input.keys };
+    let good = parameters.traded_good();
+    let count = control.words[SEARCHES_WORD];
+    let chunk = locate_chunk(count, input.groups);
+    let start = min(members.group * chunk, count);
+    let end = min(start + chunk, count);
+    let mut key = select(start < end, members.unit, input.keys);
+    while key < input.keys {
+        table.clear(&mut tallies, members.group, key);
+        key += members.width;
+    }
+    let mut offered = Shared::<[u32]>::new_slice(comptime!(LOCATE_ENTRIES as usize));
+    let mut owners = Shared::<[u32]>::new_slice(comptime!(LOCATE_ENTRIES as usize));
+    let mut buyers = Shared::<[u32]>::new_slice(comptime!(LOCATE_LANES as usize));
+    let mut weights = Shared::<[u32]>::new_slice(comptime!(LOCATE_LANES as usize));
+    let mut block = start;
+    while block < end {
+        let customer = Customer::locate(
+            &books.actors,
+            &config,
+            &mut input.tables,
+            &searches,
+            &parameters,
+            block + members.unit,
+            end,
+        );
+        let entries = customer.brokers.count_ones();
+        let placed = parallel::prefix_sum::<u32>(entries, &members);
+        buyers[members.unit as usize] = customer.buyer;
+        weights[members.unit as usize] = customer.weight;
+        let mut begin = 0u32;
+        while begin < placed.total {
+            let stop = min(begin + comptime!(LOCATE_ENTRIES), placed.total);
+            let mut walker = Customer {
+                buyer: customer.buyer,
+                zone: customer.zone,
+                weight: customer.weight,
+                brokers: customer.brokers,
+            };
+            let mut position = placed.inclusive - entries;
+            while walker.brokers != 0 {
+                let key = walker.next_key(&config, &input.tables, &parameters, input.keys);
+                if position >= begin && position < stop {
+                    offered[(position - begin) as usize] = key;
+                    owners[(position - begin) as usize] = members.unit;
                 }
-                let mut offered = Shared::<[u32]>::new_slice(comptime!(LOCATE_ENTRIES as usize));
-                let mut owners = Shared::<[u32]>::new_slice(comptime!(LOCATE_ENTRIES as usize));
-                let mut buyers = Shared::<[u32]>::new_slice(comptime!(LOCATE_LANES as usize));
-                let mut weights = Shared::<[u32]>::new_slice(comptime!(LOCATE_LANES as usize));
-                let mut block = start;
-                while block < end {
-                    let customer = Customer::locate(
-                        &actors,
+                position += 1;
+            }
+            sync_cube();
+            for entry in 0..stop - begin {
+                let owned = offered[entry as usize];
+                if owns(owned, &members) {
+                    let lane = owners[entry as usize] as usize;
+                    let broker = Broker::at(
                         &config,
-                        &mut input.tables,
-                        &searches,
-                        &parameters,
-                        block + members.unit,
-                        end,
+                        &input.tables,
+                        owned / comptime!(CUSTOMER_ZONES as u32),
+                    )
+                    .actor;
+                    let candidate = Sample::new(
+                        buyers[lane],
+                        weights[lane],
+                        salt(broker, good, config.checkout_seed, parameters.day),
                     );
-                    let entries = customer.brokers.count_ones();
-                    let placed = parallel::prefix_sum::<u32>(entries, &members);
-                    buyers[members.unit as usize] = customer.buyer;
-                    weights[members.unit as usize] = customer.weight;
-                    let mut begin = 0u32;
-                    while begin < placed.total {
-                        let stop = min(begin + comptime!(LOCATE_ENTRIES), placed.total);
-                        let mut walker = Customer {
-                            buyer: customer.buyer,
-                            zone: customer.zone,
-                            weight: customer.weight,
-                            brokers: customer.brokers,
-                        };
-                        let mut position = placed.inclusive - entries;
-                        while walker.brokers != 0 {
-                            let key =
-                                walker.next_key(&config, &input.tables, &parameters, input.keys);
-                            if position >= begin && position < stop {
-                                offered[(position - begin) as usize] = key;
-                                owners[(position - begin) as usize] = members.unit;
-                            }
-                            position += 1;
-                        }
-                        sync_cube();
-                        for entry in 0..stop - begin {
-                            let owned = offered[entry as usize];
-                            if owns(owned, &members) {
-                                let lane = owners[entry as usize] as usize;
-                                let broker = Broker::at(
-                                    &config,
-                                    &input.tables,
-                                    owned / comptime!(CUSTOMER_ZONES as u32),
-                                )
-                                .actor;
-                                let candidate = Sample::new(
-                                    buyers[lane],
-                                    weights[lane],
-                                    salt(broker, good, config.checkout_seed, parameters.day),
-                                );
-                                table.record(&mut tallies, members.group, owned, &candidate);
-                            }
-                        }
-                        sync_cube();
-                        begin = stop;
-                    }
-                    block += members.width;
+                    table.record(&mut tallies, members.group, owned, &candidate);
                 }
             }
+            sync_cube();
+            begin = stop;
         }
+        block += members.width;
     }
 }
 
-struct FoldCustomers;
-
-#[cube]
-impl Kernel for FoldCustomers {
-    type Input = LocateInput;
-
-    fn execute(mut input: LocateInput, space: &Partitioning) {
-        let tables = &mut input.tables;
-        let mut config = input.config;
-        let mut parameters = input.parameters;
-        parameters.refresh(&mut config);
-        let tallies = input.tallies;
-        let table = CustomerTallies { keys: input.keys };
-        for group in space {
-            for unit in &group {
-                let key = Members::of(space, &unit).item;
-                if key < input.keys {
-                    let count = input.control[SEARCHES_WORD];
-                    let active = ceildiv(count, locate_chunk(count, input.groups));
-                    let mut total = 0u64;
-                    let mut best = Sample::empty();
-                    for tally in 0..active {
-                        total += table.total(&tallies, tally, key);
-                        let candidate = table.best(&tallies, tally, key);
-                        if candidate.precedes(&best) {
-                            best.buyer = candidate.buyer;
-                            best.log = candidate.log;
-                            best.weight = candidate.weight;
-                        }
-                    }
-                    if best.buyer != NO_ACTOR {
-                        let at =
-                            Broker::at(&config, tables, key / comptime!(CUSTOMER_ZONES as u32))
-                                .customers((key % comptime!(CUSTOMER_ZONES as u32)) as usize);
-                        let customers = &mut tables.commercial_mut().brokers;
-                        customers[at] = total as u32;
-                        customers[at + comptime!(CustomerZone::DEMAND + 1)] = (total >> 32) as u32;
-                        customers[at + comptime!(CustomerZone::BUYER)] = best.buyer;
-                    }
-                }
+#[system(threads)]
+fn choose_zone_customers(
+    books: Books,
+    control: Control,
+    input: Config<LocateInput>,
+    members: Members,
+) {
+    let mut input = input.value;
+    let tables = &mut input.tables;
+    let mut config = books.config;
+    let mut parameters = input.parameters;
+    parameters.refresh(&mut config);
+    let tallies = input.tallies;
+    let table = CustomerTallies { keys: input.keys };
+    let key = members.item;
+    if key < input.keys {
+        let count = control.words[SEARCHES_WORD];
+        let active = ceildiv(count, locate_chunk(count, input.groups));
+        let mut total = 0u64;
+        let mut best = Sample::empty();
+        for tally in 0..active {
+            total += table.total(&tallies, tally, key);
+            let candidate = table.best(&tallies, tally, key);
+            if candidate.precedes(&best) {
+                best.buyer = candidate.buyer;
+                best.log = candidate.log;
+                best.weight = candidate.weight;
             }
+        }
+        if best.buyer != NO_ACTOR {
+            let at = Broker::at(&config, tables, key / comptime!(CUSTOMER_ZONES as u32))
+                .customers((key % comptime!(CUSTOMER_ZONES as u32)) as usize);
+            let customers = &mut tables.commercial_mut().brokers;
+            customers[at] = total as u32;
+            customers[at + comptime!(CustomerZone::DEMAND + 1)] = (total >> 32) as u32;
+            customers[at + comptime!(CustomerZone::BUYER)] = best.buyer;
         }
     }
 }
 
 pub fn locate_customers(
-    world: &World,
+    host: &EconomyHost<'_>,
     market: &mut MarketWork,
     parameters: &EconomyParameters,
 ) -> anyhow::Result<()> {
     use bad_econ_compute::gpu::tensor::word_slice;
-    let keys = world.economy.config.broker_directory.len() * CUSTOMER_ZONES;
-    market.reserve_journal(&world.device, tally_words(keys, 1))?;
-    let device = &world.device;
-    let config = &world.economy.config;
+    let device = host.device();
+    let config = host.config();
+    let keys = config.broker_directory.len() * CUSTOMER_ZONES;
+    market.reserve_journal(device, tally_words(keys, 1))?;
     let journal = &market.work.journal;
     let groups = tally_groups(journal.meta.num_elements(), keys);
     let tallies = word_slice(journal, 0, tally_words(keys, groups));
     let input = || LocateInputLaunch {
-        actors: world.economy.actors.buffer_arg(),
-        config: config.launch(),
         tables: config.commercial_tables(),
         searches: market.searches.requests.buffer_arg(),
-        control: world.economy.control.buffer_arg(),
         tallies: tallies.buffer_arg(),
         keys: keys as u32,
         groups: groups as u32,
         parameters: parameters.launch(),
     };
-    LocateCustomers::launch_tiled(
-        device,
+    host.dispatch::<_, LocateInput>(
+        tally_customers,
         Tiling::whole(ITEMS, groups * LOCATE_LANES as usize, LOCATE_LANES),
         |_| input(),
     );
-    FoldCustomers::launch_tiled(
-        device,
+    host.dispatch::<_, LocateInput>(
+        choose_zone_customers,
         Tiling::whole(ITEMS, keys, device.workgroup()),
         |_| input(),
     );
@@ -444,6 +419,7 @@ pub fn locate_customers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bad_econ_compute::system::Kernel;
 
     #[derive(CubeType, CubeLaunch)]
     struct SamplePairsInput {

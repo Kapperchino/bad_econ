@@ -95,7 +95,12 @@ pub fn buyer_settlement(
     if eligibility::household_purchase(&economy.actors, actor, comptime!(parameters.market)) {
         let total = times(quantity, price.extract(LOW_WORD)).record(control);
         let cash = economy.ledger.value(Field::Cash, actor);
-        let stock = plus(economy.ledger.value_at(good, actor), quantity);
+        let stock = plus(
+            economy
+                .ledger
+                .good_value(GoodAccount::Inventory, good, actor),
+            quantity,
+        );
         let purchased = plus(economy.ledger.value(Field::Purchased, actor), quantity);
         let faults = stock.faults.union(purchased.faults);
         status.replace(KernelEventStatus::decide(!lt(cash, total), faults, control));
@@ -103,7 +108,9 @@ pub fn buyer_settlement(
             && status.contains(comptime!(EventStatus::Accepted))
         {
             economy.ledger.set(Field::Cash, actor, minus(cash, total));
-            economy.ledger.set_at(good, actor, stock.value);
+            economy
+                .ledger
+                .set_good(GoodAccount::Inventory, good, actor, stock.value);
             economy.ledger.set(Field::Purchased, actor, purchased.value);
             if good == good_word(Good::Bread) {
                 economy.ledger.set(Field::FoodPrice, actor, price);
@@ -342,11 +349,16 @@ impl PeerBalances {
                 let first = goods.first;
                 let second = goods.second;
                 if first > 0 {
-                    balances.stock = economy.ledger.value_at(first, peer);
+                    balances.stock = economy
+                        .ledger
+                        .good_value(GoodAccount::Inventory, first, peer);
                     balances.first_used = economy.ledger.good_value(GoodAccount::Used, first, peer);
                 }
                 if second > 0 {
-                    balances.second_stock = economy.ledger.value_at(second, peer);
+                    balances.second_stock =
+                        economy
+                            .ledger
+                            .good_value(GoodAccount::Inventory, second, peer);
                     balances.second_used =
                         economy.ledger.good_value(GoodAccount::Used, second, peer);
                 }
@@ -365,7 +377,7 @@ impl PeerBalances {
                 balances.stock = economy.ledger.value_at(terms.stock, peer);
                 balances.sales = economy.ledger.value_at(terms.sales, peer);
                 balances.final_sales = economy.ledger.value_at(
-                    market::pricing::retail_field(
+                    LedgerField::retail(
                         economy.ledger.config,
                         good,
                         comptime!(bad_econ_domain::RetailAccount::SoldFinal),
@@ -518,8 +530,7 @@ impl PeerBalances {
                 let cash = plus(self.cash, cost);
                 let sales = plus(self.sales, quantity);
                 let final_use = !market::pricing::merchant(ledger, actor);
-                let final_sales =
-                    plus(self.final_sales, select(final_use, quantity, zero()));
+                let final_sales = plus(self.final_sales, select(final_use, quantity, zero()));
                 faults.insert(cash.faults.union(sales.faults).union(final_sales.faults));
                 valid = valid && !lt(available, quantity);
                 next_cash = cash.value;
@@ -557,13 +568,20 @@ impl PeerBalances {
                 let second = goods.second;
                 economy.ledger.set(Field::Used, peer, self.used);
                 if first > 0 {
-                    economy.ledger.set_at(first, peer, self.stock);
+                    economy
+                        .ledger
+                        .set_good(GoodAccount::Inventory, first, peer, self.stock);
                     economy
                         .ledger
                         .set_good(GoodAccount::Used, first, peer, self.first_used);
                 }
                 if second > 0 {
-                    economy.ledger.set_at(second, peer, self.second_stock);
+                    economy.ledger.set_good(
+                        GoodAccount::Inventory,
+                        second,
+                        peer,
+                        self.second_stock,
+                    );
                     economy
                         .ledger
                         .set_good(GoodAccount::Used, second, peer, self.second_used);
@@ -575,7 +593,7 @@ impl PeerBalances {
                 economy.ledger.set(Field::Cash, peer, self.cash);
                 economy
                     .ledger
-                    .set_at(eligibility::trade_stock_field(good), peer, self.stock);
+                    .set_at(eligibility::trade_stock_field(economy.ledger.config, good), peer, self.stock);
                 economy.ledger.set_at(
                     eligibility::TradeFields::new(
                         &economy.actors,
@@ -588,7 +606,7 @@ impl PeerBalances {
                     self.sales,
                 );
                 economy.ledger.set_at(
-                    market::pricing::retail_field(
+                    LedgerField::retail(
                         economy.ledger.config,
                         good,
                         comptime!(bad_econ_domain::RetailAccount::SoldFinal),

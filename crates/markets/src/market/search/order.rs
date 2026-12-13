@@ -15,7 +15,7 @@ fn member_key(scratch: &Words, actors: u32, member: u32, #[comptime] order: Memb
     match comptime!(order) {
         MemberOrder::Price => index::Supply::load(scratch, member).quote,
         MemberOrder::Location => {
-            Columns::<ScratchRegion>::new(scratch, actors).get(ScratchRegion::EMPTY_KEYS, member)
+            Columns::<ScratchRegion>::new(scratch, actors).get(ScratchRegion::EmptyKeys, member)
         }
     }
 }

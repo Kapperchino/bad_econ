@@ -1,13 +1,14 @@
-use bad_econ_compute::system::{Kernel, Partitioning, Tiling};
 pub use bad_econ_world::configuration::PropertyRegionRecord;
 pub mod landlords;
 pub mod rent;
 
-use crate::buffers::DeviceEconomy;
-
 use crate::*;
 use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use bad_econ_compute::storage::rows::RecordView;
+use bad_econ_core::{
+    system,
+    system::{Config, RowId},
+};
 use bad_econ_domain::{
     Economy,
     codes::word_codes,
@@ -16,15 +17,11 @@ use bad_econ_domain::{
     industry::ProductionScale,
     property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
+use bad_econ_world::{
+    host::{Books, Control, EconomyHost},
+    tables::{Actor, actor},
+};
 use burn_wgpu::CubeTensor;
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum PropertyStage {
-    Initialize,
-    Allocate,
-    Construct,
-    Consolidate,
-}
 
 const CONSOLIDATION_WORKGROUP: usize = 256;
 
@@ -38,100 +35,138 @@ word_codes! {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct PropertyInput {
-    state: Words,
-    actors: ActorTable,
+struct LandIndex {
     spatial: Words,
-    config: EconomyConfig,
-    control: Box<[u32]>,
-    #[cube(comptime)]
-    stage: PropertyStage,
 }
 
-struct PropertySystem;
-
-#[cube]
-impl Kernel for PropertySystem {
-    type Input = PropertyInput;
-
-    fn execute(mut input: PropertyInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                match comptime!(input.stage) {
-                    PropertyStage::Initialize => {
-                        PropertySite::new(members.item).initialize(&mut economy)
-                    }
-                    PropertyStage::Allocate => {
-                        allocate(&mut economy, &mut input.control, members.item)
-                    }
-                    PropertyStage::Construct => {
-                        PropertySite::new(members.item).construct(&mut economy, &mut input.control)
-                    }
-                    PropertyStage::Consolidate => {
-                        consolidate(&mut economy, &input.spatial, &mut input.control, &members)
-                    }
-                }
-            }
-        }
-    }
+#[system(over = Actor)]
+#[access(
+    reads(enterprise_model, enterprise_status, estate_settled),
+    writes(
+        construction_days_remaining,
+        construction_remaining,
+        project_status,
+        property_region,
+        property_use,
+        requested_plots,
+        reserved_plots
+    )
+)]
+fn register_property(id: RowId, books: Books) {
+    let mut economy = EconomyView::of(&books);
+    PropertySite::new(id.row).initialize(&mut economy);
 }
 
-pub fn launch(
-    DeviceEconomy {
-        device,
-        state,
-        actors,
-        config,
-    }: DeviceEconomy<'_>,
-    spatial: &CubeTensor,
-    control: &CubeTensor,
-    phase: Phase,
+#[system(threads)]
+#[access(
+    reads(Actor::estate_settled, Actor::occupied_plots, Actor::property_region),
+    writes(
+        Actor::crop_work,
+        Actor::displaced_plots,
+        Actor::goods_used,
+        Actor::inventory,
+        Actor::land_plots,
+        Actor::project_status,
+        Actor::requested_plots,
+        Actor::reserved_plots,
+        Actor::used
+    )
+)]
+fn allocate_land(books: Books, mut control: Control, members: Members) {
+    let mut economy = EconomyView::of(&books);
+    allocate(&mut economy, &mut control.words, members.item);
+}
+
+#[system(over = Actor)]
+#[access(
+    reads(input_ticks, output_ticks, sales, workers_per_plot),
+    writes(
+        construction_days_remaining,
+        construction_remaining,
+        enterprise_status,
+        goods_consumed,
+        goods_used,
+        installed_capital,
+        inventory,
+        maintenance_days,
+        maintenance_work,
+        occupied_plots,
+        pending_capacity,
+        project_status,
+        reserved_plots,
+        used
+    )
+)]
+fn build_property(id: RowId, books: Books, mut control: Control) {
+    let mut economy = EconomyView::of(&books);
+    PropertySite::new(id.row).construct(&mut economy, &mut control.words);
+}
+
+#[system(threads)]
+#[access(
+    reads(
+        Actor::enterprise_model,
+        Actor::enterprise_status,
+        Actor::labor_minutes,
+        Actor::output_ticks,
+        Actor::pending_capacity,
+        Actor::project_status
+    ),
+    writes(
+        Actor::crop_work,
+        Actor::displaced_plots,
+        Actor::goods_used,
+        Actor::inventory,
+        Actor::land_plots,
+        Actor::occupied_plots,
+        Actor::used
+    )
+)]
+fn consolidate_farms(
+    books: Books,
+    mut control: Control,
+    land: Config<LandIndex>,
+    members: Members,
 ) {
-    let stages: &[PropertyStage] = match (config.property, phase) {
-        (PropertyModel::Regional, Phase::Opening) => {
-            &[PropertyStage::Initialize, PropertyStage::Allocate]
-        }
-        (_, Phase::PhysicalClose) => &[PropertyStage::Construct],
-        _ => &[],
-    };
-    let consolidation = match (
+    let mut economy = EconomyView::of(&books);
+    consolidate(
+        &mut economy,
+        &land.value.spatial,
+        &mut control.words,
+        &members,
+    );
+}
+
+pub fn launch(host: &EconomyHost<'_>, spatial: &CubeTensor, phase: Phase) {
+    let config = host.config();
+    match (
         config.property,
         phase,
         config.economy,
         config.home_production,
     ) {
+        (PropertyModel::Regional, Phase::Opening, _, _) => {
+            let regions = config.property_regions.meta.num_elements() / PropertyRegionRecord::WORDS;
+            host.run(register_property);
+            host.run_tiled(
+                allocate_land,
+                Tiling::whole(ITEMS, regions, host.device().workgroup()),
+            );
+        }
+        (_, Phase::PhysicalClose, _, _) => host.run(build_property),
         (
             PropertyModel::Implicit,
             Phase::AccountsDecisions,
             Economy::Industrial,
             HomeProduction::Available,
-        ) => Some(PropertyStage::Consolidate),
-        _ => None,
-    };
-    for stage in stages.iter().copied().chain(consolidation) {
-        let count = match stage {
-            PropertyStage::Allocate => {
-                config.property_regions.meta.num_elements() / PropertyRegionRecord::WORDS
-            }
-            PropertyStage::Consolidate => 1,
-            _ => config.actors as usize,
-        };
-        let workgroup = match stage {
-            PropertyStage::Consolidate => CONSOLIDATION_WORKGROUP as u32,
-            _ => device.workgroup(),
-        };
-        PropertySystem::launch_tiled(device, Tiling::whole(ITEMS, count, workgroup), |_| {
-            PropertyInputLaunch {
-                state: state.buffer_arg(),
-                actors: actors.buffer_arg(),
+        ) => host.dispatch::<_, LandIndex>(
+            consolidate_farms,
+            Tiling::whole(ITEMS, 1, CONSOLIDATION_WORKGROUP as u32),
+            |_| LandIndexLaunch {
                 spatial: spatial.buffer_arg(),
-                config: config.launch(),
-                control: control.buffer_arg(),
-                stage,
-            }
-        });
+            },
+        ),
+        _ => {}
     }
 }
 
@@ -569,41 +604,39 @@ impl PropertySite {
     fn initialize(&self, economy: &mut EconomyView<'_>) {
         let actor = self.actor;
         let config = economy.ledger.config;
-        if actor < config.actors {
-            let current = economy.ledger.number(Field::PropertyRegion, actor);
-            let mut selected = current;
-            for region in 0..config.property_regions.len() / PropertyRegionRecord::WORDS as u32 {
-                selected = select(
-                    current == 0 && contains(&economy.actors, config, region, actor),
-                    region + 1,
-                    selected,
-                );
-            }
+        let current = economy.ledger.number(Field::PropertyRegion, actor);
+        let mut selected = current;
+        for region in 0..config.property_regions.len() / PropertyRegionRecord::WORDS as u32 {
+            selected = select(
+                current == 0 && contains(&economy.actors, config, region, actor),
+                region + 1,
+                selected,
+            );
+        }
+        economy
+            .ledger
+            .set_number(Field::PropertyRegion, actor, selected);
+        let usage = self.usage(&*economy);
+        economy.ledger.set_code(actor, usage);
+        let kind = economy.actors.kind(actor);
+        let status = economy.ledger.code::<EnterpriseState>(actor);
+        let abandoned = select(
+            kind.is_household(),
+            economy.ledger.number(Field::EstateSettled, actor) > 0,
+            status.at_least(EnterpriseState::Liquidating),
+        );
+        if abandoned && self.has_construction_project(&economy.ledger) {
+            economy.ledger.set_number(Field::RequestedPlots, actor, 0);
+            economy.ledger.set_number(Field::ReservedPlots, actor, 0);
             economy
                 .ledger
-                .set_number(Field::PropertyRegion, actor, selected);
-            let usage = self.usage(&*economy);
-            economy.ledger.set_code(actor, usage);
-            let kind = economy.actors.kind(actor);
-            let status = economy.ledger.code::<EnterpriseState>(actor);
-            let abandoned = select(
-                kind.is_household(),
-                economy.ledger.number(Field::EstateSettled, actor) > 0,
-                status.at_least(EnterpriseState::Liquidating),
-            );
-            if abandoned && self.has_construction_project(&economy.ledger) {
-                economy.ledger.set_number(Field::RequestedPlots, actor, 0);
-                economy.ledger.set_number(Field::ReservedPlots, actor, 0);
-                economy
-                    .ledger
-                    .set_number(Field::ConstructionRemaining, actor, 0);
-                economy
-                    .ledger
-                    .set_number(Field::ConstructionDaysRemaining, actor, 0);
-                economy
-                    .ledger
-                    .set_code(actor, Code::<ProjectStatus>::of(ProjectStatus::Cancelled));
-            }
+                .set_number(Field::ConstructionRemaining, actor, 0);
+            economy
+                .ledger
+                .set_number(Field::ConstructionDaysRemaining, actor, 0);
+            economy
+                .ledger
+                .set_code(actor, Code::<ProjectStatus>::of(ProjectStatus::Cancelled));
         }
     }
 
@@ -744,28 +777,25 @@ impl PropertySite {
 
     pub fn construct(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
         let actor = self.actor;
-        let config = economy.ledger.config;
-        if actor < config.actors {
-            if economy.actors.kind(actor).produces(Good::Housing) {
-                landlords::maintain(&mut economy.ledger, control, actor);
-            }
-            let stock = economy.ledger.value(Field::Construction, actor);
-            let work = if self.building(&economy.ledger) {
-                self.advance_construction(economy, control, stock)
-            } else {
-                zero()
-            };
-            let unused = minus(stock, work);
-            if !equal(unused, zero()) {
-                economy.ledger.set(Field::Construction, actor, zero());
-                economy.ledger.increase_good(
-                    control,
-                    GoodAccount::Consumption,
-                    good_word(Good::Construction),
-                    actor,
-                    unused,
-                );
-            }
+        if economy.actors.kind(actor).produces(Good::Housing) {
+            landlords::maintain(&mut economy.ledger, control, actor);
+        }
+        let stock = economy.ledger.value(Field::Construction, actor);
+        let work = if self.building(&economy.ledger) {
+            self.advance_construction(economy, control, stock)
+        } else {
+            zero()
+        };
+        let unused = minus(stock, work);
+        if !equal(unused, zero()) {
+            economy.ledger.set(Field::Construction, actor, zero());
+            economy.ledger.increase_good(
+                control,
+                GoodAccount::Consumption,
+                good_word(Good::Construction),
+                actor,
+                unused,
+            );
         }
     }
 

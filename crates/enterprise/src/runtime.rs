@@ -1,32 +1,34 @@
 use super::{management::EnterpriseManagement, ownership::OwnershipRuntime};
-use anyhow::Result;
-use bad_econ_domain::{Phase, PhaseEvidence};
-use bad_econ_world::subsystem::{Slot, Step, Subsystem};
-use bad_econ_world::world::World;
+use bad_econ_core::schedule::Schedule;
+use bad_econ_domain::Phase;
+use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem, Turn, hosted_stage};
 
 pub struct EnterpriseRuntime {
     pub ownership: OwnershipRuntime,
     pub management: EnterpriseManagement,
 }
 
-impl Subsystem for EnterpriseRuntime {
-    fn step(&mut self, world: &mut World, step: Step, _evidence: &mut PhaseEvidence) -> Result<()> {
-        match (step.slot, step.phase) {
-            (Slot::Prepare, Phase::Observation) => {
-                self.management.assign(
-                    &world.device,
-                    &world.economy.state,
-                    &world.economy.config,
-                    world.clock.kernel_day()?,
-                );
-                Ok(())
-            }
-            (Slot::Main, Phase::AccountsDecisions) => {
-                self.ownership
-                    .distribute(world.gpu(), &world.economy.control);
-                Ok(())
-            }
-            _ => Ok(()),
-        }
+impl EnterpriseRuntime {
+    pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>) {
+        schedule
+            .stage(
+                "assign_management",
+                hosted_stage(|turn: Turn<'_, Self>| {
+                    turn.runtime.management.assign(&turn.world.hosted()?);
+                    Ok(())
+                }),
+            )
+            .within(Phase::Observation, Slot::Prepare);
+        schedule
+            .stage(
+                "distribute_profits",
+                hosted_stage(|turn: Turn<'_, Self>| {
+                    turn.runtime.ownership.distribute(&turn.world.hosted()?);
+                    Ok(())
+                }),
+            )
+            .within(Phase::AccountsDecisions, Slot::Main);
     }
 }
+
+impl Subsystem for EnterpriseRuntime {}

@@ -1,3 +1,4 @@
+use bad_econ_economy::shape::LedgerShape;
 use super::staging::{LivingRows, StagedRows, Staging, Transfer, transfer};
 use super::{
     MigrationRegistry,
@@ -60,13 +61,16 @@ impl SettlementBatch {
         scenario: &Scenario,
         metadata: &State,
         state: &CubeTensor,
+        shape: LedgerShape,
         requests: &[PendingRecord],
         day: u64,
         migrations: &MigrationRegistry,
     ) -> Result<Option<Self>> {
         match Self::need(requests) {
             SettlementNeed::Required => {
-                Self::prepare(device, scenario, metadata, state, requests, day, migrations)
+                Self::prepare(
+                    device, scenario, metadata, state, shape, requests, day, migrations,
+                )
                     .map(Some)
             }
             SettlementNeed::Absent => Ok(None),
@@ -78,6 +82,7 @@ impl SettlementBatch {
         scenario: &Scenario,
         metadata: &State,
         state: &CubeTensor,
+        shape: LedgerShape,
         requests: &[PendingRecord],
         day: u64,
         migrations: &MigrationRegistry,
@@ -85,7 +90,7 @@ impl SettlementBatch {
         let living = requests
             .iter()
             .any(|record| matches!(record.request.decode(), Request::Estate))
-            .then(|| LivingRows::read(device, state, scenario.fields(), metadata.actors.len()))
+            .then(|| LivingRows::read(device, state, shape, metadata.actors.len()))
             .transpose()?
             .unwrap_or_default();
         let context = SettlementContext {
@@ -121,8 +126,7 @@ impl SettlementBatch {
             .unwrap_or(BASE_FIELDS);
         let staged = StagedRows::new(
             device,
-            state,
-            scenario.fields(),
+            shape,
             &selected,
             Staging::Settlement { fields },
         )?;
@@ -132,7 +136,7 @@ impl SettlementBatch {
                     device,
                     state,
                     &staged.indices,
-                    staged.stride,
+                    staged.shape,
                     staged.elements,
                 )
             })
@@ -245,18 +249,18 @@ impl SettlementBatch {
         self.moves.apply(gpu, requests, control, day);
         let device = gpu.device;
         let state = gpu.state;
-        let actors = gpu.config.state_stride as usize;
+        let shape = gpu.config.shape();
         match &self.values {
             SettlementValues::Rows(values) => transfer(
                 device,
                 values,
                 state,
                 &self.indices,
-                actors,
+                shape,
                 Transfer::Scatter,
             ),
             SettlementValues::Changes(changes) => {
-                changes.apply(device, state, &self.indices, actors)
+                changes.apply(device, state, &self.indices, shape)
             }
         }
     }

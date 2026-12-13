@@ -11,15 +11,15 @@ pub mod runtime;
 use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand};
 use anyhow::Result;
 use bad_econ_compute::gpu::profiling::DeviceTimer;
-use bad_econ_compute::gpu::tensor;
 use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
 use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_domain::{
     ActorRows, Checkpoint, Field, Inspection, InspectionRequest, Market, ObservationSnapshot,
     Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
 };
-use bad_econ_economy::buffers::{EconomyTensors, PhaseBuffers};
+use bad_econ_economy::buffers::{DeviceEconomy, EconomyTensors, PhaseBuffers};
 use bad_econ_economy::layout::{ActorMetadataRows, ObservationControlLayout, SummaryLayout};
+use bad_econ_economy::shape::LedgerShape;
 use bad_econ_economy::spatial::SpatialIndex;
 pub use bad_econ_economy::subsystem::Trace;
 use bad_econ_economy::trade::{MarketWork, MarketsRef};
@@ -44,8 +44,10 @@ use bytemuck::Zeroable;
 use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
 use reporting::observation::Observer;
 use runtime::checkpoint::StateTransfer;
-use runtime::lifecycle::Lifecycle;
+use runtime::day::{self, DaySchedule, DayTurn};
+use runtime::lifecycle::{Lifecycle, PhaseChecks};
 pub use runtime::memory::MemoryEstimate;
+use runtime::memory::{STATE_COPIES, TICK_BYTES};
 
 pub struct Simulation {
     pub status: RuntimeState,
@@ -55,6 +57,8 @@ pub struct Simulation {
     subsystems: Subsystems,
     migrations: registry::MigrationRegistry,
     enterprise_requests: CubeTensor,
+    pub(crate) turn: DayTurn,
+    pub(crate) schedule: DaySchedule,
 }
 
 pub(crate) struct Subsystems {
@@ -66,16 +70,6 @@ pub(crate) struct Subsystems {
 }
 
 impl Subsystems {
-    pub(crate) fn each(&mut self) -> [&mut dyn Subsystem; 5] {
-        [
-            &mut self.economy,
-            &mut self.demography,
-            &mut self.enterprise,
-            &mut self.research,
-            &mut self.finance,
-        ]
-    }
-
     pub(crate) fn all(&self) -> [&dyn Subsystem; 5] {
         [
             &self.economy,
@@ -111,7 +105,9 @@ impl Simulation {
             device.client.set_stream(burn::tensor::StreamId::current());
         }
         let required = MemoryEstimate::of(&scenario).bytes().max(
-            initial.values.len() as u64 * 24
+            initial.values.len() as u64 * size_of::<u64>() as u64
+                + LedgerShape::of(&scenario, initial.actors.len()).cells() as u64
+                    * (STATE_COPIES * TICK_BYTES)
                 + initial.people.len() as u64 * 144
                 + initial.actors.len() as u64 * 160,
         );
@@ -142,26 +138,29 @@ impl Simulation {
         let actor_layouts = ActorMetadataRows::from_actors(&scenario, &initial.actors);
         let actors = device.tensor(&actor_layouts.words());
         let spatial = device.tensor(&SpatialIndex::new(&scenario, &initial).words);
-        let state = device.tensor(bytemuck::cast_slice(&tensor::state_values(
-            &initial.values,
-            count,
-            stride,
-        )));
+        let shape = config.shape();
+        let state = device.tensor(bytemuck::cast_slice(&shape.store(&initial.values, count)?));
         let recovery = Recovery::new(&device, state.meta.num_elements());
+        let economy = DeviceEconomy {
+            device: &device,
+            state: &state,
+            actors: &actors,
+            config: &config,
+        };
         let research = scenario
             .config()
             .research
             .as_ref()
             .map(|config| match &initial.research {
                 Some(snapshot) => bad_econ_research::ResearchRuntime::restore(
-                    &device, config, &scenario, &initial, snapshot,
+                    economy, config, &scenario, &initial, snapshot,
                 ),
                 None => {
                     bad_econ_research::ResearchRuntime::new(&device, config, &scenario, &initial)
                 }
             })
             .transpose()?
-            .map(|research| research.with_actors(&initial.actors, stride as u32))
+            .map(|research| research.with_actors(&initial.actors))
             .transpose()?;
         let finance = scenario
             .config()
@@ -188,7 +187,7 @@ impl Simulation {
                 bad_econ_finance::FinanceRuntime::new(
                     &device,
                     config,
-                    config.layout(initial.actors.len() * scenario.fields())?,
+                    config.layout(shape.cells())?,
                     &actors,
                 )
             })
@@ -208,24 +207,29 @@ impl Simulation {
         let audit =
             bad_econ_economy::accounting::audit::AuditBuffers::new(&device, &initial.actors);
         let searches = orders::SearchBuffers::new(&device, &initial.actors);
+        let world = World {
+            scenario,
+            device,
+            clock: Clock::opening(initial.day),
+            metadata: initial,
+            economy: EconomyTensors {
+                state,
+                actors,
+                config,
+                spatial,
+                control,
+            },
+            recovery,
+        };
+        let schedule = day::compile(
+            &world.scenario,
+            world.gpu().hosted(&world.economy.control, 0).core(),
+        )?;
         let mut simulation = Self {
             status: RuntimeState::Paused,
             snapshot,
             timings: Vec::new(),
-            world: World {
-                scenario,
-                device,
-                clock: Clock::opening(initial.day),
-                metadata: initial,
-                economy: EconomyTensors {
-                    state,
-                    actors,
-                    config,
-                    spatial,
-                    control,
-                },
-                recovery,
-            },
+            world,
             subsystems: Subsystems {
                 economy: EconomyRuntime {
                     market: MarketWork::new(work, searches),
@@ -242,6 +246,8 @@ impl Simulation {
             },
             migrations,
             enterprise_requests,
+            turn: DayTurn::new(Phase::Opening, Trace::Discard, PhaseChecks::Immediate),
+            schedule,
         };
         simulation.snapshot = simulation.observe()?;
         simulation.transfer().copy_audited(CopyDirection::Save)?;
@@ -254,6 +260,10 @@ impl Simulation {
         let device = self.world.device.clone();
         *self = Self::from_state(scenario, state, device)?;
         Ok(())
+    }
+
+    pub fn explain_schedule(&self) -> String {
+        self.schedule.explain()
     }
 
     pub fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {

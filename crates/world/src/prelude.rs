@@ -6,6 +6,7 @@ pub use super::parameters::EconomyParameters;
 pub use super::policy::*;
 pub use crate::{
     bargaining::{NegotiationRequest, NegotiationStatus, WageSetting, legal_grid_rate, negotiate},
+    field::LedgerField,
     flags::{
         ConsumerMarket, EventStatus, InputMarket, KernelAuthorization, KernelEventStatus,
         MarketFlag, RANGE_SLOTS_WORD,
@@ -21,10 +22,7 @@ pub use bad_econ_compute::{
         workgroup::{self, TickTree, WorkgroupTree},
     },
     storage::{
-        codes::{
-            Code, KernelActorKind, assigned_row, code_word, field_word, good_word, max_word,
-            no_actor,
-        },
+        codes::{Code, KernelActorKind, assigned_row, code_word, good_word, max_word, no_actor},
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, FaultFlags, KernelFaults, LATCH_WORD,
             PROGRESS_WORD,

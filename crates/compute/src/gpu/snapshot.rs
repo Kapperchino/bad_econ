@@ -10,6 +10,7 @@ use anyhow::Result;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
+use std::ops::Range;
 const SNAPSHOT_LANES: u32 = 32;
 const LINE_WORDS: u32 = 4;
 pub(crate) const SNAPSHOT_PARTS: usize = 4;
@@ -172,18 +173,15 @@ impl SnapshotCopy {
         device: &Device,
         source: &CubeTensor,
         target: &AuditedBuffer,
-        stride: usize,
-        layout: bad_econ_domain::StateLayout,
+        rings: Range<usize>,
     ) {
-        let start = bad_econ_domain::BASE_FIELDS * stride * 2;
-        let end = layout.ring_end() * stride * 2;
         for part in target.parts(source) {
             self.save_range(
                 device,
                 &part.live,
                 &part.audited,
-                start.saturating_sub(part.offset),
-                end.saturating_sub(part.offset),
+                rings.start.saturating_sub(part.offset),
+                rings.end.saturating_sub(part.offset),
                 part.offset / SNAPSHOT_BLOCK_WORDS,
             );
         }

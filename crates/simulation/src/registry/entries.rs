@@ -4,7 +4,11 @@ use super::settlement::{SettlementBatch, SettlementNeed};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
 use bad_econ_compute::storage::layout::{TICK_WORDS, encode};
-use bad_econ_compute::system::{Kernel, Partitioning, Tiling};
+use bad_econ_compute::system::{Partitioning, Tiling};
+use bad_econ_core::{
+    system,
+    system::{Config, dispatch},
+};
 use bad_econ_domain::Row;
 use bad_econ_economy::buffers::state_capacity;
 use cubecl::tile::TileTensor;
@@ -117,6 +121,7 @@ impl EntryBatch {
         scenario: &Scenario,
         metadata: &State,
         state: &CubeTensor,
+        shape: LedgerShape,
         entries: &EntryRequests,
         plan: &mut RegistryPlan,
         next_identity: bad_econ_domain::NextIdentity,
@@ -135,7 +140,7 @@ impl EntryBatch {
             .into_iter()
             .collect::<Vec<_>>();
         let fields = bad_econ_domain::BASE_FIELDS;
-        let staged = StagedRows::new(device, state, scenario.fields(), &selected, Staging::Entry)?;
+        let staged = StagedRows::new(device, shape, &selected, Staging::Entry)?;
         let gathered = staged.read_entry(device, state)?;
         let owner_row = |record: &PendingRecord| {
             selected
@@ -268,16 +273,16 @@ impl EntryBatch {
         &self,
         device: &Device,
         previous: &CubeTensor,
-        fields: usize,
+        shape: LedgerShape,
         stride: StateStride,
     ) -> CubeTensor {
+        let target = shape.with_stride(stride.rows());
         let grown = match stride {
             StateStride::Retained(_) => previous.clone(),
-            StateStride::Grown(rows) => StateGrowth {
+            StateStride::Grown(_) => StateGrowth {
                 previous,
-                fields,
-                before: previous.meta.num_elements() / (fields * TICK_WORDS),
-                stride: rows,
+                source: shape,
+                target,
             }
             .launch(device),
         };
@@ -286,7 +291,7 @@ impl EntryBatch {
             &self.values,
             &grown,
             &self.indices,
-            stride.rows(),
+            target,
             Transfer::Scatter,
         );
         grown
@@ -295,26 +300,26 @@ impl EntryBatch {
 
 struct StateGrowth<'a> {
     previous: &'a CubeTensor,
-    fields: usize,
-    before: usize,
-    stride: usize,
+    source: LedgerShape,
+    target: LedgerShape,
 }
 
 impl StateGrowth<'_> {
     fn launch(&self, device: &Device) -> CubeTensor {
-        let words = self.stride * self.fields * TICK_WORDS;
+        let words = self.target.words();
         let grown = device.state_buffer(words);
         let previous = self.previous.meta.num_elements();
-        let new_width = self.stride * TICK_WORDS;
-        GrowFields::launch_tiled(
+        dispatch::<_, GrowFieldsInput>(
             device,
-            Tiling::over(ITEM, new_width, device.workgroup()).axis(WORD, previous.max(words)),
+            grow_fields,
+            Tiling::over(ITEM, self.target.stride, device.workgroup())
+                .axis(WORD, previous.max(words)),
             |binder| GrowFieldsInputLaunch {
                 source: binder.bind(self.previous, &[WORD], &[previous]),
                 target: binder.bind(&grown, &[WORD], &[words]),
-                old_width: (self.before * TICK_WORDS) as u32,
-                new_width: new_width as u32,
-                fields: self.fields as u32,
+                before: self.source.launch(),
+                after: self.target.launch(),
+                fields: self.target.fields as u32,
             },
         );
         grown
@@ -325,30 +330,30 @@ impl StateGrowth<'_> {
 struct GrowFieldsInput {
     source: TileTensor<'static>,
     target: TileTensor<'static>,
-    old_width: u32,
-    new_width: u32,
+    before: StoredShape,
+    after: StoredShape,
     fields: u32,
 }
 
-struct GrowFields;
-
-#[cube]
-impl Kernel for GrowFields {
-    type Input = GrowFieldsInput;
-
-    fn execute(mut input: GrowFieldsInput, space: &Partitioning) {
-        let source = Words::of(&input.source.tile(space), WORD);
-        let mut target = Words::of(&input.target.tile_mut(space), WORD);
-        for group in space {
-            for unit in &group {
-                let column = unit.origin(ITEM) as u32;
-                if column < input.new_width {
-                    let retained = column < input.old_width;
-                    for field in 0..input.fields {
-                        let value =
-                            select(retained, source.get(field * input.old_width + column), 0u32);
-                        target.set(field * input.new_width + column, value);
-                    }
+#[system(raw)]
+fn grow_fields(input: Config<GrowFieldsInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let source = Words::of(&input.source.tile(space), WORD);
+    let mut target = Words::of(&input.target.tile_mut(space), WORD);
+    for group in space {
+        for unit in &group {
+            let row = unit.origin(ITEM) as u32;
+            if row < input.after.stride {
+                let retained = row < input.before.stride;
+                for field in 0..input.fields {
+                    let held = input
+                        .before
+                        .logical(field)
+                        .load(&source, select(retained, row, 0u32));
+                    input
+                        .after
+                        .logical(field)
+                        .store(&mut target, row, select(retained, held, zero()));
                 }
             }
         }

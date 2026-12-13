@@ -9,6 +9,7 @@ testing = []
 
 [dependencies]
 bad_econ_compute.workspace = true
+bad_econ_core.workspace = true
 bad_econ_domain.workspace = true
 anyhow.workspace = true
 burn.workspace = true

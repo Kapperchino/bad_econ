@@ -1,0 +1,204 @@
+use super::{Column, ColumnLoad, Domain, TableName};
+use bad_econ_compute::storage::{codes::Code, tiles::Words};
+use bad_econ_domain::codes::WordCode;
+use cubecl::prelude::*;
+use std::marker::PhantomData;
+
+const CELL_AXIS_BITS: u32 = 16;
+const CELL_AXIS_MASK: u32 = (1 << CELL_AXIS_BITS) - 1;
+
+#[derive(CubeType)]
+pub struct Ref<T: 'static> {
+    row: u32,
+    #[cube(comptime)]
+    table: PhantomData<T>,
+}
+
+super::phantom_copy!(Ref, RefExpand);
+
+#[cube]
+impl<T: 'static> Ref<T> {
+    pub fn new(row: u32) -> Ref<T> {
+        Ref::<T> {
+            row,
+            table: comptime!(PhantomData),
+        }
+    }
+
+    pub fn row(&self) -> u32 {
+        self.row
+    }
+}
+
+#[derive(CubeType)]
+pub struct Link<T: 'static> {
+    stored: u32,
+    #[cube(comptime)]
+    table: PhantomData<T>,
+}
+
+super::phantom_copy!(Link, LinkExpand);
+
+#[cube]
+impl<T: 'static> Link<T> {
+    pub fn stored(stored: u32) -> Link<T> {
+        Link::<T> {
+            stored,
+            table: comptime!(PhantomData),
+        }
+    }
+
+    pub fn none() -> Link<T> {
+        Link::<T>::stored(0u32)
+    }
+
+    pub fn some(target: Ref<T>) -> Link<T> {
+        Link::<T>::stored(target.row() + 1)
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.stored != 0
+    }
+
+    pub fn target(&self) -> Ref<T> {
+        Ref::<T>::new(max(self.stored, 1) - 1)
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub struct Cell {
+    packed: u32,
+}
+
+#[cube]
+impl Cell {
+    pub fn new(x: u32, y: u32) -> Cell {
+        Cell {
+            packed: x | (y << CELL_AXIS_BITS),
+        }
+    }
+
+    pub fn packed(packed: u32) -> Cell {
+        Cell { packed }
+    }
+
+    pub fn x(&self) -> u32 {
+        self.packed & CELL_AXIS_MASK
+    }
+
+    pub fn y(&self) -> u32 {
+        self.packed >> CELL_AXIS_BITS
+    }
+}
+
+#[cube]
+impl<T: 'static> ColumnLoad for Ref<T> {
+    fn load(words: &Words, at: u32) -> Ref<T> {
+        Ref::<T>::new(words.get(at))
+    }
+
+    fn store(words: &mut Words, at: u32, value: Ref<T>) {
+        words.set(at, value.row);
+    }
+}
+
+#[cube]
+impl<T: 'static> ColumnLoad for Link<T> {
+    fn load(words: &Words, at: u32) -> Link<T> {
+        Link::<T>::stored(words.get(at))
+    }
+
+    fn store(words: &mut Words, at: u32, value: Link<T>) {
+        words.set(at, value.stored);
+    }
+}
+
+#[cube]
+impl ColumnLoad for Cell {
+    fn load(words: &Words, at: u32) -> Cell {
+        Cell::packed(words.get(at))
+    }
+
+    fn store(words: &mut Words, at: u32, value: Cell) {
+        words.set(at, value.packed);
+    }
+}
+
+#[cube]
+impl<E: WordCode> ColumnLoad for Code<E> {
+    fn load(words: &Words, at: u32) -> Code<E> {
+        Code::<E>::load(words.get(at))
+    }
+
+    fn store(words: &mut Words, at: u32, value: Code<E>) {
+        words.set(at, value.bits());
+    }
+}
+
+impl<T: TableName> Column for Ref<T> {
+    const WORDS: usize = 1;
+    type Host = u32;
+
+    fn encode(host: u32, words: &mut Vec<u32>) {
+        words.push(host);
+    }
+
+    fn decode(words: &[u32]) -> u32 {
+        words[0]
+    }
+
+    fn domain() -> Domain {
+        Domain::Rows(T::NAME)
+    }
+}
+
+impl<T: TableName> Column for Link<T> {
+    const WORDS: usize = 1;
+    type Host = Option<u32>;
+
+    fn encode(host: Option<u32>, words: &mut Vec<u32>) {
+        words.push(host.map_or(0, |row| row + 1));
+    }
+
+    fn decode(words: &[u32]) -> Option<u32> {
+        words[0].checked_sub(1)
+    }
+
+    fn domain() -> Domain {
+        Domain::Links(T::NAME)
+    }
+}
+
+impl Column for Cell {
+    const WORDS: usize = 1;
+    type Host = (u16, u16);
+
+    fn encode((x, y): (u16, u16), words: &mut Vec<u32>) {
+        words.push(u32::from(x) | u32::from(y) << CELL_AXIS_BITS);
+    }
+
+    fn decode(words: &[u32]) -> (u16, u16) {
+        (
+            (words[0] & CELL_AXIS_MASK) as u16,
+            (words[0] >> CELL_AXIS_BITS) as u16,
+        )
+    }
+}
+
+impl<E: WordCode> Column for Code<E> {
+    const WORDS: usize = 1;
+    type Host = u32;
+
+    fn encode(host: u32, words: &mut Vec<u32>) {
+        words.push(host);
+    }
+
+    fn decode(words: &[u32]) -> u32 {
+        words[0]
+    }
+
+    fn domain() -> Domain {
+        Domain::Codes(E::ALL.iter().map(|code| code.word() + 1).max().unwrap_or(1))
+    }
+}

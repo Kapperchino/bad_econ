@@ -100,7 +100,7 @@ impl Pick {
 
 #[cube]
 impl<'a> ShopAllotment<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         ShopAllotment::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -490,4 +490,31 @@ fn claimed_before(entries: &Shared<[u32]>, takes: &Shared<[u32]>, unit: u32, ent
         earlier += 1;
     }
     claimed
+}
+
+#[system(threads)]
+pub(super) fn rank_bread_buyers(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        ShopAllotment::new(&search).rank(&members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(Actor::bread_shop))]
+pub(super) fn allot_bread_shops(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        ShopAllotment::new(&search).allot(&members);
+    }
 }

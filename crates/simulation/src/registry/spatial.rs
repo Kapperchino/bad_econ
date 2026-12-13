@@ -3,7 +3,11 @@ use super::views::{ActorColumns, WordSpan};
 use super::*;
 use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_compute::system::{Kernel, Partitioning};
+use bad_econ_compute::system::Partitioning;
+use bad_econ_core::{
+    system,
+    system::{Config, dispatch},
+};
 use bad_econ_economy::spatial::{
     SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments,
 };
@@ -37,8 +41,9 @@ pub(crate) fn extend(
     device.clear(&output);
     let [prior_words, added_words, actor_words, output_words] =
         [prior, &added, actors, &output].map(|tensor| tensor.meta.num_elements());
-    SpatialGrowthSystem::launch_tiled(
+    dispatch::<_, SpatialGrowthInput>(
         device,
+        grow_spatial_index,
         Tiling::over(
             ITEM,
             count.max(layout.cells().max(layout.query.cells() as usize) + 1),
@@ -91,31 +96,26 @@ struct SpatialGrowthInput {
     growth: SpatialGrowth,
 }
 
-struct SpatialGrowthSystem;
-
-#[cube]
-impl Kernel for SpatialGrowthSystem {
-    type Input = SpatialGrowthInput;
-
-    fn execute(mut input: SpatialGrowthInput, space: &Partitioning) {
-        let prior = input.prior.tile(space);
-        let additions = input.additions.tile(space);
-        let actors = ActorColumns::new(
-            Words::of(&input.actors.tile(space), WORD),
-            input.growth.before + input.growth.added,
-        );
-        let mut output = Words::of(&input.output.tile_mut(space), WORD);
-        for group in space {
-            for unit in &group {
-                merge(
-                    &prior,
-                    &additions,
-                    &actors,
-                    &mut output,
-                    &input.growth,
-                    unit.origin(ITEM) as u32,
-                );
-            }
+#[system(raw)]
+fn grow_spatial_index(input: Config<SpatialGrowthInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let prior = input.prior.tile(space);
+    let additions = input.additions.tile(space);
+    let actors = ActorColumns::new(
+        Words::of(&input.actors.tile(space), WORD),
+        input.growth.before + input.growth.added,
+    );
+    let mut output = Words::of(&input.output.tile_mut(space), WORD);
+    for group in space {
+        for unit in &group {
+            merge(
+                &prior,
+                &additions,
+                &actors,
+                &mut output,
+                &input.growth,
+                unit.origin(ITEM) as u32,
+            );
         }
     }
 }
@@ -319,8 +319,9 @@ pub(crate) fn migrate(
         let [prior_words, actor_words, change_words, output_words] =
             [migration.spatial, migration.actors, &changes, &output]
                 .map(|tensor| tensor.meta.num_elements());
-        SpatialMigrationSystem::launch_tiled(
+        dispatch::<_, SpatialMigrationInput>(
             device,
+            migrate_spatial_index,
             Tiling::over(
                 ITEM,
                 members.max(inserted_count).max(grid.cells() as usize + 1),
@@ -357,29 +358,24 @@ struct SpatialMigrationInput {
     population: SpatialPopulation,
 }
 
-struct SpatialMigrationSystem;
-
-#[cube]
-impl Kernel for SpatialMigrationSystem {
-    type Input = SpatialMigrationInput;
-
-    fn execute(mut input: SpatialMigrationInput, space: &Partitioning) {
-        let prior = input.prior.tile(space);
-        let actors = input.actors.tile(space);
-        let changes = input.changes.tile(space);
-        let mut output = Words::of(&input.output.tile_mut(space), WORD);
-        for group in space {
-            for unit in &group {
-                migrate_rows(
-                    &prior,
-                    &actors,
-                    &changes,
-                    &mut output,
-                    &input.parameters,
-                    comptime!(input.population),
-                    unit.origin(ITEM) as u32,
-                );
-            }
+#[system(raw)]
+fn migrate_spatial_index(input: Config<SpatialMigrationInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let prior = input.prior.tile(space);
+    let actors = input.actors.tile(space);
+    let changes = input.changes.tile(space);
+    let mut output = Words::of(&input.output.tile_mut(space), WORD);
+    for group in space {
+        for unit in &group {
+            migrate_rows(
+                &prior,
+                &actors,
+                &changes,
+                &mut output,
+                &input.parameters,
+                comptime!(input.population),
+                unit.origin(ITEM) as u32,
+            );
         }
     }
 }

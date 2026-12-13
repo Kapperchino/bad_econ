@@ -5,6 +5,66 @@ use super::compaction::RetryQueue;
 use super::owners::{RegionShare, ShareLane, ShareTable};
 use super::*;
 use crate::columns::InputGoods;
+use bad_econ_core::{system, system::Config};
+use bad_econ_world::{
+    host::{Books, Control},
+    tables::{actor, firm},
+};
+
+#[system(threads)]
+#[access(reads(Actor::cartage_payable, Actor::delivery_escrow))]
+pub(super) fn choose_freight_carriers(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        BookingRound::new(&settlement, SharePhase::Claims).run(&members);
+    }
+}
+
+#[system(threads)]
+#[access(
+    reads(
+        Actor::enterprise_model,
+        Actor::first_input,
+        Actor::grain_quote,
+        Actor::grain_sales,
+        Actor::inventory,
+        Actor::pipeline,
+        Actor::price,
+        Firm::retail_quote,
+        Actor::sales,
+        Actor::second_input
+    ),
+    writes(
+        Actor::awaiting_cartage,
+        Actor::cartage_payable,
+        Actor::cash,
+        Actor::delivery_escrow,
+        Actor::first_input_cost,
+        Actor::goods_used,
+        Actor::replacement_cost,
+        Firm::retail_cost,
+        Actor::road_freight,
+        Actor::second_input_cost,
+        Actor::shipments,
+        Actor::used
+    )
+)]
+pub(super) fn commit_freight_bookings(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        BookingRound::new(&settlement, SharePhase::Commit).run(&members);
+    }
+}
 
 #[cube]
 fn booking_word(buyer: u32, #[comptime] word: usize) -> u32 {
@@ -29,9 +89,9 @@ pub(super) struct BookingRecords {
 
 #[cube]
 impl BookingRecords {
-    pub(super) fn of(input: &FreightSettlementInput) -> BookingRecords {
+    pub(super) fn of(input: &FreightSettlement) -> BookingRecords {
         BookingRecords {
-            words: input.bookings.clone(),
+            words: input.market.bookings.clone(),
         }
     }
 
@@ -66,13 +126,13 @@ impl BookingRecords {
             .set(booking_word(buyer, word + 1), amount.extract(HIGH_WORD));
     }
 
-    fn clear(&mut self, buyer: u32, #[comptime] stage: KernelStage) {
-        match comptime!(stage) {
-            KernelStage::Propose => {
+    fn clear(&mut self, buyer: u32, #[comptime] phase: SharePhase) {
+        match comptime!(phase) {
+            SharePhase::Claims => {
                 self.set_word(buyer, BookingWords::PREFERRED, u32::MAX);
                 self.set_amount(buyer, BookingWords::CLAIM, zero());
             }
-            _ => {
+            SharePhase::Commit => {
                 self.set_word(buyer, BookingWords::COMMITTED, 0u32);
                 self.set_amount(buyer, BookingWords::DUE, zero());
                 self.set_amount(buyer, BookingWords::REFUND, zero());
@@ -89,9 +149,9 @@ pub(super) struct Orders {
 
 #[cube]
 impl Orders {
-    pub(super) fn of(input: &FreightSettlementInput) -> Orders {
+    pub(super) fn of(input: &FreightSettlement) -> Orders {
         Orders {
-            proposals: input.proposals.clone(),
+            proposals: input.market.proposals.clone(),
         }
     }
 
@@ -119,15 +179,15 @@ pub struct BookingQueue {
 
 #[cube]
 impl BookingQueue {
-    pub(super) fn of(input: &FreightSettlementInput) -> BookingQueue {
+    pub(super) fn of(input: &FreightSettlement) -> BookingQueue {
         BookingQueue {
-            queue: input.queue.clone(),
-            sorted: input.scratch.clone(),
-            progress: input.progress.clone(),
-            actors: input.config.actors,
-            sort_source: input.parameters.sort_source,
-            count: input.parameters.count,
-            wave: comptime!(input.execution.wave()),
+            queue: input.market.queue.clone(),
+            sorted: input.market.scratch.clone(),
+            progress: input.market.progress.clone(),
+            actors: input.books.config.actors,
+            sort_source: input.market.parameters.sort_source,
+            count: input.market.parameters.count,
+            wave: comptime!(input.market.execution.wave()),
         }
     }
 
@@ -172,12 +232,12 @@ pub struct Bookings {
 
 #[cube]
 impl Bookings {
-    pub(super) fn of(input: &FreightSettlementInput) -> Bookings {
+    pub(super) fn of(input: &FreightSettlement) -> Bookings {
         Bookings {
             orders: Orders::of(input),
             records: BookingRecords::of(input),
-            state: input.state.clone(),
-            actors: input.actors.clone(),
+            state: input.books.words.clone(),
+            actors: input.books.actors.clone(),
         }
     }
 
@@ -257,30 +317,33 @@ pub struct BookingRound<'a> {
     accounts: AccountTable,
     shares: ShareTable,
     #[cube(comptime)]
-    stage: KernelStage,
+    phase: SharePhase,
     #[cube(comptime)]
     execution: Execution,
 }
 
 #[cube]
 impl<'a> BookingRound<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement, #[comptime] phase: SharePhase) -> Self {
         BookingRound::<'a> {
-            config: &input.config,
-            parameters: &input.parameters,
-            control: input.control.clone(),
+            config: &input.books.config,
+            parameters: &input.market.parameters,
+            control: input.control.words.clone(),
             queue: BookingQueue::of(input),
-            retries: RetryQueue::of(input),
+            retries: RetryQueue::of(
+                input,
+                comptime!(RetryRole::booking(phase, input.market.execution)),
+            ),
             bookings: Bookings::of(input),
             resources: ResourceTable::of(input),
             accounts: AccountTable::of(input),
             shares: ShareTable::of(input),
-            stage: comptime!(input.stage),
-            execution: comptime!(input.execution),
+            phase,
+            execution: comptime!(input.market.execution),
         }
     }
 
-    pub(super) fn run(&mut self, #[comptime] phase: SharePhase, members: &Members) {
+    pub(super) fn run(&mut self, members: &Members) {
         let active = self.queue.active();
         let chunks = self.shares.used_chunks(active);
         if members.item == 0 {
@@ -296,7 +359,7 @@ impl<'a> BookingRound<'a> {
             while slot < end {
                 let queued = self.process(slot);
                 retries += self.retries.stage(slot, queued);
-                shared += u32::cast_from(self.shares_booking(phase, self.queue.slot_buyer(slot)));
+                shared += u32::cast_from(self.shares_booking(self.queue.slot_buyer(slot)));
                 slot += members.width;
             }
             self.retries.count(retries, members);
@@ -315,7 +378,7 @@ impl<'a> BookingRound<'a> {
                 self.shares.clear(&lane);
                 for slot in start..end {
                     let buyer = self.queue.slot_buyer(slot);
-                    match comptime!(phase) {
+                    match comptime!(self.phase) {
                         SharePhase::Claims => self.claim_shares(&lane, buyer),
                         SharePhase::Commit => self.commit_shares(&lane, buyer),
                     }
@@ -330,10 +393,10 @@ impl<'a> BookingRound<'a> {
             let priority = self.queue.priority(invocation);
             let buyer = self.queue.buyer(priority);
             let state = self.bookings.records.state(buyer);
-            self.bookings.records.clear(buyer, comptime!(self.stage));
-            match comptime!(self.stage) {
-                KernelStage::Propose => self.propose(buyer, state),
-                _ => {
+            self.bookings.records.clear(buyer, comptime!(self.phase));
+            match comptime!(self.phase) {
+                SharePhase::Claims => self.propose(buyer, state),
+                SharePhase::Commit => {
                     self.settle_ready(buyer, priority, state);
                     queued = select(
                         self.bookings
@@ -621,8 +684,8 @@ impl<'a> BookingRound<'a> {
             .set_state(buyer, Code::of(BookingState::Complete));
     }
 
-    fn shares_booking(&self, #[comptime] phase: SharePhase, buyer: u32) -> bool {
-        match comptime!(phase) {
+    fn shares_booking(&self, buyer: u32) -> bool {
+        match comptime!(self.phase) {
             SharePhase::Claims => {
                 self.bookings.records.word(buyer, BookingWords::PREFERRED)
                     < self.config.transport.rail.company_count

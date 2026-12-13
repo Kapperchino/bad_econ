@@ -1,12 +1,12 @@
 use crate::market::search::quotes::{
     FirmQuotes, QuoteSamples, QuoteSource, SEARCH_PLANE, SearchLanes, firm_cells,
 };
-pub use bad_econ_world::columns::{cost_field, retail_field};
+pub use bad_econ_world::columns::cost_field;
 pub use bad_econ_world::firms::{PriceQuote, household_seller};
 pub use bad_econ_world::firms::{distributor, merchant, shop};
 
 use crate::*;
-use bad_econ_compute::storage::codes::{code_word, field_word};
+use bad_econ_compute::storage::codes::code_word;
 use bad_econ_domain::{
     Economy, RetailAccount, calendar::DAYS_PER_YEAR, codes::word_codes, enterprise::EnterpriseState,
 };
@@ -61,7 +61,7 @@ impl ProductOrders {
         let mut requested = plus(ledger.value(Field::Sales, firm), unfilled).record(control);
         if merchant(ledger, firm) {
             let ordered = ledger.value_at(
-                retail_field(config, primary, comptime!(RetailAccount::Orders)),
+                LedgerField::retail(config, primary, comptime!(RetailAccount::Orders)),
                 firm,
             );
             unfilled = ledger.value(Field::PrimaryRetailUnfilled, firm);
@@ -159,12 +159,12 @@ impl FirmPricing {
             payroll,
         );
         for input in 0..2u32 {
-            if ledger.number_at(field_word(Field::FirstInput) + input, firm) > 0 {
+            if ledger.number_at(LedgerField::member(config, Field::FirstInput, input), firm) > 0 {
                 cost = plus(
                     cost,
                     times32(
                         ledger.number(Field::InputTicks, firm),
-                        ledger.number_at(field_word(Field::FirstInputCost) + input, firm),
+                        ledger.number_at(LedgerField::member(config, Field::FirstInputCost, input), firm),
                     ),
                 )
                 .record(control);
@@ -300,7 +300,7 @@ impl FirmPricing {
         orders: &ProductOrders,
     ) -> Code<FinishedStockPolicy> {
         let firm = self.firm;
-        let stock = ledger.value_at(self.good, firm);
+        let stock = ledger.good_value(GoodAccount::Inventory, self.good, firm);
         let policy = if comptime!(ledger.config.economy == Economy::Industrial)
             && ledger.number(Field::FirstInput, firm) > 0
             && !equal(stock, zero())
@@ -415,10 +415,13 @@ impl FirmPricing {
 }
 
 #[cube]
-pub(crate) fn stocked<L: ReadLedger>(ledger: &L, actor: u32, good: u32) -> bool {
+pub(crate) fn stocked(ledger: &Ledger<'_>, actor: u32, good: u32) -> bool {
     good == good_word(Good::Housing)
         || good == good_word(Good::Railway)
-        || !equal(ledger.value_at(good, actor), zero())
+        || !equal(
+            ledger.good_value(GoodAccount::Inventory, good, actor),
+            zero(),
+        )
 }
 
 #[cube]
@@ -454,11 +457,12 @@ pub(crate) fn posted_price(economy: &EconomyView<'_>, seller: u32, good: u32) ->
 pub const REPLACEMENT_QUOTES: usize = 3;
 
 #[cube]
-pub fn replacement_field(input: u32) -> u32 {
-    match input {
-        0 | 1 => field_word(Field::FirstInputCost) + input,
-        _ => field_word(Field::ReplacementCost),
-    }
+pub fn replacement_field(config: &EconomyConfig, input: u32) -> LedgerField {
+    LedgerField::either(
+        input < 2,
+        LedgerField::member(config, Field::FirstInputCost, input),
+        LedgerField::of(config, Field::ReplacementCost),
+    )
 }
 
 #[derive(CubeType)]
@@ -490,7 +494,7 @@ impl<'a> ReplacementMarket<'a> {
         let ledger = &economy.ledger;
         let output = economy.actors.kind(buyer).bits();
         let good = match input {
-            0 | 1 => ledger.number_at(field_word(Field::FirstInput) + input, buyer),
+            0 | 1 => ledger.number_at(LedgerField::member(economy.ledger.config, Field::FirstInput, input), buyer),
             _ => select(
                 merchant(ledger, buyer) && output != good_word(Good::Grain),
                 output,
@@ -509,7 +513,7 @@ impl<'a> ReplacementMarket<'a> {
             let stocked = comptime!(ledger.config.economy == Economy::Industrial)
                 && input < 2
                 && !lt(stock, ticks(batch, 0))
-                && ledger.number_at(replacement_field(input), buyer) > 0;
+                && ledger.number_at(replacement_field(ledger.config, input), buyer) > 0;
             let orders = !equal(ledger.value(Field::Sales, buyer), zero())
                 || !equal(ledger.value(Field::Unfilled, buyer), zero());
             if !stocked || orders {

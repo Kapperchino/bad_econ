@@ -29,7 +29,7 @@ pub struct QuoteExchange<'a> {
 
 #[cube]
 impl<'a> QuoteExchange<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         QuoteExchange::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -1209,6 +1209,136 @@ impl ShareDesk {
             direct,
             partners: self.partners,
             day,
+        }
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(crate) fn reset_exchange(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        if comptime!(search.program.options.input_offers == SupplySource::Exchange) {
+            WholesaleOffers::new(&search).refresh_offers(&members);
+        }
+        QuoteExchange::new(&search).reset(&members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_labor_minutes,
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(crate) fn list_broker_quotes(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        match comptime!(search.program.lanes) {
+            BrokerLanes::Serial => QuoteExchange::new(&search).list(&members),
+            BrokerLanes::Plane => QuoteExchange::new(&search).list_plane(&members),
+        }
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::cartage_payable,
+    Actor::delivery_escrow,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::farm_hectares,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::occupied_plots,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(crate) fn share_broker_quotes(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        match comptime!((search.program.stage, search.program.lanes)) {
+            (SearchStage::Exchange(ExchangeStep::Share(propagation)), BrokerLanes::Serial) => {
+                QuoteExchange::new(&search).share(propagation, &members)
+            }
+            (SearchStage::Exchange(ExchangeStep::Share(propagation)), BrokerLanes::Plane) => {
+                QuoteExchange::new(&search).share_plane(propagation, &members)
+            }
+            _ => (),
         }
     }
 }

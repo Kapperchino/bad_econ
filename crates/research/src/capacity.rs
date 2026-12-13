@@ -1,29 +1,30 @@
 use super::{
-    access::{ActorWords, ResearchParameters, ResearchWords, record_mismatch},
-    kernels::ResearchInput,
+    access::{
+        ResearchParameters, ResearchRow, ResearchStore, ResearchWords, cap_plan, record_mismatch,
+    },
     layout::*,
 };
-use crate::access::ResearchRow;
-use bad_econ_compute::{storage::words::*, system::Partitioning};
+use bad_econ_compute::storage::words::*;
 use bad_econ_domain::{Field, GoodAccount, research::RESEARCH_SCALE};
+use bad_econ_world::{host::Books, state::Ledger};
 use cubecl::prelude::*;
 
 #[derive(CubeType)]
-pub(super) struct Capacity {
-    main: ActorWords,
+pub(super) struct Capacity<'a> {
+    main: Ledger<'a>,
     state: ResearchWords,
     parameters: ResearchParameters,
     records: ResearchWords,
 }
 
 #[cube]
-impl Capacity {
-    pub fn new(input: &mut ResearchInput, space: &Partitioning) -> Capacity {
-        Capacity {
-            main: ActorWords::main(input, space),
-            state: ResearchWords::state(input, space),
-            parameters: input.config.parameters.clone(),
-            records: ResearchWords::records(&input.config, space),
+impl<'a> Capacity<'a> {
+    pub fn new(books: &'a Books, store: &ResearchStore) -> Self {
+        Capacity::<'a> {
+            main: Ledger::new(&books.words, &books.config),
+            state: store.state.clone(),
+            parameters: store.parameters.clone(),
+            records: store.records.clone(),
         }
     }
 
@@ -80,7 +81,8 @@ impl Capacity {
                     0,
                 ),
             );
-            self.main.cap_plan(
+            cap_plan(
+                &mut self.main,
                 self.records
                     .number(&machine.definition, MachineLayout::FIRM),
                 capacity,
@@ -91,7 +93,8 @@ impl Capacity {
     pub fn stock_capacity(&mut self, id: usize) {
         if self.parameters.contains(ResearchTable::Stock, id) {
             let stock = self.parameters.row(ResearchTable::Stock, id);
-            self.main.cap_plan(
+            cap_plan(
+                &mut self.main,
                 self.records.number(&stock.definition, StockLayout::FIRM),
                 ticks(
                     self.state.number(&stock.saved, StockState::STOCK)

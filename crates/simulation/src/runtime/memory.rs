@@ -1,11 +1,12 @@
 use bad_econ_domain::{DemographicRecords, Scenario, commerce, enterprise, finance, research};
 use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::market::search::{empty::SupplierCacheLayout, exchange};
+use bad_econ_economy::shape::LedgerShape;
 use bad_econ_economy::transport::TransportRuntime;
 use bad_econ_routing::Modes;
 
-const STATE_COPIES: u64 = 2;
-const TICK_BYTES: u64 = 8;
+pub(crate) const STATE_COPIES: u64 = 2;
+pub(crate) const TICK_BYTES: u64 = 8;
 const WORD_BYTES: u64 = 4;
 const ACTOR_TABLE_BYTES: u64 = 128;
 const ACTOR_SCRATCH_BYTES: u64 = 80;
@@ -27,7 +28,7 @@ impl<'a> MemoryEstimate<'a> {
     pub fn bytes(&self) -> u64 {
         let config = self.scenario.config();
         let actors = self.scenario.actors() as u64;
-        let state_len = self.scenario.state_len() as u64;
+        let state_len = self.state_cells() as u64;
         let state = state_len * TICK_BYTES * STATE_COPIES;
         let state_flags = (state_len * 2).div_ceil(512) * TICK_BYTES;
         let actor_buffers = actors * (ACTOR_TABLE_BYTES + ACTOR_SCRATCH_BYTES + WORD_BYTES)
@@ -60,6 +61,16 @@ impl<'a> MemoryEstimate<'a> {
             + Modes::memory_words(self.scenario, actors) * WORD_BYTES
             + CONTROL_BYTES
             + RUNTIME_RESERVE_BYTES
+    }
+
+    fn state_cells(&self) -> usize {
+        LedgerShape::of(self.scenario, self.scenario.actors()).cells()
+            + self
+                .scenario
+                .config()
+                .finance
+                .as_ref()
+                .map_or(0, finance::FinanceConfig::state_len)
     }
 
     fn market_words(&self) -> usize {
@@ -99,6 +110,23 @@ mod tests {
     use anyhow::Result;
     use bad_econ_compute::testing::device;
     use bad_econ_domain::{CohortSizes, Economy, Experiment, Scenario};
+
+    #[test]
+    fn memory_estimate_counts_the_stored_state_on_gpu() -> Result<()> {
+        let scenario = Scenario::for_people(
+            2_000,
+            CohortSizes::default(),
+            Economy::Industrial,
+            11,
+            Experiment::Baseline,
+        )?;
+        let simulation = Simulation::new(scenario.clone(), device(64)?)?;
+        assert_eq!(
+            super::MemoryEstimate::of(&scenario).state_cells(),
+            simulation.world.economy.config.shape().cells()
+        );
+        Ok(())
+    }
 
     #[test]
     fn memory_estimate_counts_the_allocated_market_tables_on_gpu() -> Result<()> {

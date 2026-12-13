@@ -1,4 +1,5 @@
 pub(super) mod checkpoint;
+pub(super) mod day;
 pub(super) mod lifecycle;
 pub(super) mod memory;
 #[cfg(test)]

@@ -1,12 +1,6 @@
 use super::market::orders::RANGE_JOIN_LIMIT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StageGate {
-    Always,
-    OpenMarket,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageExtent {
     Invocations,
     Workgroup,
@@ -17,9 +11,6 @@ pub enum EconomyStage {
     ClearFeedback,
     ApplyFeedback,
     IndexCount,
-    Local,
-    FirmRent,
-    HouseholdRent,
     Inspect,
     GroupExecute,
     GroupRemainder,
@@ -35,7 +26,6 @@ pub enum EconomyStage {
     InputQuotes,
     InputQuotePlanes,
     ApplyInputQuotes,
-    RivalQuotes,
     RetailOrders,
     ScanSupplierRanges,
     SupplierRangesFill,
@@ -76,33 +66,6 @@ impl EconomyStage {
             | EconomyStage::ScanOrderRanges
             | EconomyStage::ScanQueueRanges => StageExtent::Workgroup,
             _ => StageExtent::Invocations,
-        }
-    }
-
-    pub fn gate(self) -> StageGate {
-        match self {
-            EconomyStage::IndexCount
-            | EconomyStage::GroupPrepare
-            | EconomyStage::SupplierRanges
-            | EconomyStage::ScanSupplierRanges
-            | EconomyStage::SupplierRangesFill
-            | EconomyStage::GroupRanges
-            | EconomyStage::ScanOrderRanges
-            | EconomyStage::GroupRangesFill
-            | EconomyStage::QueueRanges
-            | EconomyStage::ScanQueueRanges
-            | EconomyStage::QueueRangesFill
-            | EconomyStage::SupplierRangesJoin
-            | EconomyStage::GroupRangesJoin
-            | EconomyStage::QueueRangesJoin
-            | EconomyStage::ProposeCompact
-            | EconomyStage::ProposeRetainedCompact
-            | EconomyStage::GroupCompactFill
-            | EconomyStage::GroupExecute
-            | EconomyStage::GroupRemainder
-            | EconomyStage::GroupFinalize
-            | EconomyStage::FinalizeFixedWages => StageGate::OpenMarket,
-            _ => StageGate::Always,
         }
     }
 }

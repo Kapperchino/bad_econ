@@ -401,7 +401,10 @@ pub fn trial_packet(ledger: &Ledger<'_>, firm: u32, good: u32) -> Ticks {
             .code::<EnterpriseState>(firm)
             .is(EnterpriseState::Operating)
         && !farming::FarmSite::new(firm, good).is_farm(ledger)
-        && equal(ledger.value_at(good, firm), zero())
+        && equal(
+            ledger.good_value(GoodAccount::Inventory, good, firm),
+            zero(),
+        )
         && equal(ledger.value(Field::Pipeline, firm), zero());
     ticks(u32::cast_from(empty), 0)
 }

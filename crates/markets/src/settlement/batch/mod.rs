@@ -1,7 +1,12 @@
 use super::InputGoods;
+use crate::configuration::Configuration;
 use crate::market::work::MarketWork;
-use crate::world::World;
 use crate::*;
+use bad_econ_core::{system, system::Config};
+use bad_econ_world::{
+    host::{Books, Control},
+    tables::actor,
+};
 
 pub mod labor;
 pub mod payroll;
@@ -92,26 +97,22 @@ pub(crate) fn fold_evidence(
 
 #[derive(CubeType, CubeLaunch)]
 pub struct SettlementInput {
-    pub state: Words,
-    pub actors: ActorTable,
-    pub config: EconomyConfig,
     pub tables: MarketTables,
     pub proposals: Words,
     pub scratch: Words,
-    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
 }
 
 impl SettlementInputLaunch {
-    pub fn for_market(world: &World, market: &MarketWork, parameters: &EconomyParameters) -> Self {
+    pub fn for_market(
+        config: &Configuration,
+        market: &MarketWork,
+        parameters: &EconomyParameters,
+    ) -> Self {
         Self {
-            state: world.economy.state.buffer_arg(),
-            actors: world.economy.actors.buffer_arg(),
-            config: world.economy.config.launch(),
-            tables: world.economy.config.tables(),
+            tables: config.tables(),
             proposals: market.work.proposals.buffer_arg(),
             scratch: market.work.scratch.buffer_arg(),
-            control: world.economy.control.buffer_arg(),
             parameters: parameters.launch(),
         }
     }

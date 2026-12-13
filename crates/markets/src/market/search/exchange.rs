@@ -1,11 +1,9 @@
 use super::*;
 use crate::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
-use crate::world::World;
 use bad_econ_compute::capabilities::PlaneWidth;
 use bad_econ_compute::gpu::device::MAX_WORKGROUP_SIZE;
 use bad_econ_compute::parallel::bits::{SetBits, pack_pair};
 use bad_econ_compute::storage::codes::code_word;
-use bad_econ_compute::system::{Partitioning, System, Tiling};
 use bad_econ_domain::{
     CommercialAccount,
     commerce::{PORTFOLIO_SLOTS, REPEAT_ORDERS, SETTLED_ORDERS},

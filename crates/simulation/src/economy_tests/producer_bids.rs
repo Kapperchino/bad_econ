@@ -179,10 +179,8 @@ pub(crate) mod tests {
         )?;
         let orders = &simulation.world.economy.config.producer_bids;
         bad_econ_economy::market::producer_bids::collect(
-            orders,
-            simulation.world.gpu(),
+            &simulation.world.hosted()?,
             &simulation.world.economy.spatial,
-            &simulation.world.economy.control,
             &parameters,
             BidRound::Open,
             SellerDirectory::Firms,

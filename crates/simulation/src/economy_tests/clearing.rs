@@ -297,7 +297,7 @@ pub(crate) mod tests {
                 state.set(Field::Purchased, 0, case.purchased);
                 state.set(Field::Price, peer, 17);
                 state.set(Field::inventory(good), peer, 100);
-                let encoded = bytemuck::cast_slice(&encode(&state.values)).to_vec();
+                let encoded = simulation.world.state_words(&state.values);
                 device.write(&simulation.world.economy.state, &encoded);
                 let expected_state = device.tensor(&encoded);
                 let mut parameters = simulation.markets_ref().context().first_round_parameters(
@@ -358,49 +358,44 @@ pub(crate) mod tests {
                     &simulation.subsystems.economy.market.searches.successes,
                     &successes,
                 );
-                search::MarketSearch::launch_tiled(
-                    &device,
+                search::SearchInputLaunch {
+                    tables: simulation.world.economy.config.tables(),
+                    spatial: simulation.world.economy.spatial.buffer_arg(),
+                    proposals: simulation
+                        .subsystems
+                        .economy
+                        .market
+                        .work
+                        .proposals
+                        .buffer_arg(),
+                    searches: simulation
+                        .subsystems
+                        .economy
+                        .market
+                        .searches
+                        .requests
+                        .buffer_arg(),
+                    successes: simulation
+                        .subsystems
+                        .economy
+                        .market
+                        .searches
+                        .successes
+                        .buffer_arg(),
+                    scratch: simulation
+                        .subsystems
+                        .economy
+                        .market
+                        .work
+                        .scratch
+                        .buffer_arg(),
+                    parameters: parameters.launch(),
+                    status_reset: search::StatusReset::Active,
+                    program: search::SearchStage::Compact.program(&simulation.world.economy.config),
+                }
+                .launch(
+                    &simulation.world.hosted()?,
                     Tiling::whole(ITEMS, 1, device.workgroup()),
-                    |_| search::SearchInputLaunch {
-                        state: simulation.world.economy.state.buffer_arg(),
-                        actors: simulation.world.economy.actors.buffer_arg(),
-                        config: simulation.world.economy.config.launch(),
-                        tables: simulation.world.economy.config.tables(),
-                        spatial: simulation.world.economy.spatial.buffer_arg(),
-                        proposals: simulation
-                            .subsystems
-                            .economy
-                            .market
-                            .work
-                            .proposals
-                            .buffer_arg(),
-                        searches: simulation
-                            .subsystems
-                            .economy
-                            .market
-                            .searches
-                            .requests
-                            .buffer_arg(),
-                        successes: simulation
-                            .subsystems
-                            .economy
-                            .market
-                            .searches
-                            .successes
-                            .buffer_arg(),
-                        scratch: simulation
-                            .subsystems
-                            .economy
-                            .market
-                            .work
-                            .scratch
-                            .buffer_arg(),
-                        control: simulation.world.economy.control.buffer_arg(),
-                        parameters: parameters.launch(),
-                        status_reset: search::StatusReset::Active,
-                        program: search::SearchStage::Compact
-                            .program(&simulation.world.economy.config),
-                    },
                 );
                 let expected_control = device.tensor(&[0; CONTROL_WORDS]);
                 let expected_status = device.empty(1);

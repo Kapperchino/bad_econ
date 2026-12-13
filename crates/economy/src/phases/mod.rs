@@ -1,4 +1,5 @@
-pub(crate) mod opening;
+pub mod actors;
+pub mod opening;
 
 use crate::*;
 use bad_econ_domain::{Economy, codes::word_codes};
@@ -25,24 +26,6 @@ pub struct ActorDay {
 impl ActorDay {
     pub fn new(actor: u32, day: u32) -> Self {
         ActorDay { actor, day }
-    }
-
-    pub(super) fn advance(
-        &self,
-        tables: &mut MarketTables,
-        control: &mut [u32],
-        economy: &mut EconomyView<'_>,
-        #[comptime] phase: Phase,
-    ) {
-        if self.actor < economy.ledger.config.actors {
-            match comptime!(phase) {
-                Phase::Proposal => self.plan_production(tables, control, economy),
-                Phase::WorkPayment => self.finish_work(tables, control, economy),
-                Phase::PhysicalClose => self.close_production(control, economy),
-                Phase::AccountsDecisions => self.update_accounts(tables, control, economy),
-                _ => {}
-            }
-        }
     }
 
     fn plan_production(
@@ -140,7 +123,7 @@ impl ActorDay {
         for input in 0u32..2 {
             let good = economy
                 .ledger
-                .number_at(field_word(Field::FirstInput) + input, id);
+                .number_at(LedgerField::member(config, Field::FirstInput, input), id);
             if good > 0 {
                 planned = minimum(
                     planned,
@@ -348,7 +331,7 @@ impl ActorDay {
             let available = plus(unused, ledger.value(Field::Sales, id)).record(control);
             let refund = ratio(unused, reserved, available.extract(LOW_WORD)).record(control);
             for input in 0u32..2u32 {
-                let good = ledger.number_at(field_word(Field::FirstInput) + input, id);
+                let good = ledger.number_at(LedgerField::member(ledger.config, Field::FirstInput, input), id);
                 if good > 0 {
                     ledger.return_input(control, good, id, refund);
                 }

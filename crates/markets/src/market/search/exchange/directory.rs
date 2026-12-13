@@ -11,7 +11,7 @@ pub(crate) struct DirectoryIndex<'a> {
 
 #[cube]
 impl<'a> DirectoryIndex<'a> {
-    pub(crate) fn of(input: &'a SearchInput) -> Self {
+    pub(crate) fn of(input: &'a MarketSearch) -> Self {
         DirectoryIndex::<'a> {
             config: &input.config,
             tables: input.tables.clone(),

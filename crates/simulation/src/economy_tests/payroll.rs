@@ -2,15 +2,14 @@ use bad_econ_economy::prelude::*;
 use bad_econ_economy::settlement::batch::payroll::*;
 use bad_econ_economy::settlement::batch::*;
 use bad_econ_economy::stage::EconomyStage;
-use bad_econ_economy::systems::EconomyInputLaunch;
-use bad_econ_economy::systems::EconomySystem;
+use bad_econ_economy::systems::EconomyBuffers;
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::Result;
-    use bad_econ_compute::storage::layout::encode;
+    
     use bad_econ_compute::system::Tiling;
     use bad_econ_domain::{Experiment, Market, Scenario};
 
@@ -103,10 +102,7 @@ pub(crate) mod tests {
                 control[CONSTRUCTED_EVENTS_WORD] = case.amounts.len() as u32;
                 control[RANGE_SLOTS_WORD] = 1;
                 for simulation in [&actual, &expected] {
-                    device.write(
-                        &simulation.world.economy.state,
-                        bytemuck::cast_slice(&encode(&state.values)),
-                    );
+                    simulation.world.write_state(&state.values);
                     device.write(
                         &simulation.subsystems.economy.market.work.proposals,
                         &proposals,
@@ -119,32 +115,24 @@ pub(crate) mod tests {
                     Market::Payroll,
                     count,
                 )?;
-                EconomySystem::launch_tiled(&device, Tiling::whole(ITEMS, 1, workgroup), |_| {
-                    EconomyInputLaunch {
-                        state: expected.world.economy.state.buffer_arg(),
-                        actors: expected.world.economy.actors.buffer_arg(),
-                        config: expected.world.economy.config.launch(),
-                        tables: expected.world.economy.config.tables(),
-                        spatial: expected.world.economy.spatial.buffer_arg(),
-                        proposals: expected
-                            .subsystems
-                            .economy
-                            .market
-                            .work
-                            .proposals
-                            .buffer_arg(),
-                        bundles: expected.subsystems.economy.market.work.scratch.buffer_arg(),
-                        control: expected.world.economy.control.buffer_arg(),
-                        parameters: parameters.launch(),
-                        stage: EconomyStage::GroupExecute,
-                    }
-                });
-                PayrollSettlement::launch_tiled(
-                    &device,
+                EconomyBuffers {
+                    economy: expected.world.gpu(),
+                    spatial: &expected.world.economy.spatial,
+                    proposals: &expected.subsystems.economy.market.work.proposals,
+                    events: &expected.subsystems.economy.market.work.scratch,
+                    control: &expected.world.economy.control,
+                }
+                .launch(
+                    EconomyStage::GroupExecute,
+                    Tiling::whole(ITEMS, 1, workgroup),
+                    &parameters,
+                );
+                actual.world.hosted()?.dispatch::<_, SettlementInput>(
+                    settle_payroll_orders,
                     Tiling::whole(ITEMS, workgroup as usize, workgroup),
                     |_| {
                         SettlementInputLaunch::for_market(
-                            &actual.world,
+                            &actual.world.economy.config,
                             &actual.subsystems.economy.market,
                             &parameters,
                         )

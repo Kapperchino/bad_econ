@@ -54,47 +54,26 @@ fn reset_routes(config: &EconomyConfig, tables: &mut MarketTables, firm: u32) {
     }
 }
 
-pub fn restore_topology(world: &World) {
-    let config = &world.economy.config;
+pub fn restore_topology(host: &EconomyHost<'_>) {
+    let config = host.config();
     match (
         config.commercial_networks,
         config.actors - config.first_firm,
     ) {
         (CommercialNetworks::Disabled, _) | (_, 0) => (),
-        (_, firms) => InvalidateTopology::launch_tiled(
-            &world.device,
-            Tiling::whole(ITEMS, firms as usize, world.device.workgroup()),
-            |_| TopologyInputLaunch {
-                config: config.launch(),
-                tables: config.commercial_tables(),
-            },
+        (_, firms) => host.dispatch::<_, MarketTables>(
+            expire_routes,
+            Tiling::whole(ITEMS, firms as usize, host.device().workgroup()),
+            |_| config.commercial_tables(),
         ),
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct TopologyInput {
-    config: EconomyConfig,
-    tables: MarketTables,
-}
-
-struct InvalidateTopology;
-
-#[cube]
-impl Kernel for InvalidateTopology {
-    type Input = TopologyInput;
-
-    fn execute(mut input: TopologyInput, space: &Partitioning) {
-        let config = input.config;
-        let tables = &mut input.tables;
-        for group in space {
-            for unit in &group {
-                let firm = config.first_firm + Members::of(space, &unit).item;
-                if firm < config.actors {
-                    invalidate_topology(&config, tables, firm);
-                    reset_routes(&config, tables, firm);
-                }
-            }
-        }
+#[system(threads)]
+fn expire_routes(books: Books, mut tables: Config<MarketTables>, members: Members) {
+    let firm = books.config.first_firm + members.item;
+    if firm < books.config.actors {
+        invalidate_topology(&books.config, &mut tables.value, firm);
+        reset_routes(&books.config, &mut tables.value, firm);
     }
 }

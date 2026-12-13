@@ -5,6 +5,89 @@ use super::dispatch::ResourceIndex;
 use super::owners::ShareTotal;
 use super::*;
 use crate::railway::freight::owners::accrue_demand;
+use bad_econ_core::{system, system::Config};
+use bad_econ_world::{
+    host::{Books, Control},
+    tables::actor,
+};
+
+#[system(threads)]
+#[access(reads(Actor::cash))]
+pub(super) fn snapshot_freight_budgets(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        BalanceSnapshot::new(&settlement).run(members.item);
+    }
+}
+
+#[system(threads)]
+#[access(reads(Actor::cash, Actor::inventory, Actor::rail_ledger))]
+pub(super) fn open_freight_bookings(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        Initialization::new(&settlement).run(members.item, &members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(Actor::inventory), writes(Actor::rail_ledger))]
+pub(super) fn release_freight_capacity(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let mut settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        Release::new(&settlement).run(members.item);
+    }
+    match comptime!((settlement.market.fusion, settlement.market.execution.wave())) {
+        (DispatchFusion::Fused, Wave::Initial) => {
+            if members.item == 0 {
+                queue_bookings(
+                    &mut settlement.market.progress,
+                    &settlement.control.words,
+                    members.width,
+                    settlement.market.share_chunks,
+                    comptime!(Execution::Buffered(Wave::Retry)),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[system(threads)]
+#[access(writes(
+    Actor::cash,
+    Actor::goods_used,
+    Actor::inventory,
+    Actor::outbound_freight,
+    Actor::rail_revenue,
+    Actor::sales,
+    Actor::used
+))]
+pub(super) fn settle_freight_accounts(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        AccountSettlement::new(&settlement).run(members.item);
+    }
+}
 
 #[derive(CubeType)]
 pub struct WordBalance<'a> {
@@ -249,9 +332,9 @@ pub struct ResourceTable {
 
 #[cube]
 impl ResourceTable {
-    pub(super) fn of(input: &FreightSettlementInput) -> ResourceTable {
+    pub(super) fn of(input: &FreightSettlement) -> ResourceTable {
         ResourceTable {
-            resources: input.resources.clone(),
+            resources: input.market.resources.clone(),
         }
     }
 
@@ -375,9 +458,9 @@ pub struct AccountTable {
 
 #[cube]
 impl AccountTable {
-    pub(super) fn of(input: &FreightSettlementInput) -> AccountTable {
+    pub(super) fn of(input: &FreightSettlement) -> AccountTable {
         AccountTable {
-            accounts: input.accounts.clone(),
+            accounts: input.market.accounts.clone(),
         }
     }
 
@@ -426,11 +509,11 @@ pub struct BalanceSnapshot<'a> {
 
 #[cube]
 impl<'a> BalanceSnapshot<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement) -> Self {
         BalanceSnapshot::<'a> {
-            config: &input.config,
-            state: input.state.clone(),
-            progress: input.progress.clone(),
+            config: &input.books.config,
+            state: input.books.words.clone(),
+            progress: input.market.progress.clone(),
             index: ResourceIndex::of(input),
             resources: ResourceTable::of(input),
         }
@@ -469,14 +552,14 @@ pub struct Initialization<'a> {
 
 #[cube]
 impl<'a> Initialization<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement) -> Self {
         Initialization::<'a> {
-            config: &input.config,
-            parameters: &input.parameters,
-            control: input.control.clone(),
-            state: input.state.clone(),
-            actors: input.actors.clone(),
-            statuses: input.scratch.clone(),
+            config: &input.books.config,
+            parameters: &input.market.parameters,
+            control: input.control.words.clone(),
+            state: input.books.words.clone(),
+            actors: input.books.actors.clone(),
+            statuses: input.market.scratch.clone(),
             index: ResourceIndex::of(input),
             resources: ResourceTable::of(input),
             accounts: AccountTable::of(input),
@@ -544,10 +627,10 @@ pub struct Release<'a> {
 
 #[cube]
 impl<'a> Release<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement) -> Self {
         Release::<'a> {
-            config: &input.config,
-            state: input.state.clone(),
+            config: &input.books.config,
+            state: input.books.words.clone(),
             index: ResourceIndex::of(input),
             resources: ResourceTable::of(input),
         }
@@ -601,11 +684,11 @@ pub struct AccountSettlement<'a> {
 
 #[cube]
 impl<'a> AccountSettlement<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement) -> Self {
         AccountSettlement::<'a> {
-            config: &input.config,
-            control: input.control.clone(),
-            state: input.state.clone(),
+            config: &input.books.config,
+            control: input.control.words.clone(),
+            state: input.books.words.clone(),
             index: ResourceIndex::of(input),
             accounts: AccountTable::of(input),
         }

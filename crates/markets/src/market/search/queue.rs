@@ -26,7 +26,7 @@ pub struct CheckoutTiles<'a> {
 
 #[cube]
 impl<'a> CheckoutTiles<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         CheckoutTiles::<'a> {
             config: &input.config,
             proposals: input.proposals.clone(),
@@ -243,4 +243,43 @@ fn lower_bound<'a>(scratch: &'a Words, count: u32, start: u32, end: u32, key: u6
         key,
     };
     partition_point::<TileOrder<'a>>(&probe, start, end)
+}
+
+#[system(threads)]
+pub(super) fn sort_checkout_tiles(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        CheckoutTiles::new(&search).sort(comptime!(TileRanges::Deferred), &members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn sort_checkout_ranges(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        CheckoutTiles::new(&search).sort(comptime!(TileRanges::InTile), &members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn merge_checkout_tiles(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        CheckoutTiles::new(&search).merge(&members);
+    }
 }

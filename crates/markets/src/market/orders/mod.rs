@@ -29,11 +29,13 @@ use bad_econ_compute::{
         tiles::Words,
         words::ceildiv,
     },
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, ITEMS, Members, Tiling},
 };
+use bad_econ_core::{system, system::Config};
 use bad_econ_domain::ActorRows;
 use bad_econ_domain::codes::word_codes;
 pub use bad_econ_world::dispatch::{DispatchGroups, active};
+use bad_econ_world::host::{Books, Control, ControlHost, EconomyHost};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
@@ -196,14 +198,15 @@ pub fn prepare_dispatch(
     dispatches: &CubeTensor,
     capacity: usize,
 ) {
-    DispatchPreparation::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-        DispatchInputLaunch {
-            control: control.buffer_arg(),
+    ControlHost::new(device, control).dispatch::<_, DispatchInput>(
+        publish_dispatches,
+        Tiling::whole(ITEMS, 1, 1),
+        |_| DispatchInputLaunch {
             dispatches: dispatches.buffer_arg(),
             preparation_resets: preparation_resets(capacity),
             shape: DispatchShape::new(device, capacity),
-        }
-    });
+        },
+    );
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -232,7 +235,6 @@ pub fn preparation_resets(capacity: usize) -> u32 {
 
 #[derive(CubeType, CubeLaunch)]
 struct DispatchInput {
-    control: Box<[u32]>,
     dispatches: Words,
     preparation_resets: u32,
     #[cube(comptime)]
@@ -268,52 +270,39 @@ impl DispatchTiles {
     }
 }
 
-struct DispatchPreparation;
-
-#[cube]
-impl Kernel for DispatchPreparation {
-    type Input = DispatchInput;
-
-    fn execute(input: DispatchInput, space: &Partitioning) {
-        let mut tiles = DispatchTiles::shaped(
-            input.control,
-            input.dispatches,
-            input.preparation_resets,
-            comptime!(input.shape),
-        );
-        for group in space {
-            for _unit in &group {
-                tiles.store_dispatches();
-            }
-        }
-    }
+#[system(threads)]
+fn publish_dispatches(control: Control, input: Config<DispatchInput>) {
+    DispatchTiles::shaped(
+        control.words,
+        input.value.dispatches,
+        input.value.preparation_resets,
+        comptime!(input.value.shape),
+    )
+    .store_dispatches();
 }
 
 pub fn prepare_folded_dispatch(
-    device: &Device,
-    control: &CubeTensor,
+    host: &EconomyHost<'_>,
     dispatches: &CubeTensor,
     capacity: usize,
     scratch: &CubeTensor,
     count: u32,
 ) {
-    FoldedDispatch::launch_tiled(
-        device,
+    host.dispatch::<_, FoldedDispatchInput>(
+        fold_dispatch_evidence,
         Tiling::whole(ITEMS, MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
         |_| FoldedDispatchInputLaunch {
-            control: control.buffer_arg(),
             dispatches: dispatches.buffer_arg(),
             scratch: scratch.buffer_arg(),
             count,
             preparation_resets: preparation_resets(capacity),
-            shape: DispatchShape::new(device, capacity),
+            shape: DispatchShape::new(host.device(), capacity),
         },
     );
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct FoldedDispatchInput {
-    control: Box<[u32]>,
     dispatches: Words,
     scratch: Words,
     count: u32,
@@ -322,38 +311,26 @@ struct FoldedDispatchInput {
     shape: DispatchShape,
 }
 
-struct FoldedDispatch;
-
-#[cube]
-impl Kernel for FoldedDispatch {
-    type Input = FoldedDispatchInput;
-
-    fn execute(input: FoldedDispatchInput, space: &Partitioning) {
-        let mut scratch = input.scratch;
-        let count = input.count;
-        let mut tiles = DispatchTiles::shaped(
-            input.control,
-            input.dispatches,
-            input.preparation_resets,
-            comptime!(input.shape),
-        );
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let jobs = job_count(&tiles.control, RANGE_SLOTS_WORD);
-                crate::settlement::batch::fold_evidence(
-                    &mut scratch,
-                    &mut tiles.control,
-                    count,
-                    jobs,
-                    &members,
-                );
-                sync_cube();
-                if members.unit == 0 {
-                    tiles.store_dispatches();
-                }
-            }
-        }
+#[system(threads)]
+fn fold_dispatch_evidence(control: Control, input: Config<FoldedDispatchInput>, members: Members) {
+    let mut scratch = input.value.scratch;
+    let mut tiles = DispatchTiles::shaped(
+        control.words,
+        input.value.dispatches,
+        input.value.preparation_resets,
+        comptime!(input.value.shape),
+    );
+    let jobs = job_count(&tiles.control, RANGE_SLOTS_WORD);
+    crate::settlement::batch::fold_evidence(
+        &mut scratch,
+        &mut tiles.control,
+        input.value.count,
+        jobs,
+        &members,
+    );
+    sync_cube();
+    if members.unit == 0 {
+        tiles.store_dispatches();
     }
 }
 
@@ -701,7 +678,7 @@ impl<'a> OrderRanges<'a> {
             }
             if comptime!(table != RangeTable::Queue) {
                 self.scratch.set(
-                    scratch_slot(ScratchRegion::FILL_CURSORS, count, run.peer),
+                    scratch_slot(ScratchRegion::FillCursors, count, run.peer),
                     run.after,
                 );
             }
@@ -754,10 +731,8 @@ impl<'a> OrderRanges<'a> {
 
 #[derive(CubeType, CubeLaunch)]
 pub struct RangeBoundaryInput {
-    pub config: crate::configuration::EconomyConfig,
     pub spatial: Words,
     pub scratch: Words,
-    pub control: Box<[u32]>,
     pub dispatches: Words,
     pub parameters: EconomyParameters,
     pub preparation_resets: u32,
@@ -765,56 +740,48 @@ pub struct RangeBoundaryInput {
     pub shape: DispatchShape,
 }
 
-pub struct RangeBoundary;
-
-#[cube]
-impl Kernel for RangeBoundary {
-    type Input = RangeBoundaryInput;
-
-    fn execute(input: RangeBoundaryInput, space: &Partitioning) {
-        let mut config = input.config;
-        let mut parameters = input.parameters;
-        parameters.refresh(&mut config);
-        let spatial = input.spatial;
-        let mut scratch = input.scratch;
-        let mut tiles = DispatchTiles::shaped(
-            input.control,
-            input.dispatches,
-            input.preparation_resets,
-            comptime!(input.shape),
+#[system(threads)]
+pub fn join_supplier_ranges(
+    mut books: Books,
+    control: Control,
+    input: Config<RangeBoundaryInput>,
+    members: Members,
+) {
+    let mut parameters = input.value.parameters;
+    parameters.refresh(&mut books.config);
+    let mut scratch = input.value.scratch;
+    let mut tiles = DispatchTiles::shaped(
+        control.words,
+        input.value.dispatches,
+        input.value.preparation_resets,
+        comptime!(input.value.shape),
+    );
+    let latch = parallel::reduce::<u32>(
+        tiles.control[LATCH_WORD],
+        comptime!(parallel::Reduction::Maximum),
+        &members,
+    );
+    if latch == 0 {
+        OrderRanges::new(&mut scratch, &parameters).join_ranges(
+            &mut tiles.control,
+            &input.value.spatial,
+            &books.config,
+            members.item,
+            comptime!(RangeTable::Suppliers),
+            &members,
         );
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let latch = parallel::reduce::<u32>(
-                    tiles.control[LATCH_WORD],
-                    comptime!(parallel::Reduction::Maximum),
-                    &members,
-                );
-                if latch == 0 {
-                    OrderRanges::new(&mut scratch, &parameters).join_ranges(
-                        &mut tiles.control,
-                        &spatial,
-                        &config,
-                        members.item,
-                        comptime!(RangeTable::Suppliers),
-                        &members,
-                    );
-                }
-                if members.group == 0 {
-                    let total = OrderRanges::new(&mut scratch, &parameters).joined_total(
-                        &tiles.control,
-                        &spatial,
-                        &config,
-                        comptime!(RangeTable::Suppliers),
-                        &members,
-                    );
-                    if members.unit == 0 {
-                        tiles.publish_ranges(total, latch);
-                        tiles.store_dispatches();
-                    }
-                }
-            }
+    }
+    if members.group == 0 {
+        let total = OrderRanges::new(&mut scratch, &parameters).joined_total(
+            &tiles.control,
+            &input.value.spatial,
+            &books.config,
+            comptime!(RangeTable::Suppliers),
+            &members,
+        );
+        if members.unit == 0 {
+            tiles.publish_ranges(total, latch);
+            tiles.store_dispatches();
         }
     }
 }
@@ -1091,7 +1058,7 @@ pub(crate) struct FeedbackContext {
 impl FeedbackContext {
     pub(crate) fn of(
         feedback: &[u32],
-        control: &Words,
+        control: &[u32],
         #[comptime] origin: FeedbackOrigin,
     ) -> FeedbackContext {
         match comptime!(origin) {
@@ -1108,21 +1075,19 @@ impl FeedbackContext {
         }
     }
 
-    fn boundary(control: &Words, #[comptime] source: FeedbackSource) -> FeedbackContext {
+    fn boundary(control: &[u32], #[comptime] source: FeedbackSource) -> FeedbackContext {
         let code = match comptime!(source) {
             FeedbackSource::Constructed => code_word::<FeedbackSource>(FeedbackSource::Constructed),
             FeedbackSource::ObserveStaples => {
                 code_word::<FeedbackSource>(FeedbackSource::ObserveStaples)
             }
             FeedbackSource::UnfilledCheckout => select(
-                control.get(comptime!(BREAD_FILLED_WORD as u32)) == 0,
+                control[BREAD_FILLED_WORD] == 0,
                 code_word::<FeedbackSource>(FeedbackSource::Constructed),
                 code_word::<FeedbackSource>(FeedbackSource::ObserveStaples),
             ),
             FeedbackSource::Searches => select(
-                (control.get(comptime!(WIDE_ORDERS_WORD as u32))
-                    | control.get(comptime!(EMPTY_ORDERS_WORD as u32)))
-                    == 0,
+                wide_orders(control) == 0,
                 code_word::<FeedbackSource>(FeedbackSource::Searches),
                 code_word::<FeedbackSource>(FeedbackSource::Constructed),
             ),
@@ -1131,10 +1096,10 @@ impl FeedbackContext {
             source: code,
             events: select(
                 code == code_word::<FeedbackSource>(FeedbackSource::Searches),
-                control.get(comptime!(SEARCHES_WORD as u32)),
-                control.get(comptime!(CONSTRUCTED_EVENTS_WORD as u32)),
+                control[SEARCHES_WORD],
+                control[CONSTRUCTED_EVENTS_WORD],
             ),
-            latched: KernelFaults::gather(control).bits(),
+            latched: KernelFaults::load(control).bits(),
         }
     }
 

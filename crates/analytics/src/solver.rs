@@ -7,7 +7,11 @@ use bad_econ_compute::system::ITEM;
 use bad_econ_compute::{
     Device,
     gpu::{floats, tensor},
-    system::{Kernel, Partitioning, System},
+    system::Partitioning,
+};
+use bad_econ_core::{
+    system,
+    system::{Config, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -44,15 +48,18 @@ impl IterationBuffers {
         floats::matmul(device, &operator.data, &self.current, &self.next)?;
         let count = self.next.meta.num_elements() / BOUNDS;
         if count > 0 {
-            IterationUpdate::launch_tiled(device, items(device, count), |binder| {
-                IterationTilesLaunch {
+            dispatch::<_, IterationTiles>(
+                device,
+                update_iteration,
+                items(device, count),
+                |binder| IterationTilesLaunch {
                     values: intervals(binder, &self.next, ITEM, count),
                     rhs: intervals(binder, &rhs.data, ITEM, count),
                     overflow: control.overflow(binder, count),
                     scale: Scale::ONE.units(),
                     count: count as u32,
-                }
-            });
+                },
+            );
         }
         Ok(())
     }
@@ -71,15 +78,10 @@ struct IterationTiles {
     count: u32,
 }
 
-struct IterationUpdate;
-
-#[cube]
-impl Kernel for IterationUpdate {
-    type Input = IterationTiles;
-
-    fn execute(input: IterationTiles, space: &Partitioning) {
-        add_forcing(rescale_iterate(input, space), space);
-    }
+#[system(raw)]
+fn update_iteration(input: Config<IterationTiles>, space: &Partitioning) {
+    let input = input.value;
+    add_forcing(rescale_iterate(input, space), space);
 }
 
 #[cube]

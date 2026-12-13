@@ -53,12 +53,12 @@ impl<'a> Observer<'a> {
         &self,
         rings: bad_econ_economy::accounting::audit::RingValidation<'_>,
     ) -> Result<ObservationSnapshot> {
+        let host = self.simulation.world.hosted()?;
         let input = bad_econ_economy::accounting::audit::AuditInput {
-            economy: self.simulation.world.gpu(),
+            host: &host,
             spatial: &self.simulation.world.economy.spatial,
             partials: &self.simulation.subsystems.economy.market.work.events,
             summary: &self.simulation.subsystems.economy.observation.summary,
-            control: &self.simulation.world.economy.control,
             ring_mask: self.simulation.world.recovery.snapshot_copy.ring_mask(),
             rings,
         };
@@ -68,11 +68,12 @@ impl<'a> Observer<'a> {
             .observation
             .audit
             .summarize(input)?;
-        let population_buffer = self.simulation.subsystems.demography.observation_totals(
-            &self.simulation.world.device,
-            &self.simulation.world.economy.state,
-            &self.simulation.world.economy.config,
-        )?;
+        let host = self.simulation.world.hosted()?;
+        let population_buffer = self
+            .simulation
+            .subsystems
+            .demography
+            .observation_totals(&host)?;
         let population =
             WordRange::prefix(&population_buffer, population_buffer.meta.num_elements());
         let totals = WordRange::prefix(
@@ -86,10 +87,8 @@ impl<'a> Observer<'a> {
         let (totals, control, population, research_summary) =
             match &self.simulation.subsystems.research {
                 Some(research) => {
-                    let buffer = research.observation_buffer(
-                        &self.simulation.world.device,
-                        &self.simulation.world.economy.control,
-                    )?;
+                    let buffer = research
+                        .observation_buffer(&host, &self.simulation.world.economy.control)?;
                     let [totals, control, population, summary] =
                         self.simulation.world.device.read_ranges([
                             totals,
@@ -121,13 +120,7 @@ impl<'a> Observer<'a> {
             .subsystems
             .finance
             .as_ref()
-            .map(|finance| {
-                finance.observe(
-                    &self.simulation.world.device,
-                    &self.simulation.world.economy.state,
-                    self.simulation.world.clock.kernel_day()?,
-                )
-            })
+            .map(|finance| finance.observe(&host))
             .transpose()?
             .unwrap_or_default();
         let snapshot = ObservationSnapshot {

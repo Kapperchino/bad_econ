@@ -169,7 +169,7 @@ pub struct RetailSearch<'a> {
 
 #[cube]
 impl<'a> RetailSearch<'a> {
-    pub(super) fn new(input: &'a SearchInput) -> Self {
+    pub(super) fn new(input: &'a MarketSearch) -> Self {
         RetailSearch::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -640,5 +640,31 @@ impl<'a> RetailSearch<'a> {
             }
             record_wide_order(&mut self.control, self.parameters, quantity);
         }
+    }
+}
+
+#[system(threads)]
+#[access(
+    reads(
+        Actor::cash,
+        Actor::grain_quote,
+        Actor::grain_sales,
+        Actor::inventory,
+        Actor::pipeline,
+        Actor::price,
+        Firm::retail_quote,
+        Actor::sales
+    ),
+    writes(Actor::bread_shop, Actor::food_access)
+)]
+pub(super) fn match_nearby_shops(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        RetailSearch::new(&search).match_offers(&members);
     }
 }

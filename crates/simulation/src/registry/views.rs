@@ -5,7 +5,7 @@ use bad_econ_compute::storage::{
 };
 use bad_econ_compute::system::WORD;
 use bad_econ_domain::Field;
-use bad_econ_economy::layout::ActorLayout;
+use bad_econ_economy::{layout::ActorLayout, shape::StoredShape};
 use cubecl::prelude::*;
 use cubecl::tile::Tile;
 
@@ -93,20 +93,28 @@ impl StateWords {
 pub(super) struct SelectedWords {
     indices: Words,
     rows: u32,
-    stride: u32,
+    shape: StoredShape,
 }
 
 #[cube]
 impl SelectedWords {
-    pub fn new(indices: Words, rows: u32, stride: u32) -> SelectedWords {
+    pub fn new(indices: Words, rows: u32, shape: StoredShape) -> SelectedWords {
         SelectedWords {
             indices,
             rows,
-            stride,
+            shape,
         }
     }
 
-    pub fn coordinate(&self, id: u32) -> u32 {
-        id / self.rows * self.stride + self.indices.get(id % self.rows)
+    pub fn load(&self, state: &Words, id: u32) -> Ticks {
+        self.shape
+            .logical(id / self.rows)
+            .load(state, self.indices.get(id % self.rows))
+    }
+
+    pub fn store(&self, state: &mut Words, id: u32, value: Ticks) {
+        self.shape
+            .logical(id / self.rows)
+            .store(state, self.indices.get(id % self.rows), value);
     }
 }

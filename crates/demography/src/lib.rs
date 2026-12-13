@@ -1,13 +1,9 @@
-use bad_econ_compute::system::{
-    DRAW, HOUSEHOLD, METRIC, PEOPLE, PERSON, PERSON_WORD, RANGE_WORD, TABLE, WORD,
-};
-use bad_econ_world::buffers::DeviceEconomy;
 mod cohorts;
 mod households;
 mod kernels;
 pub mod runtime;
 pub mod systems;
-pub mod tiles;
+pub mod tables;
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
@@ -16,26 +12,26 @@ use bad_econ_compute::{
         rows::word_layout,
         segments::Segment,
     },
-    system::{AsBufferArg, Binder, System, Tiling},
+    system::{AsBufferArg, HOUSEHOLD, METRIC, PEOPLE, PERSON, Tiling},
 };
+use bad_econ_core::system::System;
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
     ActorKind, ActorRows, Field, Identity, NextIdentity, Phase, Scenario, ScenarioConfig, State,
     codes::WordCode, demography::*,
 };
-use bad_econ_world::configuration::FoodRationing;
+use bad_econ_world::host::EconomyHost;
 use bad_econ_world::registry::records::PendingRecord;
 use burn_wgpu::CubeTensor;
 use bytemuck::Pod;
 use cubecl::prelude::*;
-use cubecl::tile::{TileTensor, TileTensorLaunch};
 pub use runtime::DemographyRuntime;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 use systems::*;
-use tiles::*;
+use tables::*;
 
 const LIVING: u32 = 0;
 const NO_WORKER: u32 = u32::MAX;
@@ -268,15 +264,6 @@ impl DemographyParameters {
         age < self.minimum_age || age >= self.retirement_age
     }
 }
-#[derive(CubeType, CubeLaunch)]
-struct DemographyPolicy {
-    parameters: DemographyParameters,
-    food: TileTensor<'static>,
-    background: TileTensor<'static>,
-    occupational: TileTensor<'static>,
-    vulnerability: TileTensor<'static>,
-    cold_vulnerability: TileTensor<'static>,
-}
 #[derive(Clone)]
 struct Policy {
     parameters: DemographyParameters,
@@ -296,44 +283,6 @@ impl Policy {
             occupational: device.tensor(&mortality.occupational_annual_ppm),
             vulnerability: device.tensor(&mortality.famine_vulnerability_per_mille),
             cold_vulnerability: device.tensor(&mortality.cold_vulnerability_per_mille),
-        }
-    }
-
-    fn tables(&self) -> [&CubeTensor; 5] {
-        [
-            &self.food,
-            &self.background,
-            &self.occupational,
-            &self.vulnerability,
-            &self.cold_vulnerability,
-        ]
-    }
-
-    fn table_extent(&self) -> usize {
-        self.tables()
-            .iter()
-            .map(|table| table.meta.num_elements())
-            .max()
-            .unwrap_or(1)
-    }
-
-    fn launch(&self, binder: &Binder<'_>) -> DemographyPolicyLaunch {
-        let [
-            food,
-            background,
-            occupational,
-            vulnerability,
-            cold_vulnerability,
-        ] = self
-            .tables()
-            .map(|table| binder.bind(table, &[TABLE], &[table.meta.num_elements()]));
-        DemographyPolicyLaunch {
-            parameters: self.parameters.launch(),
-            food,
-            background,
-            occupational,
-            vulnerability,
-            cold_vulnerability,
         }
     }
 }
@@ -358,14 +307,6 @@ impl PopulationModel {
             Self::Cohorts => [households, 1],
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Stage {
-    Observation,
-    Requirements,
-    Diet,
-    Mortality,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

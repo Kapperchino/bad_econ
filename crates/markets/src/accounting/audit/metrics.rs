@@ -1,14 +1,19 @@
+use bad_econ_world::tables::Firm;
 use super::*;
 use bad_econ_compute::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
 use bad_econ_compute::parallel::workgroup::Reduction;
 use bad_econ_compute::parallel::workgroup::WorkgroupTree;
-use bad_econ_compute::system::{Kernel, Partitioning};
+use bad_econ_core::{
+    policy::Quantity,
+    table::{ColumnSpan, TableName},
+};
 use bad_econ_domain::{
     ActorRows, Economy, HousingState,
     codes::{WordCode, word_codes},
     enterprise::EnterpriseModel,
 };
 use bytemuck::{Pod, Zeroable};
+use std::sync::Arc;
 
 const METRIC_PLANE_WIDTH: u32 = PlaneProfile::WIDTH;
 const HOUSING_BUSINESS_TYPE: u32 = 3;
@@ -323,28 +328,21 @@ impl AuditBuffers {
 
     pub fn summarize(&self, input: AuditInput<'_>) -> Result<()> {
         input.check_actors();
-        let DeviceEconomy {
-            device,
-            state,
-            actors,
-            config,
-        } = input.economy;
+        let host = input.host;
+        let device = host.device();
         for set in &self.sets {
-            MetricSummary::launch_tiled(
-                device,
+            host.dispatch::<_, SummaryInput>(
+                measure_metrics,
                 dispatch(device.workgroup(), set.groups, set.ids.meta.num_elements()),
                 |_| SummaryInputLaunch {
-                    state: state.buffer_arg(),
-                    actors: actors.buffer_arg(),
-                    config: config.launch(),
                     spatial: input.spatial.buffer_arg(),
                     metrics: self.metrics.buffer_arg(),
                     ids: set.ids.buffer_arg(),
                     output: input.partials.buffer_arg(),
-                    control: input.control.buffer_arg(),
                     groups: set.groups as u32,
                     population: set.population,
                     reduction: set.reduction,
+                    cash: conserved_columns::<Cash>(host),
                 },
             );
         }
@@ -352,54 +350,91 @@ impl AuditBuffers {
             device,
             input.partials,
             input.summary,
-            input.control,
+            &host.core().faults,
             &self.groups,
         )
     }
 }
 
+fn conserved_columns<Q: Quantity>(host: &EconomyHost<'_>) -> Arc<[ColumnSpan]> {
+    let core = host.core();
+    core.policies.conserved[Q::NAME]
+        .held
+        .iter()
+        .map(|&column| core.table(Actor::NAME).layout.span(column))
+        .collect()
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct SummaryInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
     spatial: Words,
     metrics: Words,
     ids: Words,
     output: Words,
-    control: Box<[u32]>,
     groups: u32,
     #[cube(comptime)]
     population: MetricPopulation,
     #[cube(comptime)]
     reduction: MetricReduction,
+    #[cube(comptime)]
+    cash: Arc<[ColumnSpan]>,
 }
 
-struct MetricSummary;
-
-#[cube]
-impl Kernel for MetricSummary {
-    type Input = SummaryInput;
-
-    fn execute(mut input: SummaryInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let block = members.group;
-                if block < input.groups {
-                    let metric = input.ids.get(group.coord(LANES) as u32);
-                    let total = input.measure(metric, block, &members);
-                    if members.unit == 0 {
-                        let base = block * SummaryLayout::METRICS as u32 + metric;
-                        input.output.set_amount(
-                            base * comptime!(TICK_WORDS as u32),
-                            ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
-                        );
-                    }
+#[system(raw)]
+#[access(every(Actor, Firm))]
+fn measure_metrics(
+    books: Books,
+    mut control: Control,
+    input: Config<SummaryInput>,
+    space: &Partitioning,
+) {
+    let mut input = input.value;
+    for group in space {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            let block = members.group;
+            if block < input.groups {
+                let metric = input.ids.get(group.coord(LANES) as u32);
+                let total = input.measure(&books, &mut control.words, metric, block, &members);
+                if members.unit == 0 {
+                    let base = block * SummaryLayout::METRICS as u32 + metric;
+                    input.output.set_amount(
+                        base * comptime!(TICK_WORDS as u32),
+                        ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
+                    );
                 }
             }
         }
     }
+}
+
+#[cube]
+fn held_total(
+    ledger: &Ledger<'_>,
+    control: &mut [u32],
+    actor: u32,
+    #[comptime] columns: Arc<[ColumnSpan]>,
+) -> u64 {
+    let mut total = 0u64;
+    #[unroll]
+    for index in 0..comptime!(columns.len()) {
+        let span = comptime!(columns[index]);
+        for key in 0..comptime!(span.keys()) {
+            total = checked_sum(
+                total,
+                native(ledger.value_at(
+                    LedgerField::indexed(
+                        ledger.config,
+                        comptime!(span.start / span.words) + key,
+                        comptime!(span.column),
+                    ),
+                    actor,
+                )),
+                control,
+            );
+        }
+    }
+    total
 }
 
 #[cube]
@@ -453,23 +488,12 @@ impl Metric {
         control: &mut [u32],
         actor: u32,
         actor_kind: u32,
+        #[comptime] cash: Arc<[ColumnSpan]>,
     ) -> u64 {
         let config = ledger.config;
-        let mut amount = native(ledger.value_at(self.field, actor));
+        let mut amount = native(ledger.value_at(LedgerField::any(config, self.field), actor));
         match self.source {
-            Source::CASH => {
-                for coordinate in [
-                    Field::Escrow as u32,
-                    Field::PayrollReserve as u32,
-                    Field::TaxTreasury as u32,
-                    Field::ChargeTreasury as u32,
-                    Field::RentPending as u32,
-                    Field::DeliveryEscrow as u32,
-                ] {
-                    amount =
-                        checked_sum(amount, native(ledger.value_at(coordinate, actor)), control);
-                }
-            }
+            Source::CASH => amount = held_total(ledger, control, actor, cash),
             Source::INVENTORY => {
                 if actor_kind == self.field {
                     amount = checked_sum(
@@ -592,17 +616,14 @@ impl Metric {
 
 #[cube]
 impl SummaryInput {
-    fn firm_index_offset(&self) -> u32 {
-        SpatialSegments::new(
-            self.config.spatial_side * self.config.spatial_side,
-            self.config.actors,
-        )
-        .total(SpatialSegment::Firms)
+    fn firm_index_offset(config: &EconomyConfig) -> u32 {
+        SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors)
+            .total(SpatialSegment::Firms)
     }
 
-    fn members(&self, firms: u32) -> u32 {
+    fn members(&self, config: &EconomyConfig, firms: u32) -> u32 {
         match comptime!(self.population) {
-            MetricPopulation::Actors => self.config.actors,
+            MetricPopulation::Actors => config.actors,
             MetricPopulation::Firms => self.spatial.get(firms),
         }
     }
@@ -619,13 +640,22 @@ impl SummaryInput {
         }
     }
 
-    fn measure(&mut self, metric: u32, group: u32, members: &Members) -> u64 {
-        let ledger = Ledger::new(&self.state, &self.config);
-        let actors = self.actors.clone();
+    fn measure(
+        &self,
+        books: &Books,
+        control: &mut [u32],
+        metric: u32,
+        group: u32,
+        members: &Members,
+    ) -> u64 {
+        let EconomyView { ledger, actors } = EconomyView::of(books);
         let definition = Metric::of(&self.metrics, metric);
         let mut total = definition.identity();
-        let firms = self.firm_index_offset();
-        let end = min((group + 1) * TILE_ACTORS as u32, self.members(firms));
+        let firms = Self::firm_index_offset(&books.config);
+        let end = min(
+            (group + 1) * TILE_ACTORS as u32,
+            self.members(&books.config, firms),
+        );
         let mut member = group * TILE_ACTORS as u32 + members.unit;
         if definition.source == code_word::<Source>(Source::Field) {
             while member < end {
@@ -638,8 +668,8 @@ impl SummaryInput {
                 if selected {
                     total = checked_sum(
                         total,
-                        native(ledger.value_at(definition.field, actor)),
-                        &mut self.control,
+                        native(ledger.value_at(LedgerField::any(ledger.config, definition.field), actor)),
+                        control,
                     );
                 }
                 member += members.width;
@@ -656,12 +686,18 @@ impl SummaryInput {
                 selected = ledger.code::<EnterpriseState>(actor).is_trading();
             }
             if priced && selected {
-                selected = pricing::stocked::<Ledger>(&ledger, actor, actor_kind);
+                selected = pricing::stocked(&ledger, actor, actor_kind);
             }
             if selected {
-                let value =
-                    definition.value(&ledger, &actors, &mut self.control, actor, actor_kind);
-                total = combine_metrics(total, value, definition.reduction(), &mut self.control);
+                let value = definition.value(
+                    &ledger,
+                    &actors,
+                    control,
+                    actor,
+                    actor_kind,
+                    comptime!(self.cash.clone()),
+                );
+                total = combine_metrics(total, value, definition.reduction(), control);
             }
             if priced
                 && ledger
@@ -674,10 +710,15 @@ impl SummaryInput {
                     let first = select(global, 1, definition.kind);
                     let last = select(global, Good::COUNT as u32, definition.kind);
                     for good in first..last + 1 {
-                        if good != actor_kind && !equal(ledger.value_at(good, actor), zero()) {
+                        if good != actor_kind
+                            && !equal(
+                                ledger.good_value(GoodAccount::Inventory, good, actor),
+                                zero(),
+                            )
+                        {
                             let quote = ledger.number_at(
-                                pricing::retail_field(
-                                    &self.config,
+                                LedgerField::retail(
+                                    &books.config,
                                     good,
                                     comptime!(bad_econ_domain::RetailAccount::Quote),
                                 ),
@@ -690,12 +731,8 @@ impl SummaryInput {
                                     Source::PRICE_SQUARE => price * price,
                                     _ => price,
                                 };
-                                total = combine_metrics(
-                                    total,
-                                    amount,
-                                    definition.reduction(),
-                                    &mut self.control,
-                                );
+                                total =
+                                    combine_metrics(total, amount, definition.reduction(), control);
                             }
                         }
                     }
@@ -705,9 +742,9 @@ impl SummaryInput {
         }
         match comptime!(self.reduction) {
             MetricReduction::Shared => {
-                reduce_metric(total, definition.reduction(), &mut self.control, members)
+                reduce_metric(total, definition.reduction(), control, members)
             }
-            MetricReduction::PlaneSum => reduce_actor_sum(total, &mut self.control, members),
+            MetricReduction::PlaneSum => reduce_actor_sum(total, control, members),
         }
     }
 }

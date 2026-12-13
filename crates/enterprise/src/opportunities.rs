@@ -1,10 +1,11 @@
 use super::ENTRY_CAPITAL;
 use crate::placement::MerchantMarket;
 use anyhow::{Context, anyhow};
-use bad_econ_compute::storage::codes::{field_word, good_word};
+use bad_econ_compute::storage::codes::good_word;
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::words::*;
 use bad_econ_compute::system::Members;
+use bad_econ_domain::GoodAccount;
 use bad_econ_domain::{
     Field, Good, MillModel, Scenario, State, StoreNetwork, Technique,
     enterprise::{EnterpriseModel, EnterpriseState, MerchantSite},
@@ -12,6 +13,7 @@ use bad_econ_domain::{
     industry::Recipe,
 };
 use bad_econ_world::configuration::{EconomyConfig, MarketTables};
+use bad_econ_world::field::LedgerField;
 use bad_econ_world::policy::REVIEW_DAYS;
 use bad_econ_world::registry::request::{KernelRequest, RequestKind, RequestWord};
 use bad_econ_world::spatial::SpatialView;
@@ -269,7 +271,9 @@ fn input_price(
         for sample in 0..min(32u32, firms.firm_count()) {
             let supplier = firm_at(&firms, site + day * 17 + sample);
             let kind = economy.actors.kind(supplier).bits();
-            let stock = economy.ledger.value_at(good, supplier);
+            let stock = economy
+                .ledger
+                .good_value(GoodAccount::Inventory, good, supplier);
             if kind == good
                 && economy
                     .ledger
@@ -312,7 +316,7 @@ pub(super) fn prepare_quotes(
         for slot in 0..2u32 {
             let good = economy
                 .ledger
-                .number_at(field_word(Field::BasicFirstInput) + slot, source);
+                .number_at(LedgerField::member(config, Field::BasicFirstInput, slot), source);
             quotes.set(
                 cached_quote(config, source, slot),
                 input_price(economy, spatial, source, good, inputs, day),
@@ -413,15 +417,19 @@ pub(crate) fn discover(
             }
             let staple_store = !producer && kind == good_word(Good::Grain);
             let merchandise = select(staple_store, good_word(Good::Bread), kind);
-            let bread_quote = config.fields
-                - comptime!(bad_econ_domain::RetailAccount::FIELDS as u32)
-                + comptime!(Good::Bread.index() as u32);
+            let bread_quote = LedgerField::retail(
+                config,
+                good_word(Good::Bread),
+                comptime!(bad_econ_domain::RetailAccount::Quote),
+            );
             let price = select(
                 staple_store,
                 economy.ledger.number_at(bread_quote, source),
                 price,
             );
-            let stock = economy.ledger.value_at(merchandise, source);
+            let stock = economy
+                .ledger
+                .good_value(GoodAccount::Inventory, merchandise, source);
             let traded = kind == good_word(Good::Grain)
                 || kind == good_word(Good::Bread)
                 || kind == good_word(Good::Wood)

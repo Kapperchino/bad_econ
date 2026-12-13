@@ -1,6 +1,5 @@
-use super::cohorts;
-use super::tiles::*;
-use super::{LIVING, NO_WORKER, PersonLayout as P, PopulationModel, Stage};
+use super::tables::*;
+use super::{LIVING, NO_WORKER, PersonLayout as P, PopulationModel};
 use bad_econ_agents::{
     households::{
         DAY_MINUTES, NORMAL_WORK_MINUTES,
@@ -10,7 +9,7 @@ use bad_econ_agents::{
 };
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::{
-    codes::{Code, code_word, field_word, good_word},
+    codes::{Code, code_word, good_word},
     flags::{FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
@@ -23,6 +22,8 @@ use bad_econ_domain::{
 use bad_econ_world::state::*;
 use bad_econ_world::{
     configuration::{EconomyConfig, HouseholdMembers},
+    field::LedgerField,
+    host::Books,
     policy::POLICY_SCALE,
 };
 use cubecl::prelude::*;
@@ -321,25 +322,28 @@ struct HouseholdProfile {
     household_time: u32,
 }
 
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub(super) struct HouseholdTiles {
-    pub state: Words,
-    pub actors: ActorTable,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LaborRecords {
+    Cleared,
+    Kept,
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct HouseholdRegistry {
     pub people: People,
+    pub ranges: RangeTable,
     pub policy: PolicyTables,
-    pub births: Births,
-    pub samples: Samples,
+    pub births: Words,
+    #[cube(comptime)]
+    pub model: PopulationModel,
 }
 
 #[derive(CubeType)]
-struct HouseholdDay<'a> {
+pub(super) struct HouseholdDay<'a> {
     ledger: Ledger<'a>,
-    actors: ActorTable,
     people: People,
     policy: PolicyTables,
-    births: Births,
-    samples: Samples,
+    births: Words,
     day: u32,
     household: u32,
     members: MemberSpan,
@@ -353,23 +357,15 @@ struct HouseholdIncome {
 
 #[cube]
 impl<'a> HouseholdDay<'a> {
-    fn new(
-        config: &'a EconomyConfig,
-        tiles: &HouseholdTiles,
-        day: u32,
-        household: u32,
-        members: MemberSpan,
-    ) -> Self {
+    pub fn new(books: &'a Books, registry: &HouseholdRegistry, day: u32, household: u32) -> Self {
         HouseholdDay::<'a> {
-            ledger: Ledger::new(&tiles.state, config),
-            actors: tiles.actors.clone(),
-            people: tiles.people.clone(),
-            policy: tiles.policy.clone(),
-            births: tiles.births.clone(),
-            samples: tiles.samples.clone(),
+            ledger: Ledger::new(&books.words, &books.config),
+            people: registry.people.clone(),
+            policy: registry.policy.clone(),
+            births: registry.births.clone(),
             day,
             household,
-            members,
+            members: registry.ranges.span(household),
         }
     }
 
@@ -400,7 +396,7 @@ impl<'a> HouseholdDay<'a> {
 
     fn profile(
         &mut self,
-        #[comptime] stage: Stage,
+        #[comptime] labor: LaborRecords,
         #[comptime] model: PopulationModel,
     ) -> HouseholdProfile {
         let config = self.ledger.config;
@@ -413,16 +409,12 @@ impl<'a> HouseholdDay<'a> {
             shortest_day: config.work_cap,
             household_time: 0,
         };
-        if comptime!(stage == Stage::Observation) {
-            self.births.set(self.household, 0);
-            self.set_number(Field::SplitPerson, 0);
-        }
         if comptime!(model == PopulationModel::Cohorts) {
             profile.living = self.number(Field::LivingMembers);
             for band in 0..AGE_BANDS {
                 profile.demand += u64::cast_from(
                     self.ledger
-                        .number_at(field_word(Field::Infants) + band, self.household),
+                        .number_at(LedgerField::member(config, Field::Infants, band), self.household),
                 ) * u64::cast_from(self.policy.food(band));
             }
             profile.demand *= u64::cast_from(config.household_need);
@@ -436,7 +428,7 @@ impl<'a> HouseholdDay<'a> {
             let index = self.members.start
                 + (offset + self.day % max(self.members.count, 1)) % max(self.members.count, 1);
             let mut person = self.people.at(index);
-            if comptime!(stage == Stage::Observation) {
+            if comptime!(labor == LaborRecords::Cleared) {
                 person.set_number(P::EMPLOYER, 0);
                 person.set_number(P::WORK, 0);
             }
@@ -461,8 +453,11 @@ impl<'a> HouseholdDay<'a> {
         profile
     }
 
-    fn observe(&mut self, profile: &HouseholdProfile) {
+    pub fn observe(&mut self, #[comptime] model: PopulationModel) {
         let config = self.ledger.config;
+        self.births.set(self.household, 0);
+        self.set_number(Field::SplitPerson, 0);
+        let profile = self.profile(LaborRecords::Cleared, model);
         self.set_number(Field::LivingMembers, profile.living);
         self.set_number(
             Field::HeatingNeed,
@@ -501,8 +496,9 @@ impl<'a> HouseholdDay<'a> {
         );
     }
 
-    fn after_labor(&mut self, profile: &HouseholdProfile) {
+    pub fn plan_diet(&mut self, #[comptime] model: PopulationModel) {
         let config = self.ledger.config;
+        let profile = self.profile(LaborRecords::Kept, model);
         let income = self.income();
         self.plan_food(
             income.salary,
@@ -511,8 +507,9 @@ impl<'a> HouseholdDay<'a> {
         );
     }
 
-    fn requirements(&mut self, profile: &HouseholdProfile) {
+    pub fn require_food(&mut self, #[comptime] model: PopulationModel) {
         let config = self.ledger.config;
+        let profile = self.profile(LaborRecords::Kept, model);
         let work = self.number(Field::Hours)
             + self.number(Field::CartageMinutes)
             + self.number(Field::HomeMinutes);
@@ -554,8 +551,11 @@ impl<'a> HouseholdDay<'a> {
         clippy::manual_range_contains,
         reason = "CubeCL lowers explicit runtime guards"
     )]
-    fn individual_mortality(&mut self, control: &mut [u32], mut living: u32) {
+    pub fn age_people(&mut self, control: &mut [u32], actors: &ActorTable, samples: &Samples) {
         let config = self.ledger.config;
+        let mut living = self
+            .profile(LaborRecords::Kept, PopulationModel::Individuals)
+            .living;
         let consumed = consumed_food(&self.ledger, self.household, control);
         let need = self.number(Field::NutritionNeed);
         let deficit = deficit_per_mille(need, consumed);
@@ -632,7 +632,7 @@ impl<'a> HouseholdDay<'a> {
                 let mut occupational = zero();
                 if employer > 0 && work > 0 {
                     let firm = employer - 1;
-                    let good = self.actors.kind(firm).bits();
+                    let good = actors.kind(firm).bits();
                     occupational = OccupationalExposure {
                         minutes: work,
                         condition: self.ledger.number(Field::EquipmentCondition, firm),
@@ -663,7 +663,7 @@ impl<'a> HouseholdDay<'a> {
                     self.policy.parameters.famine,
                     self.policy.vulnerability(group),
                 );
-                let draw = self.samples.draw(index, DEATH_DRAW);
+                let draw = samples.draw(index, DEATH_DRAW);
                 let cold = cold_risk(
                     cold_exposure,
                     self.policy.parameters.cold,
@@ -711,7 +711,7 @@ impl<'a> HouseholdDay<'a> {
                     && sex == 0
                     && cooldown == 0
                     && cause == LIVING;
-                let birth_draw = self.samples.draw(index, BIRTH_DRAW);
+                let birth_draw = samples.draw(index, BIRTH_DRAW);
                 let fertility = select(
                     comptime!(config.economy == Economy::Industrial)
                         && max(exposure, cold_exposure) > 0,
@@ -721,7 +721,7 @@ impl<'a> HouseholdDay<'a> {
                 if fertile && lt(birth_draw, fertility) && self.births.get(self.household) == 0 {
                     self.births.set(
                         self.household,
-                        1 + u32::cast_from(self.samples.person(index, TWIN_DRAW) >= 0.5),
+                        1 + u32::cast_from(samples.person(index, TWIN_DRAW) >= 0.5),
                     );
                     person.set_number(P::COOLDOWN, self.policy.parameters.spacing);
                 }
@@ -731,37 +731,6 @@ impl<'a> HouseholdDay<'a> {
             self.set(Field::CohortDelegate, delegate);
         }
         self.set_number(Field::LivingMembers, living);
-    }
-}
-
-#[cube]
-pub(super) fn advance(
-    config: &EconomyConfig,
-    tiles: &HouseholdTiles,
-    today: u32,
-    household: u32,
-    members: MemberSpan,
-    control: &mut [u32],
-    #[comptime] stage: Stage,
-    #[comptime] model: PopulationModel,
-) {
-    let mut day = HouseholdDay::new(config, tiles, today, household, members);
-    let profile = day.profile(stage, model);
-    match stage {
-        Stage::Observation => day.observe(&profile),
-        Stage::Diet => day.after_labor(&profile),
-        Stage::Requirements => day.requirements(&profile),
-        Stage::Mortality => match model {
-            PopulationModel::Cohorts => cohorts::advance(
-                &mut day.ledger,
-                &day.actors,
-                &day.policy,
-                &day.samples,
-                control,
-                household,
-            ),
-            PopulationModel::Individuals => day.individual_mortality(control, profile.living),
-        },
     }
 }
 

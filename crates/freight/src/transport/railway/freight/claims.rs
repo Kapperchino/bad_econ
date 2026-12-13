@@ -12,8 +12,80 @@ use bad_econ_compute::parallel::{
     sort::{BitonicStep, BitonicStepExpand, MergePasses, MergeRun, bitonic_network},
 };
 use bad_econ_compute::storage::rows::{RecordView, RecordViewMut};
-use bad_econ_compute::system::{Kernel, Partitioning, Tiling};
+use bad_econ_compute::system::Tiling;
+use bad_econ_core::{system, system::Config};
 pub use bad_econ_world::transport::rail::{SORT_TILE, SortMethod};
+use bad_econ_world::{
+    host::{Books, Control, EconomyHost},
+    tables::actor,
+};
+
+#[system(threads)]
+pub(super) fn count_freight_claims(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        ClaimCount::new(&settlement).run(members.item, &members);
+    }
+}
+
+#[system(threads)]
+#[access(reads(Actor::cartage_payable, Actor::delivery_escrow))]
+pub(super) fn total_freight_claims(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let mut settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        ClaimEmission::new(&settlement).tally(members.item, &members);
+    }
+    match comptime!(settlement.market.fusion) {
+        DispatchFusion::Fused => {
+            if members.item == 0 {
+                admit_bookings(
+                    &mut settlement.market.progress,
+                    &mut settlement.control.words,
+                    &settlement.market.terms,
+                    comptime!(settlement.market.execution),
+                );
+            }
+        }
+        DispatchFusion::Deferred => {}
+    }
+}
+
+#[system(threads)]
+#[access(reads(Actor::cartage_payable, Actor::delivery_escrow))]
+pub(super) fn emit_freight_claims(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        ClaimEmission::new(&settlement).emit(members.item, &members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn resolve_freight_claims(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        Resolution::new(&settlement).run(members.item);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum ClaimPass {
@@ -180,18 +252,15 @@ fn first_claim_at<'a>(claims: &'a Words, source: ClaimTable, resource: u32, coun
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct SortInput {
-    control: Box<[u32]>,
-    #[cube(comptime)]
-    execution: Execution,
+struct ClaimRuns {
     claims: Words,
     progress: Box<[u32]>,
     capacity: u32,
     source: u32,
     width: u32,
+    #[cube(comptime)]
+    execution: Execution,
 }
-
-struct ClaimSort;
 
 fn claim_passes(buffers: &FreightBuffers) -> MergePasses {
     let capacity = buffers.claim_capacity;
@@ -207,84 +276,60 @@ pub fn settlement_source(buffers: &FreightBuffers) -> u32 {
     claim_passes(buffers).output() as u32
 }
 
-pub fn sort_buffered(
-    device: &Device,
-    buffers: &FreightBuffers,
-    control: &CubeTensor,
-    execution: Execution,
-) {
+pub fn sort_buffered(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
     match buffers.claim_capacity {
         0 => (),
         _ => {
-            admit_immediate(device, buffers, control, execution);
-            sort_blocks(device, buffers, control, execution);
-            merge_passes(device, buffers, control, execution);
+            admit_immediate(host, buffers, execution);
+            sort_blocks(host, buffers, execution);
+            merge_passes(host, buffers, execution);
         }
     }
 }
 
-fn admit_immediate(
-    device: &Device,
-    buffers: &FreightBuffers,
-    control: &CubeTensor,
-    execution: Execution,
-) {
+fn admit_immediate(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
     match execution {
-        Execution::Immediate(_) => admit_claims(device, buffers, control, execution),
+        Execution::Immediate(_) => admit_claims(host, buffers, execution),
         Execution::Buffered(_) => (),
     }
 }
 
-fn sort_blocks(
-    device: &Device,
-    buffers: &FreightBuffers,
-    control: &CubeTensor,
-    execution: Execution,
-) {
+fn sort_blocks(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
     let tile = buffers.sorting.tile();
     match buffers.sorting {
-        SortMethod::Block2048 => {
-            ClaimBlocks::launch_tiled(
-                device,
-                Tiling::whole(ITEMS, buffers.claim_capacity.div_ceil(tile) * 256, 256)
-                    .indirect(&buffers.dispatches, DispatchSlot::BlockSort.word()),
-                |_| BlockInputLaunch {
-                    claims: buffers.claims.buffer_arg(),
-                    progress: buffers.progress.buffer_arg(),
-                    capacity: buffers.claim_capacity as u32,
-                    tile,
-                    control: control.buffer_arg(),
-                    execution,
-                },
-            );
-        }
+        SortMethod::Block2048 => host.dispatch::<_, ClaimTiles>(
+            sort_claim_tiles,
+            Tiling::whole(ITEMS, buffers.claim_capacity.div_ceil(tile) * 256, 256)
+                .indirect(&buffers.dispatches, DispatchSlot::BlockSort.word()),
+            |_| ClaimTilesLaunch {
+                claims: buffers.claims.buffer_arg(),
+                progress: buffers.progress.buffer_arg(),
+                capacity: buffers.claim_capacity as u32,
+                tile,
+                execution,
+            },
+        ),
         SortMethod::Merge => (),
     }
 }
 
-fn merge_passes(
-    device: &Device,
-    buffers: &FreightBuffers,
-    control: &CubeTensor,
-    execution: Execution,
-) {
+fn merge_passes(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
+    let workgroup = host.device().workgroup();
     claim_passes(buffers).for_each(|pass| {
-        ClaimSort::launch_tiled(
-            device,
+        host.dispatch::<_, ClaimRuns>(
+            merge_claim_runs,
             Tiling::whole(
                 ITEMS,
-                buffers.claim_capacity.div_ceil(device.workgroup() as usize)
-                    * device.workgroup() as usize,
-                device.workgroup(),
+                buffers.claim_capacity.div_ceil(workgroup as usize) * workgroup as usize,
+                workgroup,
             )
             .indirect(&buffers.dispatches, DispatchSlot::MergeSort.word()),
-            |_| SortInputLaunch {
+            |_| ClaimRunsLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
                 capacity: buffers.claim_capacity as u32,
                 source: pass.source as u32,
                 width: pass.width as u32,
-                control: control.buffer_arg(),
                 execution,
             },
         );
@@ -292,106 +337,79 @@ fn merge_passes(
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct BlockInput {
-    control: Box<[u32]>,
-    #[cube(comptime)]
-    execution: Execution,
+struct ClaimTiles {
     claims: Words,
     progress: Box<[u32]>,
     capacity: u32,
     #[cube(comptime)]
     tile: usize,
+    #[cube(comptime)]
+    execution: Execution,
 }
 
-struct ClaimBlocks;
-
-#[cube]
-impl Kernel for ClaimBlocks {
-    type Input = BlockInput;
-
-    fn execute(mut input: BlockInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let count = input.progress[CLAIM_COUNT];
-                let start = members.group * comptime!(input.tile as u32);
-                if start < count
-                    && execution_enabled(
-                        &input.progress,
-                        &input.control,
-                        comptime!(input.execution),
-                    )
-                {
-                    let mut extent = 1u32;
-                    while extent < min(count - start, comptime!(input.tile as u32)) {
-                        extent *= 2;
-                    }
-                    let source = ClaimTable::emitted(input.capacity);
-                    let mut keys = Shared::<[u64]>::new_slice(comptime!(input.tile));
-                    let mut indices = Shared::<[u32]>::new_slice(comptime!(input.tile));
-                    let mut slot = members.unit;
-                    while slot < extent {
-                        let position = start + slot;
-                        let mut key = u64::new(-1);
-                        let mut index = u32::new(comptime!(i64::from(u32::MAX)));
-                        if position < count {
-                            index = input.claims.get(source.word(position));
-                            let claim = Claim::load(&input.claims, index);
-                            key = pack_pair(claim.resource, claim.priority);
-                        }
-                        keys[slot as usize] = key;
-                        indices[slot as usize] = index;
-                        slot += members.width;
-                    }
-                    sync_cube();
-                    let mut tile = ClaimTile {
-                        keys,
-                        indices,
-                        extent,
-                    };
-                    bitonic_network::<ClaimTile>(&mut tile, extent, &members);
-                    let mut slot = members.unit;
-                    while slot < min(count - start, comptime!(input.tile as u32)) {
-                        input
-                            .claims
-                            .set(source.word(start + slot), tile.indices[slot as usize]);
-                        slot += members.width;
-                    }
-                }
+#[system(threads)]
+fn sort_claim_tiles(control: Control, tiles: Config<ClaimTiles>, members: Members) {
+    let mut input = tiles.value;
+    let count = input.progress[CLAIM_COUNT];
+    let start = members.group * comptime!(input.tile as u32);
+    if start < count
+        && execution_enabled(&input.progress, &control.words, comptime!(input.execution))
+    {
+        let mut extent = 1u32;
+        while extent < min(count - start, comptime!(input.tile as u32)) {
+            extent *= 2;
+        }
+        let source = ClaimTable::emitted(input.capacity);
+        let mut keys = Shared::<[u64]>::new_slice(comptime!(input.tile));
+        let mut indices = Shared::<[u32]>::new_slice(comptime!(input.tile));
+        let mut slot = members.unit;
+        while slot < extent {
+            let position = start + slot;
+            let mut key = u64::new(-1);
+            let mut index = u32::new(comptime!(i64::from(u32::MAX)));
+            if position < count {
+                index = input.claims.get(source.word(position));
+                let claim = Claim::load(&input.claims, index);
+                key = pack_pair(claim.resource, claim.priority);
             }
+            keys[slot as usize] = key;
+            indices[slot as usize] = index;
+            slot += members.width;
+        }
+        sync_cube();
+        let mut tile = ClaimTile {
+            keys,
+            indices,
+            extent,
+        };
+        bitonic_network::<ClaimTile>(&mut tile, extent, &members);
+        let mut slot = members.unit;
+        while slot < min(count - start, comptime!(input.tile as u32)) {
+            input
+                .claims
+                .set(source.word(start + slot), tile.indices[slot as usize]);
+            slot += members.width;
         }
     }
 }
 
-#[cube]
-impl Kernel for ClaimSort {
-    type Input = SortInput;
-
-    fn execute(mut input: SortInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let invocation = members.item;
-                let count = input.progress[CLAIM_COUNT];
-                if invocation < count
-                    && execution_enabled(
-                        &input.progress,
-                        &input.control,
-                        comptime!(input.execution),
-                    )
-                {
-                    let source = ClaimTable::at(input.source);
-                    let index = input.claims.get(source.word(invocation));
-                    let claim = Claim::load(&input.claims, index);
-                    let run = MergeRun::new(invocation, input.width, count);
-                    let low = claim_rank(&input.claims, source, claim, &run);
-                    input.claims.set(
-                        ClaimTable::merged(input.capacity, input.source).word(run.target(low)),
-                        index,
-                    );
-                }
-            }
-        }
+#[system(threads)]
+fn merge_claim_runs(control: Control, runs: Config<ClaimRuns>, members: Members) {
+    let mut input = runs.value;
+    let invocation = members.item;
+    let count = input.progress[CLAIM_COUNT];
+    if invocation < count
+        && execution_enabled(&input.progress, &control.words, comptime!(input.execution))
+    {
+        let source = ClaimTable::at(input.source);
+        let index = input.claims.get(source.word(invocation));
+        let claim = Claim::load(&input.claims, index);
+        let run = MergeRun::new(invocation, input.width, count);
+        let low = claim_rank(&input.claims, source, claim, &run);
+        input.claims.set(
+            ClaimTable::merged(input.capacity, input.source).word(run.target(low)),
+            index,
+        );
     }
 }
 
@@ -410,12 +428,12 @@ pub(super) struct ClaimLog {
 
 #[cube]
 impl ClaimLog {
-    pub(super) fn of(input: &FreightSettlementInput) -> ClaimLog {
+    pub(super) fn of(input: &FreightSettlement) -> ClaimLog {
         ClaimLog {
-            claims: input.claims.clone(),
-            progress: input.progress.clone(),
-            source: input.claim_source,
-            capacity: input.claim_capacity,
+            claims: input.market.claims.clone(),
+            progress: input.market.progress.clone(),
+            source: input.market.claim_source,
+            capacity: input.market.claim_capacity,
         }
     }
 
@@ -468,9 +486,9 @@ pub struct ClaimCount<'a> {
 
 #[cube]
 impl<'a> ClaimCount<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement) -> Self {
         ClaimCount::<'a> {
-            config: &input.config,
+            config: &input.books.config,
             index: ResourceIndex::of(input),
             resources: ResourceTable::of(input),
             log: ClaimLog::of(input),
@@ -503,9 +521,9 @@ pub struct Resolution<'a> {
 
 #[cube]
 impl<'a> Resolution<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement) -> Self {
         Resolution::<'a> {
-            config: &input.config,
+            config: &input.books.config,
             index: ResourceIndex::of(input),
             resources: ResourceTable::of(input),
             accounts: AccountTable::of(input),
@@ -565,21 +583,21 @@ pub struct ClaimEmission<'a> {
 
 #[cube]
 impl<'a> ClaimEmission<'a> {
-    pub(super) fn new(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn new(input: &'a FreightSettlement) -> Self {
         ClaimEmission::<'a> {
-            config: &input.config,
-            parameters: &input.parameters,
-            control: input.control.clone(),
-            spatial: input.spatial.clone(),
-            progress: input.progress.clone(),
+            config: &input.books.config,
+            parameters: &input.market.parameters,
+            control: input.control.words.clone(),
+            spatial: input.market.spatial.clone(),
+            progress: input.market.progress.clone(),
             queue: BookingQueue::of(input),
             bookings: Bookings::of(input),
             resources: ResourceTable::of(input),
             shares: ShareTable::of(input),
             staging: Staging::of(input),
             log: ClaimLog::of(input),
-            fusion: comptime!(input.fusion),
-            resource_selection: comptime!(input.resource_selection),
+            fusion: comptime!(input.market.fusion),
+            resource_selection: comptime!(input.market.resource_selection),
         }
     }
 

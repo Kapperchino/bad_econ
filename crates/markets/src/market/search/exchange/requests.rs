@@ -394,7 +394,7 @@ pub struct ExchangeRequests<'a> {
 
 #[cube]
 impl<'a> ExchangeRequests<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         ExchangeRequests::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -1031,5 +1031,129 @@ pub fn list_request(
         if job == 0 {
             tables.price_table[counter(config, comptime!(Counter::InitialOrders))] = jobs;
         }
+    }
+}
+
+#[system(raw)]
+#[access(reads(
+    Actor::basic_labor_minutes,
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::cartage_payable,
+    Actor::delivery_escrow,
+    Actor::demand,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::farm_hectares,
+    Actor::first_input,
+    Actor::food_need,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::input_ticks,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::occupied_plots,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(crate) fn request_listed_offers(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    let active = match comptime!(search.program.lanes) {
+        BrokerLanes::Plane => search.control[SEARCHES_WORD],
+        BrokerLanes::Serial => search.queued_groups(space),
+    };
+    for group in active_walk(space, active) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            if search.running() {
+                ExchangeRequests::new(&search).request(&members);
+            }
+        }
+        match comptime!(search.program.lanes) {
+            BrokerLanes::Plane => sync_cube(),
+            BrokerLanes::Serial => (),
+        }
+    }
+}
+
+#[system(threads)]
+pub(crate) fn enqueue_discoveries(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        ExchangeRequests::new(&search).enqueue(&members);
+    }
+}
+
+#[system(raw)]
+#[access(reads(
+    Actor::basic_labor_minutes,
+    Actor::basic_output_ticks,
+    Actor::cartage_payable,
+    Actor::delivery_escrow,
+    Actor::demand,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::farm_hectares,
+    Actor::first_input,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::grain_sales,
+    Actor::input_ticks,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::occupied_plots,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::wage
+))]
+pub(crate) fn discover_brokers(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    match comptime!(search.program.stage) {
+        SearchStage::Exchange(ExchangeStep::Discover(buyers)) => {
+            let active = match comptime!(buyers) {
+                SearchBuyers::BrokerRetries => retries(&search.config, &search.tables),
+                SearchBuyers::Prepared => discoveries(&search.config, &search.tables),
+            };
+            for group in active_walk(space, active) {
+                for unit in &group {
+                    let members = Members::of(space, &unit);
+                    if search.running() {
+                        ExchangeRequests::new(&search).discover(buyers, &members);
+                    }
+                }
+                sync_cube();
+            }
+        }
+        _ => (),
     }
 }

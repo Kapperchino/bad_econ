@@ -1,10 +1,10 @@
-use super::tiles::*;
+use super::tables::*;
 use super::*;
-use bad_econ_compute::storage::tiles::{CellMut, Row, Words};
+use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::words::*;
-use bad_econ_compute::system::{HOUSEHOLD, Kernel, Partitioning, RANGE_WORD};
+use bad_econ_compute::system::Members;
+use bad_econ_core::{system, system::Config};
 use bad_econ_world::registry::HouseholdFormation;
-use cubecl::tile::TileTensor;
 
 word_layout!(
     pub(super) struct FormationRecord {
@@ -26,17 +26,15 @@ impl From<&HouseholdFormation> for FormationRecord {
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct FormationInput {
-    pub(super) source: TileTensor<'static>,
-    pub(super) target: TileTensor<'static>,
-    pub(super) previous: TileTensor<'static>,
-    pub(super) ranges: TileTensor<'static>,
+    pub(super) source: People,
+    pub(super) target: People,
+    pub(super) previous: RangeTable,
+    pub(super) ranges: RangeTable,
     pub(super) formations: Words,
-    pub(super) faults: TileTensor<'static>,
+    pub(super) faults: Words,
     pub(super) count: u32,
     pub(super) formations_count: u32,
 }
-
-pub(super) struct HouseholdFormationSystem;
 
 #[derive(CubeType)]
 struct Formation {
@@ -68,55 +66,47 @@ impl Formation {
     }
 }
 
-#[cube]
-impl Kernel for HouseholdFormationSystem {
-    type Input = FormationInput;
-
-    fn execute(mut input: FormationInput, space: &Partitioning) {
-        let previous = input.previous.tile(space);
-        let ranges = RangeTable::of(&input.ranges.tile(space));
-        let records = input.formations;
-        let source = People::of(&input.source.tile(space));
-        let target = People::of(&input.target.tile_mut(space));
-        let faults = input.faults.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                let household = unit.origin(HOUSEHOLD) as u32;
-                if household < input.count {
-                    let formation = Formation::of(&records, input.formations_count, household);
-                    let destination = select(
-                        formation.parent == household,
-                        formation.household,
-                        household,
-                    );
-                    let leaving = destination != household;
-                    let span = Row::of(&previous.at(&unit), RANGE_WORD);
-                    let start = span.number(HouseholdRange::START);
-                    let mut retained = 0u32;
-                    let mut moved = 0u32;
-                    let mut fault = 0u32;
-                    for member in 0..span.number(HouseholdRange::COUNT) {
-                        let person = source.at(start + member);
-                        let selected = leaving
-                            && equal(person.amount(PersonLayout::IDENTITY), formation.person);
-                        let owner = select(selected, destination, household);
-                        let offset = select(selected, 0, retained);
-                        let valid = ranges.count(owner) > offset;
-                        if valid {
-                            let mut copy = target.at(ranges.start(owner) + offset);
-                            copy.copy_from(&person);
-                            copy.set_number(PersonLayout::HOUSEHOLD, owner);
-                        }
-                        fault |= u32::cast_from(
-                            !valid || (selected && person.number(PersonLayout::CAUSE) != LIVING),
-                        );
-                        retained += u32::cast_from(!selected);
-                        moved += u32::cast_from(selected);
-                    }
-                    fault |= u32::cast_from(moved != u32::cast_from(leaving));
-                    CellMut::of(faults.at(&unit)).set(fault);
-                }
+#[system(threads)]
+pub(super) fn split_households(mut input: Config<FormationInput>, members: Members) {
+    let household = members.item;
+    if household < input.value.count {
+        let formation = Formation::of(
+            &input.value.formations,
+            input.value.formations_count,
+            household,
+        );
+        let destination = select(
+            formation.parent == household,
+            formation.household,
+            household,
+        );
+        let leaving = destination != household;
+        let span = input.value.previous.span(household);
+        let mut retained = 0u32;
+        let mut moved = 0u32;
+        let mut fault = 0u32;
+        for member in 0..span.count {
+            let person = input.value.source.at(span.start + member);
+            let selected =
+                leaving && equal(person.amount(PersonLayout::IDENTITY), formation.person);
+            let owner = select(selected, destination, household);
+            let offset = select(selected, 0, retained);
+            let valid = input.value.ranges.count(owner) > offset;
+            if valid {
+                let mut copy = input
+                    .value
+                    .target
+                    .at(input.value.ranges.start(owner) + offset);
+                copy.copy_from(&person);
+                copy.set_number(PersonLayout::HOUSEHOLD, owner);
             }
+            fault |= u32::cast_from(
+                !valid || (selected && person.number(PersonLayout::CAUSE) != LIVING),
+            );
+            retained += u32::cast_from(!selected);
+            moved += u32::cast_from(selected);
         }
+        fault |= u32::cast_from(moved != u32::cast_from(leaving));
+        input.value.faults.set(household, fault);
     }
 }

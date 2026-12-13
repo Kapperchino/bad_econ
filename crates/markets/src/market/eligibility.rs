@@ -23,7 +23,9 @@ pub(crate) fn reserve(
     }
     if pricing::merchant(&economy.ledger, actor) {
         let available = market::search::exchange::capacity(&economy.ledger, actor);
-        let stock = economy.ledger.value_at(good, actor);
+        let stock = economy
+            .ledger
+            .good_value(GoodAccount::Inventory, good, actor);
         let protected = market::distribution::flour_reserve(tables, economy, actor, good);
         held = maximum(positive(stock, available), protected);
     }
@@ -57,7 +59,7 @@ pub(crate) fn offers(
     supplier(economy, actor, good)
         && lt(
             reserve(tables, economy, actor, good),
-            economy.ledger.value_at(trade_stock_field(good), actor),
+            economy.ledger.value_at(trade_stock_field(economy.ledger.config, good), actor),
         )
 }
 

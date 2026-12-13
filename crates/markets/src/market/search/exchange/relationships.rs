@@ -1,16 +1,8 @@
 use super::*;
 use crate::market::search::quotes::SearchLanes;
-use bad_econ_domain::{
-    CommercialAccount, RetailAccount, commerce::*, enterprise::CommercialNetworks,
-};
+use bad_econ_domain::{CommercialAccount, commerce::*, enterprise::CommercialNetworks};
 
 pub(super) const DESK_MINUTES: u64 = 15;
-
-#[cube]
-pub(crate) fn field(config: &EconomyConfig, #[comptime] account: CommercialAccount) -> u32 {
-    config.fields - comptime!((RetailAccount::FIELDS + CommercialAccount::FIELDS) as u32)
-        + comptime!(account as u32)
-}
 
 #[cube]
 pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
@@ -147,7 +139,7 @@ pub(crate) fn staffing(
     let fees = take_daily(tables, row + comptime!(EXPECTED_FEES));
     let history = &mut tables.commercial_mut().portfolios;
     let sold = ledger.value_at(
-        field(config, comptime!(CommercialAccount::BrokerageUnits)),
+        LedgerField::commercial(config, comptime!(CommercialAccount::BrokerageUnits)),
         broker,
     );
     let orders = history[row + comptime!(SETTLED_ORDERS)];
@@ -163,7 +155,7 @@ pub(crate) fn staffing(
     )
     .record(control);
     let earned = ledger.value_at(
-        field(config, comptime!(CommercialAccount::Commission)),
+        LedgerField::commercial(config, comptime!(CommercialAccount::Commission)),
         broker,
     );
     let viable = !lt(divide(maximum(earned, fees), wage), work);

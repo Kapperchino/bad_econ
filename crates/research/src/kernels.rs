@@ -1,52 +1,17 @@
 use super::{
-    capacity::Capacity, layout::KernelResearchConfig, monitor::Monitor, projects::Laboratories,
+    access::ResearchStore,
+    capacity::Capacity,
+    monitor::{Auditor, Tally},
+    projects::{Laboratories, Trials},
 };
-use bad_econ_compute::system::WORK;
-pub use bad_econ_compute::{
-    gpu::random::Stream,
-    system::{Kernel, Partitioning},
-};
+use bad_econ_compute::{storage::tiles::Words, system::Members};
+use bad_econ_core::{system, system::Config};
 use bad_econ_domain::{codes::word_codes, research::RESEARCH_SCALE};
+use bad_econ_world::{
+    host::{Books, Control},
+    tables::actor,
+};
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
-
-#[derive(Clone, Copy)]
-pub(super) enum StageOutput {
-    Shards,
-    Summary,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ResearchStage {
-    Opening,
-    ProductionReadiness,
-    MachineCapacity,
-    StockCapacity,
-    Strike,
-    Maintenance,
-    Attempt,
-    MachineClose,
-    StockClose,
-    Summary,
-    Audit,
-}
-
-impl ResearchStage {
-    pub(super) fn stream(self) -> Option<Stream> {
-        match self {
-            Self::Strike => Some(Stream::Strikes),
-            Self::Attempt => Some(Stream::Research),
-            _ => None,
-        }
-    }
-
-    pub(super) fn output(self) -> StageOutput {
-        match self {
-            Self::Summary => StageOutput::Shards,
-            _ => StageOutput::Summary,
-        }
-    }
-}
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,53 +71,124 @@ impl StrikeScore {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct ResearchInput {
-    pub main: TileTensor<'static>,
-    pub state: TileTensor<'static>,
-    pub config: KernelResearchConfig,
-    pub table: TileTensor<'static>,
-    pub samples: TileTensor<'static>,
-    pub output: TileTensor<'static>,
-    pub control: Box<[u32]>,
-    pub shards: u32,
-    #[cube(comptime)]
-    pub stage: ResearchStage,
+pub(super) struct TrialInput {
+    pub store: ResearchStore,
+    pub table: Words,
+    pub samples: Words,
 }
 
-pub(super) struct ResearchSystem;
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct SummaryInput {
+    pub store: ResearchStore,
+    pub output: Words,
+    pub shards: u32,
+}
 
-#[cube]
-impl Kernel for ResearchSystem {
-    type Input = ResearchInput;
+#[system(threads)]
+#[access(
+    reads(Actor::unscaled_produced),
+    writes(
+        Actor::active_method,
+        Actor::first_input,
+        Actor::input_ticks,
+        Actor::labor_minutes,
+        Actor::mill_steam_access,
+        Actor::output_ticks,
+        Actor::second_input
+    )
+)]
+pub(super) fn open_research(books: Books, store: Config<ResearchStore>, members: Members) {
+    let id = members.item as usize;
+    let mut laboratories = Laboratories::new(&books, &store.value);
+    let mut capacity = Capacity::new(&books, &store.value);
+    laboratories.select_method(id);
+    capacity.open_machine(id);
+    capacity.open_stock(id);
+    laboratories.open_project(id);
+}
 
-    fn execute(mut input: ResearchInput, space: &Partitioning) {
-        let stage = comptime!(input.stage);
-        let mut laboratories = Laboratories::new(&mut input, space);
-        let mut capacity = Capacity::new(&mut input, space);
-        let mut monitor = Monitor::new(&mut input, space);
-        let control: &mut [u32] = &mut input.control;
-        for group in space {
-            for unit in &group {
-                let id = unit.origin(WORK);
-                match stage {
-                    ResearchStage::Opening => {
-                        laboratories.select_method(id);
-                        capacity.open_machine(id);
-                        capacity.open_stock(id);
-                        laboratories.open_project(id);
-                    }
-                    ResearchStage::ProductionReadiness => laboratories.production_readiness(id),
-                    ResearchStage::MachineCapacity => capacity.machine_capacity(id),
-                    ResearchStage::StockCapacity => capacity.stock_capacity(id),
-                    ResearchStage::Strike => laboratories.strike(id),
-                    ResearchStage::Maintenance => capacity.maintain(id, control),
-                    ResearchStage::Attempt => laboratories.research(id, control),
-                    ResearchStage::MachineClose => capacity.close_machine(id, control),
-                    ResearchStage::StockClose => capacity.close_stock(id, control),
-                    ResearchStage::Summary => monitor.summarize(id, control),
-                    ResearchStage::Audit => monitor.audit(id, control),
-                }
-            }
-        }
-    }
+#[system(threads)]
+#[access(writes(Actor::plan, Actor::slots))]
+pub(super) fn require_mastered_methods(
+    books: Books,
+    store: Config<ResearchStore>,
+    members: Members,
+) {
+    Laboratories::new(&books, &store.value).production_readiness(members.item as usize);
+}
+
+#[system(threads)]
+#[access(writes(Actor::plan, Actor::slots))]
+pub(super) fn cap_machine_plans(books: Books, store: Config<ResearchStore>, members: Members) {
+    Capacity::new(&books, &store.value).machine_capacity(members.item as usize);
+}
+
+#[system(threads)]
+#[access(writes(Actor::plan, Actor::slots))]
+pub(super) fn cap_extraction_plans(books: Books, store: Config<ResearchStore>, members: Members) {
+    Capacity::new(&books, &store.value).stock_capacity(members.item as usize);
+}
+
+#[system(threads)]
+#[access(writes(Actor::time))]
+pub(super) fn call_strikes(books: Books, input: Config<TrialInput>, members: Members) {
+    Trials::new(&books, &input.value).strike(members.item as usize);
+}
+
+#[system(threads)]
+#[access(writes(Actor::inventory))]
+pub(super) fn maintain_machines(
+    books: Books,
+    mut control: Control,
+    store: Config<ResearchStore>,
+    members: Members,
+) {
+    Capacity::new(&books, &store.value).maintain(members.item as usize, &mut control.words);
+}
+
+#[system(threads)]
+#[access(writes(Actor::inventory, Actor::research_minutes, Actor::time))]
+pub(super) fn attempt_discoveries(
+    books: Books,
+    mut control: Control,
+    input: Config<TrialInput>,
+    members: Members,
+) {
+    Trials::new(&books, &input.value).research(members.item as usize, &mut control.words);
+}
+
+#[system(threads)]
+#[access(reads(Actor::plan, Actor::slots))]
+pub(super) fn wear_machines(
+    books: Books,
+    mut control: Control,
+    store: Config<ResearchStore>,
+    members: Members,
+) {
+    Capacity::new(&books, &store.value).close_machine(members.item as usize, &mut control.words);
+}
+
+#[system(threads)]
+#[access(reads(Actor::plan, Actor::slots))]
+pub(super) fn regrow_stocks(
+    books: Books,
+    mut control: Control,
+    store: Config<ResearchStore>,
+    members: Members,
+) {
+    Capacity::new(&books, &store.value).close_stock(members.item as usize, &mut control.words);
+}
+
+#[system(threads)]
+pub(super) fn summarize_research(
+    mut control: Control,
+    input: Config<SummaryInput>,
+    members: Members,
+) {
+    Tally::new(&input.value).summarize(members.item as usize, &mut control.words);
+}
+
+#[system(threads)]
+pub(super) fn audit_research(mut control: Control, store: Config<ResearchStore>, members: Members) {
+    Auditor::new(&store.value).audit(members.item as usize, &mut control.words);
 }

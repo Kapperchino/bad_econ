@@ -12,10 +12,7 @@ pub(crate) mod tests {
     use crate::registry::request::{HouseholdSplit, RequestKind, RequestWord};
     use anyhow::{Context, Result};
     use bad_econ_compute::testing::device;
-    use bad_econ_compute::{
-        Device,
-        storage::layout::{decode, encode},
-    };
+    use bad_econ_compute::Device;
     use bad_econ_domain::{
         Experiment, FirmSeed, HouseholdLiquidity, HouseholdSeed, PerGood, Population, Position,
         Scenario, ScenarioConfig, State, Technique,
@@ -67,13 +64,13 @@ pub(crate) mod tests {
 
     fn propose(simulation: &Simulation, device: &Device, day: u32) {
         super::propose(
-            DeviceEconomy {
+            &DeviceEconomy {
                 device,
                 ..simulation.world.gpu()
-            },
+            }
+            .hosted(&simulation.world.economy.control, day),
             &simulation.world.economy.spatial,
             records(simulation),
-            day,
         );
     }
 
@@ -192,18 +189,11 @@ pub(crate) mod tests {
                         );
                     }
                 }
-                device.write(
-                    &actual.world.economy.state,
-                    bytemuck::cast_slice(&encode(&bad_econ_compute::gpu::tensor::state_values(
-                        &initial.values,
-                        initial.actors.len(),
-                        actual.world.economy.config.state_stride as usize,
-                    ))),
-                );
+                actual.world.write_state(&initial.values);
                 propose(&actual, &device, day);
-                let values = decode(&device.read(&actual.world.economy.state)?);
+                let values = actual.world.read_state()?;
                 let start =
-                    Field::MoveTarget as usize * actual.world.economy.config.state_stride as usize;
+                    Field::MoveTarget as usize * actual.world.metadata.actors.len();
                 let targets = &values[start..start + scenario.config().households as usize];
                 assert!(targets[100..].iter().all(|&target| target == 0));
                 let farm_moves = (64..100)
@@ -312,18 +302,11 @@ pub(crate) mod tests {
             );
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             simulation.world.economy.config.household_rent = 1;
-            device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&bad_econ_compute::gpu::tensor::state_values(
-                    &state.values,
-                    state.actors.len(),
-                    simulation.world.economy.config.state_stride as usize,
-                ))),
-            );
+            simulation.world.write_state(&state.values);
             propose(&simulation, &device, 1);
-            let values = decode(&device.read(&simulation.world.economy.state)?);
+            let values = simulation.world.read_state()?;
             let start =
-                Field::MoveTarget as usize * simulation.world.economy.config.state_stride as usize;
+                Field::MoveTarget as usize * simulation.world.metadata.actors.len();
             Ok(values[start..start + landlord].to_vec())
         };
         let ordinary = targets(TopEmployerRent::Ordinary)?;
@@ -411,10 +394,7 @@ pub(crate) mod tests {
             }
             let mut founding_days = vec![0u64; pooled.len()];
             for day in 1..=30 {
-                device.write(
-                    &simulation.world.economy.state,
-                    bytemuck::cast_slice(&encode(&initial.values)),
-                );
+                simulation.world.write_state(&initial.values);
                 propose(&simulation, &device, day);
                 let requests = device.read(&simulation.enterprise_requests)?;
                 founding_days
@@ -501,13 +481,10 @@ pub(crate) mod tests {
                 initial.set(Field::inventory(good), firm, stock);
                 initial.set(Field::Demand, firm, demand);
             }
-            device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&initial.values)),
-            );
+            simulation.world.write_state(&initial.values);
             propose(&simulation, &device, 1);
-            let values = decode(&device.read(&simulation.world.economy.state)?);
-            let stride = simulation.world.economy.config.state_stride as usize;
+            let values = simulation.world.read_state()?;
+            let stride = simulation.world.metadata.actors.len();
             let producers = (0..scenario.config().households as usize)
                 .filter(|&owner| {
                     values[Field::InvestmentGood as usize * stride + owner]
@@ -600,13 +577,10 @@ pub(crate) mod tests {
                     _ => (),
                 }
             }
-            device.write(
-                &actual.world.economy.state,
-                bytemuck::cast_slice(&encode(&initial.values)),
-            );
+            actual.world.write_state(&initial.values);
             propose(&actual, &device, day);
-            let values = decode(&device.read(&actual.world.economy.state)?);
-            let stride = actual.world.economy.config.state_stride as usize;
+            let values = actual.world.read_state()?;
+            let stride = actual.world.metadata.actors.len();
             let producers = (0..scenario.config().households as usize)
                 .filter(|&owner| {
                     crate::registry::request::RequestWord::from_bits(

@@ -1,13 +1,13 @@
-use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand};
+use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand, day::DayTurn};
 use crate::{Simulation, Trace};
 use anyhow::{Context, Result, anyhow};
 use bad_econ_compute::storage::layout::*;
-use bad_econ_domain::{arithmetic::add, *};
+use bad_econ_domain::*;
 use bad_econ_economy::{
     faults::{ClaimCapacityDemand, StapleCapacityDemand},
     market::feedback,
     recovery::CopyDirection,
-    subsystem::{Slot, Step},
+    subsystem::phase_name,
     transport::{BookingExecution, TransportRuntime},
 };
 use bad_econ_routing::Modes;
@@ -16,13 +16,13 @@ use std::time::Instant;
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PhaseChecks {
+pub(crate) enum PhaseChecks {
     Immediate,
     Batched,
 }
 
 impl PhaseChecks {
-    fn carries_faults(self, phase: Phase) -> bool {
+    pub fn carries_faults(self, phase: Phase) -> bool {
         self == Self::Batched
             && matches!(
                 phase,
@@ -141,59 +141,10 @@ impl<'a> Lifecycle<'a> {
         trace: Trace,
         checks: PhaseChecks,
     ) -> Result<PhaseEvidence> {
-        let mut evidence = PhaseEvidence::default();
-        let step = |slot| Step { phase, slot, trace };
-        self.run_slot(step(Slot::Prepare), &mut evidence)?;
-        if checks.carries_faults(phase) {
-            self.simulation
-                .world
-                .device
-                .clear_except_fault(&self.simulation.world.economy.control);
-        } else {
-            self.simulation.world.faults().clear();
-        }
-        self.run_slot(step(Slot::Open), &mut evidence)?;
-        self.run_slot(step(Slot::Main), &mut evidence)?;
-        match phase {
-            Phase::AccountsDecisions => self.simulation.world.faults().check(),
-            Phase::Audit => self.audit_day(),
-            _ => Ok(()),
-        }?;
-        self.run_slot(step(Slot::Close), &mut evidence)?;
-        match (checks, phase) {
-            (
-                PhaseChecks::Immediate,
-                Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose,
-            ) => self.simulation.world.faults().check(),
-            _ => Ok(()),
-        }?;
-        Ok(evidence)
-    }
-
-    fn run_slot(&mut self, step: Step, evidence: &mut PhaseEvidence) -> Result<()> {
-        let Simulation {
-            world, subsystems, ..
-        } = &mut *self.simulation;
-        subsystems
-            .each()
-            .into_iter()
-            .try_for_each(|subsystem| subsystem.step(world, step, evidence))
-    }
-
-    fn audit_day(&mut self) -> Result<()> {
-        self.simulation.snapshot = self
-            .simulation
-            .observer()
-            .observe_with_control(bad_econ_economy::accounting::audit::RingValidation::Occupied)?;
-        self.simulation.world.clock.day = add(self.simulation.world.clock.day, 1)?;
-        self.simulation.snapshot.day = self.simulation.world.clock.day;
-        self.simulation.snapshot.weather = self
-            .simulation
-            .world
-            .scenario
-            .weather(self.simulation.world.clock.day);
-        self.simulation.enterprises().commit_enterprises()?;
-        Ok(())
+        self.simulation.turn = DayTurn::new(phase, trace, checks);
+        let schedule = self.simulation.schedule.clone();
+        schedule.run_phase(phase_name(phase), self.simulation)?;
+        Ok(std::mem::take(&mut self.simulation.turn.evidence))
     }
 
     pub(crate) fn advance(&mut self) -> Result<()> {

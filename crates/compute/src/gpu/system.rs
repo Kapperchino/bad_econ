@@ -9,6 +9,7 @@ use cubecl::tile::space::{CubeOrder, PlaneOrder};
 use cubecl::tile::{Dimension, Launcher, Levels, Region, Space, TileTensorLaunch, Walk};
 
 pub use cubecl::tile::Partitioning;
+pub type PartitioningExpand = <Partitioning as CubeType>::ExpandType;
 
 const PERSISTENT_GROUPS_PER_CORE: usize = 32;
 pub const DISPATCH_WORDS: usize = 3;

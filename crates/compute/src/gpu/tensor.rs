@@ -9,23 +9,6 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
-pub fn state_values(values: &[u64], actors: usize, stride: usize) -> std::borrow::Cow<'_, [u64]> {
-    if stride == actors {
-        std::borrow::Cow::Borrowed(values)
-    } else {
-        std::borrow::Cow::Owned(
-            values
-                .chunks_exact(actors)
-                .flat_map(|field| {
-                    field
-                        .iter()
-                        .copied()
-                        .chain(std::iter::repeat_n(0, stride - actors))
-                })
-                .collect(),
-        )
-    }
-}
 
 pub fn same_buffer(recorded: &CubeTensor, current: &CubeTensor) -> bool {
     (

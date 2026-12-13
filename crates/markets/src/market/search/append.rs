@@ -3,7 +3,6 @@ use crate::flags;
 use crate::scratch::{TailSlot, block_slot, tail_slot};
 use bad_econ_compute::gpu::device::MAX_WORKGROUP_SIZE;
 use bad_econ_compute::parallel::ScanMode;
-use bad_econ_compute::system::{Kernel, Partitioning};
 
 pub const APPEND_RUN: u32 = 16;
 
@@ -179,7 +178,7 @@ pub struct AppendLists<'a> {
 
 #[cube]
 impl<'a> AppendLists<'a> {
-    pub(super) fn of(input: &'a SearchInput) -> Self {
+    pub(super) fn of(input: &'a MarketSearch) -> Self {
         AppendLists::<'a> {
             config: &input.config,
             spatial: input.spatial.clone(),
@@ -764,7 +763,6 @@ fn boundary_domain(control: &[u32], actors: u32, #[comptime] set: BoundarySet) -
 pub struct BoundaryInput {
     pub scratch: Words,
     pub searches: Words,
-    pub control: Box<[u32]>,
     pub dispatches: Words,
     pub actors: u32,
     pub preparation_resets: u32,
@@ -778,99 +776,96 @@ pub struct BoundaryInput {
     pub shape: orders::DispatchShape,
 }
 
-pub struct AppendBoundary;
-
-#[cube]
-impl Kernel for AppendBoundary {
-    type Input = BoundaryInput;
-
-    #[allow(
-        clippy::single_match,
-        reason = "CubeCL expands match on comptime options but not if let"
-    )]
-    fn execute(input: BoundaryInput, space: &Partitioning) {
-        let scratch = input.scratch;
-        let mut searches = input.searches;
-        let mut tiles = orders::DispatchTiles::shaped(
-            input.control,
-            input.dispatches,
-            input.preparation_resets,
-            comptime!(input.shape),
+#[system(threads)]
+pub fn gather_prepared_buyers(control: Control, input: Config<BoundaryInput>, members: Members) {
+    let input = input.value;
+    let scratch = input.scratch;
+    let mut searches = input.searches;
+    let mut tiles = orders::DispatchTiles::shaped(
+        control.words,
+        input.dispatches,
+        input.preparation_resets,
+        comptime!(input.shape),
+    );
+    let set = comptime!(input.set.set());
+    let first = comptime!(set.first());
+    let second = comptime!(set.second(input.collection));
+    let latch = parallel::reduce::<u32>(
+        tiles.control[LATCH_WORD],
+        comptime!(Reduction::Maximum),
+        &members,
+    );
+    let domain = boundary_domain(&tiles.control, input.actors, comptime!(input.set));
+    let primary = AppendGather::new(
+        input.actors,
+        domain,
+        first,
+        comptime!(input.scan),
+        comptime!(input.collection),
+        comptime!(CountWriter::Boundary),
+    );
+    if latch == 0 {
+        gather_appended(
+            &scratch,
+            &mut searches,
+            &mut tiles.control,
+            &primary,
+            &members,
         );
-        let set = comptime!(input.set.set());
-        let first = comptime!(set.first());
-        let second = comptime!(set.second(input.collection));
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let latch = parallel::reduce::<u32>(
-                    tiles.control[LATCH_WORD],
-                    comptime!(Reduction::Maximum),
-                    &members,
-                );
-                let domain = boundary_domain(&tiles.control, input.actors, comptime!(input.set));
-                let primary = AppendGather::new(
+        match comptime!(second) {
+            Some(list) => {
+                sync_cube();
+                let secondary = AppendGather::new(
                     input.actors,
                     domain,
-                    first,
+                    list,
                     comptime!(input.scan),
                     comptime!(input.collection),
                     comptime!(CountWriter::Boundary),
                 );
-                if latch == 0 {
-                    gather_appended(
-                        &scratch,
-                        &mut searches,
-                        &mut tiles.control,
-                        &primary,
-                        &members,
-                    );
-                    match comptime!(second) {
-                        Some(list) => {
-                            sync_cube();
-                            let secondary = AppendGather::new(
-                                input.actors,
-                                domain,
-                                list,
-                                comptime!(input.scan),
-                                comptime!(input.collection),
-                                comptime!(CountWriter::Boundary),
-                            );
-                            gather_appended(
-                                &scratch,
-                                &mut searches,
-                                &mut tiles.control,
-                                &secondary,
-                                &members,
-                            );
-                        }
-                        None => (),
-                    }
-                }
-                if members.group == 0 {
-                    primary.settle(&scratch, &mut tiles.control, latch, &members);
-                    match comptime!(second) {
-                        Some(list) => AppendGather::new(
-                            input.actors,
-                            domain,
-                            list,
-                            comptime!(input.scan),
-                            comptime!(input.collection),
-                            comptime!(CountWriter::Boundary),
-                        )
-                        .settle(
-                            &scratch,
-                            &mut tiles.control,
-                            latch,
-                            &members,
-                        ),
-                        None => (),
-                    }
-                    if members.unit == 0 {
-                        tiles.store_dispatches();
-                    }
-                }
+                gather_appended(
+                    &scratch,
+                    &mut searches,
+                    &mut tiles.control,
+                    &secondary,
+                    &members,
+                );
             }
+            None => (),
+        }
+    }
+    if members.group == 0 {
+        primary.settle(&scratch, &mut tiles.control, latch, &members);
+        match comptime!(second) {
+            Some(list) => AppendGather::new(
+                input.actors,
+                domain,
+                list,
+                comptime!(input.scan),
+                comptime!(input.collection),
+                comptime!(CountWriter::Boundary),
+            )
+            .settle(&scratch, &mut tiles.control, latch, &members),
+            None => (),
+        }
+        if members.unit == 0 {
+            tiles.store_dispatches();
+        }
+    }
+}
+
+#[system(threads)]
+pub(super) fn gather_staged_items(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        match comptime!(search.program.stage) {
+            SearchStage::Append(set) => AppendLists::of(&search).append_step(set, &members),
+            _ => (),
         }
     }
 }

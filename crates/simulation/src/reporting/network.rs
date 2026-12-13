@@ -1,10 +1,7 @@
 use crate::Simulation;
 use anyhow::Result;
-use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
 use bad_econ_domain::ColumnIndex;
-use bad_econ_domain::network::{
-    ColumnReader, Geometry, NetworkProbe, NetworkSample, Observation,
-};
+use bad_econ_domain::network::{ColumnReader, Geometry, NetworkProbe, NetworkSample, Observation};
 use bad_econ_economy::recovery::CopyDirection;
 use std::ops::Range;
 
@@ -15,12 +12,7 @@ struct DeviceColumns<'a> {
 impl ColumnReader for DeviceColumns<'_> {
     fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
         let world = &self.simulation.world;
-        let stride = world.economy.config.state_stride as usize;
-        Ok(decode(&world.device.read_range(
-            &world.economy.state,
-            (column.get() * stride + rows.start) * TICK_WORDS,
-            rows.len() * TICK_WORDS,
-        )?))
+        world.read_column(column, rows)
     }
 
     fn portfolios(&mut self) -> Result<Vec<u32>> {

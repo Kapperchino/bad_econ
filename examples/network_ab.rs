@@ -15,7 +15,11 @@ struct Arguments {
     baseline: Vec<PathBuf>,
     #[arg(long, value_delimiter = ',')]
     candidate: Vec<PathBuf>,
-    #[arg(long, value_delimiter = ',', default_value = "Grain,Flour,Bread,Flax,Linen,Cloth,Wood,Tools")]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_value = "Grain,Flour,Bread,Flax,Linen,Cloth,Wood,Tools"
+    )]
     goods: Vec<String>,
 }
 
@@ -54,7 +58,8 @@ fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
 }
 
 fn read(path: &Path, from: u64, to: u64) -> Result<Totals> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     text.lines()
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_str::<Value>(line).map_err(anyhow::Error::from))
@@ -78,7 +83,10 @@ fn read(path: &Path, from: u64, to: u64) -> Result<Totals> {
                 ]
                 .into_iter()
                 .for_each(|field| {
-                    totals.add(format!("{good:?}.{field}"), number(flow, &[field]).unwrap_or(0.0));
+                    totals.add(
+                        format!("{good:?}.{field}"),
+                        number(flow, &[field]).unwrap_or(0.0),
+                    );
                 });
                 ["median_excess_ppm", "violation_ppm", "slope_ppm"]
                     .into_iter()
@@ -92,7 +100,9 @@ fn read(path: &Path, from: u64, to: u64) -> Result<Totals> {
                     .for_each(|field| {
                         number(flow, &["positions", field])
                             .into_iter()
-                            .for_each(|value| totals.add(format!("{good:?}.positions.{field}"), value));
+                            .for_each(|value| {
+                                totals.add(format!("{good:?}.positions.{field}"), value)
+                            });
                     });
                 let tiers = &sample["structure"]["tiers"][index];
                 ["direct", "one", "two", "deeper", "unreached"]
@@ -144,9 +154,15 @@ fn metrics(totals: &Totals, goods: &[Good]) -> Vec<(String, Option<f64>)> {
         let key = |field: &str| format!("{good:?}.{field}");
         let sum = |field: &str| totals.sum(&key(field));
         let tiers = ["direct", "one", "two", "deeper", "unreached"];
-        let tier_total = tiers.iter().map(|tier| sum(&format!("tiers.{tier}"))).sum::<f64>();
+        let tier_total = tiers
+            .iter()
+            .map(|tier| sum(&format!("tiers.{tier}")))
+            .sum::<f64>();
         [
-            (key("resale_multiplier"), ratio(sum("resold"), sum("produced"))),
+            (
+                key("resale_multiplier"),
+                ratio(sum("resold"), sum("produced")),
+            ),
             (
                 key("middleman_share"),
                 ratio(sum("final_resold"), sum("final_resold") + sum("final_made")),
@@ -154,15 +170,30 @@ fn metrics(totals: &Totals, goods: &[Good]) -> Vec<(String, Option<f64>)> {
             (key("flow_depth"), ratio(sum("resold"), sum("final_resold"))),
             (
                 key("reseller_stock_share"),
-                ratio(sum("stock_resellers"), sum("stock_resellers") + sum("stock_makers")),
+                ratio(
+                    sum("stock_resellers"),
+                    sum("stock_resellers") + sum("stock_makers"),
+                ),
             ),
             (key("unmet_per_resold"), ratio(sum("unmet"), sum("resold"))),
-            (key("gap_excess_ppm"), totals.mean(&key("gaps.median_excess_ppm"))),
-            (key("gap_violation_ppm"), totals.mean(&key("gaps.violation_ppm"))),
+            (
+                key("gap_excess_ppm"),
+                totals.mean(&key("gaps.median_excess_ppm")),
+            ),
+            (
+                key("gap_violation_ppm"),
+                totals.mean(&key("gaps.violation_ppm")),
+            ),
             (key("gap_slope_ppm"), totals.mean(&key("gaps.slope_ppm"))),
             (key("trial_positions"), totals.mean(&key("positions.trial"))),
-            (key("trading_positions"), totals.mean(&key("positions.trading"))),
-            (key("liquidating_positions"), totals.mean(&key("positions.liquidating"))),
+            (
+                key("trading_positions"),
+                totals.mean(&key("positions.trading")),
+            ),
+            (
+                key("liquidating_positions"),
+                totals.mean(&key("positions.liquidating")),
+            ),
         ]
         .into_iter()
         .chain(tiers.into_iter().map(move |tier| {
@@ -182,10 +213,20 @@ fn metrics(totals: &Totals, goods: &[Good]) -> Vec<(String, Option<f64>)> {
         "active",
     ]
     .into_iter()
-    .map(|field| (format!("structure.{field}"), totals.mean(&format!("structure.{field}"))));
+    .map(|field| {
+        (
+            format!("structure.{field}"),
+            totals.mean(&format!("structure.{field}")),
+        )
+    });
     let shopping = ["mean_distance", "p90_distance", "reseller_ppm"]
         .into_iter()
-        .map(|field| (format!("shopping.{field}"), totals.mean(&format!("shopping.{field}"))));
+        .map(|field| {
+            (
+                format!("shopping.{field}"),
+                totals.mean(&format!("shopping.{field}")),
+            )
+        });
     let margins = (0..5).map(|bin| {
         (
             format!("margin_ppm.rivals_bin_{bin}"),
@@ -195,7 +236,11 @@ fn metrics(totals: &Totals, goods: &[Good]) -> Vec<(String, Option<f64>)> {
             ),
         )
     });
-    per_good.chain(structure).chain(shopping).chain(margins).collect()
+    per_good
+        .chain(structure)
+        .chain(shopping)
+        .chain(margins)
+        .collect()
 }
 
 fn median(values: &mut [f64]) -> Option<f64> {
@@ -235,16 +280,29 @@ fn main() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let names = pairs
         .first()
-        .map(|(baseline, _)| baseline.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+        .map(|(baseline, _)| {
+            baseline
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
-    println!("metric\tbaseline_median\tcandidate_median\tdiff_median\tup\tdown\tper_run(baseline→candidate)");
+    println!(
+        "metric\tbaseline_median\tcandidate_median\tdiff_median\tup\tdown\tper_run(baseline→candidate)"
+    );
     names.iter().enumerate().for_each(|(index, name)| {
         let values = pairs
             .iter()
             .map(|(baseline, candidate)| (baseline[index].1, candidate[index].1))
             .collect::<Vec<_>>();
-        let mut before = values.iter().filter_map(|(value, _)| *value).collect::<Vec<_>>();
-        let mut after = values.iter().filter_map(|(_, value)| *value).collect::<Vec<_>>();
+        let mut before = values
+            .iter()
+            .filter_map(|(value, _)| *value)
+            .collect::<Vec<_>>();
+        let mut after = values
+            .iter()
+            .filter_map(|(_, value)| *value)
+            .collect::<Vec<_>>();
         let mut diffs = values
             .iter()
             .filter_map(|(baseline, candidate)| Some(candidate.as_ref()? - baseline.as_ref()?))

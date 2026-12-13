@@ -1,5 +1,4 @@
 use bad_econ_economy::prelude::*;
-use bad_econ_economy::stage::EconomyStage;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -8,6 +7,7 @@ pub(crate) mod tests {
     use anyhow::{Context, Result};
     use bad_econ_compute::testing::device;
     use bad_econ_domain::{Checkpoint, Experiment, Market, Scenario};
+    use bad_econ_economy::phases::actors;
 
     #[derive(Clone, Copy, Debug)]
     enum WageDecision {
@@ -51,12 +51,7 @@ pub(crate) mod tests {
             Market::Labor,
             initial.actors.len(),
         )?;
-        sim.markets_ref().context().run_stage(
-            EconomyStage::Local,
-            initial.actors.len(),
-            &posting,
-            &sim.subsystems.economy.market.work.proposals,
-        );
+        actors::advance(&sim.world.hosted()?, posting.phase);
         sim.world.faults().check()?;
         let mut stressed = sim.download()?;
         assert_eq!(stressed.get(Field::Wage, mill), 5);
@@ -66,12 +61,7 @@ pub(crate) mod tests {
         stressed.set(Field::Slots, mill, 0);
         let saved = serde_json::to_vec(&Checkpoint::new(&scenario, &stressed)?)?;
         let mut restored = Simulation::from_checkpoint(serde_json::from_slice(&saved)?, device)?;
-        restored.markets_ref().context().run_stage(
-            EconomyStage::Local,
-            initial.actors.len(),
-            &posting,
-            &restored.subsystems.economy.market.work.proposals,
-        );
+        actors::advance(&restored.world.hosted()?, posting.phase);
         restored.world.faults().check()?;
         let recovered = restored.download()?;
         assert_eq!(recovered.get(Field::Wage, mill), 17);
@@ -210,11 +200,7 @@ pub(crate) mod tests {
                 }
                 let rows = initial.actors.len();
                 let stride = sim.world.economy.config.state_stride as usize;
-                let values =
-                    bad_econ_compute::gpu::tensor::state_values(&initial.values, rows, stride);
-                sim.world
-                    .device
-                    .write(&sim.world.economy.state, bytemuck::cast_slice(&values));
+                sim.world.write_state(&initial.values);
                 let params = match case.decision {
                     WageDecision::Hiring => sim.markets_ref().context().first_round_parameters(
                         Phase::Proposal,
@@ -231,11 +217,11 @@ pub(crate) mod tests {
                         params
                     }
                 };
-                sim.markets_ref().context().run_stage(
-                    EconomyStage::Local,
-                    rows,
-                    &params,
-                    &sim.subsystems.economy.market.work.proposals,
+                actors::advance(
+                    &sim.world
+                        .gpu()
+                        .hosted(&sim.world.economy.control, params.day),
+                    params.phase,
                 );
                 sim.world.faults().check()?;
                 let word = (Field::Wage as usize * stride + firm) * TICK_WORDS + LOW_WORD;

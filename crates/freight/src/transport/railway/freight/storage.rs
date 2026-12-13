@@ -82,7 +82,7 @@ fn progress_buffer(device: &Device, actors: usize, regions: usize) -> CubeTensor
     device.tensor(&vec![0; CLAIM_TALLIES + claim_groups * TICK_WORDS])
 }
 
-pub fn admission_terms(buffers: &FreightBuffers, device: &Device) -> AdmissionTermsLaunch {
+pub(super) fn admission_terms(buffers: &FreightBuffers, device: &Device) -> AdmissionTermsLaunch {
     AdmissionTermsLaunch {
         capacity: buffers.claim_capacity as u32,
         tile: buffers.sorting.tile() as u32,
@@ -90,7 +90,7 @@ pub fn admission_terms(buffers: &FreightBuffers, device: &Device) -> AdmissionTe
     }
 }
 
-pub fn share_start(buffers: &FreightBuffers) -> usize {
+pub(super) fn share_start(buffers: &FreightBuffers) -> usize {
     buffers.accounts.meta.num_elements() / ACCOUNT_WORDS * FREIGHT_QUEUE_WORDS
 }
 

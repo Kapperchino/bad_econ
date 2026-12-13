@@ -245,7 +245,7 @@ pub fn sort(
         }
         if members.unit == 0 {
             ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
-                ScratchRegion::SORTED_MEMBERS,
+                ScratchRegion::SortedMembers,
                 count,
                 prefix.total,
             );
@@ -256,7 +256,7 @@ pub fn sort(
                 let saved = Columns::<ConsumerColumn>::new(&*searches, config.actors)
                     .get(ConsumerColumn::SavedDirectory, position);
                 ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
-                    ScratchRegion::SORTED_MEMBERS,
+                    ScratchRegion::SortedMembers,
                     position,
                     saved,
                 );
@@ -276,7 +276,7 @@ pub fn sort(
             while position < count {
                 let member = u32::cast_from(sorted[position as usize]);
                 ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
-                    ScratchRegion::SORTED_MEMBERS,
+                    ScratchRegion::SortedMembers,
                     position,
                     member,
                 );
@@ -324,7 +324,7 @@ fn write_bound(
     }
     while position < span.end {
         let member = Columns::<ScratchRegion>::new(&*scratch, config.actors)
-            .get(ScratchRegion::SORTED_MEMBERS, position);
+            .get(ScratchRegion::SortedMembers, position);
         let supply = index::Supply::load(&*scratch, member);
         stocked += u32::cast_from(supply.offered);
         if (supply.offered || supply.producer) && supply.quote > 0 {
@@ -473,7 +473,7 @@ impl<'a> EmptySuppliers<'a> {
                 count == 0,
                 0u32,
                 Columns::<ScratchRegion>::new(self.scratch, self.config.actors)
-                    .get(ScratchRegion::SORTED_MEMBERS, count),
+                    .get(ScratchRegion::SortedMembers, count),
             );
         }
         stocked
@@ -486,8 +486,8 @@ impl<'a> EmptySuppliers<'a> {
         while low < high {
             let middle = (low + high) / 2;
             let regions = Columns::<ScratchRegion>::new(self.scratch, self.config.actors);
-            let member = regions.get(ScratchRegion::SORTED_MEMBERS, middle);
-            let key = regions.get(ScratchRegion::EMPTY_KEYS, member);
+            let member = regions.get(ScratchRegion::SortedMembers, middle);
+            let key = regions.get(ScratchRegion::EmptyKeys, member);
             if key < target {
                 low = middle + 1;
             } else {
@@ -532,7 +532,7 @@ impl<'a> EmptySuppliers<'a> {
         let rotation = buyer.rotation % max(count, 1);
         for position in block * BLOCK..min((block + 1) * BLOCK, count) {
             let member = Columns::<ScratchRegion>::new(scratch, config.actors)
-                .get(ScratchRegion::SORTED_MEMBERS, position);
+                .get(ScratchRegion::SortedMembers, position);
             let supply = index::Supply::load(scratch, member);
             let seller = sellers.seller(member);
             let empty_listing = supply.empty_listing();
@@ -790,5 +790,46 @@ impl<'a> EmptySuppliers<'a> {
             cache.set(cash_high, buyer.cash.extract(HIGH_WORD));
         }
         offer
+    }
+}
+
+#[system(threads)]
+pub(super) fn order_shops_by_location(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let mut search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        sort(
+            &search.config,
+            &search.spatial,
+            &mut search.scratch,
+            &mut search.searches,
+            comptime!(search.parameters.scan),
+            comptime!(search.program.options.directory),
+            &members,
+        );
+    }
+}
+
+#[system(threads)]
+pub(super) fn bound_empty_shops(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let mut search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        bounds(
+            &search.actors,
+            &search.config,
+            &search.spatial,
+            &mut search.scratch,
+            comptime!(search.parameters.scan),
+            &members,
+        );
     }
 }

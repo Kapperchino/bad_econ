@@ -19,7 +19,7 @@ pub struct PriceLists<'a> {
 
 #[cube]
 impl<'a> PriceLists<'a> {
-    pub(crate) fn new(input: &'a SearchInput) -> Self {
+    pub(crate) fn new(input: &'a MarketSearch) -> Self {
         PriceLists::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -358,6 +358,62 @@ impl Pickup {
             trip: select(known, self.known.trip, self.any.trip),
             best: select(known, self.known.best, self.any.best),
             rank: select(known, self.known.rank, self.any.rank),
+        }
+    }
+}
+
+#[system(threads)]
+pub(super) fn order_shops_by_price(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        PriceLists::new(&search).order(&members);
+    }
+}
+
+#[system(threads)]
+pub(super) fn list_shop_prices(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        PriceLists::new(&search).list(&members);
+    }
+}
+
+#[system(threads)]
+#[access(
+    reads(
+        Actor::cash,
+        Actor::grain_quote,
+        Actor::grain_sales,
+        Actor::inventory,
+        Actor::pipeline,
+        Actor::price,
+        Firm::retail_quote,
+        Actor::sales
+    ),
+    writes(Actor::bread_shop, Actor::food_access)
+)]
+pub(super) fn match_ranked_shops(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        if PriceLists::new(&search).indexed() {
+            PriceLists::new(&search).search(&members);
+        } else {
+            RetailSearch::new(&search).match_offers(&members);
         }
     }
 }

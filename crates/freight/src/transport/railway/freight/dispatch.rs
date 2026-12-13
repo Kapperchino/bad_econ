@@ -1,16 +1,25 @@
-use super::owners::used_share_chunks;
+use super::booking::{choose_freight_carriers, commit_freight_bookings};
+use super::capacity::{
+    open_freight_bookings, release_freight_capacity, settle_freight_accounts,
+    snapshot_freight_budgets,
+};
+use super::claims::{
+    count_freight_claims, emit_freight_claims, resolve_freight_claims, total_freight_claims,
+};
+use super::compaction::queue_freight_bookings;
+use super::owners::{fold_freight_claims, fold_freight_commits, used_share_chunks};
 use super::storage;
 use super::*;
 use crate::spatial::{SpatialSegment, SpatialSegments};
 use bad_econ_compute::storage::rows::WordWindow;
-use bad_econ_compute::system::{Kernel, Partitioning, Tiling};
+use bad_econ_compute::system::Tiling;
+use bad_econ_core::{system, system::Config};
+use bad_econ_world::host::{Books, Control, EconomyHost};
 
 #[derive(CubeType, CubeLaunch)]
-struct DispatchInput {
-    control: Box<[u32]>,
+struct DispatchPlan {
     progress: Box<[u32]>,
     workgroup: u32,
-    config: EconomyConfig,
     parameters: FreightParameters,
     spatial: Words,
     #[cube(comptime)]
@@ -19,83 +28,63 @@ struct DispatchInput {
 
 pub use crate::transport::ResourceSelection;
 
-struct FreightDispatch;
-
-#[cube]
-impl Kernel for FreightDispatch {
-    type Input = DispatchInput;
-
-    fn execute(mut input: DispatchInput, space: &Partitioning) {
-        input.parameters.refresh(&input.config);
-        for group in space {
-            for _unit in &group {
-                let active = input.control[CONSTRUCTED_EVENTS_WORD];
-                let layout = FreightParticipants::new(
-                    &input.config,
-                    &input.spatial,
-                    input.parameters.good,
-                    active,
-                    comptime!(input.resource_selection),
-                );
-                let resources =
-                    layout.sellers + layout.carriers + input.config.transport.rail.region_count;
-                let routed = comptime!(input.resource_selection != ResourceSelection::RoutedInputs)
-                    || input.control[crate::flags::NETWORK_BOOKING_WORD] > 0;
-                if !routed {
-                    input.progress[comptime!(Wave::Initial.progress())] = 0;
-                    input.progress[comptime!(Wave::Retry.progress())] = 0;
-                }
-                set_dispatch(
-                    &mut input.progress,
-                    DispatchSlot::Resource,
-                    select(routed, ceildiv(max(resources, 1), input.workgroup), 0),
-                );
-                let initialized = select(
-                    routed,
-                    ceildiv(max(max(resources, active), 1), input.workgroup),
-                    0,
-                );
-                set_dispatch(&mut input.progress, DispatchSlot::Initialize, initialized);
-                set_dispatch(&mut input.progress, DispatchSlot::RetryResource, 0u32);
-                set_dispatch(
-                    &mut input.progress,
-                    DispatchSlot::QueueScatter,
-                    max(initialized, 1),
-                );
-            }
-        }
+#[system(threads)]
+fn plan_freight_dispatches(books: Books, control: Control, plan: Config<DispatchPlan>) {
+    let mut input = plan.value;
+    input.parameters.refresh(&books.config);
+    let active = control.words[CONSTRUCTED_EVENTS_WORD];
+    let layout = FreightParticipants::new(
+        &books.config,
+        &input.spatial,
+        input.parameters.good,
+        active,
+        comptime!(input.resource_selection),
+    );
+    let resources = layout.sellers + layout.carriers + books.config.transport.rail.region_count;
+    let routed = comptime!(input.resource_selection != ResourceSelection::RoutedInputs)
+        || control.words[crate::flags::NETWORK_BOOKING_WORD] > 0;
+    if !routed {
+        input.progress[comptime!(Wave::Initial.progress())] = 0;
+        input.progress[comptime!(Wave::Retry.progress())] = 0;
     }
+    set_dispatch(
+        &mut input.progress,
+        DispatchSlot::Resource,
+        select(routed, ceildiv(max(resources, 1), input.workgroup), 0),
+    );
+    let initialized = select(
+        routed,
+        ceildiv(max(max(resources, active), 1), input.workgroup),
+        0,
+    );
+    set_dispatch(&mut input.progress, DispatchSlot::Initialize, initialized);
+    set_dispatch(&mut input.progress, DispatchSlot::RetryResource, 0u32);
+    set_dispatch(
+        &mut input.progress,
+        DispatchSlot::QueueScatter,
+        max(initialized, 1),
+    );
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct QueueInput {
+struct QueuePlan {
     progress: Box<[u32]>,
-    control: Box<[u32]>,
     workgroup: u32,
     chunks: u32,
     #[cube(comptime)]
     execution: Execution,
 }
 
-struct FreightQueue;
-
-#[cube]
-impl Kernel for FreightQueue {
-    type Input = QueueInput;
-
-    fn execute(mut input: QueueInput, space: &Partitioning) {
-        for group in space {
-            for _unit in &group {
-                queue_bookings(
-                    &mut input.progress,
-                    &input.control,
-                    input.workgroup,
-                    input.chunks,
-                    comptime!(input.execution),
-                );
-            }
-        }
-    }
+#[system(threads)]
+fn plan_booking_dispatches(control: Control, plan: Config<QueuePlan>) {
+    let mut input = plan.value;
+    queue_bookings(
+        &mut input.progress,
+        &control.words,
+        input.workgroup,
+        input.chunks,
+        comptime!(input.execution),
+    );
 }
 
 #[cube]
@@ -216,39 +205,18 @@ pub struct AdmissionTerms {
     pub(super) workgroup: u32,
 }
 
-pub(super) struct SettleFreight;
-
-#[cube]
-impl Kernel for SettleFreight {
-    type Input = FreightSettlementInput;
-
-    fn execute(mut input: FreightSettlementInput, space: &Partitioning) {
-        input.parameters.refresh(&input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
-                    input.settle_freight(members.item, &members);
-                }
-                input.settle_fused(&members);
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct FreightLaunch<'a> {
     pub spatial: &'a CubeTensor,
     pub proposals: &'a CubeTensor,
     pub scratch: &'a CubeTensor,
-    pub control: &'a CubeTensor,
     pub parameters: &'a EconomyParameters,
 }
 
 #[cfg(any(test, feature = "testing"))]
-pub fn launch(economy: DeviceEconomy<'_>, work: FreightLaunch<'_>, stage: Stage) {
+pub fn launch(host: &EconomyHost<'_>, work: FreightLaunch<'_>, stage: Stage) {
     launch_buffered(
-        economy,
+        host,
         work,
         stage,
         Execution::Immediate(Wave::Initial),
@@ -257,90 +225,122 @@ pub fn launch(economy: DeviceEconomy<'_>, work: FreightLaunch<'_>, stage: Stage)
 }
 
 pub fn launch_buffered(
-    DeviceEconomy {
-        device,
-        state,
-        actors,
-        config,
-    }: DeviceEconomy<'_>,
-    FreightLaunch {
-        spatial,
-        proposals,
-        scratch,
-        control,
-        parameters,
-    }: FreightLaunch<'_>,
+    host: &EconomyHost<'_>,
+    work: FreightLaunch<'_>,
     stage: Stage,
     execution: Execution,
     resource_selection: ResourceSelection,
 ) {
+    let device = host.device();
+    let config = host.config();
     let buffers = &config.transport.rail.freight;
     if let Stage::Snapshot = stage {
-        FreightDispatch::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-            DispatchInputLaunch {
-                control: control.buffer_arg(),
+        host.dispatch::<_, DispatchPlan>(
+            plan_freight_dispatches,
+            Tiling::whole(ITEMS, 1, 1),
+            |_| DispatchPlanLaunch {
                 progress: buffers.progress.buffer_arg(),
                 workgroup: device.workgroup(),
-                config: config.launch(),
-                parameters: parameters.into(),
-                spatial: spatial.buffer_arg(),
+                parameters: work.parameters.into(),
+                spatial: work.spatial.buffer_arg(),
                 resource_selection,
-            }
-        });
+            },
+        );
     }
     match StageRoute::from(stage) {
-        StageRoute::SortClaims => claims::sort_buffered(device, buffers, control, execution),
-        StageRoute::AdmitClaims => admit_claims(device, buffers, control, execution),
-        StageRoute::Queue => {
-            FreightQueue::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| QueueInputLaunch {
+        StageRoute::SortClaims => claims::sort_buffered(host, buffers, execution),
+        StageRoute::AdmitClaims => admit_claims(host, buffers, execution),
+        StageRoute::Queue => host.dispatch::<_, QueuePlan>(
+            plan_booking_dispatches,
+            Tiling::whole(ITEMS, 1, 1),
+            |_| QueuePlanLaunch {
                 progress: buffers.progress.buffer_arg(),
-                control: control.buffer_arg(),
                 workgroup: device.workgroup(),
                 chunks: buffers.share_chunks as u32,
                 execution,
-            })
-        }
+            },
+        ),
         StageRoute::Kernel(stage) => {
-            let fusion = DispatchFusion::of(execution, ClaimStorage::new(config));
+            let settlement = SettlementLaunch {
+                host,
+                work,
+                execution,
+                fusion: DispatchFusion::of(execution, ClaimStorage::new(config)),
+                resource_selection: match resource_selection {
+                    ResourceSelection::RoutedInputs => ResourceSelection::MarketSuppliers,
+                    selection => selection,
+                },
+            };
             std::iter::once(&stage)
                 .chain(stage.followups())
-                .for_each(|&kernel| {
-                    SettleFreight::launch_tiled(
-                        device,
-                        settlement_dispatch(device, config, parameters, kernel, execution, fusion),
-                        |_| FreightSettlementInputLaunch {
-                            state: state.buffer_arg(),
-                            actors: actors.buffer_arg(),
-                            spatial: spatial.buffer_arg(),
-                            config: config.launch(),
-                            proposals: proposals.buffer_arg(),
-                            scratch: scratch.buffer_arg(),
-                            control: control.buffer_arg(),
-                            resources: buffers.resources.buffer_arg(),
-                            accounts: buffers.accounts.buffer_arg(),
-                            bookings: buffers.bookings.buffer_arg(),
-                            queue: buffers.queue.buffer_arg(),
-                            claims: buffers.claims.buffer_arg(),
-                            claim_source: claims::settlement_source(buffers),
-                            claim_capacity: buffers.claim_capacity as u32,
-                            progress: buffers.progress.buffer_arg(),
-                            share_start: storage::share_start(buffers) as u32,
-                            share_chunks: buffers.share_chunks as u32,
-                            terms: storage::admission_terms(buffers, device),
-                            parameters: parameters.into(),
-                            stage: kernel,
-                            fusion,
-                            resource_selection: match resource_selection {
-                                ResourceSelection::RoutedInputs => {
-                                    ResourceSelection::MarketSuppliers
-                                }
-                                selection => selection,
-                            },
-                            execution,
-                        },
-                    )
-                });
+                .for_each(|&kernel| settlement.launch(kernel));
         }
+    }
+}
+
+struct SettlementLaunch<'a> {
+    host: &'a EconomyHost<'a>,
+    work: FreightLaunch<'a>,
+    execution: Execution,
+    fusion: DispatchFusion,
+    resource_selection: ResourceSelection,
+}
+
+impl SettlementLaunch<'_> {
+    fn launch(&self, stage: KernelStage) {
+        match stage {
+            KernelStage::Snapshot => self.run(stage, snapshot_freight_budgets),
+            KernelStage::Initialize => self.run(stage, open_freight_bookings),
+            KernelStage::Queue => self.run(stage, queue_freight_bookings),
+            KernelStage::Propose => self.run(stage, choose_freight_carriers),
+            KernelStage::Fold(SharePhase::Claims) => self.run(stage, fold_freight_claims),
+            KernelStage::CountClaims => self.run(stage, count_freight_claims),
+            KernelStage::ClaimTotal => self.run(stage, total_freight_claims),
+            KernelStage::EmitClaims => self.run(stage, emit_freight_claims),
+            KernelStage::Resolve => self.run(stage, resolve_freight_claims),
+            KernelStage::Commit => self.run(stage, commit_freight_bookings),
+            KernelStage::Fold(SharePhase::Commit) => self.run(stage, fold_freight_commits),
+            KernelStage::Release => self.run(stage, release_freight_capacity),
+            KernelStage::Accounts => self.run(stage, settle_freight_accounts),
+        }
+    }
+
+    fn run<S: bad_econ_core::system::System>(&self, stage: KernelStage, system: S) {
+        let device = self.host.device();
+        let config = self.host.config();
+        let buffers = &config.transport.rail.freight;
+        let parameters = self.work.parameters;
+        self.host.dispatch::<_, FreightMarket>(
+            system,
+            settlement_dispatch(
+                device,
+                config,
+                parameters,
+                stage,
+                self.execution,
+                self.fusion,
+            ),
+            |_| FreightMarketLaunch {
+                spatial: self.work.spatial.buffer_arg(),
+                proposals: self.work.proposals.buffer_arg(),
+                scratch: self.work.scratch.buffer_arg(),
+                resources: buffers.resources.buffer_arg(),
+                accounts: buffers.accounts.buffer_arg(),
+                bookings: buffers.bookings.buffer_arg(),
+                queue: buffers.queue.buffer_arg(),
+                claims: buffers.claims.buffer_arg(),
+                claim_source: claims::settlement_source(buffers),
+                claim_capacity: buffers.claim_capacity as u32,
+                progress: buffers.progress.buffer_arg(),
+                share_start: storage::share_start(buffers) as u32,
+                share_chunks: buffers.share_chunks as u32,
+                terms: storage::admission_terms(buffers, device),
+                parameters: parameters.into(),
+                fusion: self.fusion,
+                resource_selection: self.resource_selection,
+                execution: self.execution,
+            },
+        );
     }
 }
 
@@ -486,48 +486,32 @@ impl FreightParticipants {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct AdmissionInput {
-    control: Box<[u32]>,
+struct ClaimAdmission {
     progress: Box<[u32]>,
     terms: AdmissionTerms,
     #[cube(comptime)]
     execution: Execution,
 }
 
-pub fn admit_claims(
-    device: &Device,
-    buffers: &FreightBuffers,
-    control: &CubeTensor,
-    execution: Execution,
-) {
-    FreightAdmission::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-        AdmissionInputLaunch {
-            control: control.buffer_arg(),
+#[system(threads)]
+fn admit_freight_claims(mut control: Control, admission: Config<ClaimAdmission>) {
+    let mut input = admission.value;
+    admit_bookings(
+        &mut input.progress,
+        &mut control.words,
+        &input.terms,
+        comptime!(input.execution),
+    );
+}
+
+pub fn admit_claims(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
+    host.dispatch::<_, ClaimAdmission>(admit_freight_claims, Tiling::whole(ITEMS, 1, 1), |_| {
+        ClaimAdmissionLaunch {
             progress: buffers.progress.buffer_arg(),
-            terms: storage::admission_terms(buffers, device),
+            terms: storage::admission_terms(buffers, host.device()),
             execution,
         }
     });
-}
-
-struct FreightAdmission;
-
-#[cube]
-impl Kernel for FreightAdmission {
-    type Input = AdmissionInput;
-
-    fn execute(mut input: AdmissionInput, space: &Partitioning) {
-        for group in space {
-            for _unit in &group {
-                admit_bookings(
-                    &mut input.progress,
-                    &mut input.control,
-                    &input.terms,
-                    comptime!(input.execution),
-                );
-            }
-        }
-    }
 }
 
 #[derive(CubeType)]
@@ -544,15 +528,15 @@ pub struct ResourceIndex<'a> {
 
 #[cube]
 impl<'a> ResourceIndex<'a> {
-    pub(super) fn of(input: &'a FreightSettlementInput) -> Self {
+    pub(super) fn of(input: &'a FreightSettlement) -> Self {
         ResourceIndex::<'a> {
-            actors: input.actors.clone(),
-            spatial: input.spatial.clone(),
-            config: &input.config,
-            scratch: input.scratch.clone(),
-            control: input.control.clone(),
-            parameters: &input.parameters,
-            resource_selection: comptime!(input.resource_selection),
+            actors: input.books.actors.clone(),
+            spatial: input.market.spatial.clone(),
+            config: &input.books.config,
+            scratch: input.market.scratch.clone(),
+            control: input.control.words.clone(),
+            parameters: &input.market.parameters,
+            resource_selection: comptime!(input.market.resource_selection),
         }
     }
 

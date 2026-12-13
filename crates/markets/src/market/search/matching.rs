@@ -61,7 +61,7 @@ pub struct SupplierMatching<'a> {
 
 #[cube]
 impl<'a> SupplierMatching<'a> {
-    pub(super) fn new(input: &'a SearchInput) -> Self {
+    pub(super) fn new(input: &'a MarketSearch) -> Self {
         SupplierMatching::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -743,4 +743,67 @@ pub fn record_purchase(
         record_success(config.actors, &*searches, successes, parameters, id);
     }
     record_wide_order(control, parameters, quantity);
+}
+
+#[system(raw)]
+#[access(reads(
+    Actor::basic_labor_minutes,
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::cartage_payable,
+    Actor::delivery_escrow,
+    Actor::demand,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::farm_hectares,
+    Actor::first_input,
+    Actor::food_need,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::input_ticks,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::occupied_plots,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(super) fn match_suppliers(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    space: &Partitioning,
+) {
+    let search = MarketSearch::open(books, control, input.value);
+    match comptime!(search.program.stage) {
+        SearchStage::Match(plan) => {
+            let active = match comptime!(search.program.options.buyers) {
+                SearchBuyers::BrokerRetries => exchange::retries(&search.config, &search.tables),
+                SearchBuyers::Prepared => {
+                    orders::job_count(&search.control, comptime!(plan.queue.count_word()))
+                }
+            };
+            for group in active_walk(space, active) {
+                for unit in &group {
+                    let members = Members::of(space, &unit);
+                    if search.running() {
+                        SupplierMatching::new(&search).match_suppliers(plan, &members);
+                    }
+                }
+                sync_cube();
+            }
+        }
+        _ => (),
+    }
 }

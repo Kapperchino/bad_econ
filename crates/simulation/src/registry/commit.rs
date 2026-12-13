@@ -76,17 +76,9 @@ impl<'a> EnterpriseCommit<'a> {
         &self,
         grown: &bad_econ_demography::DemographyRuntime,
     ) -> Result<PopulationObservation> {
-        grown.remap_workers_from(
-            &self.simulation.world.device,
-            &self.simulation.world.economy.state,
-            self.simulation.world.economy.config.state_stride,
-            &self.simulation.subsystems.demography,
-        );
-        grown.observation(
-            &self.simulation.world.device,
-            &self.simulation.world.economy.state,
-            &self.simulation.world.economy.config,
-        )
+        let host = self.simulation.world.hosted()?;
+        grown.remap_workers_from(&host, &self.simulation.subsystems.demography);
+        grown.observation(&host)
     }
 
     pub(crate) fn grow_births(
@@ -94,7 +86,7 @@ impl<'a> EnterpriseCommit<'a> {
         births: &[PendingRecord],
     ) -> Result<bad_econ_demography::DemographyRuntime> {
         self.simulation.subsystems.demography.grow_births(
-            &self.simulation.world.device,
+            &self.simulation.world.hosted()?,
             births,
             self.simulation.world.metadata.next_identity,
             &self.simulation.subsystems.economy.market.work.scratch,
@@ -108,10 +100,9 @@ impl<'a> EnterpriseCommit<'a> {
             scratch: &self.simulation.subsystems.economy.market.work.scratch,
         };
         bad_econ_enterprise::propose(
-            self.simulation.world.gpu(),
+            &self.simulation.world.hosted()?,
             &self.simulation.world.economy.spatial,
             records,
-            self.simulation.world.clock.kernel_day()?,
         );
         let pending = records.read(
             &self.simulation.world.device,

@@ -11,17 +11,17 @@ use crate::{
     parameters::{EconomyParameters, MarketClock},
     routing::Modes,
     settlement::batch::{
-        SettlementInputLaunch,
-        labor::{LaborExecution, LaborInputLaunch, LaborSettlement},
-        payroll::PayrollSettlement,
-        quantity::QuantitySettlement,
+        SettlementInput, SettlementInputLaunch,
+        labor::{LaborExecution, settle_labor_orders, settle_labor_to_capacity},
+        payroll::settle_payroll_orders,
+        quantity::settle_consumer_quantities,
     },
     transport::{BookingPlan, RouteAvailability, TransportRuntime},
 };
 use anyhow::Result;
 use bad_econ_compute::capabilities::{Backend, Platform};
 use bad_econ_compute::system::ITEMS;
-use bad_econ_compute::system::{AsBufferArg, System, Tiling};
+use bad_econ_compute::system::{AsBufferArg, Tiling};
 use bad_econ_domain::{Good, Market};
 
 #[derive(Clone, Copy)]
@@ -103,7 +103,7 @@ impl OrderSettlement {
             _ => self.sort_orders(markets.shared(), observed, limit),
         };
         if let BookingPlan::Booked = plan {
-            Modes::snapshot(markets.world, &self.round.trade(markets.runtime, routes));
+            Modes::snapshot(markets.world, &self.round.trade(markets.runtime, routes))?;
         }
         match orders {
             SettlementOrders::InputQueue(_) => {
@@ -218,22 +218,23 @@ impl OrderSettlement {
     }
 
     fn dispatch_range_boundary(&self, markets: MarketsRef<'_>, firms: usize) {
-        use bad_econ_compute::system::{AsBufferArg, System, Tiling};
         let device = &markets.world.device;
-        orders::RangeBoundary::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, firms, device.workgroup()),
-            |_| orders::RangeBoundaryInputLaunch {
-                config: markets.world.economy.config.launch(),
-                spatial: markets.world.economy.spatial.buffer_arg(),
-                scratch: markets.runtime.market.work.scratch.buffer_arg(),
-                control: markets.world.economy.control.buffer_arg(),
-                dispatches: markets.runtime.market.searches.dispatches.buffer_arg(),
-                parameters: self.round.parameters.launch(),
-                preparation_resets: orders::preparation_resets(self.round.count),
-                shape: orders::DispatchShape::new(device, self.round.count),
-            },
-        );
+        markets
+            .context()
+            .market_buffers()
+            .hosted(&self.round.parameters)
+            .dispatch::<_, orders::RangeBoundaryInput>(
+                orders::join_supplier_ranges,
+                Tiling::whole(ITEMS, firms, device.workgroup()),
+                |_| orders::RangeBoundaryInputLaunch {
+                    spatial: markets.world.economy.spatial.buffer_arg(),
+                    scratch: markets.runtime.market.work.scratch.buffer_arg(),
+                    dispatches: markets.runtime.market.searches.dispatches.buffer_arg(),
+                    parameters: self.round.parameters.launch(),
+                    preparation_resets: orders::preparation_resets(self.round.count),
+                    shape: orders::DispatchShape::new(device, self.round.count),
+                },
+            );
     }
 
     fn prepare_ranges(&self, markets: MarketsRef<'_>, observed: Option<usize>, limit: usize) {
@@ -295,33 +296,29 @@ impl OrderSettlement {
                 orders::QUEUE_DISPATCH,
             ),
         };
+        let host = markets
+            .context()
+            .market_buffers()
+            .hosted(&self.round.parameters);
+        let input = || {
+            SettlementInputLaunch::for_market(
+                host.config(),
+                &markets.runtime.market,
+                &self.round.parameters,
+            )
+        };
         match settlement {
-            BatchSettlement::Payroll => PayrollSettlement::launch_tiled(device, shape, |_| {
-                SettlementInputLaunch::for_market(
-                    markets.world,
-                    &markets.runtime.market,
-                    &self.round.parameters,
-                )
-            }),
-            BatchSettlement::Labor(execution) => {
-                LaborSettlement::launch_tiled(device, shape, |_| LaborInputLaunch {
-                    proposals: markets.runtime.market.work.proposals.buffer_arg(),
-                    state: markets.world.economy.state.buffer_arg(),
-                    config: markets.world.economy.config.launch(),
-                    scratch: markets.runtime.market.work.scratch.buffer_arg(),
-                    control: markets.world.economy.control.buffer_arg(),
-                    parameters: self.round.parameters.launch(),
-                    execution,
-                })
+            BatchSettlement::Payroll => {
+                host.dispatch::<_, SettlementInput>(settle_payroll_orders, shape, |_| input())
+            }
+            BatchSettlement::Labor(LaborExecution::Complete) => {
+                host.dispatch::<_, SettlementInput>(settle_labor_orders, shape, |_| input())
+            }
+            BatchSettlement::Labor(LaborExecution::Deferred) => {
+                host.dispatch::<_, SettlementInput>(settle_labor_to_capacity, shape, |_| input())
             }
             BatchSettlement::Quantity => {
-                QuantitySettlement::launch_tiled(device, shape, |_| {
-                    SettlementInputLaunch::for_market(
-                        markets.world,
-                        &markets.runtime.market,
-                        &self.round.parameters,
-                    )
-                });
+                host.dispatch::<_, SettlementInput>(settle_consumer_quantities, shape, |_| input());
                 self.round
                     .launch_stage(markets, EconomyStage::GroupRemainder, self.round.count);
             }
