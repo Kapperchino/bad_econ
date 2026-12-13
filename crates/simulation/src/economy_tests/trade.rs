@@ -3,7 +3,7 @@ use bad_econ_economy::trade::*;
 pub(crate) mod tests {
     use crate::{Simulation, Trace};
     use anyhow::{Context, Result};
-    
+
     use bad_econ_compute::testing::device;
     use bad_econ_domain::ledger::Decision;
     use bad_econ_domain::*;
@@ -80,7 +80,11 @@ pub(crate) mod tests {
                 state.set(case.field, case.actor, u64::MAX);
                 simulation.world.write_state(&state.values);
                 messages.push(simulation.phase(case.phase, trace).unwrap_err().to_string());
-                assert_eq!(simulation.download()?, initial);
+                let opening = bad_econ_domain::State {
+                    ground: simulation.world.metadata.ground.clone(),
+                    ..initial.clone()
+                };
+                assert_eq!(simulation.download()?, opening);
             }
             assert!(messages.iter().all(|message| message == &messages[0]));
         }

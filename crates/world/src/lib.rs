@@ -24,6 +24,7 @@ pub mod spatial;
 pub mod state;
 pub mod subsystem;
 pub mod tables;
+pub mod towns;
 pub mod transport;
 pub mod world;
 

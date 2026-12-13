@@ -1140,7 +1140,9 @@ pub(crate) mod tests {
         state.set(Field::RetailOpen, broker, 100);
         let field = scenario
             .layout()
-            .column(bad_econ_domain::LayoutColumn::Commercial(CommercialAccount::BrokerageUnits));
+            .column(bad_econ_domain::LayoutColumn::Commercial(
+                CommercialAccount::BrokerageUnits,
+            ));
         let device = bad_econ_compute::testing::device(64)?;
         let simulation = Simulation::from_state(scenario, state, device.clone())?;
         let history = &simulation.world.economy.config.portfolios;

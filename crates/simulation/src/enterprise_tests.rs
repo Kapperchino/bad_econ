@@ -11,8 +11,8 @@ pub(crate) mod tests {
     use crate::Simulation;
     use crate::registry::request::{HouseholdSplit, RequestKind, RequestWord};
     use anyhow::{Context, Result};
-    use bad_econ_compute::testing::device;
     use bad_econ_compute::Device;
+    use bad_econ_compute::testing::device;
     use bad_econ_domain::{
         Experiment, FirmSeed, HouseholdLiquidity, HouseholdSeed, PerGood, Population, Position,
         Scenario, ScenarioConfig, State, Technique,
@@ -192,8 +192,7 @@ pub(crate) mod tests {
                 actual.world.write_state(&initial.values);
                 propose(&actual, &device, day);
                 let values = actual.world.read_state()?;
-                let start =
-                    Field::MoveTarget as usize * actual.world.metadata.actors.len();
+                let start = Field::MoveTarget as usize * actual.world.metadata.actors.len();
                 let targets = &values[start..start + scenario.config().households as usize];
                 assert!(targets[100..].iter().all(|&target| target == 0));
                 let farm_moves = (64..100)
@@ -305,8 +304,7 @@ pub(crate) mod tests {
             simulation.world.write_state(&state.values);
             propose(&simulation, &device, 1);
             let values = simulation.world.read_state()?;
-            let start =
-                Field::MoveTarget as usize * simulation.world.metadata.actors.len();
+            let start = Field::MoveTarget as usize * simulation.world.metadata.actors.len();
             Ok(values[start..start + landlord].to_vec())
         };
         let ordinary = targets(TopEmployerRent::Ordinary)?;

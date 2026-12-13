@@ -12,11 +12,7 @@ pub(crate) mod tests {
         },
     };
     use bad_econ_compute::capabilities::PlaneWidth;
-    use bad_econ_compute::{
-        gpu::control::ControlWords,
-        storage::layout::encode,
-        testing::device,
-    };
+    use bad_econ_compute::{gpu::control::ControlWords, storage::layout::encode, testing::device};
     use bad_econ_domain::{Experiment, Scenario};
 
     #[test]

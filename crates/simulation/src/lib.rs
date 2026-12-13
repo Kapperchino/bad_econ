@@ -124,6 +124,7 @@ impl Simulation {
             &initial,
             &bad_econ_routing::Transports,
         );
+        initial.ground.clone_from(&config.towns.map.occupied);
         let count = initial.actors.len();
         let stride = match (count, scenario.config().finance.as_ref()) {
             (4096.., None) => registry::entries::registry_stride(

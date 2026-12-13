@@ -1,4 +1,3 @@
-use bad_econ_economy::shape::LedgerShape;
 use super::staging::{LivingRows, StagedRows, Staging, Transfer, transfer};
 use super::{
     MigrationRegistry,
@@ -13,6 +12,7 @@ use bad_econ_compute::{
 use bad_econ_domain::{
     ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, enterprise::Ownership,
 };
+use bad_econ_economy::shape::LedgerShape;
 use burn_wgpu::CubeTensor;
 use std::collections::{BTreeMap, BTreeSet};
 mod moves;
@@ -67,12 +67,10 @@ impl SettlementBatch {
         migrations: &MigrationRegistry,
     ) -> Result<Option<Self>> {
         match Self::need(requests) {
-            SettlementNeed::Required => {
-                Self::prepare(
-                    device, scenario, metadata, state, shape, requests, day, migrations,
-                )
-                    .map(Some)
-            }
+            SettlementNeed::Required => Self::prepare(
+                device, scenario, metadata, state, shape, requests, day, migrations,
+            )
+            .map(Some),
             SettlementNeed::Absent => Ok(None),
         }
     }
@@ -124,12 +122,7 @@ impl SettlementBatch {
                 _ => None,
             })
             .unwrap_or(BASE_FIELDS);
-        let staged = StagedRows::new(
-            device,
-            shape,
-            &selected,
-            Staging::Settlement { fields },
-        )?;
+        let staged = StagedRows::new(device, shape, &selected, Staging::Settlement { fields })?;
         let tiles = tiles::GatheredTiles::supported(device, staged.elements)
             .then(|| {
                 tiles::GatheredTiles::read(

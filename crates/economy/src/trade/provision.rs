@@ -221,7 +221,7 @@ impl ProvisionMarket {
             .prepare(&*markets.world, &markets.runtime.market)?,
             _ => 0,
         };
-        match recovery {
+        let last = match recovery {
             0 => Ok(last),
             buyers => {
                 let round = MatchingRound::new(rounds);
@@ -230,9 +230,14 @@ impl ProvisionMarket {
                     evidence,
                     MarketBuyers::SellerRetries(buyers),
                 )?;
-                Ok(round)
+                Ok::<_, anyhow::Error>(round)
             }
+        }?;
+        match market {
+            Market::Input(Good::Grain) => (),
+            _ => markets.context().collect_producer_bids(turn(last))?,
         }
+        Ok(last)
     }
 
     fn clear_bread_orders(

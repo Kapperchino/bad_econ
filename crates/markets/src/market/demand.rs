@@ -185,16 +185,20 @@ impl PurchaseRequest {
                 let replenishment_days = select(mill, 2u32, 1u32);
                 let capacity = times32(economy.actors.capacity(id), units);
                 let replenishment = times(capacity, replenishment_days).record(control);
-                let rounds = config.grain_rounds;
+                let rounds = select(
+                    dealer,
+                    1u32,
+                    comptime!(crate::policy::MATCHING_ROUNDS as u32),
+                );
                 let lot = divide(
                     plus(
                         replenishment,
-                        ticks(rounds - 1 - parameters.matching_round, 0),
+                        ticks(rounds - 1 - min(parameters.matching_round, rounds - 1), 0),
                     )
                     .record(control),
                     rounds,
                 );
-                let collected = dealer && market::producer_bids::collected(config, parameters, id);
+                let collected = dealer && market::producer_bids::collected(config, id);
                 order.wanted = select(
                     collected,
                     zero(),

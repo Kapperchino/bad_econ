@@ -343,12 +343,9 @@ pub(crate) fn input_counterparty(
     let farm_offer = comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))
         && pricing::distributor(&economy.ledger, buyer)
         && !pricing::merchant(&economy.ledger, seller);
-    let eligible = if farm_offer {
-        seller == market::producer_bids::sender(economy.ledger.config, parameters, buyer)
-    } else {
-        eligibility::counterparty(economy, buyer, seller, good, quote, trip)
-    };
-    eligible && !exchange::exhausted(economy.ledger.config, tables, parameters, buyer, seller)
+    !farm_offer
+        && eligibility::counterparty(economy, buyer, seller, good, quote, trip)
+        && !exchange::exhausted(economy.ledger.config, tables, parameters, buyer, seller)
 }
 
 #[cube]

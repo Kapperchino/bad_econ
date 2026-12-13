@@ -1,5 +1,5 @@
 use super::MarketsRef;
-use super::{BidRequest, MarketTurn, MatchingRound, Provisioning};
+use super::{MarketTurn, MatchingRound, Provisioning};
 use crate::{
     EconomyStage,
     buffers::EconomyBuffers,
@@ -139,31 +139,25 @@ impl<'a> MarketContext<'a> {
         .run(entry, count, parameters);
     }
 
-    pub(crate) fn collect_producer_bids(&self, market: Market, request: BidRequest) -> Result<()> {
+    pub(crate) fn collect_producer_bids(&self, turn: MarketTurn) -> Result<()> {
         SellerDirectory::for_market(
             self.markets.world.economy.config.commercial_networks,
-            market,
+            turn.market,
             self.markets.world.economy.config.home_production,
         )
         .map_or(Ok(()), |sellers| {
-            let parameters = match request {
-                BidRequest::Open(turn) => self.turn_parameters(turn)?,
-                BidRequest::Continue(parameters) => parameters,
-            };
+            let parameters = self.turn_parameters(turn)?;
             crate::market::producer_bids::collect(
                 &self.market_buffers().hosted(&parameters),
                 &self.markets.world.economy.spatial,
                 &parameters,
-                request.round(),
                 sellers,
-            );
-            Ok(())
+            )
         })
     }
 
     pub(super) fn matching_rounds(&self, market: Market) -> usize {
         match market {
-            Market::Input(Good::Grain) => self.markets.world.economy.config.grain_rounds as usize,
             Market::Input(good) | Market::Consumer(good)
                 if self.markets.world.economy.config.food.income == FoodIncome::PurchasingPower
                     && !matches!(

@@ -488,7 +488,6 @@ pub(crate) mod tests {
 
     impl FitFixture {
         fn new(route: FitRoute, workgroup: u32, workers: u32) -> Result<Self> {
-            
             let scenario = route.scenario()?;
             let device = bad_econ_compute::testing::device(workgroup)?;
             let simulation = Simulation::new(scenario.clone(), device.clone())?;
@@ -1044,7 +1043,6 @@ pub(crate) mod tests {
 
     impl FreightFixture {
         fn new(source: Seller, load: FreightLoad, buyers: usize, workgroup: u32) -> Result<Self> {
-            
             use bad_econ_domain::Market;
             use bad_econ_domain::{HouseholdSeed, Position, ScenarioConfig};
             let mut config: ScenarioConfig =
@@ -1256,7 +1254,7 @@ pub(crate) mod tests {
             accepted,
             delivered_buyers,
         } = FreightFixture::new(source, load, buyers, workgroup)?;
-        
+
         let delivered = delivered_buyers.len();
         let wave = std::cell::Cell::new(execution);
         let advance = |stage| {

@@ -1,14 +1,14 @@
 use super::Markets;
 use super::feedback::FeedbackTiming;
 use super::submission::MarketBuyers;
-use super::{BidRequest, MarketRound, MarketTurn, MatchingState};
+use super::{MarketRound, MarketTurn, MatchingState};
 use crate::{flags::EventStatus, scratch::ScratchRegion, subsystem::Trace};
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::control::ControlWords,
     storage::flags::{ControlLayout, FaultFlags},
 };
-use bad_econ_domain::{Market, PhaseEvidence};
+use bad_econ_domain::{Good, Market, PhaseEvidence};
 
 pub struct MarketClearing<'a> {
     markets: Markets<'a>,
@@ -43,9 +43,9 @@ impl<'a> MarketClearing<'a> {
         turn: MarketTurn,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
-        self.markets
-            .context()
-            .collect_producer_bids(turn.market, BidRequest::Open(turn))?;
+        if let Market::Input(Good::Grain) = turn.market {
+            self.markets.context().collect_producer_bids(turn)?;
+        }
         self.device_market(turn, evidence)
     }
 

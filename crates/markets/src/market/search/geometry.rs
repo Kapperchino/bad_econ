@@ -1,7 +1,7 @@
 use super::*;
 
 #[cube]
-pub(super) fn axis_distance(a: u32, b: u32) -> u32 {
+pub(crate) fn axis_distance(a: u32, b: u32) -> u32 {
     max(a, b) - min(a, b)
 }
 
@@ -44,7 +44,7 @@ impl Bounds {
         self.max_y = max(self.max_y, y);
     }
 
-    pub(super) fn distance_from(&self, x: u32, y: u32) -> u32 {
+    pub(crate) fn distance_from(&self, x: u32, y: u32) -> u32 {
         nearest(self.min_x, self.max_x, x) + nearest(self.min_y, self.max_y, y)
     }
 }

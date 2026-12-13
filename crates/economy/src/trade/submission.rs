@@ -1,6 +1,6 @@
 use super::feedback::MarketFeedback;
 use super::settlement::SettlementOrders;
-use super::{BidRequest, InputOrders, LargeTier, MarketRound, MarketScale};
+use super::{InputOrders, LargeTier, MarketRound, MarketScale};
 use super::{Markets, MarketsRef};
 use crate::{
     EconomyStage,
@@ -206,10 +206,6 @@ impl OrderSubmission {
         markets: &mut Markets<'_>,
         capacity: usize,
     ) -> Result<u32> {
-        markets.context().collect_producer_bids(
-            self.round.market,
-            BidRequest::Continue(self.round.parameters),
-        )?;
         self.prepare_bounded_input(
             markets,
             capacity,

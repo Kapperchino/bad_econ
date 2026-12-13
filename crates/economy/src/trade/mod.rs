@@ -9,7 +9,6 @@ mod sellers;
 mod settlement;
 pub mod submission;
 
-use crate::market::producer_bids::BidRound;
 pub use crate::market::work::MarketWork;
 pub use crate::{
     buffers::PhaseBuffers,
@@ -208,19 +207,4 @@ impl CheckoutBatch {
 struct InputOrders {
     count: usize,
     routing: RouteAvailability,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum BidRequest {
-    Open(MarketTurn),
-    Continue(EconomyParameters),
-}
-
-impl BidRequest {
-    fn round(self) -> BidRound {
-        match self {
-            Self::Open(_) => BidRound::Open,
-            Self::Continue(_) => BidRound::Continue,
-        }
-    }
 }

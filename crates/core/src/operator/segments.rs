@@ -5,7 +5,10 @@ use crate::{
 };
 use bad_econ_compute::{
     Device,
-    parallel::{ScanHierarchy, scan},
+    parallel::{
+        ScanHierarchy, scan,
+        search::{SortedProbe, SortedProbeExpand, partition_point},
+    },
     storage::{
         layout::TICK_WORDS,
         tiles::Words,
@@ -15,6 +18,19 @@ use bad_econ_compute::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+
+#[derive(CubeType)]
+struct GroupProbe {
+    side: Segments,
+    group: u32,
+}
+
+#[cube]
+impl SortedProbe for GroupProbe {
+    fn precedes(&self, index: u32) -> bool {
+        self.side.target(index) <= self.group
+    }
+}
 
 #[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
@@ -51,6 +67,38 @@ impl Segments {
         self.source.amount(
             comptime!(self.quantity.start) * self.capacity + row * comptime!(TICK_WORDS as u32),
         )
+    }
+
+    pub fn word(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
+        self.source
+            .get(comptime!(field.start) * self.capacity + row * comptime!(field.words))
+    }
+
+    pub fn past(&self, group: u32) -> u32 {
+        let probe = GroupProbe {
+            side: self.clone(),
+            group,
+        };
+        partition_point::<GroupProbe>(&probe, 0u32, self.count())
+    }
+
+    pub fn start(&self, row: u32) -> Ticks {
+        let mut start = zero();
+        if !self.head(row) {
+            start = self.through(row - 1);
+        }
+        start
+    }
+
+    pub fn ration(&mut self, row: u32, quantity: Ticks) {
+        self.source.set_amount(
+            comptime!(self.quantity.start) * self.capacity + row * comptime!(TICK_WORDS as u32),
+            quantity,
+        );
+    }
+
+    pub fn before(&self, row: u32) -> Ticks {
+        minus(self.through(row), self.quantity(row))
     }
 
     fn head(&self, row: u32) -> bool {

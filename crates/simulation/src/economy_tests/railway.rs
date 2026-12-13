@@ -244,7 +244,6 @@ pub(crate) mod tests {
 
     #[test]
     fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -> Result<()> {
-        
         use bad_econ_domain::Checkpoint;
 
         let scenario = Scenario::new(serde_json::from_str(include_str!(
@@ -379,7 +378,6 @@ pub(crate) mod tests {
     #[test]
     fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on_gpu()
     -> Result<()> {
-        
         use bad_econ_domain::{Checkpoint, railway::RailSharing};
 
         let mut config: bad_econ_domain::ScenarioConfig =
@@ -519,7 +517,6 @@ pub(crate) mod tests {
     #[test]
     fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu() -> Result<()>
     {
-        
         use bad_econ_domain::{
             Checkpoint,
             railway::{RailAgreement, RailSharing},

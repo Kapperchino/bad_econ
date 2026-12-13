@@ -1,5 +1,5 @@
 use super::parameters::MarketClockLayout;
-use super::policy::{DISCOVERY_CANDIDATES, MATCHING_ROUNDS, MAX_GRAIN_COLLECTION_ROUNDS};
+use super::policy::DISCOVERY_CANDIDATES;
 use crate::commerce::{
     self as exchange,
     bids::{MAILBOX_START, ProducerBids},
@@ -10,7 +10,12 @@ use crate::field::LedgerField;
 use crate::regions;
 use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
 use crate::transport::{Transport, TransportNetworks, TransportTables};
-use crate::{bargaining::BargainingConfig, recovery::CopyDirection, spatial::SpatialSegments};
+use crate::{
+    bargaining::BargainingConfig,
+    recovery::CopyDirection,
+    spatial::SpatialSegments,
+    towns::{TownIndex, TownMap},
+};
 use bad_econ_compute::capabilities::{Backend, PlaneProfile};
 use bad_econ_compute::storage::rows::word_layout;
 use bad_econ_compute::{
@@ -275,7 +280,6 @@ pub struct EconomyConfig {
     pub firm_tail: u32,
     pub final_sales: u32,
     pub ring: u32,
-    pub grain_rounds: u32,
     pub first_firm: u32,
     pub brokers: u32,
     pub retail_rotation: u32,
@@ -374,6 +378,7 @@ struct ConfigurationTables {
     portfolios: CubeTensor,
     broker_table: CubeTensor,
     broker_directory: BrokerDirectory,
+    towns: TownIndex,
 }
 
 #[cube]
@@ -510,7 +515,6 @@ pub struct Configuration {
     pub firm_tail: u32,
     pub final_sales: u32,
     pub ring: u32,
-    pub grain_rounds: u32,
     pub first_firm: u32,
     pub retail_rotation: u32,
     pub store_network: StoreNetwork,
@@ -563,6 +567,7 @@ pub struct Configuration {
     pub property_regions: CubeTensor,
     pub grain_farms: CubeTensor,
     pub producer_bids: ProducerBids,
+    pub towns: TownIndex,
     pub cartage_accounts: CubeTensor,
     pub cartage_firms: u32,
     pub rental_accounts: CubeTensor,
@@ -757,6 +762,7 @@ impl Configuration {
                 ),
                 broker_table: directory.buffer(device, scenario.population_rows(), firms),
                 broker_directory: directory,
+                towns: TownIndex::new(device, TownMap::of(scenario.config().map_size, state)),
             },
         )
     }
@@ -905,6 +911,7 @@ impl Configuration {
                     false => directory.buffer(device, scenario.population_rows(), firms),
                 },
                 broker_directory: directory,
+                towns: self.towns.clone(),
             },
         )
     }
@@ -963,22 +970,10 @@ impl Configuration {
             portfolios,
             broker_table,
             broker_directory,
+            towns,
         }: ConfigurationTables,
     ) -> Self {
         let config = scenario.config();
-        let collection_days = config
-            .distributors
-            .iter()
-            .filter(|store| store.good == Good::Grain)
-            .map(|store| store.reserve_days.min(config.coverage.max(1)) as usize)
-            .sum::<usize>();
-        let grain_rounds = match (config.economy, collection_days) {
-            (Economy::Industrial, 1..) => scenario
-                .population_rows()
-                .div_ceil(collection_days)
-                .clamp(MATCHING_ROUNDS, MAX_GRAIN_COLLECTION_ROUNDS),
-            _ => MATCHING_ROUNDS,
-        };
         let home = HomeProductionTerms::new(config.household_production, config.prices[0]);
         let harvest_calendar = calendar::dealer_harvest_calendar(
             home.harvest_start,
@@ -1000,7 +995,6 @@ impl Configuration {
             firm_tail: crate::tables::firm_tail(scenario.layout()) as u32,
             final_sales: crate::tables::final_sales(scenario.layout()) as u32,
             ring: scenario.ring() as u32,
-            grain_rounds: grain_rounds as u32,
             first_firm: scenario.population_rows() as u32,
             store_network: config.store_network(),
             retail_rotation: (config.merchants().count() as u32)
@@ -1037,11 +1031,11 @@ impl Configuration {
             producer_bids: ProducerBids::new(
                 device,
                 &state.actors,
-                config.map_size,
                 config.commercial_networks,
                 &broker_directory,
                 scenario.ring() as u32,
             ),
+            towns,
             grain_farms: device.tensor(
                 &state
                     .actors
@@ -1173,7 +1167,6 @@ impl Configuration {
             firm_tail,
             final_sales,
             ring,
-            grain_rounds,
             first_firm,
             retail_rotation,
             store_network,

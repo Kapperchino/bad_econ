@@ -468,6 +468,13 @@ impl NextIdentity {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OccupiedGround {
+    pub cell: u32,
+    pub rows: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct State {
     pub day: u64,
@@ -487,6 +494,8 @@ pub struct State {
     pub commercial_history: Vec<u32>,
     #[serde(default, skip_serializing_if = "super::ShopDiscovery::is_complete")]
     pub shop_discovery: super::ShopDiscovery,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ground: Vec<OccupiedGround>,
 }
 impl State {
     pub(super) fn retire_construction_stock(
@@ -750,6 +759,13 @@ impl State {
         self.values
             .iter()
             .for_each(|value| hash.update(value.to_le_bytes()));
+        if !self.ground.is_empty() {
+            hash.update((self.ground.len() as u64).to_le_bytes());
+            self.ground.iter().for_each(|place| {
+                hash.update(place.cell.to_le_bytes());
+                hash.update(place.rows.to_le_bytes());
+            });
+        }
         if !self.commercial_history.is_empty() {
             hash.update((self.commercial_history.len() as u64).to_le_bytes());
             self.commercial_history

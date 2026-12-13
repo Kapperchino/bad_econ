@@ -47,7 +47,7 @@ pub use scenario::{
 };
 pub use state::{
     BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, ColumnIndex, CommercialAccount, Field,
-    GoodAccount, LayoutColumn, NextIdentity, PRODUCTION_FIELDS, RetailAccount, RetailHistory,
+    GoodAccount, LayoutColumn, NextIdentity, OccupiedGround, PRODUCTION_FIELDS, RetailAccount, RetailHistory,
     STATE_HASH_VERSION, State, StateColumn, StateLayout, TRANSIT_FIELDS, TradingRelationship,
     USED_FIELDS,
 };

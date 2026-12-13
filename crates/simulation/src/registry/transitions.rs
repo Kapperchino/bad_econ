@@ -182,23 +182,10 @@ impl<'a> TransitionCommit<'a> {
                 .as_ref()
                 .unwrap_or(&self.simulation.world.metadata.actors),
         };
-        let producer_bids = plan
-            .changes
-            .iter()
-            .any(|record| {
-                matches!(record.request.decode(), Request::Arrive)
-                    && rows.is_firm(record.actor as usize)
-            })
-            .then(|| {
-                bad_econ_economy::market::producer_bids::ProducerBids::new(
-                    &self.simulation.world.device,
-                    rows,
-                    self.simulation.world.economy.config.map_size,
-                    self.simulation.world.economy.config.commercial_networks,
-                    &self.simulation.world.economy.config.broker_directory,
-                    self.simulation.world.economy.config.ring,
-                )
-            });
+        let firms_moved = plan.changes.iter().any(|record| {
+            matches!(record.request.decode(), Request::Arrive)
+                && rows.is_firm(record.actor as usize)
+        });
         let spatial = match plan.transition {
             registry::RegistryTransition::Migration => plan.migrate_spatial(self.simulation, rows),
             _ => self.simulation.world.economy.spatial.clone(),
@@ -292,8 +279,19 @@ impl<'a> TransitionCommit<'a> {
                     }
                     _ => (),
                 }
-                if let Some(market) = producer_bids {
-                    self.simulation.world.economy.config.producer_bids = market;
+                if let registry::RegistryTransition::Migration = plan.transition {
+                    let world = &mut self.simulation.world;
+                    world.economy.config.towns = world.economy.config.towns.after_moves(
+                        &world.device,
+                        world.clock.day,
+                        &world.metadata.actors,
+                    );
+                    world
+                        .metadata
+                        .ground
+                        .clone_from(&world.economy.config.towns.map.occupied);
+                }
+                if firms_moved {
                     self.simulation.world.economy.config.relocate_brokers(
                         &self.simulation.world.device,
                         &self.simulation.world.scenario,

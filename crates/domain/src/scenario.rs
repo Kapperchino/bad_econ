@@ -185,6 +185,7 @@ impl Scenario {
             companies: Vec::new(),
             commercial_history: Vec::new(),
             shop_discovery: self.basis.config.behavior.shop_discovery,
+            ground: Vec::new(),
         }
     }
 

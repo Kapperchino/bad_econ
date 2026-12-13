@@ -2,6 +2,7 @@ use bad_econ_domain::{DemographicRecords, Scenario, commerce, enterprise, financ
 use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::market::search::{empty::SupplierCacheLayout, exchange};
 use bad_econ_economy::shape::LedgerShape;
+use bad_econ_economy::towns::TownIndex;
 use bad_econ_economy::transport::TransportRuntime;
 use bad_econ_routing::Modes;
 
@@ -100,7 +101,9 @@ impl<'a> MemoryEstimate<'a> {
         let cache_words = SupplierCacheLayout::new(self.scenario.initial_actors()).extra_words
             as u64
             * self.scenario.actors() as u64;
-        (self.market_words() as u64 + cache_words) * WORD_BYTES + portfolio_ticks * TICK_BYTES
+        let shard_words = TownIndex::words(config.map_size);
+        (self.market_words() as u64 + cache_words + shard_words as u64) * WORD_BYTES
+            + portfolio_ticks * TICK_BYTES
     }
 }
 

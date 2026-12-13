@@ -9,7 +9,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::Result;
-    
+
     use bad_econ_compute::system::Tiling;
     use bad_econ_domain::{Experiment, Market, Scenario};
 

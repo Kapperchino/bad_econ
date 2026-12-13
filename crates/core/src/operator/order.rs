@@ -1,6 +1,8 @@
 use crate::stream::{Counts, DISPATCH_GROUPS, FieldSpan, Record, StreamStore};
+use anyhow::Result;
 use bad_econ_compute::{
     Device,
+    gpu::device::WordRange,
     parallel::group::{Grouped, GroupedOrder, KeyGroups},
     storage::{tiles::Words, words::ceildiv},
     system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
@@ -143,6 +145,18 @@ pub struct Ordering {
 }
 
 impl Ordering {
+    pub(super) fn counts<const N: usize>(
+        device: &Device,
+        orderings: [&Self; N],
+    ) -> Result<[usize; N]> {
+        let counts = device.read_ranges(orderings.map(|ordering| WordRange {
+            tensor: &ordering.groups.buffer,
+            start: 4 * ordering.order.items as usize,
+            words: 1,
+        }))?;
+        Ok(counts.map(|count| count[0] as usize))
+    }
+
     pub fn new(
         device: &Device,
         counts: &Counts,
@@ -173,7 +187,7 @@ impl Ordering {
     }
 }
 
-fn reorder<R: Record>(
+pub(super) fn reorder<R: Record>(
     device: &Device,
     counts: &Counts,
     ordering: &Ordering,

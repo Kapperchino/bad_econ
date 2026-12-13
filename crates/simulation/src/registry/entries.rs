@@ -350,10 +350,11 @@ fn grow_fields(input: Config<GrowFieldsInput>, space: &Partitioning) {
                         .before
                         .logical(field)
                         .load(&source, select(retained, row, 0u32));
-                    input
-                        .after
-                        .logical(field)
-                        .store(&mut target, row, select(retained, held, zero()));
+                    input.after.logical(field).store(
+                        &mut target,
+                        row,
+                        select(retained, held, zero()),
+                    );
                 }
             }
         }

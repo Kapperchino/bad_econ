@@ -915,13 +915,13 @@ mod continuation {
             &simulation.subsystems.economy.market.work.feedback,
             &feedback,
         );
-        for round in 1..simulation.world.economy.config.grain_rounds {
+        for round in 1..bad_econ_economy::policy::MATCHING_ROUNDS {
             simulation.markets().clearing().continue_input(
                 bad_econ_economy::trade::MarketTurn::standard(
                     bad_econ_domain::Market::Input(Good::Grain),
                     Phase::ProvisionPurchase,
                     Trace::Discard,
-                    bad_econ_economy::trade::MatchingRound::new(round as usize),
+                    bad_econ_economy::trade::MatchingRound::new(round),
                 ),
                 capacity,
             )?;

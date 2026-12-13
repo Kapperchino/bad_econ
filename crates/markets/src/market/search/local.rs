@@ -116,27 +116,6 @@ pub(crate) fn staple(
     let good = parameters.traded_good();
     let mut proposal = MarketProposal::none();
     let dealer = pricing::distributor(&economy.ledger, buyer);
-    if dealer
-        && (good == good_word(Good::Grain)
-            || (good == good_word(Good::Bread)
-                && comptime!(config.home_production == HomeProduction::Available))
-            || (comptime!(config.commercial_networks == CommercialNetworks::Enabled)
-                && good != good_word(Good::Construction)
-                && good != good_word(Good::Housing)
-                && good != good_word(Good::Railway)))
-    {
-        let seller = market::producer_bids::sender(config, parameters, buyer);
-        if seller < config.actors {
-            let trip = actors.distance(buyer, seller);
-            let offer = OfferRequest::located(buyer, seller, trip, BuyerDemand::new(wanted, cash))
-                .evaluate(tables, economy, control, parameters);
-            if offer.eligible {
-                proposal.peer = seller;
-                proposal.quantity = offer.quantity;
-                proposal.trip = trip;
-            }
-        }
-    }
     if !dealer
         && comptime!(
             matches!(parameters.market, MarketFlag::Input(_))

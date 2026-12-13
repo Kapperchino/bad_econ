@@ -1061,6 +1061,7 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
     gpu.transitions().commit_registry(plan, &pending)?;
     observed(&mut gpu)?;
     bad_econ_enterprise::transitions(&mut expected, &scenario, &requests)?;
+    expected.ground.clone_from(&gpu.world.metadata.ground);
     let actual = gpu.download()?;
     assert_eq!(actual, expected);
     let primary = actual

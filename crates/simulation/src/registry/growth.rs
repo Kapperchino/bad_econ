@@ -2,11 +2,7 @@ use super::commit::{apply_records, newborn_count, ring_validation};
 use super::{self as registry, records::PendingRecord};
 use crate::{Simulation, Subsystems, World};
 use anyhow::Result;
-use bad_econ_compute::{
-    Device,
-    gpu::snapshot::SnapshotCopy,
-    storage::layout::WORD_BYTES,
-};
+use bad_econ_compute::{Device, gpu::snapshot::SnapshotCopy, storage::layout::WORD_BYTES};
 use bad_econ_domain::ActorRows;
 use bad_econ_economy::{
     accounting::audit::ObservationBuffers,
@@ -112,7 +108,13 @@ impl<'a> EntryCommit<'a> {
         let count = batch.metadata.actors.len();
         let allocation = StateStride::allocate(self.simulation, &batch.metadata.actors)?;
         let stride = allocation.rows();
-        let shape = self.simulation.world.economy.config.shape().with_stride(stride);
+        let shape = self
+            .simulation
+            .world
+            .economy
+            .config
+            .shape()
+            .with_stride(stride);
         let state = batch.grow(
             &self.simulation.world.device,
             &self.simulation.world.economy.state,
@@ -197,6 +199,12 @@ impl<'a> EntryCommit<'a> {
             &enterprise_requests,
             settlement.as_ref(),
         );
+        config.towns = config.towns.after_moves(
+            &self.simulation.world.device,
+            self.simulation.world.clock.day,
+            &metadata.actors,
+        );
+        metadata.ground.clone_from(&config.towns.map.occupied);
         let spatial = match plan.transition {
             registry::RegistryTransition::Migration => {
                 plan.migrate_spatial(self.simulation, &metadata.actors)
@@ -255,11 +263,7 @@ impl<'a> EntryCommit<'a> {
                     spatial,
                     control: world.economy.control.clone(),
                 },
-                recovery: allocation.recovery(
-                    &world.recovery,
-                    &world.device,
-                    shape.words(),
-                ),
+                recovery: allocation.recovery(&world.recovery, &world.device, shape.words()),
             },
             subsystems: Subsystems {
                 economy: EconomyRuntime {

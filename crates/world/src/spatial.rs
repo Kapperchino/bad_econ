@@ -176,13 +176,18 @@ impl SpatialSegments {
     }
 }
 
-struct CellIndex {
+pub(crate) struct CellIndex {
     offsets: Vec<u32>,
     members: Vec<u32>,
 }
 
 impl CellIndex {
-    fn new(cells: u32, entries: &[CellEntry]) -> Self {
+    pub fn cell(&self, cell: u32) -> &[u32] {
+        &self.members
+            [self.offsets[cell as usize] as usize..self.offsets[cell as usize + 1] as usize]
+    }
+
+    pub fn new(cells: u32, entries: &[CellEntry]) -> Self {
         let offsets = entries
             .iter()
             .fold(vec![0u32; cells as usize + 1], |mut counts, entry| {
@@ -223,9 +228,9 @@ enum Membership {
 }
 
 #[derive(Clone, Copy)]
-struct CellEntry {
-    cell: u32,
-    actor: u32,
+pub(crate) struct CellEntry {
+    pub cell: u32,
+    pub actor: u32,
 }
 
 pub struct SpatialIndex {

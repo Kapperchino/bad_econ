@@ -1,12 +1,22 @@
+mod admission;
 mod allocate;
+mod clearing;
+mod ladder;
 mod order;
 mod prefix;
+mod rationing;
 mod scatter;
 mod segments;
 
+pub use admission::{Admission, PriceOrder};
 pub use allocate::{Allocation, FillMode};
+pub use clearing::{Clearing, Fare, Leftovers, Side, Site, Sorted, Terms, Trade, TradeHost};
+pub use ladder::{
+    Cleared, Ladder, Level, Places, Rung, Supply, SupplyHost, Turn, Want, WantHost,
+};
 pub use order::{OrderKey, Ordering, compact, sort};
 pub use prefix::{prefix_words, tick_prefix};
+pub use rationing::{Rationing, Sharing};
 pub use scatter::{Posting, Scatter};
 
 #[cfg(test)]
