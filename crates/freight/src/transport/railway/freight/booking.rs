@@ -67,13 +67,14 @@ pub(super) fn commit_freight_bookings(
 }
 
 #[cube]
-fn booking_word(buyer: u32, #[comptime] word: usize) -> u32 {
-    buyer * BookingWords::WORDS as u32 + word as u32
+pub(super) fn booking_word(order: u32, #[comptime] word: usize) -> u32 {
+    order * BookingWords::WORDS as u32 + word as u32
 }
 
 #[derive(CubeType)]
 pub struct ReadyBooking {
     pub(super) priority: u32,
+    pub(super) order: u32,
     pub(super) buyer: u32,
     pub(super) seller: u32,
     pub(super) quantity: Ticks,
@@ -139,6 +140,10 @@ impl BookingRecords {
 #[derive(CubeType)]
 pub(super) struct Orders {
     proposals: Words,
+    bookings: Words,
+    good: u32,
+    #[cube(comptime)]
+    indexing: OrderIndexing,
 }
 
 #[cube]
@@ -146,16 +151,41 @@ impl Orders {
     pub(super) fn of(input: &FreightSettlement) -> Orders {
         Orders {
             proposals: input.market.proposals.clone(),
+            bookings: input.market.bookings.clone(),
+            good: input.market.parameters.good,
+            indexing: comptime!(input.market.indexing),
         }
     }
 
-    pub(super) fn quantity(&self, buyer: u32) -> Ticks {
-        proposal_quantity(&self.proposals, buyer)
+    pub(super) fn quantity(&self, order: u32) -> Ticks {
+        proposal_quantity(&self.proposals, order)
     }
 
-    pub(super) fn seller(&self, buyer: u32) -> u32 {
+    pub(super) fn seller(&self, order: u32) -> u32 {
         self.proposals
-            .get(proposal_word(buyer, ProposalLayout::ACTOR))
+            .get(proposal_word(order, ProposalLayout::ACTOR))
+    }
+
+    pub(super) fn buyer(&self, order: u32) -> u32 {
+        match comptime!(self.indexing) {
+            OrderIndexing::Buyers => order,
+            OrderIndexing::Consignments => {
+                self.bookings.get(booking_word(order, BookingWords::BUYER))
+            }
+        }
+    }
+
+    fn good(&self, order: u32) -> u32 {
+        match comptime!(self.indexing) {
+            OrderIndexing::Buyers => self.good,
+            OrderIndexing::Consignments => {
+                self.bookings.get(booking_word(order, BookingWords::GOOD))
+            }
+        }
+    }
+
+    fn bought(&self, order: u32) -> u32 {
+        self.bookings.get(booking_word(order, BookingWords::BOUGHT))
     }
 }
 
@@ -235,8 +265,13 @@ impl Bookings {
         }
     }
 
-    pub(super) fn request(&self, config: &EconomyConfig, buyer: u32) -> FreightRequest {
-        FreightRequest::new(&self.actors, config, buyer, self.orders.seller(buyer))
+    pub(super) fn request(&self, config: &EconomyConfig, order: u32) -> FreightRequest {
+        FreightRequest::new(
+            &self.actors,
+            config,
+            self.orders.buyer(order),
+            self.orders.seller(order),
+        )
     }
 
     fn deposit(
@@ -260,20 +295,22 @@ impl Bookings {
         &self,
         config: &EconomyConfig,
         control: &mut [u32],
-        buyer: u32,
+        order: u32,
         priority: u32,
     ) -> ReadyBooking {
-        let seller = self.orders.seller(buyer);
+        let buyer = self.orders.buyer(order);
+        let seller = self.orders.seller(order);
         let request = FreightRequest::new(&self.actors, config, buyer, seller);
-        let quantity = self.orders.quantity(buyer);
+        let quantity = self.orders.quantity(order);
         let deposit = self.deposit(config, control, buyer, seller, quantity);
         ReadyBooking {
             deposit,
             priority,
+            order,
             buyer,
             seller,
             quantity,
-            path: request.candidate(config, self.records.word(buyer, BookingWords::CARRIER)),
+            path: request.candidate(config, self.records.word(order, BookingWords::CARRIER)),
             road_days: request.animal_days,
         }
     }
@@ -297,6 +334,222 @@ struct DeliveryCharges {
     refund: Ticks,
     used: Ticks,
     pickup: bool,
+}
+
+#[derive(CubeType)]
+struct Deliveries<'a> {
+    config: &'a EconomyConfig,
+    control: Box<[u32]>,
+    state: Words,
+    actors: ActorTable,
+    day: u32,
+}
+
+#[cube]
+impl<'a> Deliveries<'a> {
+    fn price_input(&mut self, booking: &ReadyBooking, good: u32) {
+        let trip = self.actors.distance(booking.buyer, booking.seller);
+        let fare = cartage::FreightPayment::fare(
+            self.config,
+            trip,
+            &booking.path.route(&self.config.transport.rail),
+        );
+        let mut ledger = Ledger::new(&self.state, self.config);
+        let terms =
+            crate::columns::TradeFields::new(&self.actors, self.config, booking.seller, good);
+        let price = plus(ledger.value_at(terms.price, booking.seller), ticks(fare, 0))
+            .record(&mut self.control);
+        InputGoods::record_cost(&mut ledger, &self.actors, booking.buyer, good, price);
+    }
+
+    fn charges(&mut self, booking: &ReadyBooking) -> DeliveryCharges {
+        let economy = EconomyView::new(&self.state, &self.actors, self.config);
+        let payment = cartage::FreightPayment::new(
+            &economy,
+            booking.buyer,
+            economy.actors.distance(booking.buyer, booking.seller),
+        );
+        let cost = times(booking.quantity, booking.path.fee).record(&mut self.control);
+        DeliveryCharges {
+            due: positive(cost, booking.deposit),
+            refund: positive(booking.deposit, cost),
+            used: times(
+                booking.quantity,
+                booking.path.units(&self.config.transport.rail),
+            )
+            .record(&mut self.control),
+            pickup: payment.buyer_rate > 0,
+        }
+    }
+
+    fn convert(&mut self, booking: &ReadyBooking, good: u32, charges: &DeliveryCharges) {
+        self.release_fare(booking);
+        self.schedule(booking, good);
+        if charges.pickup {
+            let mut ledger = Ledger::new(&self.state, self.config);
+            ledger.increase(
+                &mut self.control,
+                Field::Cash,
+                booking.buyer,
+                charges.refund,
+            );
+            record_use(&mut ledger, &mut self.control, booking.buyer, charges.used);
+        }
+    }
+
+    fn release_fare(&mut self, booking: &ReadyBooking) {
+        let buyer = booking.buyer;
+        let mut ledger = Ledger::new(&self.state, self.config);
+        let payable = ledger.value(Field::CartagePayable, buyer);
+        let waived = times(
+            booking.quantity,
+            cartage::rate(self.config, booking.road_days),
+        )
+        .record(&mut self.control);
+        ledger.set(
+            Field::CartagePayable,
+            buyer,
+            minus(payable, minus(waived, booking.deposit)),
+        );
+        let reserved = ledger.value(Field::DeliveryEscrow, buyer);
+        ledger.set(
+            Field::DeliveryEscrow,
+            buyer,
+            minus(reserved, booking.deposit),
+        );
+    }
+
+    fn schedule(&mut self, booking: &ReadyBooking, good: u32) {
+        let buyer = booking.buyer;
+        let amount = booking.quantity;
+        let mut ledger = Ledger::new(&self.state, self.config);
+        let old_field = cartage::waiting_field(self.config, good, booking.road_days);
+        let waiting = ledger.value(Field::RoadFreight, buyer);
+        ledger.set(Field::RoadFreight, buyer, minus(waiting, amount));
+        let new_field = LedgerField::shipment(
+            self.config,
+            good - 1,
+            (self.day + booking.path.days) % self.config.ring,
+        );
+        let old = ledger.value_at(old_field, buyer);
+        let new = plus(ledger.value_at(new_field, buyer), amount).record(&mut self.control);
+        ledger.set_at(old_field, buyer, minus(old, amount));
+        ledger.set_at(new_field, buyer, new);
+    }
+}
+
+#[system(threads)]
+#[access(
+    reads(Actor::enterprise_model, Actor::first_input, Actor::second_input),
+    writes(
+        Actor::awaiting_cartage,
+        Actor::cartage_payable,
+        Actor::cash,
+        Actor::delivery_escrow,
+        Actor::first_input_cost,
+        Actor::goods_used,
+        Actor::inventory,
+        Actor::replacement_cost,
+        Firm::retail_cost,
+        Actor::road_freight,
+        Actor::second_input_cost,
+        Actor::shipments,
+        Actor::used
+    )
+)]
+pub(super) fn deliver_consignments(
+    books: Books,
+    control: Control,
+    market: Config<FreightMarket>,
+    members: Members,
+) {
+    let settlement = FreightSettlement::open(books, control, market);
+    if settlement.enabled() {
+        ConsignmentRun::new(&settlement).deliver(members.item);
+    }
+}
+
+#[derive(CubeType)]
+struct ConsignmentRun<'a> {
+    bookings: Bookings,
+    deliveries: Deliveries<'a>,
+    active: u32,
+}
+
+#[cube]
+impl<'a> ConsignmentRun<'a> {
+    fn new(input: &'a FreightSettlement) -> Self {
+        ConsignmentRun::<'a> {
+            bookings: Bookings::of(input),
+            deliveries: Deliveries::<'a> {
+                config: &input.books.config,
+                control: input.control.words.clone(),
+                state: input.books.words.clone(),
+                actors: input.books.actors.clone(),
+                day: input.market.parameters.day,
+            },
+            active: input.market.parameters.active(&input.control.words),
+        }
+    }
+
+    fn opens(&self, order: u32) -> bool {
+        order == 0
+            || self.bookings.orders.buyer(max(order, 1) - 1) != self.bookings.orders.buyer(order)
+    }
+
+    fn deliver(&mut self, first: u32) {
+        if first < self.active && self.opens(first) {
+            let buyer = self.bookings.orders.buyer(first);
+            let mut saved = zero();
+            let mut order = first;
+            let mut delivering = true;
+            while delivering {
+                saved = plus(saved, self.deliver_order(order)).value;
+                let next = order + 1;
+                let mut same_good = false;
+                delivering = next < self.active;
+                if delivering {
+                    delivering = self.bookings.orders.buyer(next) == buyer;
+                    same_good = delivering
+                        && self.bookings.orders.good(next) == self.bookings.orders.good(order);
+                }
+                if !same_good {
+                    self.pass_on(order, saved);
+                    saved = zero();
+                }
+                order = next;
+            }
+        }
+    }
+
+    fn deliver_order(&mut self, order: u32) -> Ticks {
+        let mut refund = zero();
+        if self.bookings.records.word(order, BookingWords::COMMITTED) == 1 {
+            let booking = self.bookings.ready(
+                self.deliveries.config,
+                &mut self.deliveries.control,
+                order,
+                0u32,
+            );
+            let good = self.bookings.orders.good(order);
+            let charges = self.deliveries.charges(&booking);
+            self.deliveries.convert(&booking, good, &charges);
+            refund = charges.refund;
+        }
+        refund
+    }
+
+    fn pass_on(&mut self, order: u32, saved: Ticks) {
+        let saving = divide(saved, max(self.bookings.orders.bought(order), 1));
+        let mut ledger = Ledger::new(&self.deliveries.state, self.deliveries.config);
+        InputGoods::lower_cost(
+            &mut ledger,
+            &self.deliveries.actors,
+            self.bookings.orders.buyer(order),
+            self.bookings.orders.good(order),
+            saving,
+        );
+    }
 }
 
 #[derive(CubeType)]
@@ -415,9 +668,10 @@ impl<'a> BookingRound<'a> {
         }
     }
 
-    fn open_choice(&mut self, buyer: u32) -> CarrierChoice {
-        let seller = self.bookings.orders.seller(buyer);
-        let amount = self.bookings.orders.quantity(buyer);
+    fn open_choice(&mut self, order: u32) -> CarrierChoice {
+        let buyer = self.bookings.orders.buyer(order);
+        let seller = self.bookings.orders.seller(order);
+        let amount = self.bookings.orders.quantity(order);
         let deposit = self
             .bookings
             .deposit(self.config, &mut self.control, buyer, seller, amount);
@@ -425,7 +679,7 @@ impl<'a> BookingRound<'a> {
         let quoted = request.quoted_carrier(self.config);
         let preferred = request.candidate(self.config, quoted);
         self.bookings.records.set_word(
-            buyer,
+            order,
             BookingWords::PREFERRED,
             select(
                 preferred.carrier < self.config.transport.rail.company_count,
@@ -551,107 +805,43 @@ impl<'a> BookingRound<'a> {
         }
     }
 
-    fn settle_ready(&mut self, buyer: u32, priority: u32, state: Code<BookingState>) {
+    fn settle_ready(&mut self, order: u32, priority: u32, state: Code<BookingState>) {
         if state.is(BookingState::Ready) {
             let booking = self
                 .bookings
-                .ready(self.config, &mut self.control, buyer, priority);
+                .ready(self.config, &mut self.control, order, priority);
             self.commit(&booking);
         }
     }
 
     fn commit(&mut self, booking: &ReadyBooking) {
-        let buyer = booking.buyer;
-        let allowed = self.accounts.allowed(buyer);
+        let order = booking.order;
+        let allowed = self.accounts.allowed(order);
         self.bookings
             .records
-            .set_state(buyer, Code::of(BookingState::Retrying));
+            .set_state(order, Code::of(BookingState::Retrying));
         if allowed {
-            let pickup = self.charge_buyer(booking);
-            self.schedule_delivery(booking);
-            let charges = self.delivery_charges(booking, pickup);
-            self.record_commit(buyer, &charges);
+            let mut delivery = Deliveries::<'a> {
+                config: self.config,
+                control: self.control.clone(),
+                state: self.bookings.state.clone(),
+                actors: self.bookings.actors.clone(),
+                day: self.parameters.day,
+            };
+            let good = self.bookings.orders.good(order);
+            let charges = delivery.charges(booking);
+            match comptime!(self.bookings.orders.indexing) {
+                OrderIndexing::Buyers => {
+                    delivery.price_input(booking, good);
+                    delivery.convert(booking, good, &charges);
+                }
+                OrderIndexing::Consignments => (),
+            }
+            self.record_commit(order, &charges);
         } else if comptime!(self.execution.wave() == Wave::Retry) {
             self.bookings
                 .records
-                .set_state(buyer, Code::of(BookingState::Complete));
-        }
-    }
-
-    fn charge_buyer(&mut self, booking: &ReadyBooking) -> bool {
-        let buyer = booking.buyer;
-        let seller = booking.seller;
-        let good = self.parameters.good;
-        let actors = &self.bookings.actors;
-        let economy = EconomyView::new(&self.bookings.state, &self.bookings.actors, self.config);
-        let trip = actors.distance(buyer, seller);
-        let payment = cartage::FreightPayment::new(&economy, buyer, trip);
-        let fare = cartage::FreightPayment::fare(
-            self.config,
-            trip,
-            &booking.path.route(&self.config.transport.rail),
-        );
-        let mut ledger = economy.ledger;
-        let terms = crate::columns::TradeFields::new(actors, self.config, seller, good);
-        let price =
-            plus(ledger.value_at(terms.price, seller), ticks(fare, 0)).record(&mut self.control);
-        InputGoods::record_cost(&mut ledger, actors, buyer, good, price);
-        let payable = ledger.value(Field::CartagePayable, buyer);
-        let waived = times(
-            booking.quantity,
-            cartage::rate(self.config, booking.road_days),
-        )
-        .record(&mut self.control);
-        ledger.set(
-            Field::CartagePayable,
-            buyer,
-            minus(payable, minus(waived, booking.deposit)),
-        );
-        let reserved = ledger.value(Field::DeliveryEscrow, buyer);
-        ledger.set(
-            Field::DeliveryEscrow,
-            buyer,
-            minus(reserved, booking.deposit),
-        );
-        payment.buyer_rate > 0
-    }
-
-    fn schedule_delivery(&mut self, booking: &ReadyBooking) {
-        let buyer = booking.buyer;
-        let amount = booking.quantity;
-        let good = self.parameters.good;
-        let mut ledger = Ledger::new(&self.bookings.state, self.config);
-        let old_field = cartage::waiting_field(self.config, good, booking.road_days);
-        let waiting = ledger.value(Field::RoadFreight, buyer);
-        ledger.set(Field::RoadFreight, buyer, minus(waiting, amount));
-        let new_field = LedgerField::shipment(
-            self.config,
-            good - 1,
-            (self.parameters.day + booking.path.days) % self.config.ring,
-        );
-        let old = ledger.value_at(old_field, buyer);
-        let new = plus(ledger.value_at(new_field, buyer), amount).record(&mut self.control);
-        ledger.set_at(old_field, buyer, minus(old, amount));
-        ledger.set_at(new_field, buyer, new);
-    }
-
-    fn delivery_charges(&mut self, booking: &ReadyBooking, pickup: bool) -> DeliveryCharges {
-        let buyer = booking.buyer;
-        let amount = booking.quantity;
-        let cost = times(amount, booking.path.fee).record(&mut self.control);
-        let refund = positive(booking.deposit, cost);
-        let used = times(amount, booking.path.units(&self.config.transport.rail))
-            .record(&mut self.control);
-        if pickup {
-            let mut ledger = Ledger::new(&self.bookings.state, self.config);
-            ledger.increase(&mut self.control, Field::Cash, buyer, refund);
-            record_use(&mut ledger, &mut self.control, buyer, used);
-        }
-        DeliveryCharges {
-            due: positive(cost, booking.deposit),
-            refund,
-            used,
-            pickup,
+                .set_state(order, Code::of(BookingState::Complete));
         }
     }
 

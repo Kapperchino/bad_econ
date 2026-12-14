@@ -3,7 +3,7 @@ use bad_econ_compute::{
     Device,
     storage::segments::{Member, Segmented},
 };
-use bad_econ_core::operator::{Choice, Level, Places};
+use bad_econ_core::operator::{Level, Places};
 use bad_econ_domain::{ActorRows, OccupiedGround, Position, State};
 use burn_wgpu::CubeTensor;
 use std::cmp::Reverse;
@@ -394,7 +394,6 @@ impl TownIndex {
                 places: Places::Stalls {
                     side: map.map_size,
                     rounds: NEAREST_ROUNDS,
-                    choice: Choice::Nearest,
                 },
                 shortest_trip: 0,
             }))

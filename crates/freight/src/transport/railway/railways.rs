@@ -79,10 +79,8 @@ impl TransportRuntime for Railways {
         Ok(activity)
     }
 
-    fn close_trade(world: &mut World, session: TradeSession) -> Result<()> {
-        if let (BookingExecution::Buffered, Trace::Discard) = (session.execution, session.trace) {
-            super::run(world, RailStage::DormantDemand)?;
-        }
+    fn close_trade(world: &mut World, _session: TradeSession) -> Result<()> {
+        super::run(world, RailStage::DormantDemand)?;
         world
             .economy
             .config
@@ -116,6 +114,13 @@ impl TransportRuntime for Railways {
     fn finish(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
         match Self::booking(&world.scenario) {
             BookingPlan::Booked => FreightTrade::new(trade).finish(world),
+            BookingPlan::Skipped => Ok(()),
+        }
+    }
+
+    fn consign(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
+        match Self::booking(&world.scenario) {
+            BookingPlan::Booked => FreightTrade::new(trade).consign(world),
             BookingPlan::Skipped => Ok(()),
         }
     }

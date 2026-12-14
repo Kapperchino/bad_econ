@@ -219,10 +219,14 @@ impl MetalServer {
             resources, info, ..
         } = bindings;
 
+        let mut held = Vec::with_capacity(resources.len());
         let buffers = resources
             .into_iter()
             .map(|resource| match resource {
-                KernelResource::Buffer(binding) => command.resource(binding),
+                KernelResource::Buffer(binding) => {
+                    held.push(binding.memory.clone());
+                    command.resource(binding)
+                }
                 KernelResource::TensorMap(_) => panic!("Tensor maps not supported on Metal"),
                 KernelResource::Peer(_) => {
                     unreachable!("Metal shares no memory between devices, so no binding is a peer")
@@ -232,6 +236,7 @@ impl MetalServer {
         let mut bindings = MetalBindings {
             buffers,
             info: info.data,
+            held,
         };
 
         command

@@ -61,6 +61,9 @@ word_layout!(pub(super) struct BookingWords {
     due: TickLayout => DUE,
     refund: TickLayout => REFUND,
     used: TickLayout => USED,
+    buyer: u32 => BUYER,
+    good: u32 => GOOD,
+    bought: u32 => BOUGHT,
 });
 
 word_layout!(pub(super) struct ShareWords {
@@ -131,6 +134,7 @@ pub mod booking;
 pub mod capacity;
 pub mod claims;
 pub mod compaction;
+pub mod consigning;
 pub mod dispatch;
 pub mod owners;
 pub mod storage;
@@ -169,6 +173,7 @@ pub enum Stage {
     Commit,
     Release,
     Accounts,
+    Deliver,
 }
 
 impl Stage {
@@ -183,6 +188,7 @@ impl Stage {
             Self::Commit => &[KernelStage::Commit, KernelStage::Fold(SharePhase::Commit)],
             Self::Release => &[KernelStage::Release],
             Self::Accounts => &[KernelStage::Accounts],
+            Self::Deliver => &[KernelStage::Deliver],
             Self::Queue | Self::AdmitClaims | Self::SortClaims => &[],
         }
     }
@@ -200,6 +206,7 @@ enum KernelStage {
     Commit,
     Release,
     Accounts,
+    Deliver,
     Queue,
     Fold(SharePhase),
 }
@@ -347,10 +354,18 @@ impl FreightParameters {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OrderIndexing {
+    Buyers,
+    Consignments,
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct FreightMarket {
     spatial: Words,
     proposals: Words,
+    #[cube(comptime)]
+    indexing: OrderIndexing,
     scratch: Words,
     resources: Box<[u32]>,
     accounts: Box<[u32]>,

@@ -1,4 +1,8 @@
-use super::{Reduction, ScanHierarchy, ScanMode, level_scan, reduce, scan_prefix};
+use super::{
+    Reduction, ScanHierarchy, ScanMode,
+    crew::{self, Chunk, RowPass, RowSorter, hand_over, one_crew},
+    level_scan, reduce, scan_prefix,
+};
 use crate::{
     Device,
     gpu::tensor::word_slice,
@@ -11,6 +15,24 @@ use cubecl::prelude::*;
 
 const DIGIT_BITS: u32 = 4;
 const MAX_BINS: usize = 1 << DIGIT_BITS;
+const CREW_ITEMS: usize = 1 << 13;
+const CREW_LISTINGS: usize = 1 << 17;
+const LISTED: u32 = 1;
+
+#[derive(Clone, Copy)]
+enum SortRoute {
+    Crew,
+    Groups,
+}
+
+impl SortRoute {
+    fn new(items: usize, key_bits: u32) -> Self {
+        match (items, key_bits) {
+            (..=CREW_ITEMS, _) | (..=CREW_LISTINGS, 0) => Self::Crew,
+            _ => Self::Groups,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum OrderSource {
@@ -113,6 +135,12 @@ pub struct GroupedOrder {
     pub region: u32,
 }
 
+impl GroupedOrder {
+    pub fn start(self) -> usize {
+        (1 + self.region as usize) * self.items as usize
+    }
+}
+
 pub struct KeyGroups {
     pub keys: CubeTensor,
     pub buffer: CubeTensor,
@@ -156,6 +184,26 @@ impl KeyGroups {
     }
 
     pub fn sort(&self, device: &Device, key_bits: u32) -> GroupedOrder {
+        match SortRoute::new(self.items, key_bits) {
+            SortRoute::Crew => self.sort_by_crew(device, key_bits),
+            SortRoute::Groups => self.sort_by_groups(device, key_bits),
+        }
+    }
+
+    fn sort_by_crew(&self, device: &Device, key_bits: u32) -> GroupedOrder {
+        let passes = key_bits.div_ceil(crew::DIGIT_BITS);
+        dispatch::<_, CrewSortInput>(device, sort_by_crew, one_crew(), |_| CrewSortInputLaunch {
+            buffer: self.buffer.buffer_arg(),
+            items: self.items as u32,
+            passes,
+        });
+        GroupedOrder {
+            items: self.items as u32,
+            region: (passes + LISTED) % 2,
+        }
+    }
+
+    fn sort_by_groups(&self, device: &Device, key_bits: u32) -> GroupedOrder {
         let passes = key_bits.div_ceil(DIGIT_BITS).max(1);
         let mode = ScanMode::new(device);
         let tiling = || {
@@ -195,6 +243,52 @@ impl KeyGroups {
             items: self.items as u32,
             region: (passes - 1) % 2,
         }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct CrewSortInput {
+    buffer: Words,
+    items: u32,
+    passes: u32,
+}
+
+#[system(threads)]
+fn sort_by_crew(input: Config<CrewSortInput>, members: Members) {
+    let input = input.value;
+    let mut words = input.buffer;
+    let regions = GroupRegions::new(input.items);
+    let mut sorter = RowSorter::idle();
+    let chunk = Chunk::of(input.items, &members);
+    let mut present = 0u32;
+    for item in chunk.start..chunk.end {
+        present += u32::cast_from(words.get(regions.key(item)) != 0);
+    }
+    let prefix = sorter.tally.prefix(present, &members);
+    let mut next = regions.order(LISTED) + prefix.inclusive - present;
+    for item in chunk.start..chunk.end {
+        if words.get(regions.key(item)) != 0 {
+            words.set(next, item);
+            next += 1;
+        }
+    }
+    if members.unit == 0 {
+        words.set(regions.total(), prefix.total);
+    }
+    hand_over();
+    for pass in 0..input.passes {
+        sorter.pass(
+            &mut words,
+            regions.key(0),
+            comptime!(1u32),
+            RowPass {
+                source: regions.order((pass + LISTED) % 2),
+                target: regions.order(pass % 2),
+                count: prefix.total,
+                shift: pass * crew::DIGIT_BITS,
+            },
+            &members,
+        );
     }
 }
 

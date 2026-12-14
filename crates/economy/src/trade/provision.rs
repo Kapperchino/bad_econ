@@ -1,6 +1,6 @@
 use super::Markets;
+use super::joint::{self, JointProvision};
 use super::{MarketReplay, MarketTurn, MatchingRound, Provisioning};
-use crate::trade::ConsumerReserves;
 use crate::trade::FoodIncome;
 use crate::{
     EconomyStage,
@@ -23,6 +23,40 @@ pub struct ProvisionMarket {
     pub provisioning: Provisioning,
 }
 
+enum Course {
+    GrainCollection,
+    Alone(ProvisionMarket),
+    Together(JointProvision),
+}
+
+impl Course {
+    fn serves(&self, heating: u32) -> bool {
+        match self {
+            Self::Alone(ProvisionMarket {
+                market: Market::Consumer(Good::Coal | Good::Wood),
+                provisioning,
+            }) => match provisioning {
+                Provisioning::Minimum => heating > 2,
+                _ => heating > 0,
+            },
+            _ => true,
+        }
+    }
+
+    fn clear(
+        self,
+        markets: &mut Markets<'_>,
+        trace: Trace,
+        evidence: &mut PhaseEvidence,
+    ) -> Result<()> {
+        match self {
+            Self::GrainCollection => joint::collect_grain(markets.shared(), trace),
+            Self::Alone(market) => market.clear(markets, trace, evidence),
+            Self::Together(joint) => joint.clear(markets, trace),
+        }
+    }
+}
+
 impl ProvisionMarket {
     pub(crate) fn provision(
         markets: &mut Markets<'_>,
@@ -39,12 +73,8 @@ impl ProvisionMarket {
         let heating = markets.world.economy.config.heating_per_person;
         let result = Self::sequence(&markets.world.scenario)
             .into_iter()
-            .filter(|request| match (request.market, request.provisioning) {
-                (Market::Consumer(Good::Coal | Good::Wood), Provisioning::Minimum) => heating > 2,
-                (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
-                _ => true,
-            })
-            .try_for_each(|request| request.clear(markets, trace, evidence));
+            .filter(|course| course.serves(heating))
+            .try_for_each(|course| course.clear(markets, trace, evidence));
         let closed = Modes::close_trade(markets.world, session);
         result.and(closed)?;
         let parameters =
@@ -79,49 +109,40 @@ impl ProvisionMarket {
         Ok(())
     }
 
-    fn sequence(scenario: &Scenario) -> Vec<Self> {
+    fn sequence(scenario: &Scenario) -> Vec<Course> {
         let markets = scenario.goods_markets();
-        let standard = |market| Self {
-            market,
-            provisioning: Provisioning::Standard,
+        let visits: &[Provisioning] = match scenario.config().food.map(|food| food.income) {
+            Some(FoodIncome::PurchasingPower) => &[Provisioning::Minimum, Provisioning::Choice],
+            _ => &[Provisioning::Standard],
         };
-        match scenario.config().food.map(|food| food.income) {
-            Some(FoodIncome::PurchasingPower) => {
-                let inputs = markets
-                    .iter()
-                    .copied()
-                    .filter(|market| matches!(market, Market::Input(_)))
-                    .map(standard);
-                let necessities = [Provisioning::Minimum, Provisioning::Choice]
-                    .into_iter()
-                    .flat_map(|provisioning| {
-                        [
-                            Market::Household,
-                            Market::Consumer(Good::Coal),
-                            Market::Consumer(Good::Wood),
-                        ]
-                        .into_iter()
-                        .map(move |market| Self {
-                            market,
-                            provisioning,
-                        })
-                    });
-                let consumers = markets.iter().copied()
-                    .filter(|market| matches!(market, Market::Consumer(good) if !matches!(good, Good::Coal | Good::Wood)))
-                    .enumerate()
-                    .map(|(index, market)| Self {
-                        market,
-                        provisioning: Provisioning::Nonfuel {
-                            reserves: match index {
-                                0 => ConsumerReserves::Capture,
-                                _ => ConsumerReserves::Cached,
-                            },
-                        },
-                    });
-                inputs.chain(necessities).chain(consumers).collect()
-            }
-            _ => markets.into_iter().map(standard).collect(),
-        }
+        let building = markets
+            .iter()
+            .copied()
+            .filter(|market| matches!(market, Market::Input(Good::Construction)))
+            .map(|market| Self {
+                market,
+                provisioning: Provisioning::Standard,
+            });
+        let necessities = visits.iter().flat_map(|&provisioning| {
+            [
+                Market::Household,
+                Market::Consumer(Good::Coal),
+                Market::Consumer(Good::Wood),
+            ]
+            .map(|market| Self {
+                market,
+                provisioning,
+            })
+        });
+        [
+            Course::GrainCollection,
+            Course::Together(JointProvision::pantry(&markets)),
+            Course::Together(JointProvision::inputs(&markets)),
+        ]
+        .into_iter()
+        .chain(building.chain(necessities).map(Course::Alone))
+        .chain([Course::Together(JointProvision::consumers(&markets))])
+        .collect()
     }
 
     pub fn clear(
@@ -132,10 +153,8 @@ impl ProvisionMarket {
     ) -> Result<()> {
         let market = self.market;
         let observes = markets.feedback().staple_requests(market);
-        if let (
-            StapleRequests::Observed,
-            Provisioning::Standard | Provisioning::Minimum | Provisioning::Nonfuel { .. },
-        ) = (observes, self.provisioning)
+        if let (StapleRequests::Observed, Provisioning::Standard | Provisioning::Minimum) =
+            (observes, self.provisioning)
         {
             markets.feedback().clear_staple_observations();
         }
@@ -151,10 +170,8 @@ impl ProvisionMarket {
             }
             _ => self.clear_by_ladder(markets, trace, evidence)?,
         };
-        if let (
-            StapleRequests::Observed,
-            Provisioning::Standard | Provisioning::Choice | Provisioning::Nonfuel { .. },
-        ) = (observes, self.provisioning)
+        if let (StapleRequests::Observed, Provisioning::Standard | Provisioning::Choice) =
+            (observes, self.provisioning)
         {
             markets.feedback().publish_staple_observations()?;
         }

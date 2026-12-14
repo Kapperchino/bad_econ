@@ -358,6 +358,51 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
 }
 
 #[test]
+fn one_shop_ships_several_orders_within_the_tracks_capacity_on_gpu() -> Result<()> {
+    for (capacity, orders_by_rail) in [(7, 1), (1000, 2)] {
+        let mut config = restocking_network(1)?;
+        config.railway.units_per_level = capacity;
+        let population = config.population.as_mut().unwrap();
+        let shop = population
+            .firms
+            .iter_mut()
+            .find(|firm| firm.identity == Identity(20))
+            .unwrap();
+        shop.cash = 10_000;
+        let bakery = &mut population.firms[0];
+        bakery.inventories[Good::Bread] = 5;
+        let second = FirmSeed {
+            identity: Identity(40),
+            ..bakery.clone()
+        };
+        population.firms.push(second);
+        config.firms += 1;
+        let scenario = Scenario::new(config)?;
+        let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+        simulation.advance()?;
+        let state = simulation.download()?;
+        let Row(shop) = scenario.row_of(Identity(20)).unwrap();
+        let sold = [Identity(10), Identity(40)].map(|bakery| {
+            let Row(bakery) = scenario.row_of(bakery).unwrap();
+            state.get(Field::Sales, bakery)
+        });
+        let bought = state.get(Field::Purchased, shop);
+        assert_eq!(sold, [5, 5]);
+        assert_eq!(sold.iter().sum::<u64>(), bought);
+        let by_rail = delivered(&state, &scenario, 1);
+        assert_eq!(by_rail, 5 * orders_by_rail);
+        let by_road = (2..scenario.ring())
+            .map(|day| delivered(&state, &scenario, day))
+            .sum::<u64>();
+        assert_eq!(by_road, bought - by_rail);
+        assert_eq!(state.get(Field::RailRevenue, 5), by_rail * 2 * 2);
+        assert_eq!(state.get(Field::RailRevenue, 6), by_rail * 5);
+        simulation.checkpoint()?.restore()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> Result<()> {
     let mut config = network()?;
     config.household_production = enterprise::HouseholdProduction::industrial();

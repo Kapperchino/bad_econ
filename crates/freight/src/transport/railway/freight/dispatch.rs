@@ -1,4 +1,4 @@
-use super::booking::{choose_freight_carriers, commit_freight_bookings};
+use super::booking::{choose_freight_carriers, commit_freight_bookings, deliver_consignments};
 use super::capacity::{
     open_freight_bookings, release_freight_capacity, settle_freight_accounts,
     snapshot_freight_budgets,
@@ -20,6 +20,8 @@ struct DispatchPlan {
     workgroup: u32,
     parameters: FreightParameters,
     spatial: Words,
+    #[cube(comptime)]
+    indexing: OrderIndexing,
 }
 
 #[system(threads)]
@@ -27,8 +29,13 @@ fn plan_freight_dispatches(books: Books, control: Control, plan: Config<Dispatch
     let mut input = plan.value;
     input.parameters.refresh(&books.config);
     let active = control.words[CONSTRUCTED_EVENTS_WORD];
-    let layout =
-        FreightParticipants::new(&books.config, &input.spatial, input.parameters.good, active);
+    let layout = FreightParticipants::new(
+        &books.config,
+        &input.spatial,
+        input.parameters.good,
+        active,
+        comptime!(input.indexing),
+    );
     let resources = layout.sellers + layout.carriers + books.config.transport.rail.region_count;
     set_dispatch(
         &mut input.progress,
@@ -184,6 +191,7 @@ pub struct AdmissionTerms {
 pub struct FreightLaunch<'a> {
     pub spatial: &'a CubeTensor,
     pub proposals: &'a CubeTensor,
+    pub indexing: OrderIndexing,
     pub scratch: &'a CubeTensor,
     pub parameters: &'a EconomyParameters,
 }
@@ -211,6 +219,7 @@ pub fn launch_buffered(
                 workgroup: device.workgroup(),
                 parameters: work.parameters.into(),
                 spatial: work.spatial.buffer_arg(),
+                indexing: work.indexing,
             },
         ),
         Stage::SortClaims => claims::sort_buffered(host, buffers, execution),
@@ -262,6 +271,7 @@ impl SettlementLaunch<'_> {
             KernelStage::Fold(SharePhase::Commit) => self.run(stage, fold_freight_commits),
             KernelStage::Release => self.run(stage, release_freight_capacity),
             KernelStage::Accounts => self.run(stage, settle_freight_accounts),
+            KernelStage::Deliver => self.run(stage, deliver_consignments),
         }
     }
 
@@ -279,10 +289,12 @@ impl SettlementLaunch<'_> {
                 stage,
                 self.execution,
                 self.fusion,
+                self.work.indexing,
             ),
             |_| FreightMarketLaunch {
                 spatial: self.work.spatial.buffer_arg(),
                 proposals: self.work.proposals.buffer_arg(),
+                indexing: self.work.indexing,
                 scratch: self.work.scratch.buffer_arg(),
                 resources: buffers.resources.buffer_arg(),
                 accounts: buffers.accounts.buffer_arg(),
@@ -310,6 +322,7 @@ fn settlement_dispatch(
     stage: KernelStage,
     execution: Execution,
     fusion: DispatchFusion,
+    indexing: OrderIndexing,
 ) -> Tiling {
     let buffers = &config.transport.rail.freight;
     let workgroup = device.workgroup();
@@ -318,8 +331,9 @@ fn settlement_dispatch(
         grouped(groups).indirect(&buffers.dispatches, slot.word())
     };
     let active_groups = parameters.count.div_ceil(workgroup) as usize;
-    let seller_bound = match parameters.good {
-        good if good == Good::Bread as u32 || good == Good::Grain as u32 => {
+    let seller_bound = match (indexing, parameters.good) {
+        (OrderIndexing::Consignments, _) => parameters.count as usize,
+        (_, good) if good == Good::Bread as u32 || good == Good::Grain as u32 => {
             parameters.count as usize
         }
         _ => 0,
@@ -334,6 +348,7 @@ fn settlement_dispatch(
         .max(1) as usize;
     let key_groups = share_keys.div_ceil(workgroup as usize);
     match (execution, stage, fusion) {
+        (_, KernelStage::Deliver, _) => grouped(active_groups),
         (_, KernelStage::ClaimTotal, DispatchFusion::Fused) => {
             planned(active_groups, DispatchSlot::ClaimTotal)
         }
@@ -374,8 +389,16 @@ pub struct FreightParticipants {
 
 #[cube]
 impl FreightParticipants {
-    pub(super) fn new(config: &EconomyConfig, spatial: &Words, good: u32, active: u32) -> Self {
-        let home = good == comptime!(Good::Bread as u32) || good == comptime!(Good::Grain as u32);
+    pub(super) fn new(
+        config: &EconomyConfig,
+        spatial: &Words,
+        good: u32,
+        active: u32,
+        #[comptime] indexing: OrderIndexing,
+    ) -> Self {
+        let home = comptime!(indexing == OrderIndexing::Consignments)
+            || good == comptime!(Good::Bread as u32)
+            || good == comptime!(Good::Grain as u32);
         FreightParticipants {
             sellers: SpatialView::new(spatial, config).firm_count(),
             carriers: select(home, active, 0),
@@ -420,6 +443,8 @@ pub struct ResourceIndex<'a> {
     scratch: Words,
     control: Box<[u32]>,
     parameters: &'a FreightParameters,
+    #[cube(comptime)]
+    indexing: OrderIndexing,
 }
 
 #[cube]
@@ -432,14 +457,20 @@ impl<'a> ResourceIndex<'a> {
             scratch: input.market.scratch.clone(),
             control: input.control.words.clone(),
             parameters: &input.market.parameters,
+            indexing: comptime!(input.market.indexing),
         }
     }
 
     pub(super) fn resource(&self, index: u32) -> u32 {
         let actors = &self.actors;
         let active = self.parameters.active(&self.control);
-        let layout =
-            FreightParticipants::new(self.config, &self.spatial, self.parameters.good, active);
+        let layout = FreightParticipants::new(
+            self.config,
+            &self.spatial,
+            self.parameters.good,
+            active,
+            comptime!(self.indexing),
+        );
         let mut resource = u32::new(comptime!(i64::from(u32::MAX)));
         if index < layout.sellers {
             resource = SpatialView::new(&self.spatial, self.config).firm(index);

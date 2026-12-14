@@ -49,23 +49,20 @@ pub fn haul(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
             );
             let needed = needed(host, &loads);
             let firms = Fleet::Firms.assign(host, seed, &loads)?;
+            let left = firms.wants_left(device);
             host.dispatch::<_, RemainderInput>(
                 keep_remainders,
                 Tiling::whole(ITEMS, clients, device.workgroup()),
                 |_| RemainderInputLaunch {
-                    left: firms.wants_left.buffer_arg(),
+                    left: left.buffer_arg(),
                     flags: loads.flags().buffer_arg(),
                     records: loads.records().buffer_arg(),
                     clients: clients as u32,
                 },
             );
             let households = Fleet::Households.assign(host, seed, &loads)?;
-            let trades = [&firms, &households]
-                .into_iter()
-                .flat_map(|cleared| &cleared.rungs)
-                .map(|rung| &rung.trades)
-                .collect::<Vec<_>>();
-            let shifts = match TradeBook::by_claim(device, &trades, clients) {
+            let trades = firms.trades.iter().chain(&households.trades);
+            let shifts = match TradeBook::by_claim(device, trades, clients) {
                 Some(book) => Shifts::worked(host, clients, &book),
                 None => Shifts::idle(host),
             };

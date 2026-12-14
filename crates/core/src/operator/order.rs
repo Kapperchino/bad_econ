@@ -9,6 +9,7 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
+use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::sync::Arc;
 
@@ -16,6 +17,18 @@ use std::sync::Arc;
 pub enum OrderKey {
     Emitted,
     Field(FieldSpan),
+    Spot {
+        x: FieldSpan,
+        y: FieldSpan,
+        side: u32,
+    },
+    Area {
+        home: FieldSpan,
+    },
+    Lot {
+        home: FieldSpan,
+        shift: u32,
+    },
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -24,26 +37,40 @@ struct KeyInput {
     rows: Records,
     count: RowCount,
     keys: Words,
+    areas: Words,
     limit: u32,
     #[cube(comptime)]
     key: OrderKey,
 }
 
+#[cube]
+impl KeyInput {
+    fn stored(&self, row: u32, value: u32) -> u32 {
+        select(row < self.count.get(), min(value, self.limit) + 1, 0u32)
+    }
+
+    fn key(&self, row: u32) -> u32 {
+        match comptime!(self.key) {
+            OrderKey::Emitted => self.flags.get(row),
+            OrderKey::Field(field) => self.stored(row, self.rows.word(row, field)),
+            OrderKey::Spot { x, y, side } => {
+                self.stored(row, self.rows.word(row, x) * side + self.rows.word(row, y))
+            }
+            OrderKey::Area { home } => self.stored(row, self.areas.get(self.rows.word(row, home))),
+            OrderKey::Lot { home, shift } => {
+                self.stored(row, self.rows.word(row, home) >> comptime!(shift))
+            }
+        }
+    }
+}
+
 #[system(threads)]
 fn fill_keys(input: Config<KeyInput>, members: Members) {
-    let input = input.value;
-    let mut keys = input.keys;
+    let mut input = input.value;
     let row = members.item;
     if row < input.rows.capacity() {
-        let stored = match comptime!(input.key) {
-            OrderKey::Emitted => input.flags.get(row),
-            OrderKey::Field(field) => select(
-                row < input.count.get(),
-                min(input.rows.word(row, field), input.limit) + 1,
-                0u32,
-            ),
-        };
-        keys.set(row, stored);
+        let stored = input.key(row);
+        input.keys.set(row, stored);
     }
 }
 
@@ -89,16 +116,22 @@ pub struct Ordering {
 }
 
 impl Ordering {
-    pub(super) fn counts<const N: usize>(
-        device: &Device,
-        orderings: [&Self; N],
-    ) -> Result<[usize; N]> {
-        let counts = device.read_ranges(orderings.map(|ordering| WordRange {
+    pub(super) fn counts(device: &Device, orderings: &[Self]) -> Result<Vec<usize>> {
+        let counts = device.read_batch(orderings.iter().map(|ordering| WordRange {
             tensor: &ordering.groups.buffer,
             start: 4 * ordering.order.items as usize,
             words: 1,
         }))?;
-        Ok(counts.map(|count| count[0] as usize))
+        Ok(counts.iter().map(|count| count[0] as usize).collect())
+    }
+
+    pub(super) fn whole(
+        device: &Device,
+        stream: &StreamStore,
+        key: OrderKey,
+        key_bits: u32,
+    ) -> Self {
+        Self::new(device, &Counts::full(device, stream), stream, key, key_bits)
     }
 
     pub fn new(
@@ -108,8 +141,25 @@ impl Ordering {
         key: OrderKey,
         key_bits: u32,
     ) -> Self {
-        let groups = KeyGroups::new(device, stream.capacity);
+        Self::within(
+            device,
+            counts,
+            stream,
+            (key, key_bits),
+            &device.empty(1),
+            KeyGroups::new(device, stream.capacity),
+        )
+    }
 
+    pub(super) fn within(
+        device: &Device,
+        counts: &Counts,
+        stream: &StreamStore,
+        key: (OrderKey, u32),
+        areas: &CubeTensor,
+        groups: KeyGroups,
+    ) -> Self {
+        let (key, key_bits) = key;
         dispatch::<_, KeyInput>(
             device,
             fill_keys,
@@ -119,6 +169,7 @@ impl Ordering {
                 rows: RecordsLaunch::of(stream),
                 count: RowCountLaunch::of(counts, stream),
                 keys: groups.keys.buffer_arg(),
+                areas: areas.buffer_arg(),
                 limit: key_limit(key_bits),
                 key,
             },
@@ -163,6 +214,18 @@ pub fn compact<R: Record>(
 ) {
     let ordering = Ordering::emitted(device, counts, source);
     reorder::<R>(device, counts, &ordering, source, target);
+}
+
+pub fn sort_whole<R: Record>(
+    device: &Device,
+    source: &StreamStore,
+    field: FieldSpan,
+    key_bits: u32,
+) -> StreamStore {
+    let sorted = StreamStore::new::<R>(device, "sorted", source.capacity, 0);
+    let ordering = Ordering::whole(device, source, OrderKey::Field(field), key_bits);
+    reorder::<R>(device, &Counts::new(device, 1), &ordering, source, &sorted);
+    sorted
 }
 
 pub fn sort<R: Record>(

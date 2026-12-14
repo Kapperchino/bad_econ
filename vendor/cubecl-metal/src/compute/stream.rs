@@ -10,6 +10,7 @@ use cubecl_core::{
 use cubecl_environment::sync::Mutex;
 use cubecl_ir::MemoryDeviceProperties;
 use cubecl_server::{
+    kernel::BufferIOAttr,
     logging::ServerLogger,
     memory_management::{
         ErrorGraph, FailureId, MemoryAllocationMode, MemoryManagement, MemoryManagementOptions,
@@ -23,11 +24,12 @@ use cubecl_server::{
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLComputeCommandEncoder, MTLDevice, MTLEvent, MTLResourceOptions,
+    MTLBarrierScope, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLComputeCommandEncoder, MTLDevice, MTLDispatchType, MTLEvent, MTLResourceOptions,
     MTLSharedEvent, MTLSize,
 };
 use std::cell::{RefCell, RefMut};
+use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -47,6 +49,159 @@ impl Pass {
             Pass::Compute(encoder) => encoder.endEncoding(),
             Pass::Blit(encoder) => encoder.endEncoding(),
         }
+    }
+}
+
+/// What a stream has been asked to run and has not encoded yet.
+enum Work {
+    Dispatch {
+        kernel: MetalCompiledKernel,
+        count: (u32, u32, u32),
+        bindings: MetalBindings,
+        info_buffer: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
+    },
+    Write {
+        source: WriteSource,
+        target: MetalResource,
+        words: usize,
+    },
+}
+
+/// Where a host write waits: small ones ride the encoder itself.
+enum WriteSource {
+    Inline(Vec<u8>),
+    Staged(Retained<ProtocolObject<dyn MTLBuffer>>),
+}
+
+/// The latest levels that touched one span of a buffer.
+struct Span {
+    start: usize,
+    end: usize,
+    read: u32,
+    written: u32,
+}
+
+/// Work waiting to be encoded, each piece at the first level whose earlier
+/// levels hold everything it depends on. Work that shares a level touches no
+/// bytes another piece of that level writes, so a level runs concurrently and
+/// one barrier separates it from the next.
+#[derive(Default)]
+struct Schedule {
+    depth: u32,
+    work: Vec<(u32, Work)>,
+    touched: HashMap<usize, Vec<Span>>,
+}
+
+impl Schedule {
+    fn spans(&mut self, resource: &MetalResource) -> &mut Vec<Span> {
+        let buffer = std::ptr::from_ref(resource.buffer()).cast::<()>() as usize;
+        self.touched.entry(buffer).or_default()
+    }
+
+    fn level_after(&mut self, resource: &MetalResource, io: BufferIOAttr) -> u32 {
+        let (start, end) = (resource.offset(), resource.offset() + resource.size());
+        self.spans(resource)
+            .iter()
+            .filter(|span| span.start < end && start < span.end)
+            .map(|span| match io.is_writable() {
+                true => span.read.max(span.written),
+                false => span.written,
+            })
+            .max()
+            .map_or(1, |level| level + 1)
+    }
+
+    fn touch(&mut self, resource: &MetalResource, io: BufferIOAttr, level: u32) {
+        let (start, end) = (resource.offset(), resource.offset() + resource.size());
+        let read = if io.is_readable() { level } else { 0 };
+        let written = if io.is_writable() { level } else { 0 };
+        let spans = self.spans(resource);
+        match spans
+            .iter_mut()
+            .find(|span| span.start == start && span.end == end)
+        {
+            Some(span) => {
+                span.read = span.read.max(read);
+                span.written = span.written.max(written);
+            }
+            None => spans.push(Span {
+                start,
+                end,
+                read,
+                written,
+            }),
+        }
+    }
+
+    fn push(&mut self, work: Work) {
+        let accesses = |work: &Work| -> Vec<(MetalResource, BufferIOAttr)> {
+            match work {
+                Work::Dispatch {
+                    kernel, bindings, ..
+                } => bindings
+                    .buffers
+                    .iter()
+                    .enumerate()
+                    .map(|(index, resource)| {
+                        let io = kernel
+                            .io
+                            .as_ref()
+                            .and_then(|io| io.get(index).copied())
+                            .unwrap_or(BufferIOAttr::ReadWrite);
+                        (resource.clone(), io)
+                    })
+                    .filter(|(_, io)| !io.is_dead())
+                    .collect(),
+                Work::Write { target, .. } => vec![(target.clone(), BufferIOAttr::WriteOnly)],
+            }
+        };
+        let accesses = accesses(&work);
+        let level = accesses
+            .iter()
+            .map(|(resource, io)| self.level_after(resource, *io))
+            .max()
+            .unwrap_or(1);
+        accesses
+            .iter()
+            .for_each(|(resource, io)| self.touch(resource, *io, level));
+        self.depth = self.depth.max(level);
+        self.work.push((level, work));
+    }
+
+    fn take(&mut self) -> Vec<(u32, Work)> {
+        self.touched.clear();
+        self.depth = 0;
+        let mut work = std::mem::take(&mut self.work);
+        work.sort_by_key(|(level, _)| *level);
+        work
+    }
+}
+
+/// Copies a host write to its destination inside a compute pass, where a blit
+/// would have to end the pass and everything running concurrently in it.
+struct WordCopy {
+    pipeline: Retained<ProtocolObject<dyn objc2_metal::MTLComputePipelineState>>,
+}
+
+impl WordCopy {
+    const SOURCE: &'static str = "#include <metal_stdlib>\nusing namespace metal;\nkernel void copy_words(device const uint* source [[buffer(0)]], device uint* target [[buffer(1)]], uint at [[thread_position_in_grid]]) {\n    target[at] = source[at];\n}\nkernel void copy_inline(constant uint* source [[buffer(0)]], device uint* target [[buffer(1)]], uint at [[thread_position_in_grid]]) {\n    target[at] = source[at];\n}\n";
+
+    fn pipelines(device: &ProtocolObject<dyn MTLDevice>) -> [Self; 2] {
+        use objc2_metal::MTLLibrary;
+        let source = objc2_foundation::NSString::from_str(Self::SOURCE);
+        let library = device
+            .newLibraryWithSource_options_error(&source, None)
+            .expect("the copy kernels compile");
+        ["copy_inline", "copy_words"].map(|name| Self {
+            pipeline: library
+                .newFunctionWithName(&objc2_foundation::NSString::from_str(name))
+                .and_then(|function| {
+                    device
+                        .newComputePipelineStateWithFunction_error(&function)
+                        .ok()
+                })
+                .expect("the copy kernels link"),
+        })
     }
 }
 
@@ -70,18 +225,22 @@ impl Batch {
         }
     }
 
-    /// The batch's compute pass, opened in place of whatever pass is open.
+    /// The batch's compute pass, opened in place of whatever pass is open and
+    /// past everything already encoded in it.
     pub fn compute(&mut self) -> &ProtocolObject<dyn MTLComputeCommandEncoder> {
         if !matches!(self.pass, Some(Pass::Compute(_))) {
             self.end_pass();
             let encoder = self
                 .command_buffer
-                .computeCommandEncoder()
+                .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
                 .expect("Failed to create compute command encoder");
             self.pass = Some(Pass::Compute(encoder));
         }
         match &self.pass {
-            Some(Pass::Compute(encoder)) => encoder,
+            Some(Pass::Compute(encoder)) => {
+                encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+                encoder
+            }
             _ => unreachable!("the compute pass was opened above"),
         }
     }
@@ -232,12 +391,52 @@ impl ProfileWindows {
     }
 }
 
+fn encode_dispatch(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    kernel: &MetalCompiledKernel,
+    count: (u32, u32, u32),
+    bindings: &MetalBindings,
+    info_buffer: Option<&ProtocolObject<dyn MTLBuffer>>,
+) {
+    let info: &[u8] = bytemuck::cast_slice(&bindings.info);
+    let info_index = bindings.buffers.len();
+    encoder.setComputePipelineState(&kernel.pipeline);
+    for (index, resource) in bindings.buffers.iter().enumerate() {
+        // SAFETY: the resource is a live slice of its buffer, which the
+        // batch's command buffer retains until it completes.
+        unsafe {
+            encoder.setBuffer_offset_atIndex(Some(resource.buffer()), resource.offset(), index)
+        };
+    }
+    match info_buffer {
+        // SAFETY: the buffer is fresh and holds the metadata; the batch
+        // retains it until its work completes.
+        Some(buffer) => unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), 0, info_index) },
+        // SAFETY: `setBytes` copies the bytes into the command buffer
+        // before it returns.
+        None if !info.is_empty() => unsafe {
+            encoder.setBytes_length_atIndex(NonNull::from(info).cast(), info.len(), info_index)
+        },
+        None => {}
+    }
+    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        MTLSize {
+            width: count.0 as usize,
+            height: count.1 as usize,
+            depth: count.2 as usize,
+        },
+        kernel.threads_per_threadgroup(),
+    );
+}
+
 /// A stream's command queue: the batch it is filling, and what its committed
 /// work signals.
 pub struct MetalQueue {
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     /// The batch being filled, `None` between batches.
     batch: Option<Batch>,
+    schedule: Schedule,
+    copies: [WordCopy; 2],
     batch_ops: usize,
     batch_bytes: usize,
     shared_event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
@@ -266,9 +465,77 @@ impl MetalQueue {
         self.queue.device()
     }
 
-    /// The batch being filled, opened when none is.
+    /// The batch being filled, opened when none is, holding everything the
+    /// stream was asked to run so far.
     pub fn batch(&mut self) -> &mut Batch {
+        self.encode_schedule();
         self.batch.get_or_insert_with(|| Batch::open(&self.queue))
+    }
+
+    fn encode_schedule(&mut self) {
+        let work = self.schedule.take();
+        if work.is_empty() {
+            return;
+        }
+        let batch = self.batch.get_or_insert_with(|| Batch::open(&self.queue));
+        let mut level = 0;
+        for (at, work) in work {
+            if at != level {
+                batch.compute();
+                level = at;
+            }
+            let Some(Pass::Compute(encoder)) = &batch.pass else {
+                unreachable!("the compute pass was opened above")
+            };
+            match work {
+                Work::Dispatch {
+                    kernel,
+                    count,
+                    bindings,
+                    info_buffer,
+                } => {
+                    encode_dispatch(encoder, &kernel, count, &bindings, info_buffer.as_deref());
+                    batch.temporaries.extend(info_buffer);
+                }
+                Work::Write {
+                    source,
+                    target,
+                    words,
+                } => {
+                    let [inline, staged] = &self.copies;
+                    let copy = match &source {
+                        WriteSource::Inline(_) => inline,
+                        WriteSource::Staged(_) => staged,
+                    };
+                    encoder.setComputePipelineState(&copy.pipeline);
+                    // SAFETY: both sides hold `words` words, the inline bytes
+                    // are copied before the call returns, and the batch keeps
+                    // the staging buffer until its work completes.
+                    unsafe {
+                        match &source {
+                            WriteSource::Inline(bytes) => encoder.setBytes_length_atIndex(
+                                NonNull::from(bytes.as_slice()).cast(),
+                                bytes.len(),
+                                0,
+                            ),
+                            WriteSource::Staged(buffer) => {
+                                encoder.setBuffer_offset_atIndex(Some(buffer), 0, 0)
+                            }
+                        }
+                        encoder.setBuffer_offset_atIndex(Some(target.buffer()), target.offset(), 1);
+                    }
+                    let line = |width| MTLSize {
+                        width,
+                        height: 1,
+                        depth: 1,
+                    };
+                    encoder.dispatchThreads_threadsPerThreadgroup(line(words), line(words.min(64)));
+                    if let WriteSource::Staged(buffer) = source {
+                        batch.temporaries.push(buffer);
+                    }
+                }
+            }
+        }
     }
 
     /// Encode one dispatch of `kernel` over `count` threadgroups, given
@@ -282,7 +549,7 @@ impl MetalQueue {
         &mut self,
         kernel: &MetalCompiledKernel,
         count: (u32, u32, u32),
-        bindings: &MetalBindings,
+        bindings: MetalBindings,
     ) -> Result<(), LaunchError> {
         let info: &[u8] = bytemuck::cast_slice(&bindings.info);
         let info_buffer = if info.len() > MAX_INLINE_INFO_BYTES {
@@ -290,46 +557,17 @@ impl MetalQueue {
         } else {
             None
         };
-        let info_index = bindings.buffers.len();
-
-        let batch = self.batch();
-        let encoder = batch.compute();
-        encoder.setComputePipelineState(&kernel.pipeline);
-        for (index, resource) in bindings.buffers.iter().enumerate() {
-            // SAFETY: the resource is a live slice of its buffer, which the
-            // batch's command buffer retains until it completes.
-            unsafe {
-                encoder.setBuffer_offset_atIndex(Some(resource.buffer()), resource.offset(), index)
-            };
-        }
-        match &info_buffer {
-            // SAFETY: the buffer is fresh and holds the metadata; the batch
-            // retains it until its work completes.
-            Some(buffer) => unsafe {
-                encoder.setBuffer_offset_atIndex(Some(buffer), 0, info_index)
-            },
-            // SAFETY: `setBytes` copies the bytes into the command buffer
-            // before it returns.
-            None if !info.is_empty() => unsafe {
-                encoder.setBytes_length_atIndex(NonNull::from(info).cast(), info.len(), info_index)
-            },
-            None => {}
-        }
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
-            MTLSize {
-                width: count.0 as usize,
-                height: count.1 as usize,
-                depth: count.2 as usize,
-            },
-            kernel.threads_per_threadgroup(),
-        );
-        batch.temporaries.extend(info_buffer);
-
         let bytes = bindings
             .buffers
             .iter()
             .map(|resource| resource.size())
             .sum();
+        self.schedule.push(Work::Dispatch {
+            kernel: kernel.clone(),
+            count,
+            bindings,
+            info_buffer,
+        });
         self.encoded(1, bytes);
         Ok(())
     }
@@ -359,7 +597,9 @@ impl MetalQueue {
     }
 
     /// Count `ops` dispatches touching `bytes` of memory toward the open
-    /// batch, and submit it once it is past the device's thresholds.
+    /// batch, and submit it once it is past the device's thresholds. Work
+    /// that overlaps takes the GPU no longer than one piece of it, so an idle
+    /// GPU waits for a depth of work rather than a number of dispatches.
     pub fn encoded(&mut self, ops: usize, bytes: usize) {
         self.batch_ops += ops;
         self.batch_bytes += bytes;
@@ -367,17 +607,18 @@ impl MetalQueue {
             .event_counter
             .saturating_sub(self.shared_event.signaledValue());
         let threshold = match pending {
-            0 => 2,
+            0 => 4,
             1 => 8,
-            2 => 24,
-            _ => self.max_ops_per_batch,
+            2 => 32,
+            _ => u32::MAX,
         };
-        if self.batch_ops >= threshold {
+        if self.schedule.depth >= threshold || self.batch_ops >= self.max_ops_per_batch {
             self.flush();
         }
     }
 
     pub fn flush(&mut self) -> MetalEvent {
+        self.encode_schedule();
         if let Some(batch) = self.batch.take() {
             self.event_counter += 1;
             let signal = (self.shared_event.clone(), self.event_counter);
@@ -551,28 +792,27 @@ impl MetalStream {
             });
         }
         let mut queue = self.queue();
-        let staging = unsafe {
-            queue.device().newBufferWithBytes_length_options(
-                NonNull::from(data).cast(),
-                data.len(),
-                MTLResourceOptions::StorageModeShared,
-            )
-        }
-        .ok_or_else(|| IoError::Unknown {
-            description: format!("failed to stage a {} B Metal write", data.len()),
-            backtrace: cubecl_environment::backtrace::BackTrace::capture(),
-        })?;
-        let batch = queue.batch();
-        unsafe {
-            batch.blit().copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
-                &staging,
-                0,
-                target.buffer(),
-                target.offset(),
-                data.len(),
-            );
-        }
-        batch.temporaries.push(staging);
+        let source = match data.len() > MAX_INLINE_INFO_BYTES {
+            false => WriteSource::Inline(data.to_vec()),
+            true => WriteSource::Staged(
+                unsafe {
+                    queue.device().newBufferWithBytes_length_options(
+                        NonNull::from(data).cast(),
+                        data.len(),
+                        MTLResourceOptions::StorageModeShared,
+                    )
+                }
+                .ok_or_else(|| IoError::Unknown {
+                    description: format!("failed to stage a {} B Metal write", data.len()),
+                    backtrace: cubecl_environment::backtrace::BackTrace::capture(),
+                })?,
+            ),
+        };
+        queue.schedule.push(Work::Write {
+            source,
+            target: target.clone(),
+            words: data.len() / size_of::<u32>(),
+        });
         queue.encoded(1, data.len());
         Ok(())
     }
@@ -757,13 +997,15 @@ impl EventStreamBackend for MetalStreamBackend {
         let arch = (*self.device).architecture().name().to_string();
         let (max_ops_per_batch, max_submitted_ops) = match arch.chars().last() {
             Some('p') => (20, 256),
-            _ => (64, 2048),
+            _ => (256, 4096),
         };
 
         Ok(MetalStream {
             queue: Box::new(RefCell::new(MetalQueue {
+                copies: WordCopy::pipelines(&self.device),
                 queue,
                 batch: None,
+                schedule: Schedule::default(),
                 batch_ops: 0,
                 batch_bytes: 0,
                 shared_event,

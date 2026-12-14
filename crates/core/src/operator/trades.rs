@@ -1,7 +1,7 @@
 use super::{
-    clearing::{Trade, trade},
     order::{Ordering, reorder, sort},
     rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
+    terms::{Trade, TradeHost, trade},
 };
 use crate::stream::{Counts, FieldSpan, Record, RecordLoad, StreamStore};
 use crate::system;
@@ -71,6 +71,14 @@ impl TradeRows {
         holds
     }
 
+    pub fn leads(&self, row: u32) -> bool {
+        let mut leads = row < self.count;
+        if leads && row > 0 {
+            leads = self.trade(row).claim != self.trade(row - 1).claim;
+        }
+        leads
+    }
+
     pub fn trade(&self, row: u32) -> Trade {
         Trade::load(&self.trades, self.count, row)
     }
@@ -82,6 +90,7 @@ struct GatherInput {
     target: Records,
     count: RowCount,
     first: u32,
+    trades: u32,
     #[cube(comptime)]
     fields: Arc<[FieldSpan]>,
 }
@@ -169,13 +178,27 @@ fn gather_trades(input: Config<GatherInput>, members: Members) {
     if row == 0 {
         input.count.set(input.target.capacity());
     }
-    if row < input.source.capacity() {
+    if row < input.trades {
         input.target.copy(
             input.first + row,
             &input.source,
             row,
             comptime!(input.fields.clone()),
         );
+    }
+}
+
+pub struct Booked {
+    pub rows: StreamStore,
+    pub count: usize,
+}
+
+impl Booked {
+    pub fn download(&self, device: &Device) -> Result<Vec<TradeHost>> {
+        let words = device.read(&self.rows.records())?;
+        Ok((0..self.count)
+            .map(|row| Trade::decode(&words, self.rows.capacity, row))
+            .collect())
     }
 }
 
@@ -206,19 +229,33 @@ impl TradeBook {
         })
     }
 
-    pub fn flagged(&self, device: &Device) -> Result<Option<Self>> {
-        let ordering = Ordering::emitted(device, &self.counts, &self.trades);
-        let [count] = Ordering::counts(device, [&ordering])?;
-        Ok((count > 0).then(|| {
-            let counts = Counts::new(device, SLOTS);
-            let trades = StreamStore::new::<Trade>(device, "flagged", count, SORTED);
-            reorder::<Trade>(device, &counts, &ordering, &self.trades, &trades);
-            Self { counts, trades }
-        }))
+    pub fn flagged(device: &Device, books: &[&Self]) -> Result<Vec<Option<Self>>> {
+        let orderings = books
+            .iter()
+            .map(|book| Ordering::emitted(device, &book.counts, &book.trades))
+            .collect::<Vec<_>>();
+        let flagged = Ordering::counts(device, &orderings)?;
+        Ok(books
+            .iter()
+            .zip(orderings.iter().zip(flagged))
+            .map(|(book, (ordering, count))| {
+                (count > 0).then(|| {
+                    let counts = Counts::new(device, SLOTS);
+                    let trades = StreamStore::new::<Trade>(device, "flagged", count, SORTED);
+                    reorder::<Trade>(device, &counts, ordering, &book.trades, &trades);
+                    Self { counts, trades }
+                })
+            })
+            .collect())
     }
 
-    pub fn by_claim(device: &Device, parts: &[&StreamStore], claims: usize) -> Option<Self> {
-        let all = parts.iter().map(|part| part.capacity).sum::<usize>();
+    pub fn by_claim<'b>(
+        device: &Device,
+        parts: impl IntoIterator<Item = &'b Booked>,
+        claims: usize,
+    ) -> Option<Self> {
+        let parts = parts.into_iter().collect::<Vec<_>>();
+        let all = parts.iter().map(|part| part.count).sum::<usize>();
         (all > 0).then(|| {
             let counts = Counts::new(device, SLOTS);
             let gathered = StreamStore::new::<Trade>(device, "gathered", all, GATHERED);
@@ -226,16 +263,17 @@ impl TradeBook {
                 dispatch::<_, GatherInput>(
                     device,
                     gather_trades,
-                    Tiling::whole(ITEMS, part.capacity, device.workgroup()),
+                    Tiling::whole(ITEMS, part.count, device.workgroup()),
                     |_| GatherInputLaunch {
-                        source: RecordsLaunch::of(part),
+                        source: RecordsLaunch::of(&part.rows),
                         target: RecordsLaunch::of(&gathered),
                         count: RowCountLaunch::of(&counts, &gathered),
                         first: first as u32,
+                        trades: part.count as u32,
                         fields: Trade::fields().into(),
                     },
                 );
-                first + part.capacity
+                first + part.count
             });
             let trades = StreamStore::new::<Trade>(device, "book", all, SORTED);
             sort::<Trade>(

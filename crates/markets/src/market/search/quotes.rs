@@ -1,5 +1,5 @@
 use super::*;
-use bad_econ_compute::storage::rows::word_layout;
+use bad_econ_compute::{Device, capabilities::PlaneWidth, storage::rows::word_layout};
 
 pub const QUOTE_BLOCK: u32 = 128;
 
@@ -7,6 +7,22 @@ pub const QUOTE_BLOCK: u32 = 128;
 pub enum SearchLanes {
     Single,
     Plane,
+}
+
+impl SearchLanes {
+    pub fn of(device: &Device) -> Self {
+        match device.capabilities.plane_width() {
+            PlaneWidth::Fixed(SEARCH_PLANE) => Self::Plane,
+            _ => Self::Single,
+        }
+    }
+
+    pub fn width(self) -> u32 {
+        match self {
+            Self::Single => 1,
+            Self::Plane => SEARCH_PLANE,
+        }
+    }
 }
 
 pub const SEARCH_PLANE: u32 = 32;
@@ -56,7 +72,7 @@ pub(crate) fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
 }
 
 #[cube]
-fn index_offer_prices(
+pub(crate) fn index_offer_prices(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &mut Words,

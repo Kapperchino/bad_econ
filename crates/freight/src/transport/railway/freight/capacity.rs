@@ -529,6 +529,8 @@ pub struct Initialization<'a> {
     records: BookingRecords,
     queue: BookingQueue,
     staging: Staging,
+    #[cube(comptime)]
+    indexing: OrderIndexing,
 }
 
 #[cube]
@@ -547,6 +549,7 @@ impl<'a> Initialization<'a> {
             records: BookingRecords::of(input),
             queue: BookingQueue::of(input),
             staging: Staging::of(input),
+            indexing: comptime!(input.market.indexing),
         }
     }
 
@@ -582,8 +585,13 @@ impl<'a> Initialization<'a> {
                 &self.statuses,
                 scratch_slot(ScratchRegion::Statuses, self.parameters.count, buyer),
             );
-            let shipment = status.contains(comptime!(EventStatus::Accepted))
-                && !self.actors.kind(buyer).is_household();
+            let shipment = match comptime!(self.indexing) {
+                OrderIndexing::Buyers => {
+                    status.contains(comptime!(EventStatus::Accepted))
+                        && !self.actors.kind(buyer).is_household()
+                }
+                OrderIndexing::Consignments => true.runtime(),
+            };
             self.records.set_state(
                 buyer,
                 Code::select(

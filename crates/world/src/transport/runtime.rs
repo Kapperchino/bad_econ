@@ -4,8 +4,10 @@ use crate::parameters::EconomyParameters;
 use crate::subsystem::Trace;
 use crate::world::World;
 use anyhow::Result;
+use bad_econ_core::{Ticks, record, stream::StreamStore};
 use bad_econ_domain::Scenario;
 use burn_wgpu::CubeTensor;
+use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransportStage {
@@ -84,6 +86,16 @@ pub struct TradeBooking<'a> {
     pub scratch: &'a CubeTensor,
     pub parameters: EconomyParameters,
     pub session: TradeSession,
+    pub consignments: Option<&'a StreamStore>,
+}
+
+#[record]
+pub struct Consignment {
+    pub buyer: u32,
+    pub seller: u32,
+    pub good: u32,
+    pub bought: u32,
+    pub amount: Ticks,
 }
 
 pub trait TransportRuntime {
@@ -120,6 +132,10 @@ pub trait TransportRuntime {
     }
 
     fn finish(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<()> {
+        Ok(())
+    }
+
+    fn consign(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<()> {
         Ok(())
     }
 

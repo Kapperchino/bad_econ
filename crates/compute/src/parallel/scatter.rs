@@ -41,6 +41,10 @@ impl ScatterSlots {
         words.set(self.items + item, first);
         words.set(2 * self.items + item, second);
     }
+
+    pub fn clear(&self, words: &mut Words, item: u32) {
+        words.set(item, 0u32);
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]

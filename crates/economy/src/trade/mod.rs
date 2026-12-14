@@ -1,6 +1,7 @@
 pub mod clearing;
 pub mod context;
 pub mod feedback;
+mod joint;
 mod markets;
 mod preparation;
 pub mod provision;
@@ -57,7 +58,6 @@ pub enum Provisioning {
     Standard,
     Minimum,
     Choice,
-    Nonfuel { reserves: ConsumerReserves },
 }
 
 impl Provisioning {
@@ -105,7 +105,7 @@ impl MatchingRound {
 
     fn parameter(self, provisioning: Provisioning) -> u32 {
         match provisioning {
-            Provisioning::Standard | Provisioning::Nonfuel { .. } => self.0 as u32,
+            Provisioning::Standard => self.0 as u32,
             Provisioning::Minimum => Self::FIRST.0 as u32,
             Provisioning::Choice => Self::LAST.0 as u32,
         }

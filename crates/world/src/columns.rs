@@ -79,6 +79,27 @@ impl InputGoods {
         }
     }
 
+    pub fn lower_cost(
+        ledger: &mut Ledger<'_>,
+        actors: &ActorTable,
+        buyer: u32,
+        good: u32,
+        saving: Ticks,
+    ) {
+        for input in 0u32..INPUT_SLOTS {
+            if ledger.number_at(input_good_field(ledger.config, input), buyer) == good {
+                let field = input_cost_field(ledger.config, input);
+                let cost = ledger.value_at(field, buyer);
+                ledger.set_at(field, buyer, positive(cost, saving));
+            }
+        }
+        if crate::firms::merchant(&*ledger, buyer) {
+            let field = crate::columns::cost_field(ledger.config, actors.kind(buyer).bits(), good);
+            let cost = ledger.value_at(field, buyer);
+            ledger.set_at(field, buyer, positive(cost, saving));
+        }
+    }
+
     pub fn record_cost(
         ledger: &mut Ledger<'_>,
         actors: &ActorTable,

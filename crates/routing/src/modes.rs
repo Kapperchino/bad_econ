@@ -102,6 +102,11 @@ where
         B::finish(world, trade)
     }
 
+    fn consign(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
+        A::consign(world, trade)?;
+        B::consign(world, trade)
+    }
+
     fn storage(config: &Configuration) -> BookingStorage {
         A::storage(config).either(B::storage(config))
     }

@@ -4,6 +4,7 @@ use crate::{
     parameters::EconomyParameters,
     scratch::{self, ScratchRegion},
 };
+use bad_econ_compute::parallel::crew::{DIGIT_BITS, PairPass, RowSorter, one_crew};
 use bad_econ_compute::{
     Device, parallel,
     storage::{flags::CONSTRUCTED_EVENTS_WORD, tiles::Words, words::ceildiv},
@@ -125,6 +126,118 @@ pub fn sort_keys(
     dispatches: &CubeTensor,
     parameters: &EconomyParameters,
     keys: SortKeys,
+    bound: OrderBound,
+) -> u32 {
+    match bound {
+        OrderBound::Few => {
+            let output = sort_few(device, scratch, control, parameters, keys);
+            prepare_native_dispatch(device, control, dispatches, parameters.count as usize);
+            output
+        }
+        OrderBound::Market => sort_market(device, scratch, control, dispatches, parameters, keys),
+    }
+}
+
+const FEW_ORDERS: usize = 1 << 13;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderBound {
+    Few,
+    Market,
+}
+
+impl OrderBound {
+    pub fn new(orders: usize) -> Self {
+        match orders {
+            ..=FEW_ORDERS => Self::Few,
+            _ => Self::Market,
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct FewOrdersInput {
+    scratch: Words,
+    control: Box<[u32]>,
+    count: u32,
+    first: u32,
+    second: u32,
+    key_base: u32,
+    passes: u32,
+}
+
+#[system(threads)]
+fn sort_few_orders(input: Config<FewOrdersInput>, members: Members) {
+    let mut input = input.value;
+    if orders::faults_clear(&input.control) {
+        let active = input.control[CONSTRUCTED_EVENTS_WORD];
+        let mut sorter = RowSorter::idle();
+        for pass in 0..input.passes {
+            let source = select(pass % 2 == 0, input.first, input.second);
+            let target = select(pass % 2 == 0, input.second, input.first);
+            sorter.carry(
+                &mut input.scratch,
+                input.key_base,
+                PairPass {
+                    keys: source,
+                    values: source + input.count,
+                    target_keys: target,
+                    target_values: target + input.count,
+                    count: active,
+                    shift: pass * DIGIT_BITS,
+                },
+                &members,
+            );
+        }
+    }
+}
+
+fn sort_few(
+    device: &Device,
+    scratch: &CubeTensor,
+    control: &CubeTensor,
+    parameters: &EconomyParameters,
+    keys: SortKeys,
+) -> u32 {
+    let key_bits = keys.span(parameters.count).max(1).ilog2() + 1;
+    let passes = key_bits.div_ceil(DIGIT_BITS);
+    let alternate = scratch::alternate_source(parameters.sort_source, parameters.count);
+    dispatch::<_, FewOrdersInput>(device, sort_few_orders, one_crew(), |_| {
+        FewOrdersInputLaunch {
+            scratch: scratch.buffer_arg(),
+            control: control.buffer_arg(),
+            count: parameters.count,
+            first: parameters.sort_source,
+            second: alternate,
+            key_base: keys.base(),
+            passes,
+        }
+    });
+    match passes % 2 {
+        0 => parameters.sort_source,
+        _ => alternate,
+    }
+}
+
+fn prepare_native_dispatch(
+    device: &Device,
+    control: &CubeTensor,
+    dispatches: &CubeTensor,
+    count: usize,
+) {
+    let native = Radix::Nibble.layout(device);
+    let bound = native.bins as usize * count.div_ceil(native.source_workgroup as usize);
+    let span = device.workgroup() * parallel::ActiveScanTile::new(device, bound).items();
+    prepare_sort_dispatch(device, control, dispatches, native, span);
+}
+
+fn sort_market(
+    device: &Device,
+    scratch: &CubeTensor,
+    control: &CubeTensor,
+    dispatches: &CubeTensor,
+    parameters: &EconomyParameters,
+    keys: SortKeys,
 ) -> u32 {
     let radix = Radix::for_count(parameters.count);
     let output = SortPlan::with_radix(parameters, keys, radix).output();
@@ -213,10 +326,7 @@ pub fn sort_keys(
             scratch::alternate_source(parameters.sort_source, parameters.count);
     }
     if radix != Radix::Nibble {
-        let native = Radix::Nibble.layout(device);
-        let bound = native.bins as usize * count.div_ceil(native.source_workgroup as usize);
-        let span = device.workgroup() * parallel::ActiveScanTile::new(device, bound).items();
-        prepare_sort_dispatch(device, control, dispatches, native, span);
+        prepare_native_dispatch(device, control, dispatches, count);
     }
     output
 }

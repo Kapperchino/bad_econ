@@ -4,7 +4,7 @@ use crate::{
     fault::Fault,
     filter,
     index::Partition,
-    operator::{Clearing, Fare, Posting, Side, Terms, Trade},
+    operator::{Clearing, Posting, Side, Terms, Trade},
     pipeline::{Allocating, KeyWidth, Pipeline},
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
     record, relation,
@@ -1101,7 +1101,6 @@ fn joined_streams_clear_inside_a_pipeline_on_gpu() -> Result<()> {
                         quantity: FieldSpan::of::<shelf::stock>(),
                     },
                     terms: Terms::Any,
-                    fare: Fare::FREE,
                 })
                 .then::<_, Delivery>(name_parties)
                 .scatter::<delivery::buyer, delivery::amount, household::bread>(Posting::Credit)

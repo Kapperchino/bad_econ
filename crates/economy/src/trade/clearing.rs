@@ -3,18 +3,22 @@ use super::{MarketRound, MarketTurn};
 use crate::{
     flags::EventStatus,
     market::{
-        assignment::{Assignment, Buyers},
+        assignment::{Assignment, Buyers, Introduced},
         feedback::{FeedbackSource, StapleRequests},
+        purses::Purses,
+        sorting::OrderBound,
     },
+    routing::Modes,
     scratch::ScratchRegion,
     subsystem::Trace,
+    transport::{TradeBooking, TransportRuntime},
 };
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::control::ControlWords,
     storage::flags::{ControlLayout, FaultFlags},
 };
-use bad_econ_core::operator::TradeBook;
+use bad_econ_core::{operator::TradeBook, stream::StreamStore};
 use bad_econ_domain::PhaseEvidence;
 
 pub struct MarketClearing<'a> {
@@ -52,7 +56,7 @@ impl<'a> MarketClearing<'a> {
     ) -> Result<()> {
         let round = MarketRound::open(self.markets.shared(), turn)?;
         round.preparation().propose_orders(self.markets.shared())?;
-        self.settle(round, evidence).map(|_| ())
+        self.settle(round, OrderBound::Market, evidence).map(|_| ())
     }
 
     pub(super) fn assign(&mut self, turn: MarketTurn) -> Result<Vec<Assignment>> {
@@ -103,7 +107,17 @@ impl<'a> MarketClearing<'a> {
         strangers.map_or(Ok(()), |strangers| {
             let markets = self.markets.shared();
             let round = MarketRound::open(markets, turn)?;
-            assignment.introduce(&round.host(markets), &round.parameters, &strangers)
+            let host = round.host(markets);
+            Assignment::introduce(
+                &host,
+                &Purses::earmarked(&host),
+                &[Introduced {
+                    market: 0,
+                    assignment,
+                    parameters: &round.parameters,
+                    introductions: &strangers,
+                }],
+            )
         })
     }
 
@@ -117,6 +131,21 @@ impl<'a> MarketClearing<'a> {
         let round = MarketRound::open(markets, turn)?;
         assignment.post(&round.host(markets), &round.parameters, book);
         Ok(())
+    }
+
+    pub(super) fn consign_trades(
+        &mut self,
+        turn: MarketTurn,
+        manifest: &StreamStore,
+    ) -> Result<()> {
+        let round = MarketRound::open(self.markets.shared(), turn)?;
+        Modes::consign(
+            self.markets.world,
+            &TradeBooking {
+                consignments: Some(manifest),
+                ..round.trade(self.markets.runtime)
+            },
+        )
     }
 
     fn settle_wave(
@@ -137,7 +166,8 @@ impl<'a> MarketClearing<'a> {
             book,
             wave,
         );
-        let round = self.settle_orders(round, evidence)?;
+        let orders = assignment.orders().min(book.trades.capacity);
+        let round = self.settle_orders(round, OrderBound::new(orders), evidence)?;
         match self.markets.feedback().staple_requests(turn.market) {
             StapleRequests::Observed => {
                 round.record_feedback(&mut self.markets, FeedbackSource::ObserveStaples)
@@ -156,32 +186,38 @@ impl<'a> MarketClearing<'a> {
         let round = MarketRound::open(markets, turn)?;
         round.preparation().prepare_buyers(markets);
         round.preparation().open_exchange(markets);
-        assignments.iter().try_for_each(|assignment| {
-            assignment.name_shortfalls(
-                &round.host(markets),
-                &markets.runtime.market,
-                &round.parameters,
-            )
-        })?;
-        self.settle_orders(round, evidence)?
+        let orders = assignments
+            .iter()
+            .map(|assignment| {
+                assignment.name_shortfalls(
+                    &round.host(markets),
+                    &markets.runtime.market,
+                    &round.parameters,
+                )
+            })
+            .sum::<Result<usize>>()?;
+        self.settle_orders(round, OrderBound::new(orders), evidence)?
             .record_feedback(&mut self.markets, FeedbackSource::Constructed)
     }
 
     fn settle_orders(
         &mut self,
         round: MarketRound,
+        bound: OrderBound,
         evidence: &mut PhaseEvidence,
     ) -> Result<MarketRound> {
         round.preparation().submit_orders(self.markets.shared());
-        self.settle(round, evidence)
+        self.settle(round, bound, evidence)
     }
 
     fn settle(
         &mut self,
         mut round: MarketRound,
+        bound: OrderBound,
         evidence: &mut PhaseEvidence,
     ) -> Result<MarketRound> {
-        round.parameters.sort_source = round.settlement().settle_orders(&mut self.markets)?;
+        round.parameters.sort_source =
+            round.settlement().settle_orders(&mut self.markets, bound)?;
         round.finish_booking(&mut self.markets)?;
         round.finish_commercial(self.markets.shared());
         if let Trace::Record = round.trace {

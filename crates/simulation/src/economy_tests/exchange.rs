@@ -14,8 +14,14 @@ use bad_econ_domain::{
     enterprise::{CommercialNetworks, MerchantSite},
 };
 use bad_econ_economy::{
-    market::exchange::{
-        Trade, age_flows, desks::BrokerLabor, open_desks, relationships, remember_supplier,
+    market::{
+        exchange::{
+            Trade, age_flows,
+            desks::BrokerLabor,
+            open_desks,
+            relationships::{self, Connection},
+        },
+        search::quotes::SearchLanes,
     },
     prelude::*,
 };
@@ -91,6 +97,8 @@ pub(crate) mod tests {
         parameters: EconomyParameters,
         buyer: u32,
         trades: Words,
+        #[cube(comptime)]
+        lanes: SearchLanes,
     }
 
     #[system(threads)]
@@ -98,16 +106,18 @@ pub(crate) mod tests {
         let mut input = input.value;
         for row in 0..input.trades.len() / 3 {
             input.parameters.good = input.trades.get(row * 3);
-            remember_supplier(
+            Trade {
+                buyer: input.buyer,
+                peer: input.trades.get(row * 3 + 1),
+                quantity: ticks(1, 0),
+                value: ticks(input.trades.get(row * 3 + 2), 0),
+            }
+            .remember(
                 &input.config,
                 &mut input.tables,
-                &Trade {
-                    buyer: input.buyer,
-                    peer: input.trades.get(row * 3 + 1),
-                    quantity: ticks(1, 0),
-                    value: ticks(input.trades.get(row * 3 + 2), 0),
-                },
                 &input.parameters,
+                comptime!(Connection::Supplier),
+                comptime!(input.lanes),
             );
         }
     }
@@ -145,38 +155,43 @@ pub(crate) mod tests {
                 .copy_from_slice(&words);
         }
         let device = bad_econ_compute::testing::device(64)?;
-        let simulation = Simulation::from_state(scenario, opening, device.clone())?;
         let trades = device.tensor(&[
             tools, peers[3], 1, tools, peers[4], 50, bread, peers[4], 3, bread, peers[4], 4,
         ]);
-        dispatch::<_, SettlePortfolioInput>(
-            &device,
-            settle_portfolio,
-            Tiling::whole(ITEMS, 1, 1),
-            |_| SettlePortfolioInputLaunch {
-                config: simulation.world.economy.config.launch(),
-                tables: simulation.world.economy.config.commercial_tables(),
-                parameters: EconomyParameters {
-                    day: 90,
-                    ..EconomyParameters::new(
-                        ScanMode::new(&device),
-                        Phase::ProvisionPurchase,
-                        Market::Input(Good::Tools).into(),
-                    )
-                }
-                .launch(),
-                buyer: buyer as u32,
-                trades: trades.buffer_arg(),
-            },
-        );
-        assert_eq!(
-            device.read_range(
-                &simulation.world.economy.config.portfolios,
-                start,
-                expected.len()
-            )?,
-            expected
-        );
+        for lanes in [SearchLanes::Single, SearchLanes::of(&device)] {
+            let simulation =
+                Simulation::from_state(scenario.clone(), opening.clone(), device.clone())?;
+            dispatch::<_, SettlePortfolioInput>(
+                &device,
+                settle_portfolio,
+                Tiling::whole(ITEMS, lanes.width() as usize, lanes.width()),
+                |_| SettlePortfolioInputLaunch {
+                    config: simulation.world.economy.config.launch(),
+                    tables: simulation.world.economy.config.commercial_tables(),
+                    parameters: EconomyParameters {
+                        day: 90,
+                        ..EconomyParameters::new(
+                            ScanMode::new(&device),
+                            Phase::ProvisionPurchase,
+                            Market::Input(Good::Tools).into(),
+                        )
+                    }
+                    .launch(),
+                    buyer: buyer as u32,
+                    trades: trades.buffer_arg(),
+                    lanes,
+                },
+            );
+            assert_eq!(
+                device.read_range(
+                    &simulation.world.economy.config.portfolios,
+                    start,
+                    expected.len()
+                )?,
+                expected,
+                "{lanes:?}"
+            );
+        }
         Ok(())
     }
 

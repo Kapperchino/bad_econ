@@ -4,6 +4,7 @@ use crate::{
     configuration::HomeProduction,
     market::{
         assignment::SellerRows,
+        demand::ConsumerReserves,
         exchange, hiring, orders,
         search::{
             self, APPEND_RUN, PreparationRound, SearchInputLaunch, SearchProgram, SearchStage,
@@ -196,7 +197,7 @@ impl OrderPreparation {
             program: SearchProgram {
                 stage,
                 quotes,
-                reserves: self.round.consumer_reserves(),
+                reserves: ConsumerReserves::Ledger,
             },
             status_reset,
         }

@@ -29,6 +29,7 @@ pub(crate) fn freight_launch<'a>(
     parameters: &'a bad_econ_economy::parameters::EconomyParameters,
 ) -> FreightLaunch<'a> {
     FreightLaunch {
+        indexing: OrderIndexing::Buyers,
         spatial: &markets.world.economy.spatial,
         proposals: &markets.runtime.market.work.proposals,
         scratch: &markets.runtime.market.work.scratch,

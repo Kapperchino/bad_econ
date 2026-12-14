@@ -2,6 +2,7 @@ use super::feedback::{FeedbackRecord, StapleJournal};
 pub use bad_econ_world::firms::{daily_handling_capacity, handling_demand};
 
 use crate::*;
+use bad_econ_core::system::Group;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::{
     Economy, RetailAccount, RetailHistory,
@@ -175,7 +176,14 @@ fn reviewing(firm: u32, day: u32) -> bool {
 }
 
 #[cube]
-pub fn survey_rivals(economy: &mut EconomyView<'_>, firm: u32, good: u32, day: u32) {
+pub fn survey_rivals(
+    economy: &mut EconomyView<'_>,
+    tables: &MarketTables,
+    firm: u32,
+    good: u32,
+    day: u32,
+    group: &Group,
+) {
     let config = economy.ledger.config;
     let output = economy.actors.kind(firm).bits();
     let rival_field = LedgerField::retail(config, good, comptime!(RetailAccount::Rival));
@@ -190,13 +198,15 @@ pub fn survey_rivals(economy: &mut EconomyView<'_>, firm: u32, good: u32, day: u
         );
     let refresh = pricing::merchant(&economy.ledger, firm) && watched && reviewing(firm, day);
     if refresh {
-        let rivals = market::rivals::Rivals::around(&*economy, firm, good);
+        let rivals = market::rivals::Rivals::around(&*economy, tables, firm, good, group);
         let contested = rivals.count > 0 && rivals.delivered < u32::MAX;
         let freight = cartage::trip_rate(config, rivals.nearest);
-        let ledger = &mut economy.ledger;
-        ledger.set_number_at(rival_field, firm, select(contested, rivals.delivered, 0u32));
-        if good == output {
-            ledger.set_number(Field::RivalFreight, firm, select(contested, freight, 0u32));
+        if group.leader() {
+            let ledger = &mut economy.ledger;
+            ledger.set_number_at(rival_field, firm, select(contested, rivals.delivered, 0u32));
+            if good == output {
+                ledger.set_number(Field::RivalFreight, firm, select(contested, freight, 0u32));
+            }
         }
     }
 }

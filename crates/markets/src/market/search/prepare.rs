@@ -2,7 +2,7 @@ use super::{
     append::{AppendBlock, AppendList, AppendStaging},
     *,
 };
-use crate::market::demand::ConsumerQuotes;
+use crate::market::{demand::ConsumerQuotes, purses::PurseRule};
 use bad_econ_domain::{enterprise::EnterpriseModel, property::ProjectStatus};
 
 word_codes! {
@@ -252,6 +252,7 @@ impl<'a> BuyerPreparation<'a> {
                     comptime!(ConsumerQuotes {
                         source: self.program.quotes,
                         reserves,
+                        purse: PurseRule::Earmarked,
                     }),
                 );
                 request.searching = order.search;

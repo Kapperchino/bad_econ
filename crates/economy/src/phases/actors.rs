@@ -2,7 +2,7 @@ use super::ActorDay;
 use crate::*;
 use bad_econ_core::{
     system,
-    system::{Clock, Res, ResMut, RowId},
+    system::{Clock, Group, Res, ResMut, RowId},
     table::At,
 };
 use bad_econ_world::{
@@ -360,7 +360,7 @@ pub fn collect_household_rent(id: RowId, books: Books, mut control: Control) {
     );
 }
 
-#[system(over = Firm, per = EachGood)]
+#[system(over = Firm, per = EachGood, lanes = Plane)]
 #[access(
     reads(
         Actor::enterprise_model,
@@ -376,10 +376,24 @@ pub fn collect_household_rent(id: RowId, books: Books, mut control: Control) {
     ),
     writes(retail_rival, Actor::rival_freight)
 )]
-pub fn survey_rivals(id: RowId, good: At<EachGood>, books: Books, clock: Clock) {
+pub fn survey_rivals(
+    id: RowId,
+    good: At<EachGood>,
+    books: Books,
+    tables: Res<PlanningTables>,
+    clock: Clock,
+    group: Group,
+) {
     let firm = books.firm(id.row);
     if firm >= books.config.first_firm {
         let mut economy = EconomyView::of(&books);
-        market::distribution::survey_rivals(&mut economy, firm, good.index() + 1, clock.day());
+        market::distribution::survey_rivals(
+            &mut economy,
+            &tables.get().market,
+            firm,
+            good.index() + 1,
+            clock.day(),
+            &group,
+        );
     }
 }

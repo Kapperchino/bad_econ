@@ -15,7 +15,8 @@ pub mod shortage;
 pub(crate) use desks::capacity;
 pub use desks::open_desks;
 pub use flows::{age_flows, finish};
-pub use relationships::{Trade, remember_supplier};
+pub use relationships::Trade;
+pub(crate) use relationships::{AddressBook, Connection};
 pub(crate) use shortage::SellerShortage;
 
 pub(crate) const fn brokered(market: MarketFlag) -> bool {

@@ -1,27 +1,39 @@
 use super::{
+    alarms::Alarms,
     demand::FoodSearchResult,
     eligibility::{Stock, discoverable},
-    exchange::brokerage::Introductions,
-    posting::Postings,
+    exchange::brokerage::{IntroductionStand, Introductions},
+    feedback::unfilled_offset,
+    handling,
+    manifest::Carried,
+    posting::{Postings, SupplierMemory},
     proposals::MarketProposal,
+    purses::{BuyerRows, Estimates, Purse, Purses},
     search::{BuyerDemand, SearchColumn, mark_order},
     work::MarketWork,
 };
 use crate::{configuration::Configuration, *};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bad_econ_compute::{
+    Device,
     gpu::{control::ControlWords, random::mix},
+    parallel::{
+        ScanMode,
+        crew::Chunk,
+        scan_minimum,
+        scatter::{ScatterGroups, ScatterSlots},
+    },
     storage::rows::{Columns, ColumnsMut},
     system::Tiling,
 };
 use bad_econ_core::{
     operator::{
-        Fare, LOT_BITS, Ladder, Level, Places, PriceOrder, Sharing, Supply, TradeBook, TradeRows,
-        Want, Welcome, compact,
+        Cleared, Fare, LOT_BITS, Ladder, Level, Places, Pool, PriceOrder, Room, RoomView, Sharing,
+        Stand, Supply, TradeBook, TradeRows, Want, Welcome, compact, supply,
     },
-    stream::{Counts, RecordLoad, StreamStore},
+    stream::{Counts, FieldSpan, RecordLoad, StreamStore},
 };
-use bad_econ_core::{system, system::Config};
+use bad_econ_core::{record, system, system::Config};
 use bad_econ_domain::{Economy, Market, codes::word_codes, enterprise::EnterpriseModel};
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
@@ -36,6 +48,7 @@ const HIGHEST_PRICE: u32 = (1 << PRICE_BITS) - 1;
 const TURN_BITS: u32 = 8;
 const COMPARED_SHOPS: u32 = 8;
 const SHELF_WINDOW: u32 = 128;
+const BROWSING_ROUNDS: usize = 2;
 const EVERY_SHOP: usize = 1_000;
 const KIND_BITS: u32 = 3;
 
@@ -101,10 +114,47 @@ struct BuyerTerms {
     access: u32,
     limit: u32,
     rate: u32,
+    keenness: u32,
+}
+
+#[derive(CubeType)]
+struct Place {
+    x: u32,
+    y: u32,
+    home: u32,
+}
+
+#[derive(CubeType)]
+struct Claim {
+    row: u32,
+    turn: u32,
+    wanted: Ticks,
+    budget: Ticks,
 }
 
 #[cube]
 impl BuyerTerms {
+    fn store_want(&self, records: &mut Words, capacity: u32, place: &Place, claim: Claim) {
+        Want::store(
+            records,
+            capacity,
+            claim.row,
+            Want {
+                owner: claim.row,
+                home: place.home,
+                node: 0u32,
+                rank: self.keenness << comptime!(TURN_BITS) | claim.turn,
+                access: self.access,
+                limit: self.limit,
+                rate: self.rate,
+                x: place.x,
+                y: place.y,
+                amount: ticks(whole(claim.wanted), 0),
+                budget: claim.budget,
+            },
+        );
+    }
+
     fn new(
         economy: &EconomyView<'_>,
         control: &mut [u32],
@@ -117,6 +167,7 @@ impl BuyerTerms {
                 access: comptime!(SellerKind::EVERYONE),
                 limit: comptime!(LIMITLESS),
                 rate: 0u32,
+                keenness: 0u32,
             },
             Buyers::Firms => BuyerTerms::for_firm(economy, control, parameters, buyer),
         }
@@ -134,6 +185,7 @@ impl BuyerTerms {
             access: permitted(economy, buyer, good),
             limit: comptime!(LIMITLESS),
             rate: cartage::rate(config, 1),
+            keenness: 0u32,
         };
         if good == good_word(Good::Construction) {
             terms.access = comptime!(SellerKind::PRODUCERS);
@@ -145,6 +197,7 @@ impl BuyerTerms {
         } else {
             terms.limit = processing_limit(economy, control, parameters, buyer);
         }
+        terms.keenness = min(terms.limit, comptime!(HIGHEST_PRICE));
         terms
     }
 }
@@ -268,13 +321,8 @@ fn processing_limit(
 #[derive(Default)]
 pub struct Settlement {
     pub posted: Option<TradeBook>,
+    pub railed: Option<TradeBook>,
     pub waved: Option<TradeBook>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Carriage {
-    Road,
-    Network,
 }
 
 #[derive(Clone, Copy)]
@@ -289,18 +337,128 @@ struct Shelves {
     sellers: SellerRows,
 }
 
-pub struct Assignment {
+struct Shops {
+    stock: StreamStore,
+    shelves: StreamStore,
+    sellers: SellerRows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Handling {
+    Whole,
+    Shared,
+}
+
+#[derive(Clone, Copy)]
+struct Stalls<'a> {
+    side: Buyers,
+    homes: Homes,
+    handling: Handling,
+    goods: u32,
+    room: &'a Room,
+    stand: usize,
+}
+
+impl Shops {
+    fn list(
+        host: &EconomyHost<'_>,
+        parameters: &EconomyParameters,
+        sellers: SellerRows,
+        stalls: Stalls<'_>,
+    ) -> Self {
+        let device = host.device();
+        let config = host.config();
+        let [stock, shelves] = ["stock", "shelves"]
+            .map(|label| StreamStore::new::<Supply>(device, label, sellers.count, 0));
+        host.dispatch::<_, ShopInput>(
+            list_shops,
+            Tiling::whole(ITEMS, sellers.count, device.workgroup()),
+            |_| ShopInputLaunch {
+                side: stalls.side,
+                towns: config.towns.towns.buffer_arg(),
+                grid: config.towns.grid().launch(),
+                homes: stalls.homes,
+                tables: config.commercial_tables(),
+                first_seller: sellers.first as u32,
+                stock_flags: stock.flags().buffer_arg(),
+                stock: stock.records().buffer_arg(),
+                shelf_flags: shelves.flags().buffer_arg(),
+                shelves: shelves.records().buffer_arg(),
+                capacity: sellers.count as u32,
+                parameters: parameters.launch(),
+                handling: stalls.handling,
+                goods: stalls.goods,
+                room: stalls.room.view(stalls.stand),
+            },
+        );
+        Self {
+            stock,
+            shelves,
+            sellers,
+        }
+    }
+}
+
+struct Listing {
     buyers: CubeTensor,
-    wants: CubeTensor,
+    wanted: CubeTensor,
+    wants: StreamStore,
     jobs: usize,
-    book: Option<TradeBook>,
-    stock_left: CubeTensor,
-    shelves: Shelves,
+    shops: Shops,
+}
+
+struct Rules {
+    levels: Vec<Level>,
     side: Buyers,
 }
 
-impl Assignment {
-    pub fn new(
+impl Rules {
+    fn alone(config: &Configuration, market: MarketFlag, side: Buyers) -> Self {
+        Self {
+            levels: side.levels(config, Homes::of(config, market)),
+            side,
+        }
+    }
+
+    fn joint(config: &Configuration, side: Buyers) -> Self {
+        Self {
+            levels: side
+                .levels(config, Homes::Towns)
+                .into_iter()
+                .chain([Level {
+                    places: Places::Shelves {
+                        side: config.map_size,
+                        rounds: BROWSING_ROUNDS,
+                    },
+                    shortest_trip: 0,
+                }])
+                .collect(),
+            side,
+        }
+    }
+
+    fn ladder(&self, config: &Configuration) -> Ladder<'_> {
+        Ladder {
+            levels: &self.levels,
+            want_bits: TURN_BITS
+                + match self.side {
+                    Buyers::Shoppers => 0,
+                    Buyers::Firms => PRICE_BITS,
+                },
+            supply_bits: TURN_BITS + PRICE_BITS,
+            wants: Sharing::ProRata,
+            supplies: Sharing::CheapestFirst,
+            prices: PriceOrder::CheapestFirst,
+            fare: Fare {
+                speed: config.shipment_speed,
+                reach: config.search_radius,
+            },
+        }
+    }
+}
+
+impl Listing {
+    fn queued(
         host: &EconomyHost<'_>,
         market: &MarketWork,
         parameters: &EconomyParameters,
@@ -333,48 +491,157 @@ impl Assignment {
                 parameters: parameters.launch(),
             },
         );
-        let [stock, shelves] = ["stock", "shelves"]
-            .map(|label| StreamStore::new::<Supply>(device, label, sellers.count, 0));
-        host.dispatch::<_, ShopInput>(
-            list_shops,
-            Tiling::whole(ITEMS, sellers.count, device.workgroup()),
-            |_| ShopInputLaunch {
-                side,
+        let stalls = Stalls {
+            side,
+            homes,
+            handling: Handling::Whole,
+            goods: 0,
+            room: &Room::new(device, 1, vec![0]),
+            stand: 0,
+        };
+        Ok(Self {
+            buyers,
+            wanted,
+            wants,
+            jobs,
+            shops: Shops::list(host, parameters, sellers, stalls),
+        })
+    }
+
+    fn joint(host: &EconomyHost<'_>, joint: &JointMarkets<'_>, index: usize) -> Self {
+        let device = host.device();
+        let config = host.config();
+        let parameters = &joint.markets[index];
+        let rows = joint.buyers.count;
+        let buyers = device.empty(rows);
+        let wanted = device.empty(rows * TICK_WORDS);
+        let wants = StreamStore::new::<Want>(device, "wants", rows, 0);
+        host.dispatch::<_, JointInput>(
+            list_joint_buyers,
+            Tiling::whole(ITEMS, rows, device.workgroup()),
+            |_| JointInputLaunch {
+                side: joint.side,
+                first_buyer: joint.buyers.first as u32,
                 towns: config.towns.towns.buffer_arg(),
                 grid: config.towns.grid().launch(),
-                homes,
-                tables: config.commercial_tables(),
-                first_seller: sellers.first as u32,
-                stock_flags: stock.flags().buffer_arg(),
-                stock: stock.records().buffer_arg(),
-                shelf_flags: shelves.flags().buffer_arg(),
-                shelves: shelves.records().buffer_arg(),
-                capacity: sellers.count as u32,
+                alarm: joint.alarms.of(index).buffer_arg(),
+                purse: joint.purses.purse(index),
+                estimates: joint.purses.estimates(index),
+                buyers: buyers.buffer_arg(),
+                wants: wanted.buffer_arg(),
+                flags: wants.flags().buffer_arg(),
+                records: wants.records().buffer_arg(),
+                capacity: rows as u32,
                 parameters: parameters.launch(),
             },
         );
-        let cleared = Ladder {
-            levels: &side.levels(config, homes),
-            want_bits: PRICE_BITS + TURN_BITS,
-            supply_bits: PRICE_BITS + TURN_BITS,
-            wants: Sharing::ProRata,
-            supplies: Sharing::CheapestFirst,
-            prices: PriceOrder::CheapestFirst,
-            fare: Fare {
-                speed: config.shipment_speed,
-                reach: config.search_radius,
-            },
-        }
-        .run(device, &wants, &[&stock])?;
-        Ok(Self {
+        let stalls = Stalls {
+            side: joint.side,
+            homes: Homes::Towns,
+            handling: Handling::Shared,
+            goods: joint
+                .markets
+                .iter()
+                .fold(0, |goods, market| goods | 1 << market.good),
+            room: joint.room,
+            stand: index,
+        };
+        Self {
             buyers,
-            wants: wanted,
-            jobs,
-            book: cleared.by_claim(device, rows),
-            stock_left: cleared.supplies_left[0].clone(),
-            shelves: Shelves::new(host, &shelves, sellers),
-            side,
-        })
+            wanted,
+            wants,
+            jobs: rows,
+            shops: Shops::list(host, parameters, joint.sellers[index], stalls),
+        }
+    }
+
+    fn clear(
+        host: &EconomyHost<'_>,
+        rules: &Rules,
+        listings: Vec<Self>,
+        pool: Option<&Pool<'_>>,
+    ) -> Result<Vec<Assignment>> {
+        let device = host.device();
+        let stands = listings
+            .iter()
+            .map(|listing| Stand {
+                wants: &listing.wants,
+                supplies: vec![&listing.shops.stock],
+            })
+            .collect::<Vec<_>>();
+        let cleared = rules
+            .ladder(host.config())
+            .clear_together(device, &stands, pool)?;
+        Ok(listings
+            .into_iter()
+            .zip(cleared)
+            .map(|(listing, cleared)| Assignment {
+                book: cleared.by_claim(device, listing.wants.capacity),
+                stock_left: cleared.supplies_left(device, 0),
+                cleared,
+                shelves: Shelves::new(host, &listing.shops.shelves, listing.shops.sellers),
+                buyers: listing.buyers,
+                wants: listing.wanted,
+                jobs: listing.jobs,
+                side: rules.side,
+            })
+            .collect())
+    }
+}
+
+pub struct JointMarkets<'a> {
+    pub side: Buyers,
+    pub buyers: BuyerRows,
+    pub markets: &'a [EconomyParameters],
+    pub purses: &'a Purses,
+    pub alarms: &'a Alarms,
+    pub sellers: &'a [SellerRows],
+    pub room: &'a Room,
+}
+
+pub struct Assignment {
+    buyers: CubeTensor,
+    wants: CubeTensor,
+    jobs: usize,
+    book: Option<TradeBook>,
+    cleared: Cleared,
+    stock_left: CubeTensor,
+    shelves: Shelves,
+    side: Buyers,
+}
+
+pub struct Introduced<'a> {
+    pub market: usize,
+    pub assignment: &'a Assignment,
+    pub parameters: &'a EconomyParameters,
+    pub introductions: &'a Introductions,
+}
+
+impl Assignment {
+    pub fn new(
+        host: &EconomyHost<'_>,
+        market: &MarketWork,
+        parameters: &EconomyParameters,
+        sellers: SellerRows,
+        side: Buyers,
+    ) -> Result<Self> {
+        let listing = Listing::queued(host, market, parameters, sellers, side)?;
+        let rules = Rules::alone(host.config(), parameters.market, side);
+        Listing::clear(host, &rules, vec![listing], None)?
+            .pop()
+            .context("the only listing clears")
+    }
+
+    pub fn together(host: &EconomyHost<'_>, joint: &JointMarkets<'_>) -> Result<Vec<Self>> {
+        let listings = (0..joint.markets.len())
+            .map(|index| Listing::joint(host, joint, index))
+            .collect();
+        let rules = Rules::joint(host.config(), joint.side);
+        Listing::clear(host, &rules, listings, Some(&joint.purses.pool(joint.room)))
+    }
+
+    pub fn book(&self) -> Option<&TradeBook> {
+        self.book.as_ref()
     }
 
     pub fn settlement(
@@ -384,22 +651,18 @@ impl Assignment {
         market: Market,
         activity: NetworkActivity,
     ) -> Result<Settlement> {
-        match (&self.book, self.side, market, activity) {
+        match (&self.book, self.side, market) {
             (None, ..) => Ok(Settlement::default()),
-            (Some(book), Buyers::Firms, Market::Input(good), NetworkActivity::Dormant)
-                if good != Good::Construction =>
-            {
+            (Some(book), Buyers::Firms, Market::Input(good)) if good != Good::Construction => {
                 Ok(Settlement {
                     posted: Some(book.clone()),
+                    railed: match activity {
+                        NetworkActivity::Active => {
+                            Self::carried(host, &[(self, parameters)])?.pop().flatten()
+                        }
+                        NetworkActivity::Dormant => None,
+                    },
                     ..Settlement::default()
-                })
-            }
-            (Some(book), Buyers::Firms, Market::Input(good), NetworkActivity::Active)
-                if good != Good::Construction =>
-            {
-                Ok(Settlement {
-                    posted: self.carried(host, parameters, book, Carriage::Road)?,
-                    waved: self.carried(host, parameters, book, Carriage::Network)?,
                 })
             }
             (Some(book), ..) => Ok(Settlement {
@@ -409,28 +672,42 @@ impl Assignment {
         }
     }
 
-    fn carried(
-        &self,
+    pub fn carried(
         host: &EconomyHost<'_>,
-        parameters: &EconomyParameters,
-        book: &TradeBook,
-        carriage: Carriage,
-    ) -> Result<Option<TradeBook>> {
+        assigned: &[(&Self, &EconomyParameters)],
+    ) -> Result<Vec<Option<TradeBook>>> {
         let device = host.device();
-        host.dispatch::<_, CarriageInput>(
-            flag_carriage,
-            Tiling::whole(ITEMS, book.trades.capacity, device.workgroup()),
-            |_| CarriageInputLaunch {
-                buyers: self.buyers.buffer_arg(),
-                first_seller: self.shelves.sellers.first as u32,
-                trades: book.trades.records().buffer_arg(),
-                trade_count: book.trades.capacity as u32,
-                flags: book.trades.flags().buffer_arg(),
-                parameters: parameters.launch(),
-                carriage,
-            },
-        );
-        book.flagged(device)
+        assigned
+            .iter()
+            .filter_map(|(assignment, parameters)| {
+                assignment.book().map(|book| (assignment, parameters, book))
+            })
+            .for_each(|(assignment, parameters, book)| {
+                host.dispatch::<_, CarriageInput>(
+                    flag_carriage,
+                    Tiling::whole(ITEMS, book.trades.capacity, device.workgroup()),
+                    |_| CarriageInputLaunch {
+                        buyers: assignment.buyers.buffer_arg(),
+                        first_seller: assignment.shelves.sellers.first as u32,
+                        trades: book.trades.records().buffer_arg(),
+                        trade_count: book.trades.capacity as u32,
+                        flags: book.trades.flags().buffer_arg(),
+                        parameters: parameters.launch(),
+                    },
+                );
+            });
+        let books = assigned
+            .iter()
+            .filter_map(|(assignment, _)| assignment.book());
+        let mut flagged = TradeBook::flagged(device, &books.collect::<Vec<_>>())?.into_iter();
+        Ok(assigned
+            .iter()
+            .map(|(assignment, _)| assignment.book().and_then(|_| flagged.next()).flatten())
+            .collect())
+    }
+
+    pub fn orders(&self) -> usize {
+        self.jobs
     }
 
     fn postings(&self) -> Option<Postings<'_>> {
@@ -439,17 +716,95 @@ impl Assignment {
             claims: self.jobs,
             sellers: self.shelves.sellers,
             book,
+            memory: SupplierMemory::Kept,
+        })
+    }
+
+    pub fn carriage<'a>(
+        &'a self,
+        parameters: &EconomyParameters,
+        carried: &'a TradeBook,
+    ) -> Option<Carried<'a>> {
+        self.book.as_ref().map(|book| Carried {
+            good: parameters.good,
+            buyers: &self.buyers,
+            first_seller: self.shelves.sellers.first,
+            book,
+            carried,
         })
     }
 
     pub fn post(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters, book: &TradeBook) {
-        Postings {
+        let postings = Postings {
             buyers: &self.buyers,
             claims: self.jobs,
             sellers: self.shelves.sellers,
             book,
+            memory: SupplierMemory::Kept,
+        };
+        match self.side {
+            Buyers::Shoppers => postings.post_purchases(host, parameters),
+            Buyers::Firms => postings.post(host, parameters),
         }
-        .post(host, parameters);
+    }
+
+    pub fn purses_left(host: &EconomyHost<'_>, assignments: &[Self]) -> CubeTensor {
+        let device = host.device();
+        let buyers = assignments
+            .iter()
+            .map(Self::orders)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let purses = device.empty(buyers * TICK_WORDS);
+        device.clear(&purses);
+        assignments.iter().for_each(|assignment| {
+            let budgets = assignment.cleared.budgets_left(device);
+            host.dispatch::<_, PurseInput>(
+                gather_purses,
+                Tiling::whole(ITEMS, buyers, device.workgroup()),
+                |_| PurseInputLaunch {
+                    budgets: budgets.buffer_arg(),
+                    purses: purses.buffer_arg(),
+                    buyers: assignment.orders() as u32,
+                },
+            );
+        });
+        purses
+    }
+
+    pub fn unmet(
+        &self,
+        host: &EconomyHost<'_>,
+        parameters: &EconomyParameters,
+        purses: &CubeTensor,
+        alarm: &CubeTensor,
+    ) -> Unmet {
+        let device = host.device();
+        let buyers = self.jobs;
+        let sellers = self.shelves.sellers;
+        let missed = ScatterGroups::new(device, buyers, sellers.count);
+        let wanted = self.cleared.wants_left(device);
+        let displays = self.shelves.display(host, parameters);
+        host.dispatch::<_, UnmetInput>(
+            name_unmet,
+            Tiling::whole(ITEMS, buyers, device.workgroup()),
+            |_| UnmetInputLaunch {
+                window: self
+                    .shelves
+                    .window(&displays, parameters, self.side, Browsing::Alone),
+                alarm: alarm.buffer_arg(),
+                buyers: self.buyers.buffer_arg(),
+                wanted: wanted.buffer_arg(),
+                purses: purses.buffer_arg(),
+                rows: buyers as u32,
+                missed: missed.buffer.buffer_arg(),
+            },
+        );
+        Unmet {
+            units: missed.sums(device),
+            sellers,
+        }
     }
 
     pub fn strangers(
@@ -466,14 +821,26 @@ impl Assignment {
     }
 
     pub fn introduce(
-        &self,
         host: &EconomyHost<'_>,
-        parameters: &EconomyParameters,
-        introductions: &Introductions,
+        purses: &Purses,
+        introduced: &[Introduced<'_>],
     ) -> Result<()> {
-        self.postings().map_or(Ok(()), |postings| {
-            introductions.settle(host, parameters, &postings)
-        })
+        let stands = introduced
+            .iter()
+            .filter_map(|introduced| {
+                introduced
+                    .assignment
+                    .postings()
+                    .map(|postings| IntroductionStand {
+                        market: introduced.market,
+                        purses,
+                        parameters: introduced.parameters,
+                        postings,
+                        introductions: introduced.introductions,
+                    })
+            })
+            .collect::<Vec<_>>();
+        IntroductionStand::settle_together(host, &stands)
     }
 
     pub fn load(
@@ -509,32 +876,27 @@ impl Assignment {
         host: &EconomyHost<'_>,
         market: &MarketWork,
         parameters: &EconomyParameters,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let device = host.device();
-        let config = host.config();
         let jobs = ControlWords::single(device, host.control(), flags::SEARCHES_WORD)? as usize;
-        (jobs > 0)
-            .then(|| {
-                host.dispatch::<_, ShortfallInput>(
-                    name_sellers,
-                    Tiling::whole(ITEMS, jobs, device.workgroup()),
-                    |_| ShortfallInputLaunch {
-                        side: self.side,
-                        tables: config.commercial_tables(),
-                        jobs: jobs as u32,
-                        first_seller: self.shelves.sellers.first as u32,
-                        shelves: self.shelves.rows.records().buffer_arg(),
-                        shelf_counts: self.shelves.counts.words.buffer_arg(),
-                        shelf_count: Counts::count_word(self.shelves.rows.slot) as u32,
-                        capacity: self.shelves.rows.capacity as u32,
-                        requests: market.searches.requests.buffer_arg(),
-                        proposals: market.work.proposals.buffer_arg(),
-                        successes: market.searches.successes.buffer_arg(),
-                        parameters: parameters.launch(),
-                    },
-                )
-            })
-            .map_or(Ok(()), Ok)
+        let displays = self.shelves.display(host, parameters);
+        let browsing = Browsing::new(device, jobs, compared_shops(self.side, parameters.market));
+        if jobs > 0 {
+            host.dispatch::<_, ShortfallInput>(
+                name_sellers,
+                Tiling::whole(ITEMS, jobs * browsing.lanes(device), device.workgroup()),
+                |_| ShortfallInputLaunch {
+                    window: self
+                        .shelves
+                        .window(&displays, parameters, self.side, browsing),
+                    jobs: jobs as u32,
+                    requests: market.searches.requests.buffer_arg(),
+                    proposals: market.work.proposals.buffer_arg(),
+                    successes: market.searches.successes.buffer_arg(),
+                },
+            );
+        }
+        Ok(jobs)
     }
 }
 
@@ -548,6 +910,46 @@ impl Shelves {
             counts,
             rows,
             sellers,
+        }
+    }
+
+    fn display(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) -> StreamStore {
+        let device = host.device();
+        let displays = StreamStore::new::<Display>(device, "displays", self.rows.capacity, 0);
+        host.dispatch::<_, DisplayInput>(
+            arrange_displays,
+            Tiling::whole(ITEMS, self.rows.capacity, device.workgroup()),
+            |_| DisplayInputLaunch {
+                tables: host.config().commercial_tables(),
+                first_seller: self.sellers.first as u32,
+                shelves: self.rows.records().buffer_arg(),
+                shelf_counts: self.counts.words.buffer_arg(),
+                shelf_count: Counts::count_word(self.rows.slot) as u32,
+                capacity: self.rows.capacity as u32,
+                displays: displays.records().buffer_arg(),
+                parameters: parameters.launch(),
+            },
+        );
+        displays
+    }
+
+    fn window(
+        &self,
+        displays: &StreamStore,
+        parameters: &EconomyParameters,
+        side: Buyers,
+        browsing: Browsing,
+    ) -> ShelfWindowLaunch {
+        ShelfWindowLaunch {
+            side,
+            browsing,
+            first_seller: self.sellers.first as u32,
+            displays: displays.records().buffer_arg(),
+            shelves: self.rows.records().buffer_arg(),
+            shelf_counts: self.counts.words.buffer_arg(),
+            shelf_count: Counts::count_word(self.rows.slot) as u32,
+            capacity: self.rows.capacity as u32,
+            parameters: parameters.launch(),
         }
     }
 }
@@ -688,27 +1090,97 @@ fn list_buyers(
                 .value
                 .wants
                 .set_amount(job * comptime!(TICK_WORDS as u32), demand.wanted);
-            Want::store(
+            terms.store_want(
                 &mut input.value.records,
                 input.value.capacity,
-                job,
-                Want {
-                    owner: job,
-                    home,
-                    node: 0u32,
-                    rank: min(terms.limit, comptime!(HIGHEST_PRICE)) << comptime!(TURN_BITS)
-                        | place_in_line(buyer, &input.value.parameters),
-                    access: terms.access,
-                    limit: terms.limit,
-                    rate: terms.rate,
-                    x,
-                    y,
-                    amount: ticks(whole(demand.wanted), 0),
+                &Place { x, y, home },
+                Claim {
+                    row: job,
+                    turn: place_in_line(buyer, &input.value.parameters),
+                    wanted: demand.wanted,
                     budget: demand.purchasing_power,
                 },
             );
         }
         input.value.flags.set(job, u32::cast_from(listed));
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct JointInput {
+    #[cube(comptime)]
+    side: Buyers,
+    first_buyer: u32,
+    towns: Words,
+    grid: SpatialGrid,
+    alarm: Box<[u32]>,
+    purse: Purse,
+    estimates: Estimates,
+    buyers: Words,
+    wants: Words,
+    flags: Words,
+    records: Words,
+    capacity: u32,
+    parameters: EconomyParameters,
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_labor_minutes,
+    Actor::basic_output_ticks,
+    Actor::enterprise_model,
+    Actor::first_input,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::input_ticks,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::output_ticks,
+    Actor::price,
+    Firm::retail_quote,
+    Actor::wage
+))]
+fn list_joint_buyers(mut books: Books, mut input: Config<JointInput>, members: Members) {
+    input.value.parameters.refresh(&mut books.config);
+    let row = members.item;
+    if row < input.value.capacity {
+        let buyer = input.value.first_buyer + row;
+        let wanted = input.value.estimates.wanted(row);
+        let budget = input
+            .value
+            .purse
+            .spendable(buyer, input.value.estimates.power(row));
+        let listed = !equal(budget, zero());
+        input.value.buyers.set(row, buyer);
+        input.value.flags.set(row, u32::cast_from(listed));
+        input
+            .value
+            .wants
+            .set_amount(row * comptime!(TICK_WORDS as u32), wanted);
+        if listed {
+            let economy = EconomyView::of(&books);
+            let terms = BuyerTerms::new(
+                &economy,
+                &mut input.value.alarm,
+                &input.value.parameters,
+                buyer,
+                comptime!(input.value.side),
+            );
+            let x = books.actors.x(buyer);
+            let y = books.actors.y(buyer);
+            let home = input.value.towns.get(input.value.grid.cell_at(x, y));
+            terms.store_want(
+                &mut input.value.records,
+                input.value.capacity,
+                &Place { x, y, home },
+                Claim {
+                    row,
+                    turn: place_in_line(buyer, &input.value.parameters),
+                    wanted,
+                    budget,
+                },
+            );
+        }
     }
 }
 
@@ -728,12 +1200,17 @@ struct ShopInput {
     parameters: EconomyParameters,
     #[cube(comptime)]
     homes: Homes,
+    #[cube(comptime)]
+    handling: Handling,
+    goods: u32,
+    room: RoomView,
 }
 
 #[system(threads)]
 #[access(reads(
     Actor::basic_output_ticks,
     Firm::brokerage,
+    Actor::demand,
     Actor::enterprise_model,
     Actor::enterprise_status,
     Actor::farm_hectares,
@@ -799,10 +1276,30 @@ fn list_shops(mut books: Books, mut input: Config<ShopInput>, members: Members) 
                 books.config.home_production,
             ));
             shown = offer.quote > 0 && (listed >> kind) & 1 == 1;
-            stocked = shown && offer.offered;
+            let mut amount = offer.available;
+            if comptime!(input.value.handling == Handling::Shared)
+                && pricing::merchant(&economy.ledger, seller)
+            {
+                let handled = handling::handled(&economy, seller, good, input.value.goods);
+                amount = minimum(amount, handled);
+            }
+            stocked = shown && offer.offered && !equal(amount, zero());
+            if comptime!(input.value.handling == Handling::Shared) && stocked {
+                input.value.room.open(
+                    row,
+                    handling::room(&economy, seller),
+                    offer.available,
+                    amount,
+                );
+            }
             let capacity = input.value.capacity;
             Supply::store(&mut input.value.shelves, capacity, row, listing);
             Supply::store(&mut input.value.stock, capacity, row, listing);
+            input.value.stock.set_amount(
+                comptime!(FieldSpan::of::<supply::amount>().start) * capacity
+                    + row * comptime!(TICK_WORDS as u32),
+                ticks(whole(amount), 0),
+            );
         }
         input.value.shelf_flags.set(row, u32::cast_from(shown));
         input.value.stock_flags.set(row, u32::cast_from(stocked));
@@ -817,8 +1314,6 @@ struct CarriageInput {
     trade_count: u32,
     flags: Words,
     parameters: EconomyParameters,
-    #[cube(comptime)]
-    carriage: Carriage,
 }
 
 #[system(threads)]
@@ -831,11 +1326,7 @@ fn flag_carriage(mut books: Books, mut input: Config<CarriageInput>, members: Me
         let seller = input.value.first_seller + trade.offer;
         let delivery = routing::Delivery::new(buyer, seller, books.actors.distance(buyer, seller));
         let networked = routing::route(&books.config, &delivery).networked();
-        let carried = match comptime!(input.value.carriage) {
-            Carriage::Road => !networked,
-            Carriage::Network => networked,
-        };
-        input.value.flags.set(row, u32::cast_from(carried));
+        input.value.flags.set(row, u32::cast_from(networked));
     }
 }
 
@@ -960,25 +1451,197 @@ fn place_order(
     );
 }
 
+const CROWD: usize = 1 << 14;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Browsing {
+    Alone,
+    Together(ScanMode),
+}
+
+impl Browsing {
+    fn new(device: &Device, buyers: usize, compared: u32) -> Self {
+        match (buyers, compared) {
+            (..=CROWD, SHELF_WINDOW) => Self::Together(ScanMode::new(device)),
+            _ => Self::Alone,
+        }
+    }
+
+    fn lanes(self, device: &Device) -> usize {
+        match self {
+            Self::Alone => 1,
+            Self::Together(_) => device.workgroup() as usize,
+        }
+    }
+}
+
+#[record]
+pub struct Display {
+    pub quote: u32,
+    pub available: Ticks,
+}
+
 #[derive(CubeType, CubeLaunch)]
-struct ShortfallInput {
-    #[cube(comptime)]
-    side: Buyers,
+struct DisplayInput {
     tables: MarketTables,
-    jobs: u32,
     first_seller: u32,
     shelves: Words,
     shelf_counts: Words,
     shelf_count: u32,
     capacity: u32,
+    displays: Words,
+    parameters: EconomyParameters,
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::demand,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::farm_hectares,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::occupied_plots,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+fn arrange_displays(mut books: Books, mut input: Config<DisplayInput>, members: Members) {
+    input.value.parameters.refresh(&mut books.config);
+    let shelf = members.item;
+    if shelf < input.value.shelf_counts.get(input.value.shelf_count) {
+        let listing = Supply::load(&input.value.shelves, input.value.capacity, shelf);
+        let offer = Stock::new(
+            &input.value.tables,
+            &EconomyView::of(&books),
+            input.value.first_seller + listing.owner,
+            input.value.parameters.traded_good(),
+        );
+        Display::store(
+            &mut input.value.displays,
+            input.value.capacity,
+            shelf,
+            Display {
+                quote: offer.quote,
+                available: select(offer.offered, offer.available, zero()),
+            },
+        );
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct ShelfWindow {
+    #[cube(comptime)]
+    side: Buyers,
+    #[cube(comptime)]
+    browsing: Browsing,
+    first_seller: u32,
+    displays: Words,
+    shelves: Words,
+    shelf_counts: Words,
+    shelf_count: u32,
+    capacity: u32,
+    parameters: EconomyParameters,
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct ShortfallInput {
+    window: ShelfWindow,
+    jobs: u32,
     requests: Words,
     proposals: Words,
     successes: Box<[u32]>,
-    parameters: EconomyParameters,
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct UnmetInput {
+    window: ShelfWindow,
+    alarm: Box<[u32]>,
+    buyers: Words,
+    wanted: Words,
+    purses: Words,
+    rows: u32,
+    missed: Words,
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct PurseInput {
+    budgets: Words,
+    purses: Words,
+    buyers: u32,
+}
+
+#[system(threads)]
+fn gather_purses(mut input: Config<PurseInput>, members: Members) {
+    if members.item < input.value.buyers {
+        let at = members.item * comptime!(TICK_WORDS as u32);
+        let gathered = plus(
+            input.value.purses.amount(at),
+            input.value.budgets.amount(at),
+        )
+        .value;
+        input.value.purses.set_amount(at, gathered);
+    }
+}
+
+pub struct Unmet {
+    units: CubeTensor,
+    sellers: SellerRows,
+}
+
+impl Unmet {
+    pub fn report(&self, host: &EconomyHost<'_>, feedback: &CubeTensor) {
+        host.dispatch::<_, ReportInput>(
+            report_unmet,
+            Tiling::whole(ITEMS, self.sellers.count, host.device().workgroup()),
+            |_| ReportInputLaunch {
+                units: self.units.buffer_arg(),
+                first_seller: self.sellers.first as u32,
+                sellers: self.sellers.count as u32,
+                feedback: feedback.buffer_arg(),
+            },
+        );
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct ReportInput {
+    units: Words,
+    first_seller: u32,
+    sellers: u32,
+    feedback: Words,
+}
+
+#[system(threads)]
+fn report_unmet(mut input: Config<ReportInput>, members: Members) {
+    let row = members.item;
+    if row < input.value.sellers {
+        let units = input.value.units.get(2 * row);
+        if units > 0 {
+            let at = unfilled_offset(input.value.first_seller + row);
+            let reported = plus(input.value.feedback.amount(at), ticks(units, 0)).value;
+            input.value.feedback.set_amount(at, reported);
+        }
+    }
 }
 
 #[derive(CubeType)]
 struct NamedSeller {
+    step: u32,
     seller: u32,
     shelf: u32,
     cost: u32,
@@ -1002,6 +1665,7 @@ enum Shelf {
 impl NamedSeller {
     fn unseen() -> NamedSeller {
         NamedSeller {
+            step: max_word(),
             seller: no_actor(),
             shelf: Code::<Shelf>::of(Shelf::Unseen).bits(),
             cost: max_word(),
@@ -1012,61 +1676,123 @@ impl NamedSeller {
         }
     }
 
-    fn compare(&mut self, seller: u32, trip: u32, shelf: Code<Shelf>, cost: u32, offer: &Stock) {
+    fn agree(&mut self, members: &Members, #[comptime] mode: ScanMode) {
+        let shelf = scan_minimum(self.shelf, mode, members);
+        let cost = scan_minimum(
+            select(self.shelf == shelf, self.cost, max_word()),
+            mode,
+            members,
+        );
+        let leads = self.shelf == shelf && self.cost == cost;
+        self.step = scan_minimum(select(leads, self.step, max_word()), mode, members);
+        self.seen_supply = scan_minimum(u32::cast_from(!self.seen_supply), mode, members) == 0;
+    }
+
+    fn compare(
+        &mut self,
+        step: u32,
+        seller: u32,
+        trip: u32,
+        shelf: Code<Shelf>,
+        cost: u32,
+        available: Ticks,
+    ) {
         if shelf.bits() < self.shelf || (shelf.bits() == self.shelf && cost < self.cost) {
+            self.step = step;
             self.seller = seller;
             self.shelf = shelf.bits();
             self.cost = cost;
             self.trip = trip;
-            self.available = offer.available;
+            self.available = available;
         }
     }
 }
 
 #[cube]
-impl ShortfallInput {
+impl ShelfWindow {
+    fn look(
+        &self,
+        economy: &EconomyView<'_>,
+        terms: &BuyerTerms,
+        buyer: u32,
+        power: Ticks,
+        step: u32,
+        named: &mut NamedSeller,
+    ) {
+        let length = self.shelf_counts.get(self.shelf_count);
+        let start = mix(buyer ^ mix(self.parameters.settlement_rotation)) % max(length, 1);
+        let listing = Supply::load(
+            &self.shelves,
+            self.capacity,
+            (start + step) % max(length, 1),
+        );
+        let seller = self.first_seller + listing.owner;
+        let offer = Display::load(
+            &self.displays,
+            self.capacity,
+            (start + step) % max(length, 1),
+        );
+        let offered = !equal(offer.available, zero());
+        let trip = economy.actors.distance(buyer, seller);
+        if seller != buyer && trip <= economy.ledger.config.search_radius {
+            named.seen_supply = named.seen_supply || offered;
+            let cost =
+                offer.quote + ceildiv(trip, economy.ledger.config.shipment_speed) * terms.rate;
+            if offer.quote > 0
+                && (terms.access >> listing.kind) & 1 == 1
+                && cost <= terms.limit
+                && !lt(power, ticks(cost, 0))
+            {
+                let opened = !equal(listing.amount, zero());
+                let sold_out = Code::select(
+                    opened,
+                    Code::<Shelf>::of(Shelf::SoldOut),
+                    Code::<Shelf>::of(Shelf::Empty),
+                );
+                let shelf = Code::select(offered, Code::<Shelf>::of(Shelf::Stocked), sold_out);
+                named.compared += u32::cast_from(opened);
+                named.compare(step, seller, trip, shelf, cost, offer.available);
+            }
+        }
+    }
+
     fn consider(
         &self,
         economy: &EconomyView<'_>,
         terms: &BuyerTerms,
         buyer: u32,
         power: Ticks,
+        members: &Members,
     ) -> NamedSeller {
         let mut named = NamedSeller::unseen();
-        let length = self.shelf_counts.get(self.shelf_count);
-        let start = mix(buyer ^ mix(self.parameters.settlement_rotation)) % max(length, 1);
-        let compared = comptime!(compared_shops(self.side, self.parameters.market));
-        let mut step = 0u32;
-        while step < min(length, comptime!(SHELF_WINDOW)) && named.compared < compared {
-            let row = (start + step) % max(length, 1);
-            let listing = Supply::load(&self.shelves, self.capacity, row);
-            let seller = self.first_seller + listing.owner;
-            let offer = Stock::new(&self.tables, economy, seller, self.parameters.traded_good());
-            let trip = economy.actors.distance(buyer, seller);
-            if seller != buyer && trip <= economy.ledger.config.search_radius {
-                named.seen_supply = named.seen_supply || offer.offered;
-                let cost =
-                    offer.quote + ceildiv(trip, economy.ledger.config.shipment_speed) * terms.rate;
-                if offer.quote > 0
-                    && (terms.access >> listing.kind) & 1 == 1
-                    && cost <= terms.limit
-                    && !lt(power, ticks(cost, 0))
-                {
-                    let opened = !equal(listing.amount, zero());
-                    let sold_out = Code::select(
-                        opened,
-                        Code::<Shelf>::of(Shelf::SoldOut),
-                        Code::<Shelf>::of(Shelf::Empty),
-                    );
-                    let shelf =
-                        Code::select(offer.offered, Code::<Shelf>::of(Shelf::Stocked), sold_out);
-                    named.compared += u32::cast_from(opened);
-                    named.compare(seller, trip, shelf, cost, &offer);
+        let window = min(
+            self.shelf_counts.get(self.shelf_count),
+            comptime!(SHELF_WINDOW),
+        );
+        match comptime!(self.browsing) {
+            Browsing::Alone => {
+                let compared = comptime!(compared_shops(self.side, self.parameters.market));
+                let mut step = 0u32;
+                while step < window && named.compared < compared {
+                    self.look(economy, terms, buyer, power, step, &mut named);
+                    step += 1;
                 }
+                named
             }
-            step += 1;
+            Browsing::Together(mode) => {
+                let chunk = Chunk::of(window, members);
+                for step in chunk.start..chunk.end {
+                    self.look(economy, terms, buyer, power, step, &mut named);
+                }
+                named.agree(members, mode);
+                let mut chosen = NamedSeller::unseen();
+                if named.step != max_word() {
+                    self.look(economy, terms, buyer, power, named.step, &mut chosen);
+                }
+                chosen.seen_supply = named.seen_supply;
+                chosen
+            }
         }
-        named
     }
 }
 
@@ -1107,9 +1833,12 @@ fn name_sellers(
     mut input: Config<ShortfallInput>,
     members: Members,
 ) {
-    input.value.parameters.refresh(&mut books.config);
-    let job = members.item;
-    let side = comptime!(input.value.side);
+    input.value.window.parameters.refresh(&mut books.config);
+    let job = match comptime!(input.value.window.browsing) {
+        Browsing::Alone => members.item,
+        Browsing::Together(_) => members.group,
+    };
+    let side = comptime!(input.value.window.side);
     let mut buyer = no_actor();
     if job < input.value.jobs {
         buyer = Columns::<SearchColumn>::new(&input.value.requests, books.config.actors)
@@ -1118,7 +1847,7 @@ fn name_sellers(
     if buyer < books.config.actors
         && serves(
             &books.actors,
-            &input.value.parameters,
+            &input.value.window.parameters,
             min(buyer, books.config.actors - 1),
             side,
         )
@@ -1129,13 +1858,15 @@ fn name_sellers(
         let terms = BuyerTerms::new(
             &economy,
             &mut control.words,
-            &input.value.parameters,
+            &input.value.window.parameters,
             buyer,
             side,
         );
-        let named = input
-            .value
-            .consider(&economy, &terms, buyer, demand.purchasing_power);
+        let named =
+            input
+                .value
+                .window
+                .consider(&economy, &terms, buyer, demand.purchasing_power, &members);
         let stocked = Code::<Shelf>::load(named.shelf).is(Shelf::Stocked);
         let mut order = MarketProposal::none();
         if named.seller != NO_ACTOR {
@@ -1147,27 +1878,98 @@ fn name_sellers(
             order.trip = named.trip;
             order.quantity = select(stocked, minimum(affordable, named.available), affordable);
         }
-        if comptime!(input.value.parameters.market == MarketFlag::Household) {
-            FoodSearchResult {
-                seller: named.seller,
-                seen_supply: named.seen_supply,
-                used_fallback: named.seller != NO_ACTOR && !stocked,
+        let speaks = match comptime!(input.value.window.browsing) {
+            Browsing::Alone => true,
+            Browsing::Together(_) => members.unit == 0,
+        };
+        if speaks {
+            if comptime!(input.value.window.parameters.market == MarketFlag::Household) {
+                FoodSearchResult {
+                    seller: named.seller,
+                    seen_supply: named.seen_supply,
+                    used_fallback: named.seller != NO_ACTOR && !stocked,
+                }
+                .record(
+                    &mut economy.ledger,
+                    buyer,
+                    demand.wanted,
+                    demand.purchasing_power,
+                );
             }
-            .record(
-                &mut economy.ledger,
+            place_order(
+                &mut input.value.proposals,
+                &input.value.requests,
+                &mut input.value.successes,
+                &input.value.window.parameters,
+                books.config.actors,
                 buyer,
-                demand.wanted,
-                demand.purchasing_power,
+                &order,
             );
         }
-        place_order(
-            &mut input.value.proposals,
-            &input.value.requests,
-            &mut input.value.successes,
-            &input.value.parameters,
-            books.config.actors,
-            buyer,
-            &order,
-        );
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_labor_minutes,
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::first_input,
+    Actor::food_need,
+    Actor::goods_transit,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::input_ticks,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+fn name_unmet(mut books: Books, mut input: Config<UnmetInput>, members: Members) {
+    input.value.window.parameters.refresh(&mut books.config);
+    let row = members.item;
+    if row < input.value.rows {
+        let at = row * comptime!(TICK_WORDS as u32);
+        let wanted = input.value.wanted.amount(at);
+        let purse = input.value.purses.amount(at);
+        let slots = ScatterSlots::new(input.value.rows);
+        slots.clear(&mut input.value.missed, row);
+        if !equal(wanted, zero()) && !equal(purse, zero()) {
+            let buyer = input.value.buyers.get(row);
+            let economy = EconomyView::of(&books);
+            let terms = BuyerTerms::new(
+                &economy,
+                &mut input.value.alarm,
+                &input.value.window.parameters,
+                buyer,
+                comptime!(input.value.window.side),
+            );
+            let named = input
+                .value
+                .window
+                .consider(&economy, &terms, buyer, purse, &members);
+            let affordable = minimum(wanted, divide(purse, max(named.cost, 1)));
+            if named.seller != NO_ACTOR && !equal(affordable, zero()) {
+                slots.store(
+                    &mut input.value.missed,
+                    row,
+                    named.seller - input.value.window.first_seller,
+                    whole(affordable),
+                    1u32,
+                );
+            }
+        }
     }
 }

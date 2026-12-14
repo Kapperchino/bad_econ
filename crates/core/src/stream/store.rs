@@ -28,6 +28,15 @@ impl Counts {
         }
     }
 
+    pub fn full(device: &Device, stream: &StreamStore) -> Self {
+        Self {
+            words: device.tensor(&vec![
+                stream.capacity as u32;
+                (stream.slot + 1) * COUNT_WORDS
+            ]),
+        }
+    }
+
     pub fn count_word(stream: usize) -> usize {
         stream * COUNT_WORDS
     }
@@ -119,6 +128,10 @@ impl StreamStore {
 
     pub fn flags(&self) -> CubeTensor {
         word_slice(&self.words, 0, self.capacity)
+    }
+
+    pub fn records_start(&self) -> usize {
+        Self::flag_words(self.capacity)
     }
 
     pub fn records(&self) -> CubeTensor {

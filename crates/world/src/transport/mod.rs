@@ -6,8 +6,8 @@ pub use route::{
     Delivery, Mode, NO_OPERATOR, Route, RouteAvailability, TransportMode, travel_days,
 };
 pub use runtime::{
-    BookingExecution, BookingPlan, BookingStorage, NetworkActivity, TradeBooking, TradeSession,
-    TransportRuntime, TransportStage,
+    BookingExecution, BookingPlan, BookingStorage, Consignment, NetworkActivity, TradeBooking,
+    TradeSession, TransportRuntime, TransportStage, consignment,
 };
 
 use bad_econ_compute::Device;

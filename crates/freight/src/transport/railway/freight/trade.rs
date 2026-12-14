@@ -49,6 +49,10 @@ impl<'a> FreightTrade<'a> {
             FreightLaunch {
                 spatial: &world.economy.spatial,
                 proposals: self.trade.proposals,
+                indexing: match self.trade.consignments {
+                    Some(_) => OrderIndexing::Consignments,
+                    None => OrderIndexing::Buyers,
+                },
                 scratch: self.trade.scratch,
                 parameters: &self.trade.parameters,
             },
@@ -78,6 +82,25 @@ impl<'a> FreightTrade<'a> {
             self.finish(world)?;
         }
         Ok(())
+    }
+
+    pub fn consign(&self, world: &mut World) -> Result<()> {
+        self.trade.consignments.map_or(Ok(()), |consignments| {
+            consigning::lots(world, consignments).try_for_each(|lot| {
+                consigning::list(&world.hosted()?, self.trade, consignments, lot);
+                self.consign_lot(world)
+            })
+        })
+    }
+
+    fn consign_lot(&self, world: &mut World) -> Result<()> {
+        self.snapshot(world)?;
+        self.book(world)?;
+        match self.initial() {
+            Execution::Immediate(_) => self.finish(world),
+            Execution::Buffered(_) => Ok(()),
+        }?;
+        self.launch(world, Stage::Deliver, self.initial())
     }
 
     pub fn finish(&self, world: &mut World) -> Result<()> {

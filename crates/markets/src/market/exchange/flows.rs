@@ -2,7 +2,7 @@ use super::{
     relationships::{Connection, portfolio},
     *,
 };
-use crate::market::work::MarketWork;
+use crate::market::{search::quotes::SearchLanes, work::MarketWork};
 use bad_econ_compute::gpu::device::MAX_WORKGROUP_SIZE;
 use bad_econ_compute::system::{Partitioning, active_walk};
 use bad_econ_core::{system, system::Config};
@@ -221,6 +221,7 @@ fn remember_trades(books: Books, control: Control, input: Config<FlowInput>, spa
                             &mut input.tables,
                             &input.parameters,
                             comptime!(Connection::Supplier),
+                            comptime!(SearchLanes::Single),
                         );
                     }
                 }

@@ -1,8 +1,9 @@
-use super::{column_sums, kernels::*, read_record, tables::*};
+use super::{kernels::*, read_record, tables::*};
 use anyhow::{Context, Result};
 use bad_econ_agents::households::freezing_need;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::{
+    parallel::crew::{Chunk, Tally, one_crew},
     storage::{
         codes::{assigned_row, code_word},
         layout::TICK_WORDS,
@@ -349,7 +350,42 @@ pub(super) fn totals(host: &EconomyHost<'_>) -> Result<CubeTensor> {
             lanes,
         },
     );
-    column_sums::<u64>(device, totals, [partials, CohortTotals::TICKS])
+    let sums = device.empty(CohortTotals::WORDS);
+    host.dispatch::<_, CohortSumInput>(sum_cohorts, one_crew(), |_| CohortSumInputLaunch {
+        partials: totals.buffer_arg(),
+        rows: partials as u32,
+        totals: sums.buffer_arg(),
+    });
+    Ok(sums)
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct CohortSumInput {
+    partials: Words,
+    rows: u32,
+    totals: Words,
+}
+
+#[system(threads)]
+fn sum_cohorts(mut input: Config<CohortSumInput>, members: Members) {
+    let mut tally = Tally::<u64>::idle();
+    let chunk = Chunk::of(input.value.rows, &members);
+    for metric in 0..comptime!(CohortTotals::TICKS as u32) {
+        let mut total = 0u64;
+        for row in chunk.start..chunk.end {
+            total += input.value.partials.wide(
+                (row * comptime!(CohortTotals::TICKS as u32) + metric)
+                    * comptime!(TICK_WORDS as u32),
+            );
+        }
+        let total = tally.prefix(total, &members).total;
+        if members.unit == 0 {
+            input.value.totals.set_amount(
+                metric * comptime!(TICK_WORDS as u32),
+                ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
+            );
+        }
+    }
 }
 
 pub(super) fn observation(words: &[u32], initial_population: u64) -> Result<PopulationObservation> {

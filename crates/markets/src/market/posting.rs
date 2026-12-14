@@ -1,7 +1,8 @@
-use super::{assignment::SellerRows, exchange};
+use super::{assignment::SellerRows, exchange, search::quotes::SearchLanes};
 use crate::settlement::InputGoods;
 use crate::*;
 use bad_econ_compute::{
+    Device,
     parallel::scatter::{ScatterGroups, ScatterSlots},
     system::Tiling,
 };
@@ -14,11 +15,18 @@ use bad_econ_world::{
 };
 use burn_wgpu::CubeTensor;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SupplierMemory {
+    Kept,
+    Unused,
+}
+
 pub struct Postings<'a> {
     pub buyers: &'a CubeTensor,
     pub claims: usize,
     pub sellers: SellerRows,
     pub book: &'a TradeBook,
+    pub memory: SupplierMemory,
 }
 
 impl Postings<'_> {
@@ -27,37 +35,98 @@ impl Postings<'_> {
         let config = host.config();
         let trades = self.book.trades.capacity;
         let records = self.book.trades.records();
-        let arrivals = self.claims * config.ring as usize;
-        let [deliveries, sales] =
-            [arrivals, self.sellers.count].map(|keys| ScatterGroups::new(device, trades, keys));
+        let sales = self.sales(device);
         host.dispatch::<_, PricingInput>(
-            price_trades,
+            count_sales,
             Tiling::whole(ITEMS, trades, device.workgroup()),
             |_| PricingInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 first_seller: self.sellers.first as u32,
                 trades: records.buffer_arg(),
                 trade_count: trades as u32,
-                deliveries: deliveries.buffer.buffer_arg(),
                 sales: sales.buffer.buffer_arg(),
-                parameters: parameters.launch(),
             },
         );
-        let [received, sold] = [&deliveries, &sales].map(|groups| groups.sums(device));
+        let sold = sales.sums(device);
         host.dispatch::<_, ReceiptInput>(
             receive_trades,
-            Tiling::whole(ITEMS, self.claims, device.workgroup()),
+            Tiling::whole(ITEMS, trades, device.workgroup()),
             |_| ReceiptInputLaunch {
                 tables: config.commercial_tables(),
                 buyers: self.buyers.buffer_arg(),
-                claims: self.claims as u32,
                 trades: records.buffer_arg(),
                 trade_count: trades as u32,
                 first_seller: self.sellers.first as u32,
-                received: received.buffer_arg(),
                 parameters: parameters.launch(),
             },
         );
+        if self.memory == SupplierMemory::Kept
+            && exchange::applies_to(config.commercial_networks, parameters.market)
+        {
+            self.remember_suppliers(host, parameters);
+        }
+        self.record_sales(host, parameters, &sold);
+    }
+
+    fn remember_suppliers(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) {
+        let device = host.device();
+        let trades = self.book.trades.capacity;
+        let lanes = SearchLanes::of(device);
+        host.dispatch::<_, AcquaintanceInput>(
+            remember_suppliers,
+            Tiling::whole(ITEMS, trades * lanes.width() as usize, device.workgroup()),
+            |_| AcquaintanceInputLaunch {
+                tables: host.config().commercial_tables(),
+                buyers: self.buyers.buffer_arg(),
+                trades: self.book.trades.records().buffer_arg(),
+                trade_count: trades as u32,
+                first_seller: self.sellers.first as u32,
+                parameters: parameters.launch(),
+                lanes,
+            },
+        );
+    }
+
+    fn sales(&self, device: &Device) -> ScatterGroups {
+        ScatterGroups::new(device, self.book.trades.capacity, self.sellers.count)
+    }
+
+    pub fn post_purchases(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) {
+        let device = host.device();
+        let trades = self.book.trades.capacity;
+        let records = self.book.trades.records();
+        let sales = self.sales(device);
+        host.dispatch::<_, CheckoutInput>(
+            count_purchases,
+            Tiling::whole(ITEMS, trades, device.workgroup()),
+            |_| CheckoutInputLaunch {
+                trades: records.buffer_arg(),
+                trade_count: trades as u32,
+                sales: sales.buffer.buffer_arg(),
+            },
+        );
+        let sold = sales.sums(device);
+        host.dispatch::<_, PurchaseInput>(
+            receive_purchases,
+            Tiling::whole(ITEMS, trades, device.workgroup()),
+            |_| PurchaseInputLaunch {
+                buyers: self.buyers.buffer_arg(),
+                trades: records.buffer_arg(),
+                trade_count: trades as u32,
+                first_seller: self.sellers.first as u32,
+                parameters: parameters.launch(),
+            },
+        );
+        self.record_sales(host, parameters, &sold);
+    }
+
+    fn record_sales(
+        &self,
+        host: &EconomyHost<'_>,
+        parameters: &EconomyParameters,
+        sold: &CubeTensor,
+    ) {
+        let device = host.device();
         host.dispatch::<_, SaleInput>(
             record_sales,
             Tiling::whole(ITEMS, self.sellers.count, device.workgroup()),
@@ -77,53 +146,108 @@ struct PricingInput {
     first_seller: u32,
     trades: Words,
     trade_count: u32,
-    deliveries: Words,
     sales: Words,
-    parameters: EconomyParameters,
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::enterprise_model,
-    Actor::grain_quote,
-    Actor::price,
-    Firm::retail_quote
-))]
-fn price_trades(mut books: Books, mut input: Config<PricingInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
-    let config = &books.config;
+#[access(reads(Actor::enterprise_model))]
+fn count_sales(books: Books, mut input: Config<PricingInput>, members: Members) {
     let row = members.item;
     if row < input.value.trade_count {
         let trade = TradeRows::new(&input.value.trades, input.value.trade_count).trade(row);
         let economy = EconomyView::of(&books);
         let seller = input.value.first_seller + trade.offer;
         let buyer = input.value.buyers.get(trade.claim);
-        let terms = eligibility::TradeFields::new(
-            &economy.actors,
-            config,
-            seller,
-            input.value.parameters.traded_good(),
-        );
-        let units = select(seller == buyer, 0u32, trade.amount.extract(LOW_WORD));
-        let band = ceildiv(
-            economy.actors.distance(buyer, seller),
-            config.shipment_speed,
-        );
-        let slots = ScatterSlots::new(input.value.trade_count);
-        slots.store(
-            &mut input.value.deliveries,
-            row,
-            trade.claim * config.ring + band,
-            units,
-            units * economy.ledger.number_at(terms.price, seller),
-        );
-        slots.store(
+        let units = trade.units_between(buyer, seller);
+        ScatterSlots::new(input.value.trade_count).store(
             &mut input.value.sales,
             row,
             trade.offer,
             units,
             select(pricing::merchant(&economy.ledger, buyer), 0u32, units),
         );
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct CheckoutInput {
+    trades: Words,
+    trade_count: u32,
+    sales: Words,
+}
+
+#[system(threads)]
+fn count_purchases(mut input: Config<CheckoutInput>, members: Members) {
+    let row = members.item;
+    if row < input.value.trade_count {
+        let trade = TradeRows::new(&input.value.trades, input.value.trade_count).trade(row);
+        let units = trade.amount.extract(LOW_WORD);
+        ScatterSlots::new(input.value.trade_count).store(
+            &mut input.value.sales,
+            row,
+            trade.offer,
+            units,
+            units,
+        );
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct PurchaseInput {
+    buyers: Words,
+    trades: Words,
+    trade_count: u32,
+    first_seller: u32,
+    parameters: EconomyParameters,
+}
+
+#[system(threads)]
+#[access(
+    reads(Actor::grain_quote, Actor::price, Firm::retail_quote),
+    writes(Actor::cash, Actor::inventory, Actor::purchased)
+)]
+fn receive_purchases(
+    mut books: Books,
+    mut control: Control,
+    mut input: Config<PurchaseInput>,
+    members: Members,
+) {
+    input.value.parameters.refresh(&mut books.config);
+    let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
+    let mut row = members.item;
+    if trades.leads(row) {
+        let claim = trades.trade(row).claim;
+        let good = input.value.parameters.traded_good();
+        let mut economy = EconomyView::of(&books);
+        let mut units = zero();
+        let mut paid = zero();
+        while trades.holds(row, claim) {
+            let trade = trades.trade(row);
+            let price =
+                pricing::posted_price(&economy, input.value.first_seller + trade.offer, good);
+            units = plus(units, trade.amount).record(&mut control.words);
+            paid = plus(paid, times(trade.amount, price).value).record(&mut control.words);
+            row += 1;
+        }
+        if !equal(units, zero()) {
+            let buyer = input.value.buyers.get(claim);
+            let cash = economy.ledger.value(Field::Cash, buyer);
+            if lt(cash, paid) {
+                KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
+                    .record(&mut control.words);
+            }
+            economy.ledger.set(Field::Cash, buyer, positive(cash, paid));
+            economy.ledger.increase_good(
+                &mut control.words,
+                GoodAccount::Inventory,
+                good,
+                buyer,
+                units,
+            );
+            economy
+                .ledger
+                .increase(&mut control.words, Field::Purchased, buyer, units);
+        }
     }
 }
 
@@ -208,13 +332,6 @@ fn sell(
 }
 
 #[derive(CubeType)]
-struct Arrival {
-    band: u32,
-    units: u32,
-    paid: u32,
-}
-
-#[derive(CubeType)]
 struct Receipt {
     units: Ticks,
     paid: Ticks,
@@ -239,27 +356,31 @@ impl Receipt {
         control: &mut [u32],
         parameters: &EconomyParameters,
         buyer: u32,
-        arrival: &Arrival,
+        seller: u32,
+        units: u32,
     ) {
-        let config = economy.ledger.config;
-        let band = arrival.band;
-        let units = arrival.units;
-        let quantity = ticks(units, 0);
         if units > 0 {
+            let config = economy.ledger.config;
+            let quantity = ticks(units, 0);
+            let days = ceildiv(
+                economy.actors.distance(buyer, seller),
+                config.shipment_speed,
+            );
+            let price = pricing::posted_price(&*economy, seller, parameters.traded_good());
             let field = cartage::booking_field(
                 config,
                 parameters.traded_good(),
                 parameters.day,
-                max(band, 1),
-                band,
+                max(days, 1),
+                days,
             );
             economy.ledger.increase_at(control, field, buyer, quantity);
+            self.units = plus(self.units, quantity).record(control);
+            self.paid = plus(self.paid, times32(units, price)).record(control);
+            self.escrow =
+                plus(self.escrow, times32(units, cartage::rate(config, days))).record(control);
+            self.road = plus(self.road, select(days > 0, quantity, zero())).record(control);
         }
-        self.units = plus(self.units, quantity).record(control);
-        self.paid = plus(self.paid, ticks(arrival.paid, 0)).record(control);
-        self.escrow =
-            plus(self.escrow, times32(units, cartage::rate(config, band))).record(control);
-        self.road = plus(self.road, select(band > 0, quantity, zero())).record(control);
     }
 
     fn settle(
@@ -301,11 +422,9 @@ impl Receipt {
 struct ReceiptInput {
     tables: MarketTables,
     buyers: Words,
-    claims: u32,
     trades: Words,
     trade_count: u32,
     first_seller: u32,
-    received: Words,
     parameters: EconomyParameters,
 }
 
@@ -341,26 +460,26 @@ fn receive_trades(
     members: Members,
 ) {
     input.value.parameters.refresh(&mut books.config);
-    let config = &books.config;
     let parameters = &input.value.parameters;
-    let claim = members.item;
-    if claim < input.value.claims {
+    let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
+    let mut row = members.item;
+    if trades.leads(row) {
+        let claim = trades.trade(row).claim;
         let buyer = input.value.buyers.get(claim);
         let mut economy = EconomyView::of(&books);
         let mut receipt = Receipt::empty();
-        for band in 0..config.ring {
-            let at = 2 * (claim * config.ring + band);
+        while trades.holds(row, claim) {
+            let trade = trades.trade(row);
+            let seller = input.value.first_seller + trade.offer;
             receipt.book(
                 &mut economy,
                 &mut control.words,
                 parameters,
                 buyer,
-                &Arrival {
-                    band,
-                    units: input.value.received.get(at),
-                    paid: input.value.received.get(at + 1),
-                },
+                seller,
+                trade.units_between(buyer, seller),
             );
+            row += 1;
         }
         if !equal(receipt.units, zero()) {
             receipt.settle(&mut economy, &mut control.words, parameters, buyer);
@@ -368,23 +487,49 @@ fn receive_trades(
                 .value
                 .tables
                 .mark_ring_occupancy(buyer, parameters.traded_good() - 1);
-            if comptime!(exchange::applies_to(
-                config.commercial_networks,
-                parameters.market
-            )) {
-                let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
-                let mut row = trades.first(claim);
-                while trades.holds(row, claim) {
-                    let trade = trades.trade(row);
-                    let seller = input.value.first_seller + trade.offer;
-                    let terms = eligibility::TradeFields::new(
-                        &economy.actors,
-                        config,
-                        seller,
-                        parameters.traded_good(),
-                    );
-                    let price = economy.ledger.number_at(terms.price, seller);
-                    exchange::remember_supplier(
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct AcquaintanceInput {
+    tables: MarketTables,
+    buyers: Words,
+    trades: Words,
+    trade_count: u32,
+    first_seller: u32,
+    parameters: EconomyParameters,
+    #[cube(comptime)]
+    lanes: SearchLanes,
+}
+
+#[system(threads)]
+#[access(reads(Actor::grain_quote, Actor::price, Firm::retail_quote))]
+fn remember_suppliers(mut books: Books, mut input: Config<AcquaintanceInput>, members: Members) {
+    input.value.parameters.refresh(&mut books.config);
+    let config = &books.config;
+    let good = input.value.parameters.traded_good();
+    let day = input.value.parameters.day;
+    let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
+    let mut row = members.item / comptime!(input.value.lanes.width());
+    if trades.leads(row) {
+        let claim = trades.trade(row).claim;
+        let buyer = input.value.buyers.get(claim);
+        if buyer >= config.first_firm {
+            let economy = EconomyView::of(&books);
+            let mut contacts = exchange::AddressBook::open(
+                config,
+                &input.value.tables,
+                buyer,
+                day,
+                comptime!(input.value.lanes),
+            );
+            while trades.holds(row, claim) {
+                let trade = trades.trade(row);
+                let seller = input.value.first_seller + trade.offer;
+                if seller != buyer {
+                    let price = pricing::posted_price(&economy, seller, good);
+                    contacts.record(
                         config,
                         &mut input.value.tables,
                         &exchange::Trade {
@@ -393,10 +538,10 @@ fn receive_trades(
                             quantity: trade.amount,
                             value: times(trade.amount, price).value,
                         },
-                        parameters,
+                        exchange::Connection::code(good, comptime!(exchange::Connection::Supplier)),
                     );
-                    row += 1;
                 }
+                row += 1;
             }
         }
     }

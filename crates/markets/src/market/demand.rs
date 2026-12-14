@@ -1,4 +1,4 @@
-use crate::market::search::quotes::QuoteSource;
+use crate::market::{purses::PurseRule, search::quotes::QuoteSource};
 
 use crate::*;
 use bad_econ_compute::storage::codes::code_word;
@@ -23,6 +23,7 @@ pub enum ConsumerReserves {
 pub(crate) struct ConsumerQuotes {
     pub(crate) source: QuoteSource,
     pub(crate) reserves: ConsumerReserves,
+    pub(crate) purse: PurseRule,
 }
 
 #[derive(CubeType)]
@@ -74,6 +75,7 @@ impl PurchaseRequest {
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
+        #[comptime] purse: PurseRule,
     ) -> Self {
         Self::with_quotes(
             tables,
@@ -85,6 +87,7 @@ impl PurchaseRequest {
             comptime!(ConsumerQuotes {
                 source: QuoteSource::FromLedger,
                 reserves: ConsumerReserves::Ledger,
+                purse,
             }),
         )
     }
@@ -210,7 +213,9 @@ impl PurchaseRequest {
                     economy.ledger.value(Field::CartagePayable, id),
                 );
             }
-            if pricing::merchant(&economy.ledger, id) {
+            if comptime!(quotes.purse == PurseRule::Earmarked)
+                && pricing::merchant(&economy.ledger, id)
+            {
                 order.purchasing_power = market::earmarks::spendable(
                     &economy.ledger,
                     control,

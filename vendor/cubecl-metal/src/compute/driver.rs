@@ -67,6 +67,10 @@ pub struct MetalBindings {
     pub buffers: Vec<MetalResource>,
     /// The launch's metadata, bound right after the buffers.
     pub info: Vec<u64>,
+    /// The allocations the buffers are carved from, held so that no later
+    /// launch is handed one while this launch still waits to be encoded: the
+    /// two would share memory, and so would have to run one after the other.
+    pub held: Vec<ManagedMemoryBinding>,
 }
 
 /// Metal, as the shared command sees it.
@@ -201,6 +205,8 @@ impl Driver for Metal {
                 .push(RecordedDispatch::new(kernel, count, bindings));
             return Ok(());
         }
-        stream.queue().dispatch(kernel, count, bindings)
+        stream
+            .queue()
+            .dispatch(kernel, count, core::mem::take(bindings))
     }
 }

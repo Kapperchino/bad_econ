@@ -67,7 +67,7 @@ Each crate depends only on crates above it in this table. Every crate below `cor
 | `domain` | nothing | Scenarios, state, goods, checkpoints, observations and deterministic arithmetic. No GPU code. | `scenario.rs`, `state.rs`, `goods.rs`, `phase.rs` |
 | `compute` | domain, macros | GPU device, the `#[system]` layer every kernel is written with, parallel primitives, word storage and audited snapshots. | `gpu/device.rs`, `system/` |
 | `macros` | nothing | The `#[table]`, `#[relation]`, `#[extension]`, `#[record]` and `#[system]` macros. | `table.rs`, `system.rs` |
-| `core` | compute, macros | Tables, streams, operators and the schedule compiler, and the system parameters that read them. It knows nothing about households, firms or goods. `Clearing` matches any claims with any offers in bulk and `Ladder` repeats it from the nearest market outward. | `table/`, `system/`, `schedule/`, `operator/`, `world/` |
+| `core` | compute, macros | Tables, streams, operators and the schedule compiler, and the system parameters that read them. It knows nothing about households, firms or goods. `Ladder` matches any wants with any supplies in bulk, from the nearest market outward, and `Climb` is the set of kernels for one step of it. | `table/`, `system/`, `schedule/`, `operator/`, `world/` |
 | `analytics` | core, compute, domain | Input-output solver behind the `analyze` command. Independent of the simulation. | `request.rs` |
 | `world` | core | The `World` every subsystem shares, the `Actor` and `Firm` tables, the `Subsystem` trait, the GPU ledger view, configuration, the actor registry protocol, the commercial exchange layout and the transport contract. | `world.rs`, `subsystem.rs`, `state.rs`, `transport/` |
 | `cartage` | world | The road mode, `Roads`. | `road.rs`, `haulage.rs` |
@@ -192,14 +192,40 @@ A level splits into as many independent markets as it has places with trade, so 
 
 A want carries a budget, a price limit, a freight rate and an access word. The access word says which kinds of seller it may use and which of those the price limit does not bind. A distributor's resale ceiling, for example, binds only when it buys from another distributor.
 
-Goods markets run in `economy/src/trade/`. A `MarketTurn` names the market, phase and round. For each pass:
+A day runs several hundred of these matches. Most cover a few thousand rows, where launches and readbacks cost more than the arithmetic, but with a million people a few cover 100,000 rows, where the arithmetic costs more. `core/src/operator/climb.rs` runs one step of the ladder, a climb, in seven launches and reads nothing back:
 
-1. Buyers work out what they want and can pay (`markets/src/market/demand.rs`, `search/prepare.rs`).
-2. `Assignment` lists wants and stock and runs the ladder (`markets/src/market/assignment.rs`).
-3. Firms' road trades are posted in bulk (`markets/src/market/posting.rs`). Household purchases and rail trades settle in waves, one trade per buyer at a time, because a wave can check the pantry or book track space (`markets/src/settlement/`).
-4. Buyers who are still short name a seller, so that seller's demand forecast sees them.
+1. `Raise` lists the sellers with stock by place and numbers their stands.
+2. `Seek` gives each buyer its stand. In a stall round with many stalls, a SIMD group of 32 threads splits the search for one buyer.
+3. `LineUp` sorts the buyers by stand and totals both sides.
+4. `Ration` works out where each row ends after a shortage is shared. The shared amounts add up to a closed form, so the totals are not scanned again.
+5. `Meet` pairs the two sides, `Record` appends the trades to the book and `Settle` takes them off the open amounts.
 
-Distributors buy from producers through `markets/src/market/producer_bids.rs`. Grain dealers restock before the mills buy. For other goods, the dealers restock last. Hiring is in `markets/src/market/hiring.rs`. A worker whose contract has ended stays with the old employer unless the ladder finds a better offer.
+`Raise`, `LineUp` and `Record` each run on a single workgroup, a crew of 256 threads. Above 8,192 rows they are shared between up to 32 crews (`core/src/operator/crews.rs`). Each crew handles its own part of the rows and leaves its totals in a table, and the next launch uses the totals of the crews before it to put every part in place. Buyers are lined up in three such launches: `Muster` sorts each crew's part by stand, `Merge` adds up the parts stand by stand, and `Seat` writes the joint line.
+
+The device decides when a stall round ends, because a round without trades closes the rounds after it. The ladder reads back twice: the number of buyers and sellers when it opens, and the number of trades when it ends. When the last level has many stall rounds, only the first three are launched at first. The rest follow, with one more readback, if the third round still traded.
+
+`Ladder::clear_together` clears many markets side by side under one set of rules. Each good is a stand with its own board and book, and the stands share the buffers of one `Square` (`core/src/operator/square.rs`). A table in the square says where each stand's rows begin, so one launch runs a step for every stand: each workgroup looks up the stand it belongs to. Stands whose sizes call for different steps go in separate lanes.
+
+Stands that share buyers and sellers must not promise the same coin or the same hour of work twice. Two tables keep count:
+
+- `Pool` (`core/src/operator/pool.rs`) holds each buyer's cash split between the goods. After the main levels, what a buyer did not spend is split again between the goods still wanted.
+- `Room` (`core/src/operator/room.rs`) holds each seller's handling capacity split between the goods, and shares out what is unused in the same way.
+
+Then come two browsing rounds: a buyer who is still short looks at up to 128 random stalls anywhere on the map and picks the cheapest delivered offer.
+
+Goods markets run in `economy/src/trade/`. Most clear in three groups, in `joint.rs`: grain and flour for farming households, every input except construction for firms, and durable goods for households. For each group:
+
+1. `Purses` (`markets/src/market/purses.rs`) estimates what every buyer wants of each good and splits its cash in proportion to the expected cost. The orders it works out are kept and reused when the buyers are listed. Merchants weigh a good by at most one day of its sales, or three days for staples.
+2. `Assignment::together` (`markets/src/market/assignment.rs`) lists wants and stock for every good and clears all the ladders at once. `handling.rs` splits a dealer's handling capacity by expected sales.
+3. Trades are posted in bulk, one good after another (`markets/src/market/posting.rs`). Trades are sorted by buyer, so one thread walks all the trades of one buyer. A good's orders are recorded right after its trades, because a dealer's sales are only known as a running total over all goods.
+4. Orders that can use a railway go into one manifest for all goods (`manifest.rs`). Track space is drawn by a daily lottery over whole orders, and orders that do not fit stay on the road.
+5. Buyers who are still short report what they could pay for with all the cash they have left to the best seller they know, so that seller's demand forecast sees them.
+
+Kernels that run for several goods at once report faults to `Alarms` (`markets/src/market/alarms.rs`), one set of fault words per good. A shared fault buffer would make them wait for each other. `Alarms::sound` adds them to the control buffer at the end.
+
+Construction, bread, coal and wood for households still clear one at a time through `ProvisionMarket::clear`, and their household purchases settle in waves, one trade per buyer at a time (`markets/src/settlement/`).
+
+Distributors buy from producers through `markets/src/market/producer_bids.rs`. Grain dealers collect from farms before anyone buys, so a farmer can spend the proceeds the same day. For other goods, the dealers restock last. Hiring is in `markets/src/market/hiring.rs`. A worker whose contract has ended stays with the old employer unless the ladder finds a better offer.
 
 Labor and payroll go through `MarketClearing::clear_employment`. Retained workers and payroll propose directly, other workers are hired through the ladder, and both settle like any other order.
 
@@ -207,7 +233,7 @@ Labor and payroll go through `MarketClearing::clear_employment`. Retained worker
 
 1. Open the brokers' desks and quote transport.
 2. Open a freight booking session with `Modes::open_trade`.
-3. Clear the markets from `Scenario::goods_markets()`: one input market per good for firms, then the household bread market, then coal and wood, then the other consumer goods in industrial economies.
+3. Clear the markets from `Scenario::goods_markets()`: grain collection, the household pantry, all firm inputs together, construction, then household bread, coal and wood, then the other consumer goods together in industrial economies.
 4. Close the booking session, apply seller feedback and haul freight with `Modes::haul`.
 
 When the food policy uses purchasing-power incomes, the necessities clear twice, a `Minimum` pass and a `Choice` pass, before the other consumer goods. Heating markets are skipped on days with no heating need.
@@ -250,6 +276,8 @@ The actor table changes at the audit boundary and nowhere else.
 ## GPU compute layer
 
 The simulation uses Burn and CubeCL. Functions marked `#[cube]` are Rust that CubeCL compiles to shaders for wgpu, with Metal on macOS and Vulkan elsewhere. `vendor/` holds patched CubeCL crates, wired in through `[patch.crates-io]`.
+
+On Metal, `vendor/cubecl-metal/src/compute/stream.rs` queues launches and gives each one the first level that comes after everything it reads or overwrites. Launches on the same level run at the same time, so independent work overlaps without any marking in the simulation code. An idle GPU gets the queued work once it is four levels deep, and a busy one waits for deeper queues. Memory stays reserved until the launch that uses it is encoded, because two launches that share a scratch buffer would have to wait for each other.
 
 ### Device
 
@@ -347,7 +375,7 @@ A `Tiling` describes the work:
 
 ### Parallel primitives
 
-`compute/src/parallel/` holds the building blocks that the market kernels compose: prefix scans (flat up to 65,536 elements, hierarchical above), reductions, sorting, scatter, grouping, search and bit utilities.
+`compute/src/parallel/` holds the building blocks that the market kernels compose: prefix scans (flat up to 65,536 elements, hierarchical above), reductions, sorting, scatter, grouping, search and bit utilities. `crew.rs` has the single-workgroup versions: one workgroup of 256 threads splits a list into chunks, so a short list is scanned or fully sorted in one launch. `KeyGroups::sort` picks that route for up to 8,192 items.
 
 ### Snapshots
 
@@ -392,7 +420,7 @@ When the good or slot is only known at run time, `LedgerField` in `world/src/fie
 | `system/` | `System`, `Config`, `Unit`, `Stage` and `dispatch`, `Tiling`, `Binder` and the named dimensions. |
 | `gpu/snapshot.rs`, `gpu/tensor.rs`, `gpu/control.rs`, `gpu/clear.rs` | Audited snapshots, tensor copies, control-word decoding, clearing. |
 | `gpu/random.rs`, `gpu/floats.rs`, `gpu/profiling.rs` | Kernel-side draws, float helpers, day-span timing. |
-| `parallel/` | Scans, reductions, sort, scatter, group, search. |
+| `parallel/` | Scans, reductions, sort, scatter, group, search, single-workgroup crews. |
 | `storage/` | Words, ticks, layouts, codes and fault flags. |
 | `testing.rs` | One shared device for tests, behind the `testing` feature. |
 
@@ -425,7 +453,7 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 
 - `market/`: `assignment.rs` (who buys from whom), `posting.rs` (bulk payments), `hiring.rs` (jobs), `proposals.rs`, `producer_bids.rs`, `orders/`, `sorting/`, `pricing.rs`, `distribution.rs` (merchants), `demand.rs`, `feedback.rs` (seller demand signals), `construction.rs`, `eligibility.rs`, `work.rs` (`MarketWork`, the market scratch buffers).
 - `market/search/`: each buyer's order (`prepare.rs`), the buyer queues and success bitmap that keep orders in settlement order (`append.rs`, `success.rs`), and the sampled shop prices that households compare (`quotes.rs`).
-- `market/exchange/`: commercial networks. `brokerage.rs` finds brokers for trades between strangers, `desks.rs` sets their rates and staffing, `relationships.rs` keeps the portfolios, `shortage.rs` remembers sellers who ran short during a trade, and `flows.rs` records what each supplier was asked for and shipped.
+- `market/exchange/`: commercial networks. `brokerage.rs` finds brokers for trades between strangers, `desks.rs` sets their rates and staffing, `relationships.rs` keeps the portfolios, `shortage.rs` remembers sellers who ran short during a trade, and `flows.rs` records what each supplier was asked for and shipped. An `AddressBook` spreads a buyer's 32 portfolio slots over a SIMD group, so each trade is compared with all of them at once.
 - `households/`: `consumption.rs`, `employment.rs`, `mobility.rs`.
 - `settlement/`: grouped execution of orders, labor and payroll batches, events and tax withholding.
 - `accounting/`: the audit and summary kernels behind the daily observation.

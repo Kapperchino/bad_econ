@@ -1,10 +1,10 @@
 use super::preparation::OrderPreparation;
 use super::settlement::OrderSettlement;
-use super::{MarketScale, MarketTurn, MatchingRound, Provisioning};
+use super::{MarketScale, MarketTurn, MatchingRound};
 use super::{Markets, MarketsRef};
 use crate::{
     EconomyStage, StageExtent,
-    market::{MarketStart, demand::ConsumerReserves, exchange, feedback::FeedbackSource, orders},
+    market::{MarketStart, exchange, feedback::FeedbackSource, orders},
     parameters::{EconomyParameters, MarketClock},
     routing::Modes,
     runtime::EconomyRuntime,
@@ -28,7 +28,6 @@ pub struct MarketRound {
     pub(super) scale: MarketScale,
     pub(super) booking: BookingPlan,
     pub(super) round: MatchingRound,
-    pub(super) provisioning: Provisioning,
     pub(super) parameters: EconomyParameters,
 }
 
@@ -45,12 +44,11 @@ impl MarketRound {
         })
     }
 
-    fn new(markets: MarketsRef<'_>, turn: MarketTurn) -> Result<Self> {
+    pub(super) fn new(markets: MarketsRef<'_>, turn: MarketTurn) -> Result<Self> {
         let MarketTurn {
             market,
             trace,
             round,
-            provisioning,
             ..
         } = turn;
         let count = markets.world.metadata.actors.len();
@@ -62,7 +60,6 @@ impl MarketRound {
             scale: MarketScale::of(count),
             booking: markets.context().market_booking(market),
             round,
-            provisioning,
             parameters: EconomyParameters {
                 sort_count: match market {
                     Market::Household => count as u32,
@@ -110,14 +107,6 @@ impl MarketRound {
             | (Trace::Record, ..)
             | (_, MarketScale::Small, ..) => MarketClock::Scalars,
             _ => markets.runtime.modes.market_replay.clock(self.market),
-        }
-    }
-
-    pub(super) fn consumer_reserves(&self) -> ConsumerReserves {
-        match (self.provisioning, self.trace, self.round) {
-            (Provisioning::Nonfuel { reserves }, Trace::Discard, MatchingRound::FIRST) => reserves,
-            (Provisioning::Nonfuel { .. }, Trace::Discard, _) => ConsumerReserves::Cached,
-            _ => ConsumerReserves::Ledger,
         }
     }
 
@@ -245,6 +234,7 @@ impl MarketRound {
                 execution: runtime.modes.booking_execution,
                 trace: self.trace,
             },
+            consignments: None,
         }
     }
 

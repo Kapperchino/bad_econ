@@ -146,7 +146,7 @@ pub(super) fn accumulate_histogram(input: Config<HistogramInput>, space: &Partit
     let control = Words::of(&input.control.tile(space), CONTROL);
     let mut words = Words::of(&input.buffer.tile_mut(space), WORD);
     let events = control.get(CONSTRUCTED_EVENTS_WORD as u32);
-    let clear = (control.get(LATCH_WORD as u32) | KernelFaults::gather(&control).bits()) == 0;
+    let clear = (control.get(LATCH_WORD as u32) | KernelFaults::gather(&control, 0).bits()) == 0;
     let count = ceildiv(
         input.histogram_bins * ceildiv(events, input.source_workgroup),
         input.divisor,

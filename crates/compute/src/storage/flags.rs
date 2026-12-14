@@ -118,10 +118,10 @@ impl KernelFaults {
         }
         KernelFaults { bits }
     }
-    pub fn gather(words: &Words) -> KernelFaults {
+    pub fn gather(words: &Words, first: u32) -> KernelFaults {
         let mut bits = 0u32;
         for kind in 0..FAULT_KINDS as u32 {
-            bits |= words.get(FAULT_WORD as u32 + kind);
+            bits |= words.get(first + FAULT_WORD as u32 + kind);
         }
         KernelFaults { bits }
     }

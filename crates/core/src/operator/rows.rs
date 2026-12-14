@@ -48,11 +48,6 @@ impl Records {
         self.words.amount(self.at(row, field))
     }
 
-    pub fn set_word(&mut self, row: u32, #[comptime] field: FieldSpan, value: u32) {
-        let at = self.at(row, field);
-        self.words.set(at, value);
-    }
-
     pub fn set_amount(&mut self, row: u32, #[comptime] field: FieldSpan, value: Ticks) {
         let at = self.at(row, field);
         self.words.set_amount(at, value);

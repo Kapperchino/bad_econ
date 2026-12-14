@@ -47,12 +47,35 @@ fn claim(
     good: u32,
     day: u32,
 ) -> u64 {
+    let target = stock_target(economy, control, firm, good, day);
+    let held = economy
+        .ledger
+        .stock_with_transit(good, firm)
+        .record(control);
+    restocking_cost(
+        tables,
+        economy,
+        control,
+        firm,
+        good,
+        positive(target, held),
+        1u32,
+    )
+}
+
+#[cube]
+pub fn restocking_cost(
+    tables: &MarketTables,
+    economy: &EconomyView<'_>,
+    control: &mut [u32],
+    firm: u32,
+    good: u32,
+    want: Ticks,
+    visits: u32,
+) -> u64 {
     let ledger = &economy.ledger;
     let config = ledger.config;
     let output = economy.actors.kind(firm).bits();
-    let target = stock_target(economy, control, firm, good, day);
-    let held = ledger.stock_with_transit(good, firm).record(control);
-    let want = positive(target, held);
     let booked = ledger.number_at(pricing::cost_field(config, output, good), firm);
     let price = pricing::posted_price(economy, firm, good);
     let expected = u32::cast_from(
@@ -70,7 +93,7 @@ fn claim(
         ),
     );
     let gap = native(times(want, cost).record(control));
-    let turnover = native(times(daily, cost).record(control));
+    let turnover = native(times(daily, cost).record(control)) * u64::cast_from(visits);
     min(gap, turnover)
 }
 

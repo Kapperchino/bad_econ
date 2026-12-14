@@ -1,11 +1,15 @@
-use super::{assignment::SellerRows, posting::Postings};
-use crate::*;
+use super::{
+    assignment::SellerRows,
+    posting::{Postings, SupplierMemory},
+    purses::{Purse, PurseRule, Purses},
+};
+use crate::{configuration::Configuration, *};
 use anyhow::Result;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::gpu::tensor::word_slice;
 use bad_econ_compute::system::Tiling;
 use bad_econ_core::{
-    operator::{Fare, Ladder, PriceOrder, Sharing, Supply, TradeRows, Want},
+    operator::{Fare, Ladder, PriceOrder, Sharing, Stand, Supply, TradeBook, TradeRows, Want},
     stream::{RecordLoad, StreamStore},
 };
 use bad_econ_core::{system, system::Config};
@@ -51,69 +55,164 @@ impl SellerDirectory {
     }
 }
 
+pub struct BidMarket<'a> {
+    pub market: usize,
+    pub parameters: &'a EconomyParameters,
+    pub sellers: SellerDirectory,
+}
+
 pub fn collect(
     host: &EconomyHost<'_>,
     spatial: &CubeTensor,
     parameters: &EconomyParameters,
     sellers: SellerDirectory,
 ) -> Result<()> {
-    match host.config().producer_bids.count {
-        0 => Ok(()),
-        _ => clear(host, spatial, parameters, sellers),
-    }
+    empty_mailboxes(host);
+    collect_together(
+        host,
+        spatial,
+        &Purses::earmarked(host),
+        &[BidMarket {
+            market: 0,
+            parameters,
+            sellers,
+        }],
+        |_| Ok(()),
+    )
 }
 
-fn clear(
-    host: &EconomyHost<'_>,
-    spatial: &CubeTensor,
-    parameters: &EconomyParameters,
-    directory: SellerDirectory,
-) -> Result<()> {
-    let device = host.device();
+pub fn empty_mailboxes(host: &EconomyHost<'_>) {
     let config = host.config();
-    let bids = &config.producer_bids;
-    let first_seller = match directory {
-        SellerDirectory::FarmsAndFirms => 0,
-        SellerDirectory::Firms => config.first_firm,
-    };
-    let sellers = (config.actors - first_seller) as usize;
-    device.clear(&word_slice(
+    host.device().clear(&word_slice(
         &config.market_table,
         MAILBOX_START,
         config.actors as usize,
     ));
-    let [urgent, spare] =
-        ["urgent", "spare"].map(|label| StreamStore::new::<Supply>(device, label, sellers, 0));
-    let orders = StreamStore::new::<Want>(device, "orders", bids.count, 0);
-    let each_seller = || Tiling::whole(ITEMS, sellers, device.workgroup());
-    host.dispatch::<_, OrderInput>(
-        list_orders,
-        Tiling::whole(ITEMS, bids.count, device.workgroup()),
-        |_| OrderInputLaunch {
-            tables: config.tables(),
-            spatial: spatial.buffer_arg(),
-            firms: bids.firms.buffer_arg(),
-            towns: config.towns.towns.buffer_arg(),
-            grid: config.towns.grid().launch(),
-            flags: orders.flags().buffer_arg(),
-            records: orders.records().buffer_arg(),
-            capacity: orders.capacity as u32,
-            parameters: parameters.launch(),
-        },
-    );
-    host.dispatch::<_, SurplusInput>(list_surplus, each_seller(), |_| SurplusInputLaunch {
-        tables: config.tables(),
-        towns: config.towns.towns.buffer_arg(),
-        grid: config.towns.grid().launch(),
-        first_seller,
-        urgent_flags: urgent.flags().buffer_arg(),
-        urgent: urgent.records().buffer_arg(),
-        spare_flags: spare.flags().buffer_arg(),
-        spare: spare.records().buffer_arg(),
-        capacity: sellers as u32,
-        parameters: parameters.launch(),
-    });
-    let cleared = Ladder {
+}
+
+pub fn collect_together(
+    host: &EconomyHost<'_>,
+    spatial: &CubeTensor,
+    purses: &Purses,
+    markets: &[BidMarket<'_>],
+    posted: impl Fn(&BidMarket<'_>) -> Result<()>,
+) -> Result<()> {
+    match host.config().producer_bids.count.min(markets.len()) {
+        0 => Ok(()),
+        _ => clear(host, spatial, purses, markets, posted),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mailbox {
+    Kept,
+    Unused,
+}
+
+impl Mailbox {
+    fn of(market: MarketFlag) -> Self {
+        match market {
+            MarketFlag::Input(InputMarket::Grain) => Self::Kept,
+            _ => Self::Unused,
+        }
+    }
+}
+
+struct Bids {
+    urgent: StreamStore,
+    spare: StreamStore,
+    orders: StreamStore,
+    sellers: SellerRows,
+}
+
+impl BidMarket<'_> {
+    fn list(&self, host: &EconomyHost<'_>, spatial: &CubeTensor, purses: &Purses) -> Bids {
+        let device = host.device();
+        let config = host.config();
+        let buyers = &config.producer_bids;
+        let first_seller = match self.sellers {
+            SellerDirectory::FarmsAndFirms => 0,
+            SellerDirectory::Firms => config.first_firm,
+        };
+        let sellers = (config.actors - first_seller) as usize;
+        let [urgent, spare] =
+            ["urgent", "spare"].map(|label| StreamStore::new::<Supply>(device, label, sellers, 0));
+        let orders = StreamStore::new::<Want>(device, "orders", buyers.count, 0);
+        host.dispatch::<_, OrderInput>(
+            list_orders,
+            Tiling::whole(ITEMS, buyers.count, device.workgroup()),
+            |_| OrderInputLaunch {
+                tables: config.tables(),
+                spatial: spatial.buffer_arg(),
+                purse: purses.purse(self.market),
+                rule: purses.rule(),
+                firms: buyers.firms.buffer_arg(),
+                towns: config.towns.towns.buffer_arg(),
+                grid: config.towns.grid().launch(),
+                flags: orders.flags().buffer_arg(),
+                records: orders.records().buffer_arg(),
+                capacity: orders.capacity as u32,
+                parameters: self.parameters.launch(),
+            },
+        );
+        host.dispatch::<_, SurplusInput>(
+            list_surplus,
+            Tiling::whole(ITEMS, sellers, device.workgroup()),
+            |_| SurplusInputLaunch {
+                tables: config.tables(),
+                towns: config.towns.towns.buffer_arg(),
+                grid: config.towns.grid().launch(),
+                first_seller,
+                urgent_flags: urgent.flags().buffer_arg(),
+                urgent: urgent.records().buffer_arg(),
+                spare_flags: spare.flags().buffer_arg(),
+                spare: spare.records().buffer_arg(),
+                capacity: sellers as u32,
+                parameters: self.parameters.launch(),
+            },
+        );
+        Bids {
+            urgent,
+            spare,
+            orders,
+            sellers: SellerRows {
+                first: first_seller as usize,
+                count: sellers,
+            },
+        }
+    }
+
+    fn post(&self, host: &EconomyHost<'_>, bids: &Bids, book: &TradeBook) {
+        let device = host.device();
+        let buyers = &host.config().producer_bids;
+        Postings {
+            buyers: &buyers.firms,
+            claims: buyers.count,
+            sellers: bids.sellers,
+            book,
+            memory: match self.parameters.market {
+                MarketFlag::Input(InputMarket::Grain) => SupplierMemory::Unused,
+                _ => SupplierMemory::Kept,
+            },
+        }
+        .post(host, self.parameters);
+        if let Mailbox::Kept = Mailbox::of(self.parameters.market) {
+            host.dispatch::<_, CollectionInput>(
+                mark_collected,
+                Tiling::whole(ITEMS, buyers.count, device.workgroup()),
+                |_| CollectionInputLaunch {
+                    firms: buyers.firms.buffer_arg(),
+                    trades: book.trades.records().buffer_arg(),
+                    trade_count: book.trades.capacity as u32,
+                    inbox: host.config().market_table.buffer_arg(),
+                },
+            );
+        }
+    }
+}
+
+fn collection(config: &Configuration) -> Ladder<'_> {
+    Ladder {
         levels: &config.towns.markets,
         want_bits: PRICE_BITS + LOT_BITS,
         supply_bits: PRICE_BITS + LOT_BITS,
@@ -125,33 +224,41 @@ fn clear(
             reach: config.search_radius,
         },
     }
-    .run(device, &orders, &[&urgent, &spare])?;
-    cleared
-        .by_claim(device, bids.count)
+}
+
+fn clear(
+    host: &EconomyHost<'_>,
+    spatial: &CubeTensor,
+    purses: &Purses,
+    markets: &[BidMarket<'_>],
+    posted: impl Fn(&BidMarket<'_>) -> Result<()>,
+) -> Result<()> {
+    let device = host.device();
+    let config = host.config();
+    let bids = markets
         .iter()
-        .for_each(|book| {
-            Postings {
-                buyers: &bids.firms,
-                claims: bids.count,
-                sellers: SellerRows {
-                    first: first_seller as usize,
-                    count: sellers,
-                },
-                book,
-            }
-            .post(host, parameters);
-            host.dispatch::<_, CollectionInput>(
-                mark_collected,
-                Tiling::whole(ITEMS, bids.count, device.workgroup()),
-                |_| CollectionInputLaunch {
-                    firms: bids.firms.buffer_arg(),
-                    trades: book.trades.records().buffer_arg(),
-                    trade_count: book.trades.capacity as u32,
-                    inbox: config.market_table.buffer_arg(),
-                },
-            );
-        });
-    Ok(())
+        .map(|market| market.list(host, spatial, purses))
+        .collect::<Vec<_>>();
+    let stands = bids
+        .iter()
+        .map(|bids| Stand {
+            wants: &bids.orders,
+            supplies: vec![&bids.urgent, &bids.spare],
+        })
+        .collect::<Vec<_>>();
+    let cleared = collection(config).clear_together(device, &stands, None)?;
+    let books = cleared
+        .iter()
+        .map(|cleared| cleared.by_claim(device, config.producer_bids.count))
+        .collect::<Vec<_>>();
+    markets
+        .iter()
+        .zip(&bids)
+        .zip(&books)
+        .try_for_each(|((market, bids), book)| {
+            book.iter().for_each(|book| market.post(host, bids, book));
+            posted(market)
+        })
 }
 
 #[cube]
@@ -295,6 +402,9 @@ fn offer(flags: &mut Words, records: &mut Words, capacity: u32, supply: Supply) 
 struct OrderInput {
     tables: MarketTables,
     spatial: Words,
+    purse: Purse,
+    #[cube(comptime)]
+    rule: PurseRule,
     firms: Words,
     towns: Words,
     grid: SpatialGrid,
@@ -382,8 +492,10 @@ fn list_orders(
                 &mut control.words,
                 parameters,
                 buyer,
+                comptime!(input.value.rule),
             );
             if order.search {
+                let power = input.value.purse.spendable(buyer, order.purchasing_power);
                 let good = parameters.traded_good();
                 let price = pricing::posted_price(&economy, buyer, good);
                 limit = select(
@@ -392,10 +504,7 @@ fn list_orders(
                     input.value.tables.opening_price(good - 1),
                 );
                 amount = min(
-                    min(
-                        whole(order.wanted),
-                        whole(divide(order.purchasing_power, max(limit, 1))),
-                    ),
+                    min(whole(order.wanted), whole(divide(power, max(limit, 1)))),
                     comptime!(VALUE_LIMIT) / max(limit, 1),
                 );
             }

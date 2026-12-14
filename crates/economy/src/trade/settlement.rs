@@ -4,7 +4,7 @@ use crate::{
     EconomyStage,
     market::{
         orders,
-        sorting::{self, SortKeys},
+        sorting::{self, OrderBound, SortKeys},
     },
     parameters::{EconomyParameters, MarketClock},
     routing::Modes,
@@ -34,12 +34,16 @@ pub(super) struct OrderSettlement {
 }
 
 impl OrderSettlement {
-    pub(super) fn settle_orders(mut self, markets: &mut Markets<'_>) -> Result<u32> {
+    pub(super) fn settle_orders(
+        mut self,
+        markets: &mut Markets<'_>,
+        bound: OrderBound,
+    ) -> Result<u32> {
         let plan = match self.round.booking {
             BookingPlan::Skipped => BookingPlan::Skipped,
             BookingPlan::Booked => Modes::plan(markets.world, &self.round.trade(markets.runtime)),
         };
-        self.round.parameters.sort_source = self.sort_orders(markets.shared());
+        self.round.parameters.sort_source = self.sort_orders(markets.shared(), bound);
         if let BookingPlan::Booked = plan {
             Modes::snapshot(markets.world, &self.round.trade(markets.runtime))?;
         }
@@ -60,7 +64,7 @@ impl OrderSettlement {
         self.round.launch_stage(markets, stage, self.round.count);
     }
 
-    fn sort_orders(&self, markets: MarketsRef<'_>) -> u32 {
+    fn sort_orders(&self, markets: MarketsRef<'_>, bound: OrderBound) -> u32 {
         sorting::sort_keys(
             &markets.world.device,
             &markets.runtime.market.work.scratch,
@@ -78,6 +82,7 @@ impl OrderSettlement {
                 markets.world.scenario.population_rows() as u32,
                 markets.world.economy.config.home_production,
             ),
+            bound,
         )
     }
 

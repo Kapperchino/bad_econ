@@ -6,7 +6,7 @@ use super::*;
 use bad_econ_core::{system, system::Config};
 use bad_econ_world::host::{Books, Control};
 
-const SHARE_SPAN: u32 = 8;
+const SHARE_SPAN: u32 = 2;
 
 #[system(threads)]
 pub(super) fn fold_freight_claims(

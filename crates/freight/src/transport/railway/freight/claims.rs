@@ -568,6 +568,8 @@ pub struct ClaimEmission<'a> {
     log: ClaimLog,
     #[cube(comptime)]
     fusion: DispatchFusion,
+    #[cube(comptime)]
+    indexing: OrderIndexing,
 }
 
 #[cube]
@@ -586,6 +588,7 @@ impl<'a> ClaimEmission<'a> {
             staging: Staging::of(input),
             log: ClaimLog::of(input),
             fusion: comptime!(input.market.fusion),
+            indexing: comptime!(input.market.indexing),
         }
     }
 
@@ -609,8 +612,13 @@ impl<'a> ClaimEmission<'a> {
     fn total(&mut self, members: &Members) {
         if members.group == 0 {
             let active = self.parameters.active(&self.control);
-            let layout =
-                FreightParticipants::new(self.config, &self.spatial, self.parameters.good, active);
+            let layout = FreightParticipants::new(
+                self.config,
+                &self.spatial,
+                self.parameters.good,
+                active,
+                comptime!(self.indexing),
+            );
             let resources =
                 layout.sellers + layout.carriers + self.config.transport.rail.region_count;
             let groups = ceildiv(max(resources, 1), members.width);
@@ -710,7 +718,7 @@ impl<'a> ClaimEmission<'a> {
         Claim {
             resource: booking.seller,
             priority: booking.priority,
-            buyer: booking.buyer,
+            buyer: booking.order,
             amount: positive(cost, booking.deposit),
         }
     }
@@ -719,7 +727,7 @@ impl<'a> ClaimEmission<'a> {
         Claim {
             resource: self.config.actors + record,
             priority: booking.priority,
-            buyer: booking.buyer,
+            buyer: booking.order,
             amount: booking.quantity,
         }
     }
