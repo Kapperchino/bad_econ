@@ -312,7 +312,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .collect::<Vec<_>>();
     let fetches = types.iter().map(|ty| match ty {
         Type::Reference(_) => quote!(unit.space()),
-        _ => quote!(<#ty as ::bad_econ_core::system::SystemParam>::fetch(unit)),
+        _ => quote!(<#ty as ::bad_econ_compute::system::SystemParam>::fetch(unit)),
     });
     let owned = types
         .iter()
@@ -362,26 +362,26 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     );
     let extent = match &over {
         Over::Table(table) => quote! {
-            ::bad_econ_core::system::Extent::Rows {
+            ::bad_econ_compute::system::Extent::Rows {
                 table: <#table as ::bad_econ_core::table::TableName>::NAME,
                 keys: #key_count,
             }
         },
         Over::Stream(record) => quote! {
-            ::bad_econ_core::system::Extent::Records {
+            ::bad_econ_compute::system::Extent::Records {
                 record: <#record as ::bad_econ_core::stream::Record>::NAME,
             }
         },
-        Over::Dispatched => quote!(::bad_econ_core::system::Extent::Dispatched),
+        Over::Dispatched => quote!(::bad_econ_compute::system::Extent::Dispatched),
     };
     let lanes = lanes.map_or_else(
-        || quote!(::bad_econ_core::system::Lanes::Single),
-        |lanes| quote!(::bad_econ_core::system::Lanes::#lanes),
+        || quote!(::bad_econ_compute::system::Lanes::Single),
+        |lanes| quote!(::bad_econ_compute::system::Lanes::#lanes),
     );
     let form = match form {
-        Form::Rows => quote!(::bad_econ_core::system::Form::Rows),
-        Form::Threads => quote!(::bad_econ_core::system::Form::Threads),
-        Form::Raw => quote!(::bad_econ_core::system::Form::Raw),
+        Form::Rows => quote!(::bad_econ_compute::system::Form::Rows),
+        Form::Threads => quote!(::bad_econ_compute::system::Form::Threads),
+        Form::Raw => quote!(::bad_econ_compute::system::Form::Raw),
     };
     Ok(quote! {
         #[allow(non_camel_case_types)]
@@ -402,46 +402,48 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             #[::cubecl::prelude::cube]
             pub fn body(#(#patterns: #types),*) #block
 
-            pub fn expand(unit: &::bad_econ_core::system::Unit<'_>) {
+            pub fn expand(unit: &::bad_econ_compute::system::Unit<'_>) {
                 body::expand(
-                    unit.scope(),
+                    unit.scope,
                     #(#fetches),*
                 );
             }
         }
 
-        impl ::bad_econ_core::system::System for #name {
-            fn spec(&self) -> ::bad_econ_core::system::SystemSpec {
+        impl ::bad_econ_compute::system::System for #name {
+            const FORM: ::bad_econ_compute::system::Form = #form;
+
+            fn spec(&self) -> ::bad_econ_compute::system::SystemSpec {
                 #(let _ = ::std::marker::PhantomData::<#read_markers>;)*
-                ::bad_econ_core::system::SystemSpec {
+                ::bad_econ_compute::system::SystemSpec {
                     name: #label,
-                    form: #form,
+                    form: Self::FORM,
                     extent: #extent,
                     lanes: #lanes,
                     reads: [
-                        vec![#(::bad_econ_core::system::Touch {
+                        vec![#(::bad_econ_compute::system::Touch {
                             column: <#read_ids as ::bad_econ_core::table::ColumnMarker>::ID,
-                            reach: ::bad_econ_core::system::Reach::#read_reach,
+                            reach: ::bad_econ_compute::system::Reach::#read_reach,
                         }),*],
-                        #(::bad_econ_core::system::Touch::every::<#every>()),*
+                        #(<#every as ::bad_econ_core::table::Table>::schema().touches()),*
                     ]
                     .concat(),
-                    writes: vec![#(::bad_econ_core::system::Touch {
+                    writes: vec![#(::bad_econ_compute::system::Touch {
                         column: <#write_ids as ::bad_econ_core::table::ColumnMarker>::ID,
-                        reach: ::bad_econ_core::system::Reach::#write_reach,
+                        reach: ::bad_econ_compute::system::Reach::#write_reach,
                     }),*],
                     faults: vec![#(::bad_econ_core::fault::FaultId::of::<#faults>()),*],
                     indexes: vec![
                         #(<#indexes as ::bad_econ_core::index::Index>::id()),*
                     ],
                     emits: vec![#(<#emitted as ::bad_econ_core::stream::Record>::NAME),*],
-                    tables: [#(<#owned as ::bad_econ_core::system::SystemParam>::TABLES),*]
+                    tables: [#(<#owned as ::bad_econ_compute::system::SystemParam>::TABLES),*]
                         .concat(),
-                    configs: vec![#(::bad_econ_core::system::ConfigId::of::<#configs>()),*],
+                    configs: vec![#(::bad_econ_compute::system::ConfigId::of::<#configs>()),*],
                 }
             }
 
-            fn expand(&self, unit: &::bad_econ_core::system::Unit<'_>) {
+            fn expand(&self, unit: &::bad_econ_compute::system::Unit<'_>) {
                 #body_name::expand(unit);
             }
         }

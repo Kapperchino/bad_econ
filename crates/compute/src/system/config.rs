@@ -1,7 +1,6 @@
-use super::{SystemParam, Unit};
-use crate::kernel::ArgumentKey;
+use super::{ArgumentKey, BoundArgument, SystemParam, Unit};
 use cubecl::prelude::*;
-use std::any::type_name;
+use std::{any::type_name, fmt};
 
 const CONFIG_LABEL: &str = "config";
 
@@ -17,15 +16,25 @@ impl ConfigId {
         }
     }
 
-    pub fn argument<C: LaunchArg>(argument: C::RuntimeArg) -> crate::kernel::BoundArgument
+    pub fn argument<C: LaunchArg>(argument: C::RuntimeArg) -> BoundArgument
     where
         C::RuntimeArg: 'static,
     {
-        crate::kernel::BoundArgument::new::<C>(CONFIG_LABEL, argument)
+        BoundArgument::new::<C>(CONFIG_LABEL, argument)
     }
 
     pub fn key<C: 'static>() -> ArgumentKey {
         ArgumentKey::of::<C>(CONFIG_LABEL)
+    }
+}
+
+impl fmt::Display for ConfigId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            self.name
+                .rsplit_once("::")
+                .map_or(self.name, |(_, name)| name),
+        )
     }
 }
 
@@ -37,7 +46,7 @@ pub struct Config<C: LaunchArg> {
 impl<C: LaunchArg> SystemParam for Config<C> {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         ConfigExpand {
-            value: unit.arguments().read::<C>(CONFIG_LABEL).clone_unchecked(),
+            value: unit.arguments.read::<C>(CONFIG_LABEL).clone_unchecked(),
         }
     }
 }

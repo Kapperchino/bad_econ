@@ -1,10 +1,11 @@
 use super::clearing::{Fare, Purse, Side, Site, Sorted, Welcome, gap};
 use super::segments::{SegmentBuffers, Segments};
 use crate::stream::FieldSpan;
+use crate::system;
 use bad_econ_compute::{
     Device,
     storage::words::{divide, equal, minimum, zero},
-    system::{ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{Config, ITEMS, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 
@@ -183,28 +184,19 @@ impl AdmissionInput {
     }
 }
 
-struct AdmitRows;
-
-#[cube]
-impl Kernel for AdmitRows {
-    type Input = AdmissionInput;
-
-    fn execute(mut input: AdmissionInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                match comptime!(input.pass) {
-                    AdmissionPass::Claims => {
-                        if row < input.claims.count() {
-                            input.admit_claim(row);
-                        }
-                    }
-                    AdmissionPass::Offers => {
-                        if row < input.offers.count() {
-                            input.admit_offer(row);
-                        }
-                    }
-                }
+#[system(threads)]
+fn admit_rows(input: Config<AdmissionInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    match comptime!(input.pass) {
+        AdmissionPass::Claims => {
+            if row < input.claims.count() {
+                input.admit_claim(row);
+            }
+        }
+        AdmissionPass::Offers => {
+            if row < input.offers.count() {
+                input.admit_offer(row);
             }
         }
     }
@@ -229,8 +221,9 @@ impl Admission {
         ]
         .into_iter()
         .for_each(|(pass, rows)| {
-            AdmitRows::launch_tiled(
+            dispatch::<_, AdmissionInput>(
                 device,
+                admit_rows,
                 Tiling::whole(ITEMS, rows, device.workgroup()),
                 |_| AdmissionInputLaunch {
                     claims: demand.launch(),

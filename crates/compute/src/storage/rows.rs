@@ -266,7 +266,8 @@ mod tests {
             tiles::{Row, RowMut, Words, coordinates},
             words::ticks,
         },
-        system::{Kernel, Partitioning, System, Tiling},
+        system,
+        system::{Config, Partitioning, Tiling, dispatch},
     };
     use cubecl::tile::TileTensor;
     const COLUMNS: usize = 3;
@@ -330,44 +331,39 @@ mod tests {
         )
     }
 
-    struct ViewProbe;
-
-    #[cube]
-    impl Kernel for ViewProbe {
-        type Input = ViewTiles;
-
-        fn execute(mut input: ViewTiles, space: &Partitioning) {
-            let columns = input.columns.tile_mut(space);
-            let indices = Words::of(&input.indices.tile(space), INDEX);
-            let records = input.records.tile(space);
-            let output = input.output.tile_mut(space);
-            for group in space {
-                for unit in &group {
-                    let row = unit.origin(ROW) as u32;
-                    if row < input.stride {
-                        let second = column_value(&columns, ProbeColumn::Second, row);
-                        let third = column_value(&columns, ProbeColumn::Third, row);
-                        let first = columns
-                            .values()
-                            .read::<u32>(comptime!(vec![COLUMN, ROW]), &coordinates(0u32, row));
-                        let mut cell = columns.at(&unit);
-                        let mut write = cell.view_mut::<u32, Const<1>>();
-                        write.write(
-                            coordinates(comptime!(ProbeColumn::Third.column()), 0u32),
-                            Vector::<u32, Const<1>>::cast_from(second + third + first),
-                        );
-                        let selected =
-                            row / input.selected * input.stride + indices.get(row % input.selected);
-                        let record = Row::of(&records.at(&unit), RECORD_WORD);
-                        let amount = record.amount(ProbeRecord::AMOUNT);
-                        let mut result = RowMut::of(output.at(&unit));
-                        result.set_number(ProbeRecord::FIRST, selected);
-                        result.set_amount(
-                            ProbeRecord::AMOUNT,
-                            ticks(amount.extract(1usize), record.number(ProbeRecord::FIRST)),
-                        );
-                        result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
-                    }
+    #[system(raw)]
+    fn view_probe(input: Config<ViewTiles>, space: &Partitioning) {
+        let mut input = input.value;
+        let columns = input.columns.tile_mut(space);
+        let indices = Words::of(&input.indices.tile(space), INDEX);
+        let records = input.records.tile(space);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let row = unit.origin(ROW) as u32;
+                if row < input.stride {
+                    let second = column_value(&columns, ProbeColumn::Second, row);
+                    let third = column_value(&columns, ProbeColumn::Third, row);
+                    let first = columns
+                        .values()
+                        .read::<u32>(comptime!(vec![COLUMN, ROW]), &coordinates(0u32, row));
+                    let mut cell = columns.at(&unit);
+                    let mut write = cell.view_mut::<u32, Const<1>>();
+                    write.write(
+                        coordinates(comptime!(ProbeColumn::Third.column()), 0u32),
+                        Vector::<u32, Const<1>>::cast_from(second + third + first),
+                    );
+                    let selected =
+                        row / input.selected * input.stride + indices.get(row % input.selected);
+                    let record = Row::of(&records.at(&unit), RECORD_WORD);
+                    let amount = record.amount(ProbeRecord::AMOUNT);
+                    let mut result = RowMut::of(output.at(&unit));
+                    result.set_number(ProbeRecord::FIRST, selected);
+                    result.set_amount(
+                        ProbeRecord::AMOUNT,
+                        ticks(amount.extract(1usize), record.number(ProbeRecord::FIRST)),
+                    );
+                    result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
                 }
             }
         }
@@ -389,8 +385,9 @@ mod tests {
         let output = device.empty(stride * ProbeRecord::WORDS);
         let index_buffer = device.tensor(&indices);
         let record_buffer = device.tensor(&records);
-        ViewProbe::launch_tiled(
+        dispatch::<_, ViewTiles>(
             &device,
+            view_probe,
             Tiling::over(ROW, stride, 64)
                 .axis(COLUMN, COLUMNS)
                 .axis(RECORD_WORD, ProbeRecord::WORDS)

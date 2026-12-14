@@ -68,6 +68,6 @@ impl Clock {
 
 impl SystemParam for Clock {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        Clock::__expand_over(unit.scope(), &unit.clock())
+        Clock::__expand_over(unit.scope, &unit.arguments.read::<ClockInput>(""))
     }
 }

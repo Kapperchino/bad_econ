@@ -1,6 +1,8 @@
 use bad_econ_compute::Device;
-use bad_econ_compute::system::Kernel;
-use bad_econ_compute::system::Tiling;
+use bad_econ_compute::{
+    system,
+    system::{Config, Tiling, dispatch},
+};
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::prelude::*;
 use bad_econ_freight::transport::railway::freight::claims::*;
@@ -16,7 +18,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::Result;
-    use bad_econ_compute::system::{Partitioning, System};
     use bad_econ_domain::Identity;
     use bad_econ_domain::Market;
     use bad_econ_domain::{Experiment, HouseholdSeed, Scenario, ScenarioConfig};
@@ -40,20 +41,10 @@ pub(crate) mod tests {
         owners: u32,
     }
 
-    struct RequestTotals;
-
-    #[cube]
-    impl Kernel for RequestTotals {
-        type Input = TotalsInput;
-
-        fn execute(mut input: TotalsInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    request_totals(&mut input, &members);
-                }
-            }
-        }
+    #[system(threads)]
+    fn total_requests(input: Config<TotalsInput>, members: Members) {
+        let mut input = input.value;
+        request_totals(&mut input, &members);
     }
 
     #[cube]
@@ -148,14 +139,17 @@ pub(crate) mod tests {
             let claims = device.tensor(&records);
             let resources = device.tensor(&initial);
             let count = records.len() / FREIGHT_CLAIM_WORDS;
-            RequestTotals::launch_tiled(&device, Tiling::whole(ITEMS, count, workgroup), |_| {
-                TotalsInputLaunch {
+            dispatch::<_, TotalsInput>(
+                &device,
+                total_requests,
+                Tiling::whole(ITEMS, count, workgroup),
+                |_| TotalsInputLaunch {
                     records: claims.buffer_arg(),
                     resources: resources.buffer_arg(),
                     count: count as u32,
                     owners: cases.len() as u32,
-                }
-            });
+                },
+            );
             let actual = device.read(&resources)?;
             for (resource, case) in cases.iter().enumerate() {
                 let sum = u128::from(case.opening)
@@ -449,8 +443,9 @@ pub(crate) mod tests {
                 &vec![0; buffers.accounts.meta.num_elements()],
             );
             device.write(&buffers.counters, &[0, 0, records.len() as u32, 0, 0]);
-            RequestTotals::launch_tiled(
+            dispatch::<_, TotalsInput>(
                 &device,
+                total_requests,
                 Tiling::whole(ITEMS, records.len().max(budgets.len()), workgroup),
                 |_| TotalsInputLaunch {
                     records: buffers.claims.buffer_arg(),

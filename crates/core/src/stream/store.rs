@@ -1,10 +1,9 @@
 use super::{Record, StreamInput, StreamInputLaunch};
-use crate::kernel::BoundArgument;
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::tensor::word_slice,
-    system::{AsBufferArg, DISPATCH_WORDS},
+    system::{AsBufferArg, BoundArgument, DISPATCH_WORDS},
 };
 use burn_wgpu::CubeTensor;
 

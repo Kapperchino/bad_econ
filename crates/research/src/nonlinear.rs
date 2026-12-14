@@ -55,7 +55,10 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use bad_econ_compute::Device;
-    use bad_econ_compute::system::{EXPOSURE, Kernel, Partitioning, System, Tiling, WORD};
+    use bad_econ_compute::{
+        system,
+        system::{Config, EXPOSURE, Partitioning, Tiling, WORD, dispatch},
+    };
     use bad_econ_domain::{arithmetic::hex, research::RESEARCH_TABLE_HASH};
     use cubecl::tile::TileTensor;
     use sha2::{Digest, Sha256};
@@ -68,24 +71,19 @@ mod tests {
         output: TileTensor<'static>,
     }
 
-    struct NonlinearProbe;
-
-    #[cube]
-    impl Kernel for NonlinearProbe {
-        type Input = NonlinearTiles;
-
-        fn execute(mut probe: NonlinearTiles, space: &Partitioning) {
-            let table = Words::of(&probe.table.tile(space), WORD);
-            let mut output = Words::of(&probe.output.tile_mut(space), WORD);
-            for group in space {
-                for unit in &group {
-                    let id = unit.origin(EXPOSURE) as u32;
-                    if id <= 16000 {
-                        output.set(id, hazard(id, &table));
-                    }
-                    if id <= 9000 {
-                        output.set(16001 + id, sigmoid(i32::cast_from(id) - 4500, &table));
-                    }
+    #[system(raw)]
+    fn nonlinear_probe(probe: Config<NonlinearTiles>, space: &Partitioning) {
+        let mut probe = probe.value;
+        let table = Words::of(&probe.table.tile(space), WORD);
+        let mut output = Words::of(&probe.output.tile_mut(space), WORD);
+        for group in space {
+            for unit in &group {
+                let id = unit.origin(EXPOSURE) as u32;
+                if id <= 16000 {
+                    output.set(id, hazard(id, &table));
+                }
+                if id <= 9000 {
+                    output.set(16001 + id, sigmoid(i32::cast_from(id) - 4500, &table));
                 }
             }
         }
@@ -98,8 +96,9 @@ mod tests {
         );
         let table = device.tensor(&HAZARD_TABLE);
         let output = device.empty(OUTPUT_WORDS);
-        NonlinearProbe::launch_tiled(
+        dispatch::<_, NonlinearTiles>(
             &device,
+            nonlinear_probe,
             Tiling::over(EXPOSURE, EXPOSURES, device.workgroup()).axis(WORD, OUTPUT_WORDS),
             |binder| NonlinearTilesLaunch {
                 table: binder.bind(&table, &[WORD], &[HAZARD_TABLE.len()]),

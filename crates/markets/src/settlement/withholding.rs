@@ -97,8 +97,9 @@ mod tests {
     use anyhow::Result;
     use bad_econ_compute::storage::flags::{CONTROL_WORDS, FaultFlags};
     use bad_econ_compute::storage::tiles::Words;
-    use bad_econ_compute::system::{
-        AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling,
+    use bad_econ_compute::{
+        system,
+        system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
     };
 
     #[derive(CubeType, CubeLaunch)]
@@ -109,26 +110,16 @@ mod tests {
         control: Box<[u32]>,
     }
 
-    struct TeachingCases;
-
-    #[cube]
-    impl Kernel for TeachingCases {
-        type Input = TeachingInput;
-
-        fn execute(mut input: TeachingInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    teaching_cases(
-                        &input.gross,
-                        &mut input.output,
-                        &input.config,
-                        &mut input.control,
-                        &members,
-                    );
-                }
-            }
-        }
+    #[system(threads)]
+    fn check_teaching_cases(input: Config<TeachingInput>, members: Members) {
+        let mut input = input.value;
+        teaching_cases(
+            &input.gross,
+            &mut input.output,
+            &input.config,
+            &mut input.control,
+            &members,
+        );
     }
 
     #[cube]
@@ -182,8 +173,9 @@ mod tests {
         let gross = device.tensor(&[8000, 0, 10_000, 0, 11_080, 0]);
         let output = device.empty(4 * TICK_WORDS);
         let control = device.tensor(&[0; CONTROL_WORDS]);
-        TeachingCases::launch_tiled(
+        dispatch::<_, TeachingInput>(
             &device,
+            check_teaching_cases,
             Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup()),
             |_| TeachingInputLaunch {
                 gross: gross.buffer_arg(),

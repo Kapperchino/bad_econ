@@ -3,6 +3,7 @@ use super::segments::{SegmentBuffers, Segments};
 use crate::{
     Ticks, record,
     stream::{Counts, FieldSpan, RecordLoad, StreamStore},
+    system,
 };
 use bad_econ_compute::{
     Device,
@@ -16,7 +17,7 @@ use bad_econ_compute::{
             zero,
         },
     },
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -345,48 +346,35 @@ fn total_before(totals: &Words, slot: u32) -> Ticks {
     total
 }
 
-struct ClearingKernel;
-
-#[cube]
-impl Kernel for ClearingKernel {
-    type Input = ClearingInput;
-
-    fn execute(mut input: ClearingInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                let at = row * comptime!(TICK_WORDS as u32);
-                match comptime!(input.pass) {
-                    ClearingPass::Claims => {
-                        if row < input.claims.count() {
-                            input.clear_claim(row);
-                        }
-                    }
-                    ClearingPass::Offers => {
-                        if row < input.offers.count() {
-                            input.clear_offer(row);
-                        }
-                    }
-                    ClearingPass::ClaimsLeft => {
-                        if row < input.claims.count() {
-                            let left = input.left(&input.claims, &input.claim_slots, row);
-                            let spent = input.between(
-                                &input.spent,
-                                &input.claim_slots,
-                                input.claims.count(),
-                                row,
-                            );
-                            input.claims_left.set_amount(at, left);
-                            input.claims_spent.set_amount(at, spent);
-                        }
-                    }
-                    ClearingPass::OffersLeft => {
-                        if row < input.offers.count() {
-                            let left = input.left(&input.offers, &input.offer_slots, row);
-                            input.offers_left.set_amount(at, left);
-                        }
-                    }
-                }
+#[system(threads)]
+fn clear_orders(input: Config<ClearingInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    let at = row * comptime!(TICK_WORDS as u32);
+    match comptime!(input.pass) {
+        ClearingPass::Claims => {
+            if row < input.claims.count() {
+                input.clear_claim(row);
+            }
+        }
+        ClearingPass::Offers => {
+            if row < input.offers.count() {
+                input.clear_offer(row);
+            }
+        }
+        ClearingPass::ClaimsLeft => {
+            if row < input.claims.count() {
+                let left = input.left(&input.claims, &input.claim_slots, row);
+                let spent =
+                    input.between(&input.spent, &input.claim_slots, input.claims.count(), row);
+                input.claims_left.set_amount(at, left);
+                input.claims_spent.set_amount(at, spent);
+            }
+        }
+        ClearingPass::OffersLeft => {
+            if row < input.offers.count() {
+                let left = input.left(&input.offers, &input.offer_slots, row);
+                input.offers_left.set_amount(at, left);
             }
         }
     }
@@ -440,8 +428,9 @@ impl Clearing {
             offers: device.empty(offers.rows.capacity * TICK_WORDS),
         };
         let launch = |pass, rows| {
-            ClearingKernel::launch_tiled(
+            dispatch::<_, ClearingInput>(
                 device,
+                clear_orders,
                 Tiling::whole(ITEMS, rows, device.workgroup()),
                 |_| ClearingInputLaunch {
                     claims: demand.launch(),

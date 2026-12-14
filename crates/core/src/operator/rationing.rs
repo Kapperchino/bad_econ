@@ -1,11 +1,12 @@
 use super::clearing::{Side, Sorted};
 use super::segments::{SegmentBuffers, Segments};
+use crate::system;
 use crate::{Ticks, stream::FieldSpan};
 use bad_econ_compute::{
     Device,
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     storage::words::{bounded_product_ratio, equal, minimum, minus, positive, zero},
-    system::{ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{Config, ITEMS, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 
@@ -121,22 +122,13 @@ impl RationInput {
     }
 }
 
-struct RationRows;
-
-#[cube]
-impl Kernel for RationRows {
-    type Input = RationInput;
-
-    fn execute(mut input: RationInput, space: &Partitioning) {
-        let count = input.side.count();
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < count {
-                    input.share(row);
-                }
-            }
-        }
+#[system(threads)]
+fn ration_rows(input: Config<RationInput>, members: Members) {
+    let mut input = input.value;
+    let count = input.side.count();
+    let row = members.item;
+    if row < count {
+        input.share(row);
     }
 }
 
@@ -153,8 +145,9 @@ impl Rationing {
         };
         let rationed = segments(side, self.side);
         let limit = segments(against, self.against);
-        RationRows::launch_tiled(
+        dispatch::<_, RationInput>(
             device,
+            ration_rows,
             Tiling::whole(ITEMS, side.rows.capacity, device.workgroup()),
             |_| RationInputLaunch {
                 side: rationed.launch(),

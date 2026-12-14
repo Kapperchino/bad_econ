@@ -6,8 +6,7 @@ pub(crate) mod tests {
     use crate::Simulation;
     use anyhow::{Context, Result};
     use bad_econ_compute::testing::device;
-    use bad_econ_domain::{Checkpoint, Experiment, Market, Scenario};
-    use bad_econ_economy::phases::actors;
+    use bad_econ_domain::{Checkpoint, Experiment, Scenario};
 
     #[derive(Clone, Copy, Debug)]
     enum WageDecision {
@@ -46,12 +45,7 @@ pub(crate) mod tests {
         initial.set(Field::RentArrears, mill, arrears);
         let mut sim =
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
-        let posting = sim.markets_ref().context().first_round_parameters(
-            Phase::Proposal,
-            Market::Labor,
-            initial.actors.len(),
-        )?;
-        actors::advance(&sim.world.hosted()?, posting.phase);
+        sim.run_stage("plan_production")?;
         sim.world.faults().check()?;
         let mut stressed = sim.download()?;
         assert_eq!(stressed.get(Field::Wage, mill), 5);
@@ -61,7 +55,7 @@ pub(crate) mod tests {
         stressed.set(Field::Slots, mill, 0);
         let saved = serde_json::to_vec(&Checkpoint::new(&scenario, &stressed)?)?;
         let mut restored = Simulation::from_checkpoint(serde_json::from_slice(&saved)?, device)?;
-        actors::advance(&restored.world.hosted()?, posting.phase);
+        restored.run_stage("plan_production")?;
         restored.world.faults().check()?;
         let recovered = restored.download()?;
         assert_eq!(recovered.get(Field::Wage, mill), 17);
@@ -80,7 +74,7 @@ pub(crate) mod tests {
             config.forecast_weight = bad_econ_domain::PerMille::ZERO;
             let scenario = Scenario::new(config)?;
             let opening = scenario.initial()?;
-            let sim =
+            let mut sim =
                 Simulation::from_checkpoint(Checkpoint::new(&scenario, &opening)?, device.clone())?;
             let funded = WageCase {
                 decision: WageDecision::Hiring,
@@ -198,31 +192,17 @@ pub(crate) mod tests {
                 for &(field, value) in defaults.iter().chain(case.changes) {
                     initial.set(field, firm, value);
                 }
-                let rows = initial.actors.len();
                 let stride = sim.world.economy.config.state_stride as usize;
                 sim.world.write_state(&initial.values);
-                let params = match case.decision {
-                    WageDecision::Hiring => sim.markets_ref().context().first_round_parameters(
-                        Phase::Proposal,
-                        Market::Labor,
-                        rows,
-                    )?,
-                    WageDecision::Review { days_late } => {
-                        let mut params = sim.markets_ref().context().first_round_parameters(
-                            Phase::AccountsDecisions,
-                            Market::Labor,
-                            rows,
-                        )?;
-                        params.day = 330 - firm as u32 % 30 + days_late;
-                        params
-                    }
+                let (day, stage) = match case.decision {
+                    WageDecision::Hiring => (opening.day, "plan_production"),
+                    WageDecision::Review { days_late } => (
+                        u64::from(330 - firm as u32 % 30 + days_late),
+                        "update_accounts",
+                    ),
                 };
-                actors::advance(
-                    &sim.world
-                        .gpu()
-                        .hosted(&sim.world.economy.control, params.day),
-                    params.phase,
-                );
+                sim.world.clock.day = day;
+                sim.run_stage(stage)?;
                 sim.world.faults().check()?;
                 let word = (Field::Wage as usize * stride + firm) * TICK_WORDS + LOW_WORD;
                 assert_eq!(

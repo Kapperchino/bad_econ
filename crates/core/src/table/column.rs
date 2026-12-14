@@ -1,17 +1,10 @@
+use super::Domain;
 use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
     tiles::Words,
     words::{Ticks, ticks},
 };
 use cubecl::prelude::*;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Domain {
-    Unbounded,
-    Codes(u32),
-    Rows(&'static str),
-    Links(&'static str),
-}
 
 pub trait Column: ColumnLoad {
     const WORDS: usize;

@@ -14,7 +14,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, HOUSEHOLD, METRIC, PEOPLE, PERSON, Tiling},
 };
-use bad_econ_core::system::System;
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
     ActorKind, ActorRows, Field, Identity, NextIdentity, Phase, Scenario, ScenarioConfig, State,

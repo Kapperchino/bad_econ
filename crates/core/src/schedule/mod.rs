@@ -7,10 +7,13 @@ pub use graph::{AccessScope, ConflictRule, Edge, EdgeReason, StageAccess};
 use crate::{
     pipeline::{CompiledPipeline, Pipeline},
     stream::Record,
-    system::{Extent, Form, Lanes, Reach, System, SystemInstance, SystemSpec, Touch},
-    world::World,
+    system::{ConfigId, Extent, Form, Lanes, Reach, System, SystemInstance, SystemSpec, Touch},
+    world::{StreamSet, World},
 };
 use anyhow::Result;
+use bad_econ_compute::system::{BoundArgument, Tiling};
+use cubecl::prelude::LaunchArg;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cadence {
@@ -33,9 +36,20 @@ pub enum Gating {
     Skip,
 }
 
+pub enum StageTiling {
+    Extent,
+    Stated(Tiling),
+}
+
+pub struct StageLaunch<'a> {
+    pub systems: &'a [SystemInstance],
+    pub configs: Vec<BoundArgument>,
+    pub tiling: StageTiling,
+}
+
 pub trait Context {
     fn day(&self) -> u32;
-    fn launch(&self, systems: &[SystemInstance]) -> Result<()>;
+    fn launch(&self, launch: StageLaunch<'_>) -> Result<()>;
     fn run_pipeline(&self, pipeline: &CompiledPipeline) -> Result<()>;
 }
 
@@ -44,8 +58,19 @@ impl Context for World {
         self.moment.day
     }
 
-    fn launch(&self, systems: &[SystemInstance]) -> Result<()> {
-        World::launch(self, systems);
+    fn launch(&self, launch: StageLaunch<'_>) -> Result<()> {
+        let configs = launch
+            .configs
+            .into_iter()
+            .chain(self.own_configs(launch.systems))
+            .collect();
+        let streams = StreamSet::none(self);
+        match launch.tiling {
+            StageTiling::Extent => self.launch_bound(launch.systems, &streams, configs),
+            StageTiling::Stated(tiling) => {
+                self.launch_tiled(launch.systems, &streams, configs, tiling)
+            }
+        }
         Ok(())
     }
 
@@ -58,11 +83,14 @@ impl Context for World {
 pub type Gate<C> = fn(&C) -> Gating;
 type Instantiate = Box<dyn Fn(&World) -> SystemInstance + Send + Sync>;
 type HostRun<C> = Box<dyn Fn(&mut C) -> Result<()> + Send + Sync>;
+type TilingSource<C> = Box<dyn Fn(&C) -> Tiling + Send + Sync>;
+type ConfigSource<C> = Box<dyn Fn(&mut C) -> Result<BoundArgument> + Send + Sync>;
 
 pub enum Node<C> {
     System {
         spec: SystemSpec,
         instantiate: Instantiate,
+        tiling: Option<TilingSource<C>>,
     },
     Pipeline {
         access: StageAccess,
@@ -86,6 +114,18 @@ impl<C> Node<C> {
         }
     }
 
+    fn tiling(&self, context: &C) -> StageTiling {
+        match self {
+            Self::System {
+                tiling: Some(tiling),
+                ..
+            } => StageTiling::Stated(tiling(context)),
+            Self::System { tiling: None, .. } | Self::Pipeline { .. } | Self::Host { .. } => {
+                StageTiling::Extent
+            }
+        }
+    }
+
     fn fusable(&self) -> Option<Extent> {
         match self {
             Self::System { spec, .. } => match (spec.form, spec.lanes) {
@@ -106,6 +146,33 @@ impl<C, S: System> IntoNode<C> for S {
         Node::System {
             spec: self.spec(),
             instantiate: Box::new(move |world| world.instance(self.clone())),
+            tiling: None,
+        }
+    }
+}
+
+pub struct TiledSystem<C, S> {
+    system: S,
+    tiling: TilingSource<C>,
+}
+
+pub fn tiled<C, S: System>(
+    system: S,
+    tiling: impl Fn(&C) -> Tiling + Send + Sync + 'static,
+) -> TiledSystem<C, S> {
+    TiledSystem {
+        system,
+        tiling: Box::new(tiling),
+    }
+}
+
+impl<C, S: System> IntoNode<C> for TiledSystem<C, S> {
+    fn into_node(self) -> Node<C> {
+        let system = self.system;
+        Node::System {
+            spec: system.spec(),
+            instantiate: Box::new(move |world| world.instance(system.clone())),
+            tiling: Some(self.tiling),
         }
     }
 }
@@ -168,6 +235,7 @@ pub struct Schedule<C = World> {
     pub(crate) stages: Vec<StageDeclaration<C>>,
     pub(crate) phases: Vec<&'static str>,
     pub(crate) conflicts: ConflictRule,
+    configs: BTreeMap<ConfigId, ConfigSource<C>>,
 }
 
 impl<C> Default for Schedule<C> {
@@ -176,6 +244,7 @@ impl<C> Default for Schedule<C> {
             stages: Vec::new(),
             phases: Vec::new(),
             conflicts: ConflictRule::default(),
+            configs: BTreeMap::new(),
         }
     }
 }
@@ -198,6 +267,20 @@ impl<C> Schedule<C> {
         });
         let at = self.stages.len() - 1;
         StageHandle { schedule: self, at }
+    }
+
+    pub fn config<P: LaunchArg>(
+        &mut self,
+        source: impl Fn(&mut C) -> Result<P::RuntimeArg> + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        P::RuntimeArg: 'static,
+    {
+        self.configs.insert(
+            ConfigId::of::<P>(),
+            Box::new(move |context| source(context).map(ConfigId::argument::<P>)),
+        );
+        self
     }
 
     pub fn resolve_conflicts(&mut self, rule: ConflictRule) -> &mut Self {

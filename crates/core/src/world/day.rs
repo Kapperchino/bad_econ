@@ -1,12 +1,13 @@
 use super::{World, totals::ColumnTotals};
 use crate::{
     policy::QuantityColumns,
+    system,
     table::{ColumnId, ColumnSpan},
 };
 use anyhow::{Context, Result, anyhow};
 use bad_econ_compute::{
     storage::{layout::TICK_WORDS, tiles::Words},
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -33,22 +34,13 @@ struct TransferInput {
     words: u32,
 }
 
-struct TransferWords;
-
-#[cube]
-impl Kernel for TransferWords {
-    type Input = TransferInput;
-
-    fn execute(input: TransferInput, space: &Partitioning) {
-        let mut target = input.target;
-        for group in space {
-            for unit in &group {
-                let item = Members::of(space, &unit).item;
-                if item < input.words {
-                    target.set(input.start + item, input.source.get(input.start + item));
-                }
-            }
-        }
+#[system(threads)]
+fn transfer_words(input: Config<TransferInput>, members: Members) {
+    let input = input.value;
+    let mut target = input.target;
+    let item = members.item;
+    if item < input.words {
+        target.set(input.start + item, input.source.get(input.start + item));
     }
 }
 
@@ -61,8 +53,9 @@ pub(super) enum Direction {
 impl World {
     fn transfer(&self, source: &CubeTensor, target: &CubeTensor, span: ColumnSpan, stride: usize) {
         let words = span.row_words() as usize * stride;
-        TransferWords::launch_tiled(
+        dispatch::<_, TransferInput>(
             &self.device,
+            transfer_words,
             Tiling::whole(ITEMS, words, self.device.workgroup()),
             |_| TransferInputLaunch {
                 source: source.buffer_arg(),

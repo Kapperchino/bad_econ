@@ -2,9 +2,8 @@ use super::{
     capabilities::{Backend, Capabilities},
     clear::{ClearScope, clear_words, fill_words},
     memory::MemoryBudget,
-    system::word_count,
 };
-use crate::storage::layout::WORD_BYTES;
+use crate::{storage::layout::WORD_BYTES, system::word_count};
 use anyhow::{Context, Result, anyhow};
 use burn::tensor::{DType, Shape};
 use burn_wgpu::{CubeTensor, WgpuSetup, wgpu};

@@ -2,6 +2,7 @@ use super::segments::{SegmentBuffers, Segments};
 use crate::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, FaultId, FaultKinds, Faults, FaultsLaunch},
     stream::{Counts, FieldSpan, StreamStore},
+    system,
     table::{ColumnId, ColumnSpan},
     world::TableStore,
 };
@@ -12,7 +13,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{lt, minus, plus},
     },
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -43,43 +44,34 @@ struct ScatterInput {
     posting: Posting,
 }
 
-struct ScatterKernel;
-
-#[cube]
-impl Kernel for ScatterKernel {
-    type Input = ScatterInput;
-
-    fn execute(mut input: ScatterInput, space: &Partitioning) {
-        let count = input.segments.count();
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < count && input.segments.tail(row) {
-                    let total = input.segments.through(row);
-                    let cell = comptime!(input.column.start) * input.stride
-                        + input.segments.target(row) * comptime!(TICK_WORDS as u32);
-                    let held = input.table.amount(cell);
-                    let posted = match comptime!(input.posting) {
-                        Posting::Credit => {
-                            let sum = plus(held, total);
-                            input.faults.raise(
-                                comptime!(FaultId::of::<ArithmeticOverflow>()),
-                                !sum.faults.is_empty(),
-                            );
-                            sum.value
-                        }
-                        Posting::Debit => {
-                            input.faults.raise(
-                                comptime!(FaultId::of::<ArithmeticUnderflow>()),
-                                lt(held, total),
-                            );
-                            minus(held, total)
-                        }
-                    };
-                    input.table.set_amount(cell, posted);
-                }
+#[system(threads)]
+fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
+    let mut input = input.value;
+    let count = input.segments.count();
+    let row = members.item;
+    if row < count && input.segments.tail(row) {
+        let total = input.segments.through(row);
+        let cell = comptime!(input.column.start) * input.stride
+            + input.segments.target(row) * comptime!(TICK_WORDS as u32);
+        let held = input.table.amount(cell);
+        let posted = match comptime!(input.posting) {
+            Posting::Credit => {
+                let sum = plus(held, total);
+                input.faults.raise(
+                    comptime!(FaultId::of::<ArithmeticOverflow>()),
+                    !sum.faults.is_empty(),
+                );
+                sum.value
             }
-        }
+            Posting::Debit => {
+                input.faults.raise(
+                    comptime!(FaultId::of::<ArithmeticUnderflow>()),
+                    lt(held, total),
+                );
+                minus(held, total)
+            }
+        };
+        input.table.set_amount(cell, posted);
     }
 }
 
@@ -94,8 +86,9 @@ impl Scatter {
         kinds: &FaultKinds,
     ) {
         let segments = SegmentBuffers::new(device, counts, sorted, self.target, self.value);
-        ScatterKernel::launch_tiled(
+        dispatch::<_, ScatterInput>(
             device,
+            scatter_amounts,
             Tiling::whole(ITEMS, sorted.capacity, device.workgroup()),
             |_| ScatterInputLaunch {
                 segments: segments.launch(),

@@ -1,11 +1,11 @@
-use super::SystemSpec;
-use crate::table::ColumnId;
-use std::{cell::RefCell, io::Write};
+use super::{ColumnId, SystemSpec, Touch};
+use std::{cell::RefCell, io::Write, sync::OnceLock};
 
 const DISCOVERY: &str = "BAD_ECON_DISCOVER_ACCESS";
 
-pub(super) fn discovery_session() -> Option<u32> {
-    std::env::var_os(DISCOVERY).map(|_| std::process::id())
+pub fn discovery_session() -> Option<u32> {
+    static SESSION: OnceLock<Option<u32>> = OnceLock::new();
+    *SESSION.get_or_init(|| std::env::var_os(DISCOVERY).map(|_| std::process::id()))
 }
 
 thread_local! {
@@ -46,7 +46,7 @@ fn discover(path: &std::ffi::OsStr, system: &str, access: Access, column: Column
 }
 
 fn admit(spec: &SystemSpec, access: Access, column: ColumnId) {
-    let among = |touches: &[super::Touch]| touches.iter().any(|touch| touch.column == column);
+    let among = |touches: &[Touch]| touches.iter().any(|touch| touch.column == column);
     let declared = match access {
         Access::Read => among(&spec.reads) || among(&spec.writes),
         Access::Write => among(&spec.writes),
@@ -58,7 +58,7 @@ fn admit(spec: &SystemSpec, access: Access, column: ColumnId) {
     );
 }
 
-pub(crate) fn discovered(spec: &SystemSpec, column: ColumnId) -> bool {
+pub fn discovered(spec: &SystemSpec, column: ColumnId) -> bool {
     let path = std::env::var_os(DISCOVERY);
     path.iter()
         .for_each(|path| discover(path, spec.name, Access::Write, column));

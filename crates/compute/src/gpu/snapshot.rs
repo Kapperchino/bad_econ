@@ -4,7 +4,8 @@ use crate::{
     capabilities::{PlaneOps, Platform, SIMDGROUP_WIDTH},
     gpu::tensor::{copy_contiguous, word_slice},
     storage::tiles::{CellMut, Words},
-    system::{Kernel, Partitioning, System, Tiling},
+    system,
+    system::{Config, Partitioning, Tiling, dispatch},
 };
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
@@ -25,8 +26,9 @@ pub enum RingMaskState {
 
 pub fn reset_ring_mask(device: &Device, mask: &CubeTensor, state: RingMaskState) {
     let blocks = mask.meta.num_elements();
-    RingMaskReset::launch_tiled(
+    dispatch::<_, RingMaskTiles>(
         device,
+        reset_mask_blocks,
         Tiling::over(BLOCK, blocks, device.workgroup()),
         |binder| RingMaskTilesLaunch {
             mask: binder.bind(mask, &[BLOCK], &[blocks]),
@@ -44,22 +46,17 @@ struct RingMaskTiles {
     state: RingMaskState,
 }
 
-struct RingMaskReset;
-
-#[cube]
-impl Kernel for RingMaskReset {
-    type Input = RingMaskTiles;
-
-    fn execute(mut input: RingMaskTiles, space: &Partitioning) {
-        let mask = input.mask.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(BLOCK) as u32) < input.count {
-                    CellMut::of(mask.at(&unit)).set(comptime!(match input.state {
-                        RingMaskState::Empty => 0u32,
-                        RingMaskState::Unknown => 1u32,
-                    }));
-                }
+#[system(raw)]
+fn reset_mask_blocks(input: Config<RingMaskTiles>, space: &Partitioning) {
+    let mut input = input.value;
+    let mask = input.mask.tile_mut(space);
+    for group in space {
+        for unit in &group {
+            if (unit.origin(BLOCK) as u32) < input.count {
+                CellMut::of(mask.at(&unit)).set(comptime!(match input.state {
+                    RingMaskState::Empty => 0u32,
+                    RingMaskState::Unknown => 1u32,
+                }));
             }
         }
     }
@@ -237,8 +234,9 @@ impl SnapshotCopy {
                 let words = past - first;
                 let blocks = masks.nonzero.meta.num_elements();
                 let units = groups.next_multiple_of(RING_WIDTH as usize);
-                RingBlockCopy::launch_tiled(
+                dispatch::<_, RingBlockTiles>(
                     device,
+                    save_ring_blocks,
                     Tiling::over(LANE, units, RING_WIDTH)
                         .axis(WORD, words)
                         .axis(BLOCK, blocks),
@@ -298,8 +296,9 @@ impl SparseSave<'_> {
     fn launch_units(&self, device: &Device, workgroup: u32, units: usize, groups: usize) {
         let words = self.source.meta.num_elements();
         let blocks = self.nonzero.meta.num_elements();
-        SparseCopy::launch_tiled(
+        dispatch::<_, SnapshotTiles>(
             device,
+            save_changed_blocks,
             Tiling::over(LANE, units.next_multiple_of(workgroup as usize), workgroup)
                 .axis(WORD, words)
                 .axis(BLOCK, blocks),
@@ -408,49 +407,44 @@ fn plane_blocks_unaligned() -> bool {
     PLANE_DIM != SNAPSHOT_LANES
 }
 
-struct SparseCopy;
-
-#[cube]
-impl Kernel for SparseCopy {
-    type Input = SnapshotTiles;
-
-    fn execute(mut input: SnapshotTiles, space: &Partitioning) {
-        let source = Words::of(&input.source.tile(space), WORD);
-        let mut target = Words::of(&input.target.tile_mut(space), WORD);
-        let mut nonzero = Words::of(&input.nonzero.tile_mut(space), BLOCK);
-        let current = Words::of(&input.current.tile(space), BLOCK);
-        for group in space {
-            for unit in &group {
-                let position = unit.origin(LANE) as u32;
-                let block = position / SNAPSHOT_LANES;
-                let lane = position % SNAPSHOT_LANES;
-                if block < input.groups {
-                    let mask = input.group_offset + block;
-                    let previous = nonzero.get(mask);
-                    let zeroed = observed_zero(&input, &current, block, mask);
-                    if plane_blocks_unaligned() || !zeroed || previous > 0 {
-                        let mut local = 0u32;
-                        #[unroll]
-                        for part in 0..comptime!(input.parts) {
-                            let line = block * (comptime!(input.parts) * SNAPSHOT_LANES)
-                                + part * SNAPSHOT_LANES
-                                + lane;
-                            if line * LINE_WORDS < input.words && (!zeroed || previous > 0) {
-                                let mut value = SnapshotLine::empty();
-                                if !zeroed {
-                                    value.load(&source, line);
-                                }
-                                let bits = value.bits();
-                                local |= bits;
-                                if (bits | previous) != 0 {
-                                    value.write(&mut target, line);
-                                }
+#[system(raw)]
+fn save_changed_blocks(input: Config<SnapshotTiles>, space: &Partitioning) {
+    let mut input = input.value;
+    let source = Words::of(&input.source.tile(space), WORD);
+    let mut target = Words::of(&input.target.tile_mut(space), WORD);
+    let mut nonzero = Words::of(&input.nonzero.tile_mut(space), BLOCK);
+    let current = Words::of(&input.current.tile(space), BLOCK);
+    for group in space {
+        for unit in &group {
+            let position = unit.origin(LANE) as u32;
+            let block = position / SNAPSHOT_LANES;
+            let lane = position % SNAPSHOT_LANES;
+            if block < input.groups {
+                let mask = input.group_offset + block;
+                let previous = nonzero.get(mask);
+                let zeroed = observed_zero(&input, &current, block, mask);
+                if plane_blocks_unaligned() || !zeroed || previous > 0 {
+                    let mut local = 0u32;
+                    #[unroll]
+                    for part in 0..comptime!(input.parts) {
+                        let line = block * (comptime!(input.parts) * SNAPSHOT_LANES)
+                            + part * SNAPSHOT_LANES
+                            + lane;
+                        if line * LINE_WORDS < input.words && (!zeroed || previous > 0) {
+                            let mut value = SnapshotLine::empty();
+                            if !zeroed {
+                                value.load(&source, line);
+                            }
+                            let bits = value.bits();
+                            local |= bits;
+                            if (bits | previous) != 0 {
+                                value.write(&mut target, line);
                             }
                         }
-                        let present = plane_block_any(local);
-                        if lane == 0 {
-                            nonzero.set(mask, u32::cast_from(present));
-                        }
+                    }
+                    let present = plane_block_any(local);
+                    if lane == 0 {
+                        nonzero.set(mask, u32::cast_from(present));
                     }
                 }
             }
@@ -484,48 +478,43 @@ impl RingBallot {
     }
 }
 
-struct RingBlockCopy;
-
-#[cube]
-impl Kernel for RingBlockCopy {
-    type Input = RingBlockTiles;
-
-    fn execute(mut input: RingBlockTiles, space: &Partitioning) {
-        let source = Words::of(&input.source.tile(space), WORD);
-        let mut target = Words::of(&input.target.tile_mut(space), WORD);
-        let mut previous = Words::of(&input.previous.tile_mut(space), BLOCK);
-        let current = Words::of(&input.current.tile(space), BLOCK);
-        for group in space {
-            for unit in &group {
-                let block = unit.origin(LANE) as u32;
-                let lane = block % SNAPSHOT_LANES;
-                let mut present = 0u32;
-                let mut prior = 0u32;
-                if block < input.groups {
-                    let mask = input.offset + block;
-                    present = current.get(mask);
-                    prior = previous.get(mask);
-                    previous.set(mask, present);
-                }
-                let ballot = RingBallot::cast(present, present | prior);
-                let mut pending = ballot.pending;
-                let first = block - lane;
-                while pending != 0 {
-                    let next = pending.trailing_zeros();
-                    let copy = (ballot.populated & (1u32 << next)) != 0;
-                    let base =
-                        (first + next) * comptime!(SNAPSHOT_PARTS as u32 * SNAPSHOT_LANES) + lane;
-                    #[unroll]
-                    for part in 0..SNAPSHOT_PARTS {
-                        let line = base + part as u32 * SNAPSHOT_LANES;
-                        let mut value = SnapshotLine::empty();
-                        if copy {
-                            value.load(&source, line);
-                        }
-                        value.write(&mut target, line);
+#[system(raw)]
+fn save_ring_blocks(input: Config<RingBlockTiles>, space: &Partitioning) {
+    let mut input = input.value;
+    let source = Words::of(&input.source.tile(space), WORD);
+    let mut target = Words::of(&input.target.tile_mut(space), WORD);
+    let mut previous = Words::of(&input.previous.tile_mut(space), BLOCK);
+    let current = Words::of(&input.current.tile(space), BLOCK);
+    for group in space {
+        for unit in &group {
+            let block = unit.origin(LANE) as u32;
+            let lane = block % SNAPSHOT_LANES;
+            let mut present = 0u32;
+            let mut prior = 0u32;
+            if block < input.groups {
+                let mask = input.offset + block;
+                present = current.get(mask);
+                prior = previous.get(mask);
+                previous.set(mask, present);
+            }
+            let ballot = RingBallot::cast(present, present | prior);
+            let mut pending = ballot.pending;
+            let first = block - lane;
+            while pending != 0 {
+                let next = pending.trailing_zeros();
+                let copy = (ballot.populated & (1u32 << next)) != 0;
+                let base =
+                    (first + next) * comptime!(SNAPSHOT_PARTS as u32 * SNAPSHOT_LANES) + lane;
+                #[unroll]
+                for part in 0..SNAPSHOT_PARTS {
+                    let line = base + part as u32 * SNAPSHOT_LANES;
+                    let mut value = SnapshotLine::empty();
+                    if copy {
+                        value.load(&source, line);
                     }
-                    pending &= pending - 1;
+                    value.write(&mut target, line);
                 }
+                pending &= pending - 1;
             }
         }
     }

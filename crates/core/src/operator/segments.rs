@@ -2,6 +2,7 @@ use super::prefix::{prefix_words, tick_prefix};
 use crate::{
     Ticks,
     stream::{Counts, FieldSpan, StreamStore},
+    system,
 };
 use bad_econ_compute::{
     Device,
@@ -14,7 +15,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{minus, zero},
     },
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -161,23 +162,14 @@ struct SegmentInput {
     pass: SegmentPass,
 }
 
-struct SegmentKernel;
-
-#[cube]
-impl Kernel for SegmentKernel {
-    type Input = SegmentInput;
-
-    fn execute(mut input: SegmentInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < input.segments.capacity() {
-                    match comptime!(input.pass) {
-                        SegmentPass::Mark => input.segments.mark(row),
-                        SegmentPass::Bases => input.segments.store_base(row),
-                    }
-                }
-            }
+#[system(threads)]
+fn mark_segments(input: Config<SegmentInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    if row < input.segments.capacity() {
+        match comptime!(input.pass) {
+            SegmentPass::Mark => input.segments.mark(row),
+            SegmentPass::Bases => input.segments.store_base(row),
         }
     }
 }
@@ -226,8 +218,9 @@ impl SegmentBuffers {
     }
 
     fn run(&self, device: &Device, pass: SegmentPass) {
-        SegmentKernel::launch_tiled(
+        dispatch::<_, SegmentInput>(
             device,
+            mark_segments,
             Tiling::whole(ITEMS, self.capacity, device.workgroup()),
             |_| SegmentInputLaunch {
                 segments: self.launch(),

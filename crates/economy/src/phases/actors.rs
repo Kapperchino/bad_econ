@@ -2,11 +2,12 @@ use super::ActorDay;
 use crate::*;
 use bad_econ_core::{
     system,
-    system::{Clock, RowId},
+    system::{Clock, Config, RowId},
     table::At,
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost, TableAccess, Tables},
+    configuration::PlanningTables,
+    host::{Books, Control},
     tables::{Actor, EachGood, Firm, actor, firm},
 };
 
@@ -69,13 +70,13 @@ use bad_econ_world::{
 pub fn plan_production(
     id: RowId,
     books: Books,
-    mut tables: Tables,
+    mut tables: Config<PlanningTables>,
     mut control: Control,
     clock: Clock,
 ) {
     let mut economy = EconomyView::of(&books);
     ActorDay::new(id.row, clock.day()).plan_production(
-        &mut tables.market,
+        &mut tables.value.market,
         &mut control.words,
         &mut economy,
     );
@@ -156,13 +157,15 @@ pub fn plan_production(
         used
     )
 )]
-pub fn finish_work(id: RowId, books: Books, tables: Tables, mut control: Control, clock: Clock) {
+pub fn finish_work(
+    id: RowId,
+    books: Books,
+    tables: Config<MarketTables>,
+    mut control: Control,
+    clock: Clock,
+) {
     let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).finish_work(
-        &tables.market,
-        &mut control.words,
-        &mut economy,
-    );
+    ActorDay::new(id.row, clock.day()).finish_work(&tables.value, &mut control.words, &mut economy);
 }
 
 #[system(over = Actor)]
@@ -295,13 +298,13 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
 pub fn update_accounts(
     id: RowId,
     books: Books,
-    tables: Tables,
+    tables: Config<MarketTables>,
     mut control: Control,
     clock: Clock,
 ) {
     let mut economy = EconomyView::of(&books);
     ActorDay::new(id.row, clock.day()).update_accounts(
-        &tables.market,
+        &tables.value,
         &mut control.words,
         &mut economy,
     );
@@ -378,19 +381,5 @@ pub fn survey_rivals(id: RowId, good: At<EachGood>, books: Books, clock: Clock) 
     if firm >= books.config.first_firm {
         let mut economy = EconomyView::of(&books);
         market::distribution::survey_rivals(&mut economy, firm, good.index() + 1, clock.day());
-    }
-}
-
-pub fn advance(host: &EconomyHost<'_>, phase: Phase) {
-    match phase {
-        Phase::Proposal => host.run_trading(plan_production, host.commercial_access()),
-        Phase::WorkPayment => host.run_trading(finish_work, TableAccess::Market),
-        Phase::PhysicalClose => host.run(close_production),
-        Phase::AccountsDecisions => host.run_trading(update_accounts, TableAccess::Market),
-        Phase::Opening
-        | Phase::Observation
-        | Phase::Commitment
-        | Phase::ProvisionPurchase
-        | Phase::Audit => {}
     }
 }

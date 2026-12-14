@@ -10,7 +10,7 @@ use super::{
 };
 use crate::accounting::audit::ObservationBuffers;
 use crate::phases::{actors, opening};
-use crate::property;
+use crate::property::{self, landlords};
 use crate::routing::Modes;
 use crate::trade::{
     MarketReplay, MarketTurn, MarketWork, Markets, MarketsRef, MatchingRound, ProvisionMarket,
@@ -22,6 +22,7 @@ use bad_econ_compute::gpu::tensor;
 use bad_econ_compute::storage::{flags::CONTROL_WORDS, layout::TICK_WORDS};
 use bad_econ_core::schedule::{HostStage, Schedule};
 use bad_econ_domain::{Market, Phase, Scenario, State, StoreNetwork, calendar::Weather};
+use bad_econ_world::configuration::{MarketTables, PlanningTables};
 
 #[derive(Clone, Copy)]
 pub struct ExecutionModes {
@@ -60,6 +61,11 @@ type EconomyTurn<'a> = Turn<'a, EconomyRuntime>;
 
 impl EconomyRuntime {
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
+        schedule
+            .config::<MarketTables>(|context: &mut C| Ok(context.world().economy.config.tables()))
+            .config::<PlanningTables>(|context: &mut C| {
+                Ok(context.world().economy.config.planning_tables())
+            });
         Phase::ALL.into_iter().for_each(|phase| {
             schedule
                 .stage("set_weather", hosted_stage(set_weather))
@@ -68,10 +74,8 @@ impl EconomyRuntime {
                 .stage("quote_construction", hosted_stage(quote_construction))
                 .within(phase, Slot::Prepare);
         });
-        Self::schedule_opening(schedule);
-        schedule
-            .stage("assign_rentals", property_stage(Phase::Observation))
-            .within(Phase::Observation, Slot::Main);
+        Self::schedule_opening(schedule, scenario);
+        landlords::schedule_rentals(schedule);
         Self::schedule_proposal(schedule);
         schedule
             .stage("labor_market", hosted_stage(clear_labor_market))
@@ -84,15 +88,15 @@ impl EconomyRuntime {
             .stage("close_production", actors::close_production)
             .within(Phase::PhysicalClose, Slot::Main);
         schedule
-            .stage("build_property", property_stage(Phase::PhysicalClose))
+            .stage("build_property", property::build_property)
             .within(Phase::PhysicalClose, Slot::Main);
-        Self::schedule_accounts(schedule);
+        Self::schedule_accounts(schedule, scenario);
         schedule
             .stage("close_transport", transport_stage(TransportStage::Close))
             .within(Phase::Audit, Slot::Main);
     }
 
-    fn schedule_opening<C: Hosts<Self>>(schedule: &mut Schedule<C>) {
+    fn schedule_opening<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
             .stage("clear_feedback", hosted_stage(clear_feedback))
             .within(Phase::Opening, Slot::Main);
@@ -105,9 +109,7 @@ impl EconomyRuntime {
         schedule
             .stage("land_deliveries", opening::land_deliveries)
             .within(Phase::Opening, Slot::Main);
-        schedule
-            .stage("allocate_property", property_stage(Phase::Opening))
-            .within(Phase::Opening, Slot::Main);
+        property::schedule_regions(schedule, scenario);
     }
 
     fn schedule_proposal<C: Hosts<Self>>(schedule: &mut Schedule<C>) {
@@ -121,7 +123,7 @@ impl EconomyRuntime {
             .stage("survey_rivals", actors::survey_rivals)
             .within(Phase::Proposal, Slot::Main);
         schedule
-            .stage("plan_production", actor_stage(Phase::Proposal))
+            .stage("plan_production", actors::plan_production)
             .within(Phase::Proposal, Slot::Main);
     }
 
@@ -130,7 +132,7 @@ impl EconomyRuntime {
             .stage("pay_wages", hosted_stage(pay_wages))
             .within(Phase::WorkPayment, Slot::Main);
         schedule
-            .stage("finish_work", actor_stage(Phase::WorkPayment))
+            .stage("finish_work", actors::finish_work)
             .within(Phase::WorkPayment, Slot::Main);
         scenario.config().rent.iter().for_each(|_| {
             schedule
@@ -148,16 +150,15 @@ impl EconomyRuntime {
             .within(Phase::WorkPayment, Slot::Main);
     }
 
-    fn schedule_accounts<C: Hosts<Self>>(schedule: &mut Schedule<C>) {
+    fn schedule_accounts<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
             .stage("requote_inputs", hosted_stage(requote_inputs))
             .within(Phase::AccountsDecisions, Slot::Main);
         schedule
-            .stage("update_accounts", actor_stage(Phase::AccountsDecisions))
+            .stage("update_accounts", actors::update_accounts)
             .within(Phase::AccountsDecisions, Slot::Main);
-        schedule
-            .stage("settle_property", property_stage(Phase::AccountsDecisions))
-            .within(Phase::AccountsDecisions, Slot::Main);
+        property::schedule_consolidation(schedule, scenario);
+        landlords::schedule_settlement(schedule);
     }
 }
 
@@ -177,24 +178,8 @@ fn reset_daily_columns(turn: EconomyTurn<'_>) -> Result<()> {
     Ok(())
 }
 
-fn actor_stage<C: Hosts<EconomyRuntime>>(phase: Phase) -> HostStage<C> {
-    hosted_stage(move |turn: EconomyTurn<'_>| {
-        actors::advance(&turn.world.hosted()?, phase);
-        Ok(())
-    })
-}
-
 fn transport_stage<C: Hosts<EconomyRuntime>>(stage: TransportStage) -> HostStage<C> {
     hosted_stage(move |turn: EconomyTurn<'_>| Modes::run(turn.world, stage))
-}
-
-fn property_stage<C: Hosts<EconomyRuntime>>(phase: Phase) -> HostStage<C> {
-    hosted_stage(move |turn: EconomyTurn<'_>| {
-        let host = turn.world.hosted()?;
-        property::launch(&host, &turn.world.economy.spatial, phase);
-        property::landlords::launch(&host, phase);
-        Ok(())
-    })
 }
 
 fn clear_feedback(turn: EconomyTurn<'_>) -> Result<()> {

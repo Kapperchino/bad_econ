@@ -179,14 +179,15 @@ mod tests {
     use super::*;
     use crate::configuration::Configuration;
     use anyhow::Result;
-    use bad_econ_compute::system::Partitioning;
     use bad_econ_compute::{
         gpu::control::ControlBuffer,
         storage::layout::{decode, encode},
-        system::{Kernel, System},
+        system,
+        system::{Config, dispatch},
         testing::device,
     };
     use bad_econ_domain::{Experiment, RentPolicy, Scenario, State};
+    use bad_econ_world::tables::actor;
 
     #[derive(CubeType, CubeLaunch)]
     struct RentInput {
@@ -196,23 +197,37 @@ mod tests {
         control: Box<[u32]>,
     }
 
-    struct RentCollection;
-
-    #[cube]
-    impl Kernel for RentCollection {
-        type Input = RentInput;
-
-        fn execute(mut input: RentInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    let control: &mut [u32] = &mut input.control;
-                    let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                    collect(&mut economy, control, members.item, Tenants::Firms);
-                    collect(&mut economy, control, members.item, Tenants::Households);
-                }
-            }
-        }
+    #[system(threads)]
+    #[access(
+        reads(
+            Actor::cartage_payable,
+            Actor::food_need,
+            Actor::food_price,
+            Actor::goods_transit,
+            Actor::housing_available,
+            Actor::inventory,
+            Actor::land_plots,
+            Actor::landlord,
+            Actor::living_members,
+            Actor::nutrition_need,
+            Actor::price
+        ),
+        writes(
+            Actor::cash,
+            Actor::enterprise_status,
+            Actor::housing_status,
+            Actor::rent_arrears,
+            Actor::rent_overdue_days,
+            Actor::rent_pending,
+            Actor::rent_treasury
+        )
+    )]
+    fn rent_collection(input: Config<RentInput>, members: Members) {
+        let mut input = input.value;
+        let control: &mut [u32] = &mut input.control;
+        let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+        collect(&mut economy, control, members.item, Tenants::Firms);
+        collect(&mut economy, control, members.item, Tenants::Households);
     }
 
     fn collect_rent(workgroup: u32, scenario: &Scenario, initial: &State) -> Result<State> {
@@ -222,8 +237,9 @@ mod tests {
         let metadata = ActorMetadataRows::from_actors(scenario, &initial.actors);
         let actors = device.tensor(&metadata.words());
         let control = ControlBuffer::new(&device);
-        RentCollection::launch_tiled(
+        dispatch::<_, RentInput>(
             &device,
+            rent_collection,
             Tiling::whole(ITEMS, initial.actors.len(), device.workgroup()),
             |_| RentInputLaunch {
                 state: state.buffer_arg(),

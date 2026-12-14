@@ -1,9 +1,10 @@
-use super::{ScanHierarchy, ScanMode, level_scan, scan_prefix};
+use super::{Reduction, ScanHierarchy, ScanMode, level_scan, reduce, scan_prefix};
 use crate::{
     Device,
     gpu::tensor::word_slice,
     storage::tiles::Words,
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system,
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -183,7 +184,7 @@ impl KeyGroups {
                 target: pass % 2,
                 mode,
             };
-            RadixRank::launch_tiled(device, tiling(), |_| RadixInputLaunch {
+            dispatch::<_, RadixInput>(device, rank_digits, tiling(), |_| RadixInputLaunch {
                 buffer: self.buffer.buffer_arg(),
                 items: self.items as u32,
                 groups: self.groups as u32,
@@ -200,7 +201,7 @@ impl KeyGroups {
                 4 * self.items + 1,
                 digits.bins as usize * self.groups,
             );
-            RadixScatter::launch_tiled(device, tiling(), |_| RadixInputLaunch {
+            dispatch::<_, RadixInput>(device, scatter_digits, tiling(), |_| RadixInputLaunch {
                 buffer: self.buffer.buffer_arg(),
                 items: self.items as u32,
                 groups: self.groups as u32,
@@ -287,105 +288,84 @@ impl RadixItem {
     }
 }
 
-struct RadixRank;
-
-#[cube]
-impl Kernel for RadixRank {
-    type Input = RadixInput;
-
-    fn execute(input: RadixInput, space: &Partitioning) {
-        let mut words = input.buffer;
-        let regions = GroupRegions::new(input.items);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let entry = RadixItem::load(
-                    &words,
-                    &regions,
-                    members.item,
-                    input.shift,
-                    input.origin,
-                    comptime!(input.source),
-                );
-                let occupied = match comptime!(input.source) {
-                    OrderSource::Keys => super::reduce::<u32>(
-                        u32::cast_from(entry.present),
-                        comptime!(super::Reduction::Maximum),
-                        &members,
-                    ),
-                    OrderSource::Sorted => {
-                        u32::cast_from(members.group * members.width < words.get(regions.total()))
-                    }
-                };
-                let bins = comptime!(input.bins);
-                if occupied == 0 {
-                    if members.unit == 0 {
-                        #[unroll]
-                        for bin in 0..bins {
-                            words.set(regions.counts() + bin * input.groups + members.group, 0);
-                        }
-                    }
-                } else {
-                    let mut rank = 0u32;
-                    #[unroll]
-                    for bin in 0..bins {
-                        let selected = entry.present && entry.digit == bin;
-                        let prefix =
-                            scan_prefix(u32::cast_from(selected), comptime!(input.mode), &members);
-                        rank = select(selected, prefix.inclusive - 1, rank);
-                        if members.unit == 0 {
-                            words.set(
-                                regions.counts() + bin * input.groups + members.group,
-                                prefix.total,
-                            );
-                        }
-                    }
-                    if entry.present {
-                        words.set(regions.rank(entry.slot), rank);
-                    }
-                }
+#[system(threads)]
+fn rank_digits(input: Config<RadixInput>, members: Members) {
+    let input = input.value;
+    let mut words = input.buffer;
+    let regions = GroupRegions::new(input.items);
+    let entry = RadixItem::load(
+        &words,
+        &regions,
+        members.item,
+        input.shift,
+        input.origin,
+        comptime!(input.source),
+    );
+    let occupied = match comptime!(input.source) {
+        OrderSource::Keys => reduce::<u32>(
+            u32::cast_from(entry.present),
+            comptime!(Reduction::Maximum),
+            &members,
+        ),
+        OrderSource::Sorted => {
+            u32::cast_from(members.group * members.width < words.get(regions.total()))
+        }
+    };
+    let bins = comptime!(input.bins);
+    if occupied == 0 {
+        if members.unit == 0 {
+            #[unroll]
+            for bin in 0..bins {
+                words.set(regions.counts() + bin * input.groups + members.group, 0);
             }
+        }
+    } else {
+        let mut rank = 0u32;
+        #[unroll]
+        for bin in 0..bins {
+            let selected = entry.present && entry.digit == bin;
+            let prefix = scan_prefix(u32::cast_from(selected), comptime!(input.mode), &members);
+            rank = select(selected, prefix.inclusive - 1, rank);
+            if members.unit == 0 {
+                words.set(
+                    regions.counts() + bin * input.groups + members.group,
+                    prefix.total,
+                );
+            }
+        }
+        if entry.present {
+            words.set(regions.rank(entry.slot), rank);
         }
     }
 }
 
-struct RadixScatter;
-
-#[cube]
-impl Kernel for RadixScatter {
-    type Input = RadixInput;
-
-    fn execute(input: RadixInput, space: &Partitioning) {
-        let mut words = input.buffer;
-        let regions = GroupRegions::new(input.items);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let entry = RadixItem::load(
-                    &words,
-                    &regions,
-                    members.item,
-                    input.shift,
-                    input.origin,
-                    comptime!(input.source),
-                );
-                if entry.present {
-                    let index = entry.digit * input.groups + members.group;
-                    let preceding = words.get(regions.counts() + max(index, 1) - 1);
-                    let base = select(index == 0, 0u32, preceding);
-                    words.set(
-                        regions.order(input.target) + base + words.get(regions.rank(entry.slot)),
-                        entry.item,
-                    );
-                }
-                if comptime!(input.source == OrderSource::Keys) && members.item == 0 {
-                    words.set(
-                        regions.total(),
-                        words.get(regions.counts() + input.bins * input.groups - 1),
-                    );
-                }
-            }
-        }
+#[system(threads)]
+fn scatter_digits(input: Config<RadixInput>, members: Members) {
+    let input = input.value;
+    let mut words = input.buffer;
+    let regions = GroupRegions::new(input.items);
+    let entry = RadixItem::load(
+        &words,
+        &regions,
+        members.item,
+        input.shift,
+        input.origin,
+        comptime!(input.source),
+    );
+    if entry.present {
+        let index = entry.digit * input.groups + members.group;
+        let preceding = words.get(regions.counts() + max(index, 1) - 1);
+        let base = select(index == 0, 0u32, preceding);
+        words.set(
+            regions.order(input.target) + base + words.get(regions.rank(entry.slot)),
+            entry.item,
+        );
+    }
+    if comptime!(input.source == OrderSource::Keys) && members.item == 0 {
+        words.set(
+            regions.total(),
+            words.get(regions.counts() + input.bins * input.groups - 1),
+        );
     }
 }
 

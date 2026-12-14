@@ -1,8 +1,7 @@
 use bad_econ_compute::parallel;
 use bad_econ_compute::storage::flags::*;
-use bad_econ_compute::system::AsBufferArg;
-use bad_econ_compute::system::Kernel;
-use bad_econ_compute::system::System;
+use bad_econ_compute::system::{Config, dispatch};
+use bad_econ_compute::{system, system::AsBufferArg};
 use bad_econ_economy::flags::*;
 use bad_econ_economy::layout::proposal_word;
 use bad_econ_economy::market::orders::*;
@@ -18,7 +17,7 @@ pub(crate) mod tests {
         ACTIVE_SCAN_ITEMS, ActiveScanTile, HistogramDispatch, scan_active,
     };
     use bad_econ_compute::storage::tiles::Words;
-    use bad_econ_compute::system::{ITEMS, Members, Partitioning, Tiling};
+    use bad_econ_compute::system::{ITEMS, Members, Tiling};
     use bad_econ_compute::{
         Device,
         parallel::ScanMode,
@@ -38,22 +37,12 @@ pub(crate) mod tests {
         executed: Words,
     }
 
-    struct DispatchProbe;
-
-    #[cube]
-    impl Kernel for DispatchProbe {
-        type Input = DispatchProbeInput;
-
-        fn execute(input: DispatchProbeInput, space: &Partitioning) {
-            let mut executed = input.executed;
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    if members.unit == 0 {
-                        executed.set(members.group, 1);
-                    }
-                }
-            }
+    #[system(threads)]
+    fn dispatch_probe(input: Config<DispatchProbeInput>, members: Members) {
+        let input = input.value;
+        let mut executed = input.executed;
+        if members.unit == 0 {
+            executed.set(members.group, 1);
         }
     }
 
@@ -74,8 +63,9 @@ pub(crate) mod tests {
                 }]),
             );
             prepare_dispatch(&device, &control, &dispatches, 129);
-            DispatchProbe::launch_tiled(
+            dispatch::<_, DispatchProbeInput>(
                 &device,
+                dispatch_probe,
                 Tiling::whole(ITEMS, 129, device.workgroup()).indirect(&dispatches, SORT_DISPATCH),
                 |_| DispatchProbeInputLaunch {
                     executed: executed.buffer_arg(),
@@ -424,68 +414,52 @@ pub(crate) mod tests {
         stage: ProposalStage,
     }
 
-    struct ProposalSystem;
-
-    #[cube]
-    impl Kernel for ProposalSystem {
-        type Input = ProposalInput;
-
-        fn execute(mut input: ProposalInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    let id = members.item;
-                    let count = input.parameters.count;
-                    match comptime!(input.stage) {
-                        ProposalStage::CountDirect => {
-                            let mut peer = no_actor();
-                            if id < count {
-                                let actor = (id + input.parameters.settlement_rotation) % count;
-                                peer = input.proposals.get(proposal_word(actor, 0usize));
-                            }
-                            compact_proposal(
-                                peer,
-                                &mut input.scratch,
-                                &input.parameters,
-                                id,
-                                &members,
-                            );
-                        }
-                        ProposalStage::FillDirect => compact_fill(
-                            &mut input.proposals,
-                            &mut input.scratch,
-                            &mut input.control,
-                            &input.parameters,
-                            id,
-                            &members,
-                        ),
-                        ProposalStage::RecordSearch => {
-                            if id < input.control[SEARCHES_WORD] {
-                                let actor = input.searches.get(id);
-                                let peer = input.proposals.get(proposal_word(actor, 0usize));
-                                if peer != NO_ACTOR {
-                                    bad_econ_economy::market::search::record_success(
-                                        count,
-                                        &input.searches,
-                                        &mut input.successes,
-                                        &input.parameters,
-                                        actor,
-                                    );
-                                }
-                            }
-                        }
-                        ProposalStage::CompactSearch => bad_econ_economy::market::search::compact(
-                            &input.proposals,
+    #[system(threads)]
+    fn proposal_system(input: Config<ProposalInput>, members: Members) {
+        let mut input = input.value;
+        let id = members.item;
+        let count = input.parameters.count;
+        match comptime!(input.stage) {
+            ProposalStage::CountDirect => {
+                let mut peer = no_actor();
+                if id < count {
+                    let actor = (id + input.parameters.settlement_rotation) % count;
+                    peer = input.proposals.get(proposal_word(actor, 0usize));
+                }
+                compact_proposal(peer, &mut input.scratch, &input.parameters, id, &members);
+            }
+            ProposalStage::FillDirect => compact_fill(
+                &mut input.proposals,
+                &mut input.scratch,
+                &mut input.control,
+                &input.parameters,
+                id,
+                &members,
+            ),
+            ProposalStage::RecordSearch => {
+                if id < input.control[SEARCHES_WORD] {
+                    let actor = input.searches.get(id);
+                    let peer = input.proposals.get(proposal_word(actor, 0usize));
+                    if peer != NO_ACTOR {
+                        bad_econ_economy::market::search::record_success(
+                            count,
                             &input.searches,
-                            &input.successes,
-                            &mut input.scratch,
-                            &mut input.control,
+                            &mut input.successes,
                             &input.parameters,
-                            id,
-                        ),
+                            actor,
+                        );
                     }
                 }
             }
+            ProposalStage::CompactSearch => bad_econ_economy::market::search::compact(
+                &input.proposals,
+                &input.searches,
+                &input.successes,
+                &mut input.scratch,
+                &mut input.control,
+                &input.parameters,
+                id,
+            ),
         }
     }
 
@@ -552,7 +526,7 @@ pub(crate) mod tests {
                 ..EconomyParameters::new(self.scan, Phase::Opening, MarketFlag::Labor)
             };
             let launch = |stage| {
-                let dispatch = match stage {
+                let tiling = match stage {
                     ProposalStage::RecordSearch | ProposalStage::CompactSearch => Tiling::whole(
                         ITEMS,
                         count.div_ceil(device.workgroup() as usize) * device.workgroup() as usize,
@@ -561,14 +535,16 @@ pub(crate) mod tests {
                     .indirect(&dispatches, SEARCH_COMPACT_DISPATCH),
                     _ => Tiling::whole(ITEMS, count, device.workgroup()),
                 };
-                ProposalSystem::launch_tiled(device, dispatch, |_| ProposalInputLaunch {
-                    proposals: proposals.buffer_arg(),
-                    searches: searches.buffer_arg(),
-                    successes: successes.buffer_arg(),
-                    scratch: scratch.buffer_arg(),
-                    control: control.buffer_arg(),
-                    parameters: parameters.launch(),
-                    stage,
+                dispatch::<_, ProposalInput>(device, proposal_system, tiling, |_| {
+                    ProposalInputLaunch {
+                        proposals: proposals.buffer_arg(),
+                        searches: searches.buffer_arg(),
+                        successes: successes.buffer_arg(),
+                        scratch: scratch.buffer_arg(),
+                        control: control.buffer_arg(),
+                        parameters: parameters.launch(),
+                        stage,
+                    }
                 });
             };
             prepare_dispatch(device, &control, &dispatches, count);
@@ -671,28 +647,19 @@ pub(crate) mod tests {
         offsets: Words,
     }
 
-    struct SuccessOffsets;
-
-    #[cube]
-    impl Kernel for SuccessOffsets {
-        type Input = SuccessOffsetsInput;
-
-        fn execute(input: SuccessOffsetsInput, space: &Partitioning) {
-            let counts = input.actors;
-            let mut offsets = input.offsets;
-            for group in space {
-                for unit in &group {
-                    let item = Members::of(space, &unit).item;
-                    if item < counts.len() {
-                        let actors = counts.get(item);
-                        let at = item * 4;
-                        offsets.set(at, success_flag(actors, 0));
-                        offsets.set(at + 1, success_samples(actors));
-                        offsets.set(at + 2, success_filters(actors));
-                        offsets.set(at + 3, filtered_count(actors, 0));
-                    }
-                }
-            }
+    #[system(threads)]
+    fn success_offsets(input: Config<SuccessOffsetsInput>, members: Members) {
+        let input = input.value;
+        let counts = input.actors;
+        let mut offsets = input.offsets;
+        let item = members.item;
+        if item < counts.len() {
+            let actors = counts.get(item);
+            let at = item * 4;
+            offsets.set(at, success_flag(actors, 0));
+            offsets.set(at + 1, success_samples(actors));
+            offsets.set(at + 2, success_filters(actors));
+            offsets.set(at + 3, filtered_count(actors, 0));
         }
     }
 
@@ -702,8 +669,9 @@ pub(crate) mod tests {
         let actors = [1u32, 31, 32, 255, 256, 257, 8191, 8192, 8193, 100_000];
         let counts = device.tensor(&actors);
         let offsets = device.empty(4 * actors.len());
-        SuccessOffsets::launch_tiled(
+        dispatch::<_, SuccessOffsetsInput>(
             &device,
+            success_offsets,
             Tiling::whole(ITEMS, actors.len(), device.workgroup()),
             |_| SuccessOffsetsInputLaunch {
                 actors: counts.buffer_arg(),

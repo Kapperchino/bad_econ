@@ -2,6 +2,7 @@ use super::*;
 use crate::market::work::MarketWork;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::rows::word_layout;
+use bad_econ_compute::system;
 use bad_econ_domain::ledger::TickLayout;
 
 const EPOCH_DAYS: u32 = 30;
@@ -419,7 +420,7 @@ pub fn locate_customers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_compute::system::Kernel;
+    use bad_econ_compute::system::{Config, dispatch};
 
     #[derive(CubeType, CubeLaunch)]
     struct SamplePairsInput {
@@ -429,45 +430,34 @@ mod tests {
         day: u32,
     }
 
-    struct SamplePairs;
-
-    #[cube]
-    impl Kernel for SamplePairs {
-        type Input = SamplePairsInput;
-
-        fn execute(mut input: SamplePairsInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    let id = members.item;
-                    let at = id * 4;
-                    if at < input.results.len() {
-                        let salt = salt(id % 17, input.good, input.seed, input.day);
-                        let weight = select(id.is_multiple_of(3), u32::MAX, id + 1);
-                        let left = Sample::new(id, weight, salt);
-                        let right =
-                            Sample::new(id + 4096, select(id.is_multiple_of(5), 1, weight), salt);
-                        let tie = Sample {
-                            buyer: right.buyer,
-                            log: left.log,
-                            weight: left.weight,
-                        };
-                        input.results.set(at, left.log);
-                        input.results.set(
-                            at + 1,
-                            select(left.precedes(&right), left.buyer, right.buyer),
-                        );
-                        input.results.set(
-                            at + 2,
-                            select(right.precedes(&left), right.buyer, left.buyer),
-                        );
-                        input.results.set(
-                            at + 3,
-                            u32::cast_from(left.precedes(&tie) && !tie.precedes(&left)),
-                        );
-                    }
-                }
-            }
+    #[system(threads)]
+    fn sample_pairs(input: Config<SamplePairsInput>, members: Members) {
+        let mut input = input.value;
+        let id = members.item;
+        let at = id * 4;
+        if at < input.results.len() {
+            let salt = salt(id % 17, input.good, input.seed, input.day);
+            let weight = select(id.is_multiple_of(3), u32::MAX, id + 1);
+            let left = Sample::new(id, weight, salt);
+            let right = Sample::new(id + 4096, select(id.is_multiple_of(5), 1, weight), salt);
+            let tie = Sample {
+                buyer: right.buyer,
+                log: left.log,
+                weight: left.weight,
+            };
+            input.results.set(at, left.log);
+            input.results.set(
+                at + 1,
+                select(left.precedes(&right), left.buyer, right.buyer),
+            );
+            input.results.set(
+                at + 2,
+                select(right.precedes(&left), right.buyer, left.buyer),
+            );
+            input.results.set(
+                at + 3,
+                u32::cast_from(left.precedes(&tie) && !tie.precedes(&left)),
+            );
         }
     }
 
@@ -478,8 +468,9 @@ mod tests {
         day: u32,
     ) -> anyhow::Result<Vec<u32>> {
         let output = device.empty(4096 * 4);
-        SamplePairs::launch_tiled(
+        dispatch::<_, SamplePairsInput>(
             device,
+            sample_pairs,
             Tiling::whole(ITEMS, 4096, device.workgroup()),
             |_| SamplePairsInputLaunch {
                 results: output.buffer_arg(),

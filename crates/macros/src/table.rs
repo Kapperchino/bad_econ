@@ -167,7 +167,7 @@ fn views(
                 &[<#name as ::bad_econ_core::table::TableName>::NAME];
 
             fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
-                #row::<A>::__expand_of(unit.scope(), unit.own_cells::<#name>())
+                #row::<A>::__expand_of(unit.scope, ::bad_econ_core::table::CellsExpand::own::<#name>(unit))
             }
         }
 
@@ -177,9 +177,9 @@ fn views(
 
             fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
                 #rows::<A>::__expand_of(
-                    unit.scope(),
-                    unit.cells::<#name>(),
-                    unit.row_count::<#name>(),
+                    unit.scope,
+                    ::bad_econ_core::table::CellsExpand::every::<#name>(unit),
+                    ::bad_econ_core::table::TableInputExpand::count::<#name>(unit),
                 )
             }
         }
@@ -372,7 +372,7 @@ pub fn expand_extension(arguments: TokenStream, item: TokenStream) -> Result<Tok
                 &[<#table as ::bad_econ_core::table::TableName>::NAME];
 
             fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
-                #row::<A>::__expand_of(unit.scope(), unit.own_cells::<#table>())
+                #row::<A>::__expand_of(unit.scope, ::bad_econ_core::table::CellsExpand::own::<#table>(unit))
             }
         }
     })

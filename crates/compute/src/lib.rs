@@ -1,7 +1,11 @@
+extern crate self as bad_econ_compute;
+
 pub mod gpu;
 pub mod parallel;
 pub mod storage;
+pub mod system;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use gpu::{capabilities, device::Device, memory::MemoryBudget, system};
+pub use bad_econ_macros::system;
+pub use gpu::{capabilities, device::Device, memory::MemoryBudget};

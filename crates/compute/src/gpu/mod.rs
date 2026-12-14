@@ -9,5 +9,4 @@ pub mod memory;
 pub mod profiling;
 pub mod random;
 pub mod snapshot;
-pub mod system;
 pub mod tensor;

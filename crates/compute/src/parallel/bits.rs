@@ -46,7 +46,10 @@ impl SetBits {
 mod tests {
     use super::*;
     use crate::storage::tiles::{Row, RowMut};
-    use crate::system::{Kernel, Partitioning, RESULT_WORD, System, Tiling, VALUE, VALUE_WORD};
+    use crate::{
+        system,
+        system::{Config, Partitioning, RESULT_WORD, Tiling, VALUE, VALUE_WORD, dispatch},
+    };
     use cubecl::tile::TileTensor;
     const RESULT_WORDS: usize = 5;
 
@@ -57,35 +60,30 @@ mod tests {
         count: u32,
     }
 
-    struct BitsProbe;
-
-    #[cube]
-    impl Kernel for BitsProbe {
-        type Input = BitsTiles;
-
-        fn execute(mut probe: BitsTiles, space: &Partitioning) {
-            let values = probe.values.tile(space);
-            let output = probe.output.tile_mut(space);
-            for group in space {
-                for unit in &group {
-                    let index = unit.origin(VALUE) as u32;
-                    if index < probe.count {
-                        let value = Row::of(&values.at(&unit), VALUE_WORD).number(0usize);
-                        let mut result = RowMut::of(output.at(&unit));
-                        result.set_number(0usize, next_power_of_two(value));
-                        let key = pack_pair(value, index);
-                        result.set_number(1usize, pair_high(key));
-                        result.set_number(2usize, pair_low(key));
-                        let mut bits = SetBits::new(value);
-                        let mut sum = 0u32;
-                        let mut count = 0u32;
-                        while bits.any() {
-                            sum += bits.take_lowest();
-                            count += 1;
-                        }
-                        result.set_number(3usize, sum);
-                        result.set_number(4usize, count);
+    #[system(raw)]
+    fn bits_probe(probe: Config<BitsTiles>, space: &Partitioning) {
+        let mut probe = probe.value;
+        let values = probe.values.tile(space);
+        let output = probe.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(VALUE) as u32;
+                if index < probe.count {
+                    let value = Row::of(&values.at(&unit), VALUE_WORD).number(0usize);
+                    let mut result = RowMut::of(output.at(&unit));
+                    result.set_number(0usize, next_power_of_two(value));
+                    let key = pack_pair(value, index);
+                    result.set_number(1usize, pair_high(key));
+                    result.set_number(2usize, pair_low(key));
+                    let mut bits = SetBits::new(value);
+                    let mut sum = 0u32;
+                    let mut count = 0u32;
+                    while bits.any() {
+                        sum += bits.take_lowest();
+                        count += 1;
                     }
+                    result.set_number(3usize, sum);
+                    result.set_number(4usize, count);
                 }
             }
         }
@@ -97,8 +95,9 @@ mod tests {
         let values = [0u32, 1, 2, 3, 5, 64, 65, 0x8000_0000, 0x0f0f_0f0f];
         let output = device.empty(values.len() * 5);
         let input = device.tensor(&values);
-        BitsProbe::launch_tiled(
+        dispatch::<_, BitsTiles>(
             &device,
+            bits_probe,
             Tiling::over(VALUE, values.len(), device.workgroup())
                 .axis(VALUE_WORD, 1)
                 .axis(RESULT_WORD, RESULT_WORDS),

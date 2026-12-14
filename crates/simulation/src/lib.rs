@@ -267,6 +267,11 @@ impl Simulation {
         self.schedule.explain()
     }
 
+    #[cfg(test)]
+    pub(crate) fn run_stage(&mut self, name: &str) -> Result<()> {
+        self.schedule.clone().run_stage(name, self)
+    }
+
     pub fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
         Lifecycle::new(self).phase(phase, trace)
     }

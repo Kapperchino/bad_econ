@@ -3,8 +3,9 @@ use crate::Simulation;
 use anyhow::{Result, anyhow};
 use bad_econ_core::{
     pipeline::CompiledPipeline,
-    schedule::{CompiledSchedule, ConflictRule, Context, HostStage, Schedule, StageAccess},
-    system::SystemInstance,
+    schedule::{
+        CompiledSchedule, ConflictRule, Context, HostStage, Schedule, StageAccess, StageLaunch,
+    },
     world::World as CoreWorld,
 };
 use bad_econ_demography::DemographyRuntime;
@@ -13,8 +14,9 @@ use bad_econ_economy::{
     accounting::audit::RingValidation,
     runtime::EconomyRuntime,
     subsystem::{
-        CHECK_FAULTS, CLEAR_FAULTS, Hosts, SETTLE_WORK, START_WORK, Trace, Turn, phase_name,
+        CHECK_FAULTS, CLEAR_FAULTS, Hosted, Hosts, SETTLE_WORK, START_WORK, Trace, Turn, phase_name,
     },
+    world::World,
 };
 use bad_econ_enterprise::runtime::EnterpriseRuntime;
 use bad_econ_finance::FinanceRuntime;
@@ -47,13 +49,19 @@ impl Context for Simulation {
         u32::try_from(self.world.clock.day).unwrap_or(u32::MAX)
     }
 
-    fn launch(&self, systems: &[SystemInstance]) -> Result<()> {
-        self.world.hosted()?.launch(systems, Vec::new());
+    fn launch(&self, launch: StageLaunch<'_>) -> Result<()> {
+        self.world.hosted()?.launch_stage(launch);
         Ok(())
     }
 
     fn run_pipeline(&self, _pipeline: &CompiledPipeline) -> Result<()> {
         Err(anyhow!("the economy has no pipelines yet"))
+    }
+}
+
+impl Hosted for Simulation {
+    fn world(&self) -> &World {
+        &self.world
     }
 }
 

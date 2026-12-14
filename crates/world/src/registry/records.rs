@@ -258,7 +258,7 @@ fn compact_records(input: Config<RecordCompactionInput>, space: &Partitioning) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_compute::system::{Kernel, System};
+    use bad_econ_compute::system::{Config, dispatch};
 
     #[derive(CubeType, CubeLaunch)]
     struct RequestsInput {
@@ -266,15 +266,10 @@ mod tests {
         records: RecordCountBuffers,
     }
 
-    struct PendingCounting;
-
-    #[cube]
-    impl Kernel for PendingCounting {
-        type Input = RequestsInput;
-
-        fn execute(input: RequestsInput, space: &Partitioning) {
-            count_records(load_request(input, space), space);
-        }
+    #[system(raw)]
+    fn pending_counting(input: Config<RequestsInput>, space: &Partitioning) {
+        let input = input.value;
+        count_records(load_request(input, space), space);
     }
 
     #[cube]
@@ -333,8 +328,9 @@ mod tests {
                 let births = device.tensor(&births);
                 let scratch = device.tensor(&vec![u32::MAX; count * 2 + 256]);
                 let output = device.tensor(&vec![u32::MAX; count * 3 + 1]);
-                PendingCounting::launch_tiled(
+                dispatch::<_, RequestsInput>(
                     &device,
+                    pending_counting,
                     Tiling::over(ITEM, count, workgroup),
                     |binder| RequestsInputLaunch {
                         requests: binder.bind(&requests, &[ITEM], &[count]),

@@ -1,5 +1,5 @@
 use super::*;
-use bad_econ_compute::system::Partitioning;
+use bad_econ_compute::system;
 use bad_econ_domain::Identity;
 use bad_econ_freight::transport::railway;
 
@@ -21,52 +21,42 @@ struct DeliveryScoreFixtureInput {
     case: DeliveryScoreCase,
 }
 
-struct DeliveryScoreFixture;
-
-#[cube]
-impl Kernel for DeliveryScoreFixture {
-    type Input = DeliveryScoreFixtureInput;
-
-    fn execute(mut input: DeliveryScoreFixtureInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                if members.item == 0 {
-                    match comptime!(input.case) {
-                        DeliveryScoreCase::QuoteWrap | DeliveryScoreCase::AccessWrap => {
-                            for index in 0..input.config.transport.rail.quotes.len() {
-                                input.config.transport.rail.quotes.set(index, u32::MAX);
-                            }
-                        }
-                        _ => (),
-                    }
-                    if comptime!(input.case == DeliveryScoreCase::AccessWrap) {
-                        for actor in 0..input.config.actors {
-                            input.config.transport.rail.access.set(actor * 2, 2);
-                            input.config.transport.rail.access.set(actor * 2 + 1, 0);
-                        }
-                        input.config.transport.rail.access.set(input.buyer * 2, 0);
-                        input.config.transport.rail.access.set(input.seller * 2, 1);
-                        input
-                            .config
-                            .transport
-                            .rail
-                            .access
-                            .set(input.seller * 2 + 1, u32::MAX - 3);
-                        let nodes = input.config.transport.rail.nodes;
-                        let base = nodes * comptime!(railway::layout::RAIL_ROUTE_WORDS as u32);
-                        input.config.transport.rail.routes.set(base, 50);
-                        input.config.transport.rail.routes.set(base + 2, 0);
-                        input.config.transport.rail.routes.set(base + 3, 0);
-                        input
-                            .config
-                            .transport
-                            .rail
-                            .quotes
-                            .set(nodes * input.config.ring, 0);
-                    }
+#[system(threads)]
+fn delivery_score_fixture(input: Config<DeliveryScoreFixtureInput>, members: Members) {
+    let mut input = input.value;
+    if members.item == 0 {
+        match comptime!(input.case) {
+            DeliveryScoreCase::QuoteWrap | DeliveryScoreCase::AccessWrap => {
+                for index in 0..input.config.transport.rail.quotes.len() {
+                    input.config.transport.rail.quotes.set(index, u32::MAX);
                 }
             }
+            _ => (),
+        }
+        if comptime!(input.case == DeliveryScoreCase::AccessWrap) {
+            for actor in 0..input.config.actors {
+                input.config.transport.rail.access.set(actor * 2, 2);
+                input.config.transport.rail.access.set(actor * 2 + 1, 0);
+            }
+            input.config.transport.rail.access.set(input.buyer * 2, 0);
+            input.config.transport.rail.access.set(input.seller * 2, 1);
+            input
+                .config
+                .transport
+                .rail
+                .access
+                .set(input.seller * 2 + 1, u32::MAX - 3);
+            let nodes = input.config.transport.rail.nodes;
+            let base = nodes * comptime!(railway::layout::RAIL_ROUTE_WORDS as u32);
+            input.config.transport.rail.routes.set(base, 50);
+            input.config.transport.rail.routes.set(base + 2, 0);
+            input.config.transport.rail.routes.set(base + 3, 0);
+            input
+                .config
+                .transport
+                .rail
+                .quotes
+                .set(nodes * input.config.ring, 0);
         }
     }
 }
@@ -137,8 +127,9 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         }
         _ => (),
     }
-    DeliveryScoreFixture::launch_tiled(
+    dispatch::<_, DeliveryScoreFixtureInput>(
         &simulation.world.device,
+        delivery_score_fixture,
         Tiling::whole(ITEMS, 1, 1),
         |_| DeliveryScoreFixtureInputLaunch {
             config: simulation.world.economy.config.launch(),
@@ -256,49 +247,37 @@ struct DeliveryFloorInput {
     findings: Words,
 }
 
-struct DeliveryFloorCheck;
-
-#[cube]
-impl Kernel for DeliveryFloorCheck {
-    type Input = DeliveryFloorInput;
-
-    fn execute(mut input: DeliveryFloorInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let actors = input.actors.clone();
-                let index = members.item;
-                let count = input.config.actors;
-                if index < count * count {
-                    let buyer = index / count;
-                    let seller = index % count;
-                    let trip = actors.distance(buyer, seller);
-                    let mut access = 0u32;
-                    if routing::networked(&input.config) {
-                        access = routing::access(&input.config, buyer);
-                    }
-                    let floor = minimum_delivery_days(&input.config, access, seller, trip);
-                    let route =
-                        routing::route(&input.config, &routing::Delivery::new(buyer, seller, trip));
-                    if route.days < max(ceildiv(trip, input.config.shipment_speed), 1) {
-                        input.findings.set(3, 1);
-                    }
-                    if floor > route.days {
-                        input.findings.set(0, 1);
-                    }
-                    let previous = max(
-                        ceildiv(
-                            trip,
-                            input.config.shipment_speed
-                                * input.config.transport.rail.speed_multiplier,
-                        ),
-                        1,
-                    );
-                    if floor > previous {
-                        input.findings.set(1, 1);
-                    }
-                }
-            }
+#[system(threads)]
+fn delivery_floor_check(input: Config<DeliveryFloorInput>, members: Members) {
+    let mut input = input.value;
+    let actors = input.actors.clone();
+    let index = members.item;
+    let count = input.config.actors;
+    if index < count * count {
+        let buyer = index / count;
+        let seller = index % count;
+        let trip = actors.distance(buyer, seller);
+        let mut access = 0u32;
+        if routing::networked(&input.config) {
+            access = routing::access(&input.config, buyer);
+        }
+        let floor = minimum_delivery_days(&input.config, access, seller, trip);
+        let route = routing::route(&input.config, &routing::Delivery::new(buyer, seller, trip));
+        if route.days < max(ceildiv(trip, input.config.shipment_speed), 1) {
+            input.findings.set(3, 1);
+        }
+        if floor > route.days {
+            input.findings.set(0, 1);
+        }
+        let previous = max(
+            ceildiv(
+                trip,
+                input.config.shipment_speed * input.config.transport.rail.speed_multiplier,
+            ),
+            1,
+        );
+        if floor > previous {
+            input.findings.set(1, 1);
         }
     }
 }
@@ -337,8 +316,9 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
         bad_econ_freight::transport::railway::refresh_quotes(&simulation.world)?;
         let findings = device.tensor(&[0; 4]);
         let count = simulation.world.metadata.actors.len();
-        DeliveryFloorCheck::launch_tiled(
+        dispatch::<_, DeliveryFloorInput>(
             &device,
+            delivery_floor_check,
             Tiling::whole(ITEMS, count * count, device.workgroup()),
             |_| DeliveryFloorInputLaunch {
                 actors: simulation.world.economy.actors.buffer_arg(),

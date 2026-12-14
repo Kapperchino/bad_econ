@@ -865,6 +865,7 @@ dependencies = [
  "anyhow",
  "ash",
  "bad_econ_domain",
+ "bad_econ_macros",
  "bitflags 2.13.2",
  "burn",
  "burn-wgpu",

@@ -1,8 +1,11 @@
-use bad_econ_compute::storage::tiles::Words;
-use cubecl::prelude::*;
-use std::{any::type_name, sync::Arc};
+pub use bad_econ_compute::system::{Fault, FaultId};
 
-pub trait Fault: 'static {}
+use bad_econ_compute::{
+    storage::tiles::Words,
+    system::{SystemParam, Unit},
+};
+use cubecl::prelude::*;
+use std::sync::Arc;
 
 pub struct ArithmeticOverflow;
 pub struct ArithmeticUnderflow;
@@ -11,25 +14,6 @@ pub struct DanglingReference;
 impl Fault for ArithmeticOverflow {}
 impl Fault for ArithmeticUnderflow {}
 impl Fault for DanglingReference {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FaultId {
-    name: &'static str,
-}
-
-impl FaultId {
-    pub fn of<F: Fault>() -> Self {
-        Self {
-            name: type_name::<F>(),
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        self.name
-            .rsplit_once("::")
-            .map_or(self.name, |(_, name)| name)
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FaultKinds {
@@ -110,5 +94,11 @@ impl Faults {
                 comptime!(1u32 << self.kinds.kind(fault)),
             );
         }
+    }
+}
+
+impl SystemParam for Faults {
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        unit.arguments.read::<Faults>("").clone()
     }
 }

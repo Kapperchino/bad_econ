@@ -1,3 +1,4 @@
+use crate::system;
 use bad_econ_compute::{
     Device,
     parallel::{
@@ -9,7 +10,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{plus, zero},
     },
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -30,47 +31,36 @@ struct PrefixInput {
     pass: PrefixPass,
 }
 
-struct PrefixKernel;
-
-#[cube]
-impl Kernel for PrefixKernel {
-    type Input = PrefixInput;
-
-    fn execute(input: PrefixInput, space: &Partitioning) {
-        let mut words = input.words;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let at = input.offset + members.item * comptime!(TICK_WORDS as u32);
-                let present = members.item < input.count;
-                match comptime!(input.pass) {
-                    PrefixPass::Blocks => {
-                        let mut value = zero();
-                        if present {
-                            value = words.amount(at);
-                        }
-                        let mut tree = TickTree::new(value, &members);
-                        WorkgroupTree::inclusive_scan::<TickTree>(&mut tree, &members);
-                        if present {
-                            words.set_amount(at, tree.values[members.unit as usize]);
-                        }
-                        if members.unit == 0 && present {
-                            words.set_amount(
-                                input.totals + members.group * comptime!(TICK_WORDS as u32),
-                                tree.values[(members.width - 1) as usize],
-                            );
-                        }
-                    }
-                    PrefixPass::Carries => {
-                        if present && members.group > 0 {
-                            let carried = words.amount(
-                                input.totals + (members.group - 1) * comptime!(TICK_WORDS as u32),
-                            );
-                            let value = plus(words.amount(at), carried).value;
-                            words.set_amount(at, value);
-                        }
-                    }
-                }
+#[system(threads)]
+fn accumulate_ticks(input: Config<PrefixInput>, members: Members) {
+    let input = input.value;
+    let mut words = input.words;
+    let at = input.offset + members.item * comptime!(TICK_WORDS as u32);
+    let present = members.item < input.count;
+    match comptime!(input.pass) {
+        PrefixPass::Blocks => {
+            let mut value = zero();
+            if present {
+                value = words.amount(at);
+            }
+            let mut tree = TickTree::new(value, &members);
+            WorkgroupTree::inclusive_scan::<TickTree>(&mut tree, &members);
+            if present {
+                words.set_amount(at, tree.values[members.unit as usize]);
+            }
+            if members.unit == 0 && present {
+                words.set_amount(
+                    input.totals + members.group * comptime!(TICK_WORDS as u32),
+                    tree.values[(members.width - 1) as usize],
+                );
+            }
+        }
+        PrefixPass::Carries => {
+            if present && members.group > 0 {
+                let carried =
+                    words.amount(input.totals + (members.group - 1) * comptime!(TICK_WORDS as u32));
+                let value = plus(words.amount(at), carried).value;
+                words.set_amount(at, value);
             }
         }
     }
@@ -86,8 +76,9 @@ pub fn prefix_words(device: &Device, count: usize) -> usize {
 pub fn tick_prefix(device: &Device, words: &CubeTensor, count: usize) {
     let hierarchy = ScanHierarchy::new(0, count, device.workgroup(), TICK_WORDS);
     let launch = |level: &bad_econ_compute::parallel::ScanLevel, pass| {
-        PrefixKernel::launch_tiled(
+        dispatch::<_, PrefixInput>(
             device,
+            accumulate_ticks,
             Tiling::whole(ITEMS, level.count, device.workgroup()),
             |_| PrefixInputLaunch {
                 words: words.buffer_arg(),

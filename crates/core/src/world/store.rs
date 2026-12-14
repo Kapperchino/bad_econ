@@ -2,14 +2,18 @@ use super::{DayReport, launch::LaunchPlans, lifecycle::LifecycleStage};
 use crate::{
     fault::FaultKinds,
     index::{IndexId, IndexStore},
-    kernel::BoundArgument,
     policy::PolicyPlan,
     schedule::CompiledSchedule,
     system::{ConfigId, Moment},
     table::{ColumnId, Extents, Mirror, Storage, Table, TableLayout, TableName, TableSchema},
 };
 use anyhow::{Result, anyhow};
-use bad_econ_compute::{Device, gpu::tensor, storage::tiles::Words, system::AsBufferArg};
+use bad_econ_compute::{
+    Device,
+    gpu::tensor,
+    storage::tiles::Words,
+    system::{AsBufferArg, BoundArgument},
+};
 use burn_wgpu::CubeTensor;
 use std::{
     cell::RefCell,

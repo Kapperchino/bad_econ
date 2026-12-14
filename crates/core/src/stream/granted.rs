@@ -1,4 +1,4 @@
-use super::{FieldSpan, Record, RecordLoad, Words};
+use super::{FieldSpan, Record, RecordLoad, StreamInputExpand, Words};
 use crate::{
     Ticks,
     system::{SystemParam, Unit},
@@ -73,6 +73,6 @@ impl<R: Record> Record for Granted<R> {
 
 impl<R: Record> SystemParam for Granted<R> {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        unit.record::<Granted<R>>()
+        StreamInputExpand::record::<Granted<R>>(unit)
     }
 }

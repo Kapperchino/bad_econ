@@ -136,11 +136,12 @@ impl KernelFaults {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::{FLAG, Partitioning};
+    use crate::system::{FLAG, Members};
     use crate::{
         Device,
         gpu::{control::ControlBuffer, device::TEST_WORKGROUP},
-        system::{AsBufferArg, Kernel, System, Tiling},
+        system,
+        system::{AsBufferArg, Config, Tiling, dispatch},
     };
 
     #[derive(CubeType, CubeLaunch)]
@@ -148,31 +149,23 @@ mod tests {
         control: Box<[u32]>,
     }
 
-    struct ConcurrentFlags;
-
-    #[cube]
-    impl Kernel for ConcurrentFlags {
-        type Input = FlagInput;
-
-        fn execute(mut input: FlagInput, space: &Partitioning) {
-            let control: &mut [u32] = &mut input.control;
-            for group in space {
-                for unit in &group {
-                    let id = unit.origin(FLAG) as u32;
-                    let bit = 1u32 << (id % comptime!(u32::BITS));
-                    let faults = KernelFaults {
-                        bits: bit & comptime!(FaultFlags::all().bits()),
-                    };
-                    faults.record(control);
-                }
-            }
-        }
+    #[system(threads)]
+    fn concurrent_flags(input: Config<FlagInput>, members: Members) {
+        let mut input = input.value;
+        let control: &mut [u32] = &mut input.control;
+        let id = members.item;
+        let bit = 1u32 << (id % comptime!(u32::BITS));
+        let faults = KernelFaults {
+            bits: bit & comptime!(FaultFlags::all().bits()),
+        };
+        faults.record(control);
     }
 
     fn check_atomic_flags(device: Device) -> Result<()> {
         let control = ControlBuffer::new(&device);
-        ConcurrentFlags::launch_tiled(
+        dispatch::<_, FlagInput>(
             &device,
+            concurrent_flags,
             Tiling::over(FLAG, 8 * TEST_WORKGROUP as usize, TEST_WORKGROUP),
             |_| FlagInputLaunch {
                 control: control.tensor().buffer_arg(),

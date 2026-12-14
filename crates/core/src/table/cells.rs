@@ -1,8 +1,11 @@
-use super::{Column, ColumnId, TableLayout};
+use super::{Column, ColumnId, TableLayout, TableName};
 use crate::fault::{ArithmeticOverflow, FaultId, Faults};
-use bad_econ_compute::storage::{
-    tiles::Words,
-    words::{Ticks, lt, minus, plus, zero},
+use bad_econ_compute::{
+    storage::{
+        tiles::Words,
+        words::{Ticks, lt, minus, plus, zero},
+    },
+    system::Unit,
 };
 use cubecl::prelude::*;
 
@@ -21,6 +24,12 @@ pub struct TableInput {
     pub storage: Storage,
     #[cube(comptime)]
     pub layout: TableLayout,
+}
+
+impl TableInputExpand {
+    pub fn count<T: TableName>(unit: &Unit<'_>) -> NativeExpand<u32> {
+        unit.arguments.read::<TableInput>(T::NAME).rows
+    }
 }
 
 #[derive(CubeType, Clone)]
@@ -108,5 +117,26 @@ impl Cells {
         let held = self.get::<Ticks>(column, key);
         self.set::<Ticks>(column, key, zero());
         held
+    }
+}
+
+impl CellsExpand {
+    fn at_place<T: TableName>(unit: &Unit<'_>, row: NativeExpand<u32>) -> Self {
+        let table = unit.arguments.read::<TableInput>(T::NAME);
+        Cells::__expand_new(
+            unit.scope,
+            &unit.arguments.read::<Words>(table.storage.owner),
+            &table,
+            &unit.arguments.read::<Faults>(""),
+            row,
+        )
+    }
+
+    pub fn own<T: TableName>(unit: &Unit<'_>) -> Self {
+        Self::at_place::<T>(unit, unit.place().row)
+    }
+
+    pub fn every<T: TableName>(unit: &Unit<'_>) -> Self {
+        Self::at_place::<T>(unit, 0u32.into_expand(unit.scope))
     }
 }

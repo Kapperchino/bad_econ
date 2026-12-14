@@ -1,6 +1,7 @@
 use super::segments::{SegmentBuffers, Segments};
 use crate::{
     stream::{Counts, DISPATCH_GROUPS, FieldSpan, Record, StreamStore},
+    system,
     table::{ColumnId, ColumnSpan},
     world::TableStore,
 };
@@ -11,7 +12,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{ceildiv, lt, minimum, minus, positive, zero},
     },
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 use std::sync::Arc;
@@ -91,25 +92,15 @@ impl GrantInput {
     }
 }
 
-struct Grant;
-
-#[cube]
-impl Kernel for Grant {
-    type Input = GrantInput;
-
-    fn execute(mut input: GrantInput, space: &Partitioning) {
-        let count = input.segments.count();
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                if members.item < count {
-                    input.grant(members.item);
-                }
-                if members.item == 0 {
-                    input.publish(count, members.width);
-                }
-            }
-        }
+#[system(threads)]
+fn grant_requests(input: Config<GrantInput>, members: Members) {
+    let mut input = input.value;
+    let count = input.segments.count();
+    if members.item < count {
+        input.grant(members.item);
+    }
+    if members.item == 0 {
+        input.publish(count, members.width);
     }
 }
 
@@ -123,8 +114,9 @@ impl Allocation {
         granted: &StreamStore,
     ) {
         let segments = SegmentBuffers::new(device, counts, sorted, self.target, self.quantity);
-        Grant::launch_tiled(
+        dispatch::<_, GrantInput>(
             device,
+            grant_requests,
             Tiling::whole(ITEMS, sorted.capacity, device.workgroup()),
             |_| GrantInputLaunch {
                 segments: segments.launch(),

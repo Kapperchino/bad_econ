@@ -1,13 +1,8 @@
 use super::{
-    argument::{Arguments, BoundArgument, CompiledArgument},
-    system::SystemHandle,
+    Arguments, Binder, BoundArgument, Members, MembersExpand, Partitioning, PartitioningExpand,
+    SystemHandle, Tiling, argument::CompiledArgument, tiling::Route,
 };
-use bad_econ_compute::{
-    Device,
-    system::{
-        Binder, Kernel, Members, MembersExpand, Partitioning, PartitioningExpand, System, Tiling,
-    },
-};
+use crate::Device;
 use cubecl::{prelude::*, unexpanded};
 use std::rc::Rc;
 
@@ -34,7 +29,7 @@ impl Stage {
     }
 
     pub fn launch(self, device: &Device, tiling: Tiling) {
-        StageKernel::launch_tiled(device, tiling, |_| self);
+        self.walk(device, tiling, Walking::Threads, |_| Vec::new());
     }
 
     pub fn launch_threads(
@@ -43,9 +38,7 @@ impl Stage {
         tiling: Tiling,
         bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
     ) {
-        StageKernel::launch_tiled(device, tiling, |binder| {
-            bind(binder).into_iter().fold(self, Self::bind)
-        });
+        self.walk(device, tiling, Walking::Threads, bind);
     }
 
     pub fn launch_whole(
@@ -54,9 +47,41 @@ impl Stage {
         tiling: Tiling,
         bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
     ) {
-        WholeKernel::launch_tiled(device, tiling, |binder| {
-            bind(binder).into_iter().fold(self, Self::bind)
-        });
+        self.walk(device, tiling, Walking::Whole, bind);
+    }
+
+    fn walk(
+        self,
+        device: &Device,
+        tiling: Tiling,
+        walking: Walking,
+        bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
+    ) {
+        let route = tiling.route(device);
+        let launcher = tiling.launcher(device, &route);
+        let stage = bind(&Binder::over(&launcher))
+            .into_iter()
+            .fold(self, Self::bind);
+        match route {
+            Route::Levels | Route::Counted(_) => walk_tiles::launch(
+                &device.client,
+                launcher.cube_count(),
+                launcher.cube_dim(),
+                stage,
+                launcher.partitioning_arg(),
+                walking,
+            ),
+            Route::Bounded { counts, offset } => walk_counted_tiles::launch(
+                &device.client,
+                launcher.cube_count(),
+                launcher.cube_dim(),
+                stage,
+                launcher.partitioning_arg(),
+                counts,
+                offset,
+                walking,
+            ),
+        }
     }
 }
 
@@ -163,43 +188,56 @@ impl LaunchArg for StageInput {
     }
 }
 
-struct WholeKernel;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Walking {
+    Threads,
+    Whole,
+}
 
 #[cube]
-impl Kernel for WholeKernel {
-    type Input = StageInput;
-
-    fn execute(input: StageInput, space: &Partitioning) {
-        input.run_whole(space);
+fn walk_stage(input: StageInput, space: &Partitioning, #[comptime] walking: Walking) {
+    match comptime!(walking) {
+        Walking::Threads => {
+            for group in space {
+                for unit in &group {
+                    input.run(&Members::of(space, &unit));
+                }
+            }
+        }
+        Walking::Whole => input.run_whole(space),
     }
 }
 
-struct StageKernel;
+#[cube(launch)]
+fn walk_tiles(input: StageInput, space: Partitioning, #[comptime] walking: Walking) {
+    walk_stage(input, &space, walking);
+}
 
-#[cube]
-impl Kernel for StageKernel {
-    type Input = StageInput;
-
-    fn execute(input: StageInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                input.run(&members);
-            }
-        }
+#[cube(launch)]
+fn walk_counted_tiles(
+    input: StageInput,
+    space: Partitioning,
+    counts: &[u32],
+    offset: u32,
+    #[comptime] walking: Walking,
+) {
+    let work = comptime!(space.levels()[0].dimensions()[0]);
+    let group = space.walk().region(0usize).coord(work);
+    let active = counts[offset as usize] as usize * counts[offset as usize + 1] as usize;
+    if group < active {
+        walk_stage(input, &space, walking);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::SystemBody;
-    use anyhow::Result;
-    use bad_econ_compute::{
+    use crate::{
         storage::tiles::Words,
-        system::{AsBufferArg, ITEMS},
+        system::{AsBufferArg, ITEMS, SystemBody},
         testing::device,
     };
+    use anyhow::Result;
 
     const ROWS: usize = 1000;
 

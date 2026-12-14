@@ -297,7 +297,10 @@ impl WordStore for LocalWords {
 mod tests {
     use super::*;
     use crate::gpu::tensor::word_slice;
-    use crate::system::{Kernel, Partitioning, System, Tiling, WORD};
+    use crate::{
+        system,
+        system::{Config, Partitioning, Tiling, WORD, dispatch},
+    };
     use cubecl::tile::TileTensor;
 
     const EXTENT: usize = 16;
@@ -308,21 +311,16 @@ mod tests {
         target: TileTensor<'static>,
     }
 
-    struct OverhangingWrites;
-
-    #[cube]
-    impl Kernel for OverhangingWrites {
-        type Input = OverhangInput;
-
-        fn execute(mut input: OverhangInput, space: &Partitioning) {
-            let target = input.target.tile_mut(space);
-            let mut words = Words::of(&target, WORD);
-            for group in space {
-                for unit in &group {
-                    let index = unit.origin(WORD) as u32;
-                    CellMut::of(target.at(&unit)).set(index);
-                    words.set(index + comptime!(EXTENT as u32), index);
-                }
+    #[system(raw)]
+    fn overhanging_writes(input: Config<OverhangInput>, space: &Partitioning) {
+        let mut input = input.value;
+        let target = input.target.tile_mut(space);
+        let mut words = Words::of(&target, WORD);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(WORD) as u32;
+                CellMut::of(target.at(&unit)).set(index);
+                words.set(index + comptime!(EXTENT as u32), index);
             }
         }
     }
@@ -332,8 +330,9 @@ mod tests {
         let device = crate::testing::device(64)?;
         let padded = device.tensor(&[GUARD; 4 * EXTENT]);
         let target = word_slice(&padded, EXTENT, EXTENT);
-        OverhangingWrites::launch_tiled(
+        dispatch::<_, OverhangInput>(
             &device,
+            overhanging_writes,
             Tiling::over(WORD, EXTENT, device.workgroup()),
             |binder| OverhangInputLaunch {
                 target: binder.bind(&target, &[WORD], &[EXTENT]),
@@ -354,8 +353,9 @@ mod tests {
         let device = crate::testing::device(64)?;
         let target = device.tensor(&[GUARD; EXTENT]);
         let launch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            OverhangingWrites::launch_tiled(
+            dispatch::<_, OverhangInput>(
                 &device,
+                overhanging_writes,
                 Tiling::over(WORD, EXTENT + 1, device.workgroup()),
                 |binder| OverhangInputLaunch {
                     target: binder.bind(&target, &[WORD], &[EXTENT + 1]),

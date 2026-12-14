@@ -1,17 +1,7 @@
+use super::KeyCount;
+use bad_econ_compute::system::{SystemParam, Unit};
 use cubecl::prelude::*;
 use std::{marker::PhantomData, sync::Arc};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeyCount {
-    Fixed(u32),
-    Named(&'static str),
-}
-
-impl From<u32> for KeyCount {
-    fn from(count: u32) -> Self {
-        Self::Fixed(count)
-    }
-}
 
 pub trait Key: 'static {
     const COUNT: KeyCount;
@@ -74,5 +64,11 @@ impl<K: 'static> At<K> {
 
     pub fn index(&self) -> u32 {
         self.index
+    }
+}
+
+impl<K: 'static> SystemParam for At<K> {
+    fn fetch(unit: &Unit<'_>) -> AtExpand<K> {
+        At::<K>::__expand_new(unit.scope, unit.place().key)
     }
 }

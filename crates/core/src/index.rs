@@ -1,36 +1,23 @@
 use crate::{
-    kernel::BoundArgument,
+    system,
     system::{SystemParam, Unit},
-    table::{Column, ColumnId, ColumnMarker, ColumnSpan, Domain, Ref},
+    table::{Column, ColumnMarker, ColumnSpan, Domain, Ref},
     world::{TableStore, World},
 };
 use bad_econ_compute::{
     Device,
     parallel::group::{Grouped, GroupedOrder, KeyGroups},
     storage::tiles::Words,
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, BoundArgument, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct IndexId {
-    pub column: ColumnId,
-    pub domain: Domain,
-}
+pub use bad_econ_compute::system::IndexId;
 
 pub trait Index: 'static {
     fn id() -> IndexId;
-}
-
-impl IndexId {
-    fn label(&self) -> String {
-        format!(
-            "{}::{} {:?}",
-            self.column.table, self.column.name, self.domain
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,23 +76,14 @@ impl RangeInput {
     }
 }
 
-struct BuildRanges;
-
-#[cube]
-impl Kernel for BuildRanges {
-    type Input = RangeInput;
-
-    fn execute(mut input: RangeInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let item = Members::of(space, &unit).item;
-                if item < input.items {
-                    match comptime!(input.pass) {
-                        RangePass::Keys => input.fill_key(item),
-                        RangePass::Ranges => input.fill_ranges(item),
-                    }
-                }
-            }
+#[system(threads)]
+fn build_ranges(input: Config<RangeInput>, members: Members) {
+    let mut input = input.value;
+    let item = members.item;
+    if item < input.items {
+        match comptime!(input.pass) {
+            RangePass::Keys => input.fill_key(item),
+            RangePass::Ranges => input.fill_ranges(item),
         }
     }
 }
@@ -135,8 +113,9 @@ impl IndexStore {
         let ranges = device.empty(2 * domain);
         device.clear(&ranges);
         let launch = |pass, sorted: GroupedOrder| {
-            BuildRanges::launch_tiled(
+            dispatch::<_, RangeInput>(
                 device,
+                build_ranges,
                 Tiling::whole(ITEMS, items, device.workgroup()),
                 |_| RangeInputLaunch {
                     table: table.owned().buffer_arg(),
@@ -272,14 +251,14 @@ impl<C: ColumnMarker> Index for SortedBy<C> {
 
 impl<C: ColumnMarker> SystemParam for Partition<C> {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        let input = unit.arguments().read::<IndexInput>(&Self::id().label());
-        Partition::<C>::__expand_over(unit.scope(), &input)
+        let input = unit.arguments.read::<IndexInput>(&Self::id().label());
+        Partition::<C>::__expand_over(unit.scope, &input)
     }
 }
 
 impl<C: ColumnMarker> SystemParam for SortedBy<C> {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        let input = unit.arguments().read::<IndexInput>(&Self::id().label());
-        SortedBy::<C>::__expand_over(unit.scope(), &input)
+        let input = unit.arguments.read::<IndexInput>(&Self::id().label());
+        SortedBy::<C>::__expand_over(unit.scope, &input)
     }
 }

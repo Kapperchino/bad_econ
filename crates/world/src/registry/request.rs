@@ -281,7 +281,10 @@ impl KernelRequest {
 mod tests {
     use super::*;
     use bad_econ_compute::storage::tiles::{Row, RowMut};
-    use bad_econ_compute::system::{ITEM, ITEM_WORD, Kernel, Partitioning, System, Tiling};
+    use bad_econ_compute::{
+        system,
+        system::{Config, ITEM, ITEM_WORD, Partitioning, Tiling, dispatch},
+    };
     use cubecl::tile::TileTensor;
 
     #[test]
@@ -365,45 +368,37 @@ mod tests {
         count: u32,
     }
 
-    struct RequestProbe;
-
-    #[cube]
-    impl Kernel for RequestProbe {
-        type Input = ProbeTiles;
-
-        fn execute(mut probe: ProbeTiles, space: &Partitioning) {
-            let rows = probe.input.tile(space);
-            let output = probe.output.tile_mut(space);
-            for group in space {
-                for unit in &group {
-                    if (unit.origin(ITEM) as u32) < probe.count {
-                        let row = Row::of(&rows.at(&unit), ITEM_WORD).number(0usize);
-                        let mut words = RowMut::of(output.at(&unit));
-                        words.set_number(
-                            0usize,
-                            KernelRequest::targeting(RequestKind::Invest, row).bits(),
-                        );
-                        words.set_number(
-                            1usize,
-                            KernelRequest::new(RequestKind::Expand, row).bits(),
-                        );
-                        words.set_number(2usize, KernelRequest::bare(RequestKind::Close).bits());
-                        words.set_number(
-                            3usize,
-                            KernelRequest::household(HouseholdSplit::SeparateOwner).bits(),
-                        );
-                        let decoded = KernelRequest::load(
-                            KernelRequest::targeting(RequestKind::Move, row).bits(),
-                        );
-                        words.set_number(4usize, decoded.kind());
-                        words.set_number(5usize, decoded.payload());
-                        words.set_number(6usize, decoded.target());
-                        words.set_number(
-                            7usize,
-                            u32::cast_from(decoded.is(RequestKind::Move))
-                                + 2 * u32::cast_from(decoded.is(RequestKind::Arrive)),
-                        );
-                    }
+    #[system(raw)]
+    fn request_probe(probe: Config<ProbeTiles>, space: &Partitioning) {
+        let mut probe = probe.value;
+        let rows = probe.input.tile(space);
+        let output = probe.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(ITEM) as u32) < probe.count {
+                    let row = Row::of(&rows.at(&unit), ITEM_WORD).number(0usize);
+                    let mut words = RowMut::of(output.at(&unit));
+                    words.set_number(
+                        0usize,
+                        KernelRequest::targeting(RequestKind::Invest, row).bits(),
+                    );
+                    words.set_number(1usize, KernelRequest::new(RequestKind::Expand, row).bits());
+                    words.set_number(2usize, KernelRequest::bare(RequestKind::Close).bits());
+                    words.set_number(
+                        3usize,
+                        KernelRequest::household(HouseholdSplit::SeparateOwner).bits(),
+                    );
+                    let decoded = KernelRequest::load(
+                        KernelRequest::targeting(RequestKind::Move, row).bits(),
+                    );
+                    words.set_number(4usize, decoded.kind());
+                    words.set_number(5usize, decoded.payload());
+                    words.set_number(6usize, decoded.target());
+                    words.set_number(
+                        7usize,
+                        u32::cast_from(decoded.is(RequestKind::Move))
+                            + 2 * u32::cast_from(decoded.is(RequestKind::Arrive)),
+                    );
                 }
             }
         }
@@ -415,8 +410,9 @@ mod tests {
         let rows = [0u32, 1, 63, 0x00ff_fffe];
         let input = device.tensor(&rows);
         let output = device.empty(rows.len() * 8);
-        RequestProbe::launch_tiled(
+        dispatch::<_, ProbeTiles>(
             &device,
+            request_probe,
             Tiling::over(ITEM, rows.len(), device.workgroup()).axis(ITEM_WORD, 8),
             |binder| ProbeTilesLaunch {
                 input: binder.bind(&input, &[ITEM, ITEM_WORD], &[rows.len(), 1]),

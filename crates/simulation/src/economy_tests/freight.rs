@@ -1,4 +1,7 @@
-use bad_econ_compute::system::Kernel;
+use bad_econ_compute::{
+    system,
+    system::{Config, dispatch},
+};
 use bad_econ_domain::railway::RailCapacityField;
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::prelude::*;
@@ -46,7 +49,6 @@ pub(crate) mod tests {
     const FAULT_WORDS: std::ops::Range<usize> = FAULT_WORD..FAULT_WORD + FAULT_KINDS;
     use crate::Simulation;
     use anyhow::Result;
-    use bad_econ_compute::system::Partitioning;
 
     #[test]
     fn freight_capacity_reuse_refreshes_claim_offsets_after_actor_growth_on_gpu() -> Result<()> {
@@ -177,77 +179,67 @@ pub(crate) mod tests {
         method: FitMethod,
     }
 
-    struct FitCheck;
-
-    #[cube]
-    impl Kernel for FitCheck {
-        type Input = FitCheckInput;
-
-        fn execute(input: FitCheckInput, space: &Partitioning) {
-            let workers = input.workers;
-            let quantity = ticks(input.quantity_low, input.quantity_high);
-            let method = comptime!(input.method);
-            let mut freight = input.freight;
-            for group in space {
-                for unit in &group {
-                    let worker = Members::of(space, &unit).item;
-                    if worker < workers {
-                        let seller = freight.config.actors - 9;
-                        let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
-                            .candidate(&freight.config, 0);
-                        let allowed = match comptime!(method) {
-                            FitMethod::Tracked => CapacityRequest::new(
-                                &freight.config,
-                                &freight.resources,
-                                &path,
-                                quantity,
-                                seller,
-                                zero(),
-                            )
-                            .fits_tracked(&mut freight.control),
-                            FitMethod::Exhaustive => CapacityRequest::new(
-                                &freight.config,
-                                &freight.resources,
-                                &path,
-                                quantity,
-                                seller,
-                                zero(),
-                            )
-                            .fits_exhaustive(&mut freight.control),
-                            FitMethod::Bounded => CapacityRequest::new(
-                                &freight.config,
-                                &freight.resources,
-                                &path,
-                                quantity,
-                                seller,
-                                zero(),
-                            )
-                            .fits(&mut freight.control),
-                        };
-                        freight.bookings.set(4 * worker, u32::cast_from(allowed));
-                        let mut walk = RouteWalk::new(&path);
-                        let mut record = walk.next_region(&freight.config.transport.rail);
-                        let mut count = 0u32;
-                        let mut multiplicity = 0u32;
-                        while record < freight.config.transport.rail.region_count {
-                            count += 1;
-                            multiplicity = max(
-                                multiplicity,
-                                path.visits(&freight.config.transport.rail, record),
-                            );
-                            record = walk.next_region(&freight.config.transport.rail);
-                        }
-                        freight.bookings.set(4 * worker + 1, count);
-                        let nodes = freight.config.transport.rail.nodes;
-                        let base = ((path.carrier * nodes + path.origin) * nodes
-                            + path.destination)
-                            * RouteCell::WORDS as u32;
-                        let visits = freight.config.transport.rail.routes.get(base + 4);
-                        freight.bookings.set(4 * worker + 2, visits);
-                        freight.bookings.set(4 * worker + 3, multiplicity);
-                    }
-                }
+    #[system(threads)]
+    fn fit_check(input: Config<FitCheckInput>, members: Members) {
+        let input = input.value;
+        let workers = input.workers;
+        let quantity = ticks(input.quantity_low, input.quantity_high);
+        let method = comptime!(input.method);
+        let mut freight = input.freight;
+        let worker = members.item;
+        if worker < workers {
+            let seller = freight.config.actors - 9;
+            let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
+                .candidate(&freight.config, 0);
+            let allowed = match comptime!(method) {
+                FitMethod::Tracked => CapacityRequest::new(
+                    &freight.config,
+                    &freight.resources,
+                    &path,
+                    quantity,
+                    seller,
+                    zero(),
+                )
+                .fits_tracked(&mut freight.control),
+                FitMethod::Exhaustive => CapacityRequest::new(
+                    &freight.config,
+                    &freight.resources,
+                    &path,
+                    quantity,
+                    seller,
+                    zero(),
+                )
+                .fits_exhaustive(&mut freight.control),
+                FitMethod::Bounded => CapacityRequest::new(
+                    &freight.config,
+                    &freight.resources,
+                    &path,
+                    quantity,
+                    seller,
+                    zero(),
+                )
+                .fits(&mut freight.control),
+            };
+            freight.bookings.set(4 * worker, u32::cast_from(allowed));
+            let mut walk = RouteWalk::new(&path);
+            let mut record = walk.next_region(&freight.config.transport.rail);
+            let mut count = 0u32;
+            let mut multiplicity = 0u32;
+            while record < freight.config.transport.rail.region_count {
+                count += 1;
+                multiplicity = max(
+                    multiplicity,
+                    path.visits(&freight.config.transport.rail, record),
+                );
+                record = walk.next_region(&freight.config.transport.rail);
             }
+            freight.bookings.set(4 * worker + 1, count);
+            let nodes = freight.config.transport.rail.nodes;
+            let base = ((path.carrier * nodes + path.origin) * nodes + path.destination)
+                * RouteCell::WORDS as u32;
+            let visits = freight.config.transport.rail.routes.get(base + 4);
+            freight.bookings.set(4 * worker + 2, visits);
+            freight.bookings.set(4 * worker + 3, multiplicity);
         }
     }
 
@@ -257,41 +249,32 @@ pub(crate) mod tests {
         company: u32,
     }
 
-    struct CandidateWalk;
-
-    #[cube]
-    impl Kernel for CandidateWalk {
-        type Input = CandidateWalkInput;
-
-        fn execute(input: CandidateWalkInput, space: &Partitioning) {
-            let mut freight = input.freight;
-            for group in space {
-                for unit in &group {
-                    if Members::of(space, &unit).item == 0 {
-                        let seller = freight.config.actors - 9;
-                        let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
-                            .candidate(&freight.config, input.company);
-                        let mut walk = RouteWalk::new(&path);
-                        let mut record = walk.next_region(&freight.config.transport.rail);
-                        let mut count = 0u32;
-                        let mut owners = 0u32;
-                        while record < freight.config.transport.rail.region_count {
-                            count += 1;
-                            owners |= 1u32
-                                << rail_network::region(
-                                    &freight.config.transport.rail,
-                                    record,
-                                    RegionRecord::COMPANY,
-                                );
-                            record = walk.next_region(&freight.config.transport.rail);
-                        }
-                        freight.bookings.set(0, path.carrier);
-                        freight.bookings.set(1, count);
-                        freight.bookings.set(2, path.fee);
-                        freight.bookings.set(3, owners);
-                    }
-                }
+    #[system(threads)]
+    fn candidate_walk(input: Config<CandidateWalkInput>, members: Members) {
+        let input = input.value;
+        let mut freight = input.freight;
+        if members.item == 0 {
+            let seller = freight.config.actors - 9;
+            let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
+                .candidate(&freight.config, input.company);
+            let mut walk = RouteWalk::new(&path);
+            let mut record = walk.next_region(&freight.config.transport.rail);
+            let mut count = 0u32;
+            let mut owners = 0u32;
+            while record < freight.config.transport.rail.region_count {
+                count += 1;
+                owners |= 1u32
+                    << rail_network::region(
+                        &freight.config.transport.rail,
+                        record,
+                        RegionRecord::COMPANY,
+                    );
+                record = walk.next_region(&freight.config.transport.rail);
             }
+            freight.bookings.set(0, path.carrier);
+            freight.bookings.set(1, count);
+            freight.bookings.set(2, path.fee);
+            freight.bookings.set(3, owners);
         }
     }
 
@@ -391,94 +374,72 @@ pub(crate) mod tests {
         check: GeometryCheck,
     }
 
-    struct RouteGeometry;
-
-    #[cube]
-    impl Kernel for RouteGeometry {
-        type Input = GeometryInput;
-
-        fn execute(mut input: GeometryInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    let index = members.item;
-                    let config = &input.config;
-                    match comptime!(input.check) {
-                        GeometryCheck::Segments => {
-                            if index < config.transport.rail.segment_count {
-                                let base = index * SegmentRecord::WORDS as u32;
-                                let owner = config.transport.rail.segments.get(base + 2);
-                                let start = config.transport.rail.segments.get(base + 5);
-                                let count = config.transport.rail.segments.get(base + 6);
-                                for position in 0..count {
-                                    let record =
-                                        config.transport.rail.segment_regions.get(start + position);
-                                    if config
-                                        .transport
-                                        .rail
-                                        .regions
-                                        .get(record * RegionRecord::WORDS as u32)
-                                        != owner
-                                    {
-                                        input.failures.set(0, 1);
-                                    }
-                                    for earlier in 0..position {
-                                        if config
-                                            .transport
-                                            .rail
-                                            .segment_regions
-                                            .get(start + earlier)
-                                            == record
-                                        {
-                                            input.failures.set(0, 1);
-                                        }
-                                    }
-                                }
+    #[system(threads)]
+    fn route_geometry(input: Config<GeometryInput>, members: Members) {
+        let mut input = input.value;
+        let index = members.item;
+        let config = &input.config;
+        match comptime!(input.check) {
+            GeometryCheck::Segments => {
+                if index < config.transport.rail.segment_count {
+                    let base = index * SegmentRecord::WORDS as u32;
+                    let owner = config.transport.rail.segments.get(base + 2);
+                    let start = config.transport.rail.segments.get(base + 5);
+                    let count = config.transport.rail.segments.get(base + 6);
+                    for position in 0..count {
+                        let record = config.transport.rail.segment_regions.get(start + position);
+                        if config
+                            .transport
+                            .rail
+                            .regions
+                            .get(record * RegionRecord::WORDS as u32)
+                            != owner
+                        {
+                            input.failures.set(0, 1);
+                        }
+                        for earlier in 0..position {
+                            if config.transport.rail.segment_regions.get(start + earlier) == record
+                            {
+                                input.failures.set(0, 1);
                             }
                         }
-                        GeometryCheck::Routes => {
-                            let nodes = config.transport.rail.nodes;
-                            if index < config.transport.rail.company_count * nodes * nodes {
-                                let base = index * RouteCell::WORDS as u32;
-                                if config.transport.rail.routes.get(base + 2)
-                                    < config.transport.rail.company_count
-                                {
-                                    let path = FreightRoute {
-                                        days: 0,
-                                        fee: config.transport.rail.routes.get(base + 3),
-                                        origin: index / nodes % nodes,
-                                        destination: index % nodes,
-                                        carrier: index / (nodes * nodes),
-                                        foreign_distance: config
-                                            .transport
-                                            .rail
-                                            .routes
-                                            .get(base + 5),
-                                    };
-                                    let mut walk = RouteWalk::new(&path);
-                                    let mut record = walk.next_region(&config.transport.rail);
-                                    let mut count = 0u32;
-                                    let mut multiplicity = 0u32;
-                                    while record < config.transport.rail.region_count {
-                                        count += 1;
-                                        multiplicity = max(
-                                            multiplicity,
-                                            path.visits(&config.transport.rail, record),
-                                        );
-                                        record = walk.next_region(&config.transport.rail);
-                                    }
-                                    let bound = config.transport.rail.routes.get(base + 4);
-                                    let traversal = path.traverse(&config.transport.rail);
-                                    if bound == 0
-                                        || bound < multiplicity
-                                        || bound > max(count, 1)
-                                        || traversal.visits != count
-                                        || traversal.segments < multiplicity
-                                    {
-                                        input.failures.set(0, 1);
-                                    }
-                                }
-                            }
+                    }
+                }
+            }
+            GeometryCheck::Routes => {
+                let nodes = config.transport.rail.nodes;
+                if index < config.transport.rail.company_count * nodes * nodes {
+                    let base = index * RouteCell::WORDS as u32;
+                    if config.transport.rail.routes.get(base + 2)
+                        < config.transport.rail.company_count
+                    {
+                        let path = FreightRoute {
+                            days: 0,
+                            fee: config.transport.rail.routes.get(base + 3),
+                            origin: index / nodes % nodes,
+                            destination: index % nodes,
+                            carrier: index / (nodes * nodes),
+                            foreign_distance: config.transport.rail.routes.get(base + 5),
+                        };
+                        let mut walk = RouteWalk::new(&path);
+                        let mut record = walk.next_region(&config.transport.rail);
+                        let mut count = 0u32;
+                        let mut multiplicity = 0u32;
+                        while record < config.transport.rail.region_count {
+                            count += 1;
+                            multiplicity =
+                                max(multiplicity, path.visits(&config.transport.rail, record));
+                            record = walk.next_region(&config.transport.rail);
+                        }
+                        let bound = config.transport.rail.routes.get(base + 4);
+                        let traversal = path.traverse(&config.transport.rail);
+                        if bound == 0
+                            || bound < multiplicity
+                            || bound > max(count, 1)
+                            || traversal.visits != count
+                            || traversal.segments < multiplicity
+                        {
+                            input.failures.set(0, 1);
                         }
                     }
                 }
@@ -551,8 +512,9 @@ pub(crate) mod tests {
 
         fn launch(&self, quantity: u64, method: FitMethod) {
             let device = &self.simulation.world.device;
-            FitCheck::launch_tiled(
+            dispatch::<_, FitCheckInput>(
                 device,
+                fit_check,
                 Tiling::whole(ITEMS, self.workers as usize, device.workgroup()),
                 |_| FitCheckInputLaunch {
                     freight: self.freight(),
@@ -566,8 +528,9 @@ pub(crate) mod tests {
 
         fn walk_candidate(&self, company: u32) -> Result<Vec<u32>> {
             let device = &self.simulation.world.device;
-            CandidateWalk::launch_tiled(
+            dispatch::<_, CandidateWalkInput>(
                 device,
+                candidate_walk,
                 Tiling::whole(ITEMS, 1, device.workgroup()),
                 |_| CandidateWalkInputLaunch {
                     freight: self.freight(),
@@ -733,8 +696,9 @@ pub(crate) mod tests {
                                 .pow(2)
                     }
                 };
-                RouteGeometry::launch_tiled(
+                dispatch::<_, GeometryInput>(
                     device,
+                    route_geometry,
                     Tiling::whole(ITEMS, count as usize, device.workgroup()),
                     |_| GeometryInputLaunch {
                         config: simulation.world.economy.config.launch(),

@@ -1,5 +1,5 @@
 use super::*;
-use bad_econ_compute::system::Partitioning;
+use bad_econ_compute::system;
 use bad_econ_economy::scratch;
 use bad_econ_freight::transport::railway;
 
@@ -22,38 +22,28 @@ struct EmptyPreparationInput {
     mode: ScanMode,
 }
 
-struct EmptyPreparationCheck;
-
-#[cube]
-impl Kernel for EmptyPreparationCheck {
-    type Input = EmptyPreparationInput;
-
-    fn execute(mut input: EmptyPreparationInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let actors = input.actors.clone();
-                match comptime!(input.preparation) {
-                    EmptyPreparation::Bounds => empty::bounds(
-                        &actors,
-                        &input.config,
-                        &input.spatial,
-                        &mut input.scratch,
-                        comptime!(input.mode),
-                        &members,
-                    ),
-                    EmptyPreparation::BitonicSort => empty::sort(
-                        &input.config,
-                        &input.spatial,
-                        &mut input.scratch,
-                        &mut input.searches,
-                        comptime!(input.mode),
-                        comptime!(super::super::ShopDirectory::Build),
-                        &members,
-                    ),
-                }
-            }
-        }
+#[system(threads)]
+fn empty_preparation_check(input: Config<EmptyPreparationInput>, members: Members) {
+    let mut input = input.value;
+    let actors = input.actors.clone();
+    match comptime!(input.preparation) {
+        EmptyPreparation::Bounds => empty::bounds(
+            &actors,
+            &input.config,
+            &input.spatial,
+            &mut input.scratch,
+            comptime!(input.mode),
+            &members,
+        ),
+        EmptyPreparation::BitonicSort => empty::sort(
+            &input.config,
+            &input.spatial,
+            &mut input.scratch,
+            &mut input.searches,
+            comptime!(input.mode),
+            comptime!(super::super::ShopDirectory::Build),
+            &members,
+        ),
     }
 }
 
@@ -130,8 +120,9 @@ impl EmptyPreparationBuffers {
             EmptyPreparation::Bounds => empty_bounds_invocations(capacity, mode),
             _ => self.count.max(1),
         };
-        EmptyPreparationCheck::launch_tiled(
+        dispatch::<_, EmptyPreparationInput>(
             device,
+            empty_preparation_check,
             Tiling::whole(ITEMS, invocations, device.workgroup()),
             |_| EmptyPreparationInputLaunch {
                 actors: simulation.world.economy.actors.buffer_arg(),

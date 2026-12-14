@@ -1,6 +1,7 @@
 use super::clearing::{Trade, trade};
 use super::order::{OrderKey, Ordering, reorder, sort};
 use crate::stream::{Counts, FieldSpan, Record, RecordLoad, StreamStore};
+use crate::system;
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
@@ -10,7 +11,7 @@ use bad_econ_compute::{
         workgroup,
     },
     storage::tiles::Words,
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -112,26 +113,16 @@ impl WaveInput {
     }
 }
 
-struct FoldWaves;
-
-#[cube]
-impl Kernel for FoldWaves {
-    type Input = WaveInput;
-
-    fn execute(mut input: WaveInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let mut depth = 0u32;
-                if members.item < input.rows {
-                    depth = input.depth(members.item);
-                }
-                let deepest = workgroup::reduce::<u32>(depth, Reduction::Maximum, &members);
-                if members.unit == 0 {
-                    input.depths.set(members.group, deepest);
-                }
-            }
-        }
+#[system(threads)]
+fn fold_waves(input: Config<WaveInput>, members: Members) {
+    let mut input = input.value;
+    let mut depth = 0u32;
+    if members.item < input.rows {
+        depth = input.depth(members.item);
+    }
+    let deepest = workgroup::reduce::<u32>(depth, Reduction::Maximum, &members);
+    if members.unit == 0 {
+        input.depths.set(members.group, deepest);
     }
 }
 
@@ -150,8 +141,9 @@ impl Depths {
     ) -> Self {
         let groups = rows.div_ceil(device.workgroup() as usize);
         let depths = device.empty(groups);
-        FoldWaves::launch_tiled(
+        dispatch::<_, WaveInput>(
             device,
+            fold_waves,
             Tiling::whole(ITEMS, rows, device.workgroup()),
             |_| WaveInputLaunch {
                 trades: trades.records().buffer_arg(),
@@ -186,39 +178,28 @@ fn waves(device: &Device, trades: &StreamStore) -> Result<usize> {
     })
 }
 
-struct GatherTrades;
-
-#[cube]
-impl Kernel for GatherTrades {
-    type Input = GatherInput;
-
-    fn execute(mut input: GatherInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row == 0 {
-                    input.counts.set(input.count_word, input.all);
-                }
-                if row < input.trades {
-                    #[unroll]
-                    for at in 0..comptime!(input.fields.len()) {
-                        let field = comptime!(input.fields[at]);
-                        #[unroll]
-                        for word in 0..comptime!(field.words) {
-                            let value = input.source.get(
-                                comptime!(field.start) * input.trades
-                                    + row * comptime!(field.words)
-                                    + word,
-                            );
-                            input.target.set(
-                                comptime!(field.start) * input.all
-                                    + (input.first + row) * comptime!(field.words)
-                                    + word,
-                                value,
-                            );
-                        }
-                    }
-                }
+#[system(threads)]
+fn gather_trades(input: Config<GatherInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    if row == 0 {
+        input.counts.set(input.count_word, input.all);
+    }
+    if row < input.trades {
+        #[unroll]
+        for at in 0..comptime!(input.fields.len()) {
+            let field = comptime!(input.fields[at]);
+            #[unroll]
+            for word in 0..comptime!(field.words) {
+                let value = input.source.get(
+                    comptime!(field.start) * input.trades + row * comptime!(field.words) + word,
+                );
+                input.target.set(
+                    comptime!(field.start) * input.all
+                        + (input.first + row) * comptime!(field.words)
+                        + word,
+                    value,
+                );
             }
         }
     }
@@ -252,8 +233,9 @@ impl TradeBook {
             let counts = Counts::new(device, SLOTS);
             let gathered = StreamStore::new::<Trade>(device, "gathered", all, GATHERED);
             parts.iter().fold(0, |first, part| {
-                GatherTrades::launch_tiled(
+                dispatch::<_, GatherInput>(
                     device,
+                    gather_trades,
                     Tiling::whole(ITEMS, part.capacity, device.workgroup()),
                     |_| GatherInputLaunch {
                         source: part.records().buffer_arg(),

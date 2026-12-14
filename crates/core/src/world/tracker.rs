@@ -1,8 +1,6 @@
 use super::World;
-use crate::{
-    system::{SystemInstance, discovered},
-    table::ColumnId,
-};
+use crate::{system::SystemInstance, table::ColumnId};
+use bad_econ_compute::system::discovered;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::OnceLock,

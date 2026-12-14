@@ -1,8 +1,5 @@
-use super::{SystemParam, Unit};
-use bad_econ_compute::{
-    parallel::{Reduction, prefix_sum, reduce},
-    system::Members,
-};
+use super::{Members, SystemParam, Unit};
+use crate::parallel::{Reduction, prefix_sum, reduce};
 use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,12 +110,12 @@ impl SystemParam for Group {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         let place = unit.place();
         Group::__expand_over(
-            unit.scope(),
+            unit.scope,
             place.lane,
             place.width,
             place.thread,
             place.item,
-            unit.lane_mode(),
+            unit.lane_mode,
         )
     }
 }

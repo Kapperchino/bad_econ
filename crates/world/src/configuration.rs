@@ -265,6 +265,11 @@ pub struct MarketTables {
     commercial: ComptimeOption<CommercialTables>,
 }
 
+#[derive(CubeType, CubeLaunch)]
+pub struct PlanningTables {
+    pub market: MarketTables,
+}
+
 impl<'a> From<&'a mut MarketTablesExpand> for &'a MarketTablesExpand {
     fn from(tables: &'a mut MarketTablesExpand) -> Self {
         tables
@@ -1151,6 +1156,17 @@ impl Configuration {
             })
             .into(),
             ..self.tables()
+        }
+    }
+
+    pub fn planning_tables(&self) -> PlanningTablesLaunch {
+        PlanningTablesLaunch {
+            market: match self.commercial_networks {
+                CommercialNetworks::Enabled => self.commercial_tables(),
+                CommercialNetworks::Disabled
+                | CommercialNetworks::Relationships
+                | CommercialNetworks::Information => self.tables(),
+            },
         }
     }
 

@@ -60,7 +60,11 @@ pub struct Turn<'a, R> {
     pub evidence: &'a mut PhaseEvidence,
 }
 
-pub trait Hosts<R>: Context {
+pub trait Hosted: Context + 'static {
+    fn world(&self) -> &World;
+}
+
+pub trait Hosts<R>: Hosted {
     fn turn(&mut self) -> Turn<'_, R>;
 }
 

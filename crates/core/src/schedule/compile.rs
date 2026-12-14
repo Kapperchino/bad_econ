@@ -1,9 +1,9 @@
 use super::{
-    Cadence, Context, Gate, Gating, Node, Schedule, StageDeclaration,
+    Cadence, ConfigSource, Context, Gate, Gating, Node, Schedule, StageDeclaration, StageLaunch,
     graph::{Edge, EdgeReason, Graph, StageAccess},
 };
 use crate::{
-    system::{Reach, SystemInstance},
+    system::{ConfigId, Extent, Reach, SystemInstance},
     table::ColumnId,
     world::World,
 };
@@ -16,7 +16,10 @@ use std::{
 const STAGE_BINDINGS: usize = 24;
 
 pub enum CompiledStep {
-    Launch(Vec<SystemInstance>),
+    Launch {
+        systems: Vec<SystemInstance>,
+        configs: Vec<ConfigId>,
+    },
     Stage(usize),
 }
 
@@ -32,6 +35,7 @@ pub struct CompiledSchedule<C = World> {
     stages: Vec<StageDeclaration<C>>,
     steps: Vec<PlannedStep<C>>,
     edges: Vec<Edge>,
+    configs: BTreeMap<ConfigId, ConfigSource<C>>,
     pub written: BTreeSet<ColumnId>,
 }
 
@@ -187,6 +191,57 @@ fn check_initialized<C>(order: &[usize], graph: &Graph<'_, C>, world: &World) ->
 }
 
 impl<C> Schedule<C> {
+    fn instantiated(&self, stage: usize, world: &World) -> Result<Option<SystemInstance>> {
+        match &self.stages[stage].node {
+            Node::System {
+                spec, tiling: None, ..
+            } if spec.extent == Extent::Dispatched => Err(anyhow!(
+                "stage {} launches {}, which runs over no table; register it with tiled()",
+                self.stages[stage].name,
+                spec.name
+            )),
+            Node::System { instantiate, .. } => Ok(Some(instantiate(world))),
+            Node::Pipeline { .. } | Node::Host { .. } => Ok(None),
+        }
+    }
+
+    fn supplied(&self, systems: &[SystemInstance], world: &World) -> Result<Vec<ConfigId>> {
+        systems
+            .iter()
+            .flat_map(|instance| {
+                instance
+                    .spec
+                    .configs
+                    .iter()
+                    .map(|&config| (instance.spec.name, config))
+            })
+            .filter_map(|(system, config)| {
+                match (self.configs.contains_key(&config), world.supplies(config)) {
+                    (true, _) => Some(Ok(config)),
+                    (false, true) => None,
+                    (false, false) => Some(Err(anyhow!(
+                        "{system} needs the config {config}, but nothing supplies it"
+                    ))),
+                }
+            })
+            .collect::<Result<BTreeSet<_>>>()
+            .map(|configs| configs.into_iter().collect())
+    }
+
+    fn step(&self, stages: &[usize], world: &World) -> Result<CompiledStep> {
+        let systems = stages
+            .iter()
+            .filter_map(|&stage| self.instantiated(stage, world).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        Ok(match systems.is_empty() {
+            true => CompiledStep::Stage(stages[0]),
+            false => CompiledStep::Launch {
+                configs: self.supplied(&systems, world)?,
+                systems,
+            },
+        })
+    }
+
     pub fn compile(self, world: &World) -> Result<CompiledSchedule<C>> {
         let graph = Graph::new(&self.stages, &self.phases, self.conflicts)?;
         let order = graph.order()?;
@@ -198,30 +253,21 @@ impl<C> Schedule<C> {
             .into_iter()
             .map(|stages| {
                 let first = &self.stages[stages[0]];
-                let launches = stages
-                    .iter()
-                    .filter_map(|&stage| match &self.stages[stage].node {
-                        Node::System { instantiate, .. } => Some(instantiate(world)),
-                        Node::Pipeline { .. } | Node::Host { .. } => None,
-                    })
-                    .collect::<Vec<_>>();
-                PlannedStep {
-                    step: match launches.is_empty() {
-                        true => CompiledStep::Stage(stages[0]),
-                        false => CompiledStep::Launch(launches),
-                    },
+                Ok(PlannedStep {
+                    step: self.step(&stages, world)?,
                     cadence: first.cadence,
                     phase: first.phase,
                     gate: first.gate,
                     stages,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let edges = graph.edges.clone();
         Ok(CompiledSchedule {
             stages: self.stages,
             steps,
             edges,
+            configs: self.configs,
             written,
         })
     }
@@ -253,17 +299,41 @@ impl<C: Context> CompiledSchedule<C> {
             .try_for_each(|planned| self.run_planned(planned, context))
     }
 
+    pub fn run_stage(&self, name: &str, context: &mut C) -> Result<()> {
+        self.steps
+            .iter()
+            .find(|planned| {
+                planned
+                    .stages
+                    .iter()
+                    .any(|&stage| self.stages[stage].name == name)
+            })
+            .ok_or_else(|| anyhow!("no stage is named {name}"))
+            .and_then(|planned| self.run_planned(planned, context))
+    }
+
     fn run_planned(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
         let gated = planned.gate.map_or(Gating::Run, |gate| gate(context));
         match (planned.cadence.runs_on(context.day()), gated) {
-            (Gating::Run, Gating::Run) => self.run_step(&planned.step, context),
+            (Gating::Run, Gating::Run) => self.run_step(planned, context),
             _ => Ok(()),
         }
     }
 
-    fn run_step(&self, step: &CompiledStep, context: &mut C) -> Result<()> {
-        match step {
-            CompiledStep::Launch(systems) => context.launch(systems),
+    fn run_step(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
+        match &planned.step {
+            CompiledStep::Launch { systems, configs } => {
+                let configs = configs
+                    .iter()
+                    .map(|config| self.configs[config](context))
+                    .collect::<Result<_>>()?;
+                let tiling = self.stages[planned.stages[0]].node.tiling(context);
+                context.launch(StageLaunch {
+                    systems,
+                    configs,
+                    tiling,
+                })
+            }
             CompiledStep::Stage(stage) => match &self.stages[*stage].node {
                 Node::System { spec, .. } => Err(anyhow!("{} was never instantiated", spec.name)),
                 Node::Pipeline { plan, .. } => context.run_pipeline(plan),

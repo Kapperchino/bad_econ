@@ -412,40 +412,38 @@ mod tests {
     use bad_econ_compute::gpu::batch::{self, RecordTiles};
     use bad_econ_compute::parallel::scatter::{ScatterGroups, scatter_words};
     use bad_econ_compute::storage::tiles::{Row, RowMut};
-    use bad_econ_compute::system::{Kernel, Partitioning, RECORD, RECORD_WORD};
+    use bad_econ_compute::{
+        system,
+        system::{Config, Partitioning, RECORD, RECORD_WORD},
+    };
 
-    struct FormulaProbe;
-
-    #[cube]
-    impl Kernel for FormulaProbe {
-        type Input = RecordTiles;
-
-        fn execute(mut probe: RecordTiles, space: &Partitioning) {
-            let records = probe.records.tile(space);
-            let output = probe.output.tile_mut(space);
-            for group in space {
-                for unit in &group {
-                    if (unit.origin(RECORD) as u32) < probe.count {
-                        let case = Row::of(&records.at(&unit), RECORD_WORD);
-                        let grid = SpatialGrid {
-                            side: case.number(0usize),
-                            tile: case.number(1usize),
-                        };
-                        let actors = case.number(4usize);
-                        let segments = SpatialSegments::new(grid.cell_count(), actors);
-                        let mut result = RowMut::of(output.at(&unit));
-                        result.set_number(0usize, grid.cell_count());
-                        result.set_number(
-                            1usize,
-                            grid.cell_at(case.number(2usize), case.number(3usize)),
-                        );
-                        result.set_number(2usize, segments.segment(SpatialSegment::Actors));
-                        result.set_number(3usize, segments.segment(SpatialSegment::Firms));
-                        result.set_number(4usize, segments.discovery());
-                        result.set_number(5usize, segments.query_members());
-                        result.set_number(6usize, segments.query_offsets());
-                        result.set_number(7usize, scatter_words(actors, case.number(5usize)));
-                    }
+    #[system(raw)]
+    fn formula_probe(probe: Config<RecordTiles>, space: &Partitioning) {
+        let mut probe = probe.value;
+        let records = probe.records.tile(space);
+        let output = probe.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < probe.count {
+                    let case = Row::of(&records.at(&unit), RECORD_WORD);
+                    let grid = SpatialGrid {
+                        side: case.number(0usize),
+                        tile: case.number(1usize),
+                    };
+                    let actors = case.number(4usize);
+                    let segments = SpatialSegments::new(grid.cell_count(), actors);
+                    let mut result = RowMut::of(output.at(&unit));
+                    result.set_number(0usize, grid.cell_count());
+                    result.set_number(
+                        1usize,
+                        grid.cell_at(case.number(2usize), case.number(3usize)),
+                    );
+                    result.set_number(2usize, segments.segment(SpatialSegment::Actors));
+                    result.set_number(3usize, segments.segment(SpatialSegment::Firms));
+                    result.set_number(4usize, segments.discovery());
+                    result.set_number(5usize, segments.query_members());
+                    result.set_number(6usize, segments.query_offsets());
+                    result.set_number(7usize, scatter_words(actors, case.number(5usize)));
                 }
             }
         }
@@ -461,7 +459,7 @@ mod tests {
             [16, 64, 1023, 1023, 70_000, 900],
             [128, 8, 1023, 512, 1025, 5000],
         ];
-        let rows = batch::records::<FormulaProbe, [u32; 8], [u32; 6]>(&device, &cases)?;
+        let rows = batch::records::<_, [u32; 8], [u32; 6]>(&device, formula_probe, &cases)?;
         let expected = cases.map(|[side, tile, x, y, actors, keys]| {
             let grid = SpatialGrid { side, tile };
             let layout = SpatialIndexLayout {

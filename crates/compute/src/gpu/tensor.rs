@@ -2,13 +2,13 @@ use crate::system::WORD;
 use crate::{
     Device,
     storage::tiles::{CellMut, Words},
-    system::{Kernel, Partitioning, System, Tiling},
+    system,
+    system::{Config, Partitioning, Tiling, dispatch},
 };
 use burn::tensor::{DType, Shape};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
-
 
 pub fn same_buffer(recorded: &CubeTensor, current: &CubeTensor) -> bool {
     (
@@ -41,8 +41,9 @@ pub fn copy(device: &Device, source: &CubeTensor, target: &CubeTensor) {
 
 pub fn copy_contiguous(device: &Device, source: &CubeTensor, target: &CubeTensor) {
     let words = source.meta.num_elements();
-    ContiguousCopy::launch_tiled(
+    dispatch::<_, CopyTiles>(
         device,
+        copy_words,
         Tiling::over(WORD, words, device.workgroup()),
         |binder| CopyTilesLaunch {
             source: binder.bind(source, &[WORD], &[words]),
@@ -75,21 +76,16 @@ struct CopyTiles {
     count: u32,
 }
 
-struct ContiguousCopy;
-
-#[cube]
-impl Kernel for ContiguousCopy {
-    type Input = CopyTiles;
-
-    fn execute(mut input: CopyTiles, space: &Partitioning) {
-        let source = Words::of(&input.source.tile(space), WORD);
-        let target = input.target.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                let index = unit.origin(WORD) as u32;
-                if index < input.count {
-                    CellMut::of(target.at(&unit)).set(source.get(index));
-                }
+#[system(raw)]
+fn copy_words(input: Config<CopyTiles>, space: &Partitioning) {
+    let mut input = input.value;
+    let source = Words::of(&input.source.tile(space), WORD);
+    let target = input.target.tile_mut(space);
+    for group in space {
+        for unit in &group {
+            let index = unit.origin(WORD) as u32;
+            if index < input.count {
+                CellMut::of(target.at(&unit)).set(source.get(index));
             }
         }
     }

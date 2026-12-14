@@ -1,5 +1,4 @@
-use super::argument::Arguments;
-use bad_econ_compute::system::{MembersExpand, PartitioningExpand};
+use super::{Arguments, MembersExpand, PartitioningExpand};
 use cubecl::prelude::*;
 use std::{
     any::{Any, type_name},

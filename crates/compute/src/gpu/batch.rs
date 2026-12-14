@@ -2,7 +2,7 @@ use super::device::Device;
 use crate::system::{RECORD, RECORD_WORD, RESULT_WORD};
 use crate::{
     storage::layout::WORD_BYTES,
-    system::{Kernel, System, Tiling},
+    system::{System, Tiling, dispatch},
 };
 use anyhow::Result;
 use bytemuck::Pod;
@@ -16,8 +16,9 @@ pub struct RecordTiles {
     pub count: u32,
 }
 
-pub fn records<K: Kernel<Input = RecordTiles>, R: Pod, I: Pod>(
+pub fn records<S: System, R: Pod, I: Pod>(
     device: &Device,
+    system: S,
     records: &[I],
 ) -> Result<Vec<R>> {
     let count = records.len();
@@ -25,8 +26,9 @@ pub fn records<K: Kernel<Input = RecordTiles>, R: Pod, I: Pod>(
     let result_words = size_of::<R>() / WORD_BYTES;
     let input = device.record_tensor(records);
     let output = device.empty(count.max(1) * result_words);
-    K::launch_tiled(
+    dispatch::<_, RecordTiles>(
         device,
+        system,
         Tiling::over(RECORD, count, device.workgroup())
             .axis(RECORD_WORD, record_words)
             .axis(RESULT_WORD, result_words),

@@ -65,9 +65,9 @@ Each crate depends only on crates above it in this table. Every crate below `cor
 | Crate | Depends on | Role | Start reading at |
 | --- | --- | --- | --- |
 | `domain` | nothing | Scenarios, state, goods, checkpoints, observations and deterministic arithmetic. No GPU code. | `scenario.rs`, `state.rs`, `goods.rs`, `phase.rs` |
-| `compute` | domain | GPU device, kernel launching, parallel primitives, word storage and audited snapshots. | `gpu/device.rs`, `gpu/system.rs` |
+| `compute` | domain, macros | GPU device, the `#[system]` layer every kernel is written with, parallel primitives, word storage and audited snapshots. | `gpu/device.rs`, `system/` |
 | `macros` | nothing | The `#[table]`, `#[relation]`, `#[extension]`, `#[record]` and `#[system]` macros. | `table.rs`, `system.rs` |
-| `core` | compute, macros | Tables, systems, streams, operators and the schedule compiler. It knows nothing about households, firms or goods. `Clearing` matches any claims with any offers in bulk and `Ladder` repeats it from the nearest market outward. | `table/`, `system/`, `schedule/`, `operator/`, `world/` |
+| `core` | compute, macros | Tables, streams, operators and the schedule compiler, and the system parameters that read them. It knows nothing about households, firms or goods. `Clearing` matches any claims with any offers in bulk and `Ladder` repeats it from the nearest market outward. | `table/`, `system/`, `schedule/`, `operator/`, `world/` |
 | `analytics` | core, compute, domain | Input-output solver behind the `analyze` command. Independent of the simulation. | `request.rs` |
 | `world` | core | The `World` every subsystem shares, the `Actor` and `Firm` tables, the `Subsystem` trait, the GPU ledger view, configuration, the actor registry protocol, the commercial exchange layout and the transport contract. | `world.rs`, `subsystem.rs`, `state.rs`, `transport/` |
 | `cartage` | world | The road mode, `Roads`. | `road.rs`, `haulage.rs` |
@@ -134,6 +134,9 @@ Lower crates are re-exported upward so that kernel code can use short paths. `ag
 
 - Each subsystem registers its own named stages, such as `collect_loans` or `plan_production`, through a `schedule` function. `simulation/src/runtime/day.rs` collects them and compiles the schedule when the simulation starts.
 - Four anchor stages split each phase: `clear_faults`, `start_work`, `settle_work` and `check_faults`. `.within(phase, slot)` places a stage relative to them. `Slot::Prepare` is before the faults are cleared, `Open` is before the main work, `Main` is the work itself, and `Close` is after it.
+- A stage is a `#[system]`, or a host function when the work needs readbacks or several launches. The compiler knows which columns a system touches. A host stage made by `hosted_stage` counts as touching everything, so nothing moves across it.
+- `.config::<T>(source)` supplies the value that systems take as `Config<T>`. `tiled(system, tiling)` registers a `threads` or `raw` system with the tiling to launch it over. The schedule refuses to compile when a system's config or tiling is missing.
+- `.when(gate)` skips a stage on days when its gate says so. The rental stages use it while no landlord owns a business.
 - Stages that conflict and have no declared order keep the order they were registered in.
 - `cargo run --release -- explain-schedule` prints the compiled order and the reason for each step.
 
@@ -148,6 +151,7 @@ pub trait Subsystem {
 }
 ```
 
+- `Hosted` gives a stage the shared `World`, and `Hosts<R>` the `Turn` of one subsystem.
 - `hosted_stage` wraps a function over a `Turn`: the world, the subsystem's runtime, the trace setting and the phase evidence.
 - `preserve` saves or restores the subsystem's own audited buffers.
 - `record` writes the subsystem's part of a downloaded `State`.
@@ -169,7 +173,7 @@ pub trait Subsystem {
 | `AccountsDecisions` | Firms total revenue and review prices (`ActorDay::update_accounts`). | Enterprise distributes profits to owners. |
 | `Audit` | Transport closes its day. | The simulation observes, audits and commits registry changes. |
 
-In every phase the economy's `Prepare` slot sets the day's heating need from the weather and refreshes construction demand, and research enqueues its work in `Open` and after selected phases. The property and landlord kernels run alongside the per-actor step in the phases that have one.
+In every phase the economy's `Prepare` slot sets the day's heating need from the weather and refreshes construction demand, and research enqueues its work in `Open` and after selected phases. The property and landlord systems are stages of their own in `agents/src/property/`.
 
 The per-actor economy logic is in `economy/src/phases/mod.rs`. `EconomyRuntime::schedule` in `economy/src/runtime.rs` registers the stages of each phase.
 
@@ -256,7 +260,7 @@ The simulation uses Burn and CubeCL. Functions marked `#[cube]` are Rust that Cu
 
 ### Systems
 
-A system is a `#[system]` function together with the columns it touches. The macro generates its kernel, its bindings and its launch:
+Every kernel in the workspace is a `#[system]` function together with the columns it touches. The macro generates its kernel, its bindings and its launch:
 
 ```rust
 #[system(over = Actor, per = EachGood)]
@@ -273,18 +277,28 @@ pub fn land_deliveries(mut row: ActorRow, good: At<EachGood>, clock: Clock) {
 ```
 
 - `over = Table` runs once per row. With `per = Key` it runs once per row and key, and the keys of one row sit in adjacent lanes.
-- `threads` runs once per thread of a tiling that the caller supplies. `raw` gives the body the whole `Partitioning`, for kernels tuned by hand.
+- `threads` runs once per thread of a tiling that the caller supplies. `raw` gives the body the whole `Partitioning`, for kernels that bind tile tensors or walk the space themselves.
+- `Config<T>` is any launch argument, usually a struct of buffers and constants. `Members` is the position of a thread in its workgroup.
 - `#[access]` takes `reads`, `writes`, `faults`, `index`, and `every(Table)` for a system that chooses its columns at run time. Expanding a kernel that touches an undeclared column panics with the system and column name.
 - A kernel is expanded only when it is missing from the shader cache. To check declarations, set `CUBECL_ENVIRONMENT` to an unused name. `BAD_ECON_TRACK_WRITES=1` also compares the state before and after every launch. It is slow, and tests that cap readback bytes fail under it.
-- Economy systems take `Books`, `Control` and `Tables` from `world/src/host.rs` and are launched through `EconomyHost`.
+- Economy systems take `Books` and `Control` from `world/src/host.rs` and are launched through `EconomyHost` or by the schedule.
 
-The compute primitives still implement `Kernel` from `compute/src/gpu/system.rs` directly and are launched with `launch_tiled`. Both kinds describe their work with a `Tiling`:
+The layer is in `compute/src/system/`, below the tables, so the parallel primitives use it too. `core` adds the parameters that need a `World`: rows, streams, indexes, faults, `Clock` and `Draw`. A system that needs none of them is launched with `dispatch(device, system, tiling, input)`:
+
+```rust
+#[system(threads)]
+fn fill_keys(input: Config<KeyInput>, members: Members) { ... }
+
+dispatch::<_, KeyInput>(device, fill_keys, Tiling::whole(ITEMS, rows, width), |_| KeyInputLaunch { ... });
+```
+
+A `Tiling` describes the work:
 
 - `Tiling::over(dimension, extent, width)` describes the work: how many items, on which named dimension, in workgroups of which width.
 - `.axis(dimension, extent)` declares further dimensions of the bound buffers.
 - `.lanes(n)` launches several lanes per item.
 - `.indirect(dispatches, slot)` takes the dispatch count from a GPU buffer, so the CPU does not read a queue length back.
-- The closure receives a `Binder` that binds tensors to the dimensions the kernel indexes.
+- The `input` closure receives a `Binder` that binds tensors to the dimensions the kernel indexes.
 
 ### Storage
 
@@ -340,7 +354,7 @@ When the good or slot is only known at run time, `LedgerField` in `world/src/fie
 | Module | Holds |
 | --- | --- |
 | `gpu/device.rs`, `gpu/memory.rs`, `gpu/capabilities.rs` | The device, memory budget and backend capabilities. |
-| `gpu/system.rs` | `Kernel`, `System`, `Tiling`, `Binder` and the named dimensions. |
+| `system/` | `System`, `Config`, `Unit`, `Stage` and `dispatch`, `Tiling`, `Binder` and the named dimensions. |
 | `gpu/snapshot.rs`, `gpu/tensor.rs`, `gpu/control.rs`, `gpu/clear.rs` | Audited snapshots, tensor copies, control-word decoding, clearing. |
 | `gpu/random.rs`, `gpu/floats.rs`, `gpu/profiling.rs` | Kernel-side draws, float helpers, day-span timing. |
 | `parallel/` | Scans, reductions, sort, scatter, group, search. |

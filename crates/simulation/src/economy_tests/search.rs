@@ -1,5 +1,5 @@
 use bad_econ_compute::storage::flags::LATCH_WORD;
-use bad_econ_compute::system::Kernel;
+use bad_econ_compute::system::{Config, dispatch};
 use bad_econ_economy::flags::InputMarket;
 use bad_econ_economy::flags::MINIMUM_QUOTE_WORD;
 use bad_econ_economy::flags::SEARCHES_WORD;

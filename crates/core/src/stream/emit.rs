@@ -1,7 +1,7 @@
 use super::{Record, Words};
 use crate::system::{SystemParam, Unit};
 use cubecl::prelude::*;
-use std::marker::PhantomData;
+use std::{cell::Ref, marker::PhantomData};
 
 #[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
@@ -11,6 +11,23 @@ pub struct StreamInput {
     pub flags: u32,
     pub count_word: u32,
     pub base: u32,
+}
+
+impl StreamInputExpand {
+    pub fn record<R: Record>(unit: &Unit<'_>) -> R::ExpandType {
+        let stream = unit.arguments.read::<StreamInput>(unit.streams.input());
+        R::__expand_load(
+            unit.scope,
+            &stream.words,
+            stream.capacity,
+            unit.place().item,
+        )
+    }
+
+    fn emitted<'a>(unit: &Unit<'a>, record: &'static str) -> Ref<'a, Self> {
+        unit.arguments
+            .read::<StreamInput>(unit.streams.emitted(record))
+    }
 }
 
 #[derive(CubeType)]
@@ -44,6 +61,10 @@ impl<R: Record> Emit<R> {
 
 impl<R: Record> SystemParam for Emit<R> {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        Emit::<R>::__expand_over(unit.scope(), &unit.emitted(R::NAME), unit.item())
+        Emit::<R>::__expand_over(
+            unit.scope,
+            &StreamInputExpand::emitted(unit, R::NAME),
+            unit.place().item,
+        )
     }
 }

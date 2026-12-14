@@ -5,7 +5,8 @@ use crate::{
         flags::{FAULT_KINDS, FAULT_WORD},
         tiles::CellMut,
     },
-    system::{Kernel, Partitioning, System, Tiling},
+    system,
+    system::{Config, Partitioning, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -17,8 +18,9 @@ pub(super) fn clear_words(device: &Device, tensor: &CubeTensor, scope: ClearScop
 
 pub(super) fn fill_words(device: &Device, tensor: &CubeTensor, scope: ClearScope, value: u32) {
     let words = tensor.meta.num_elements();
-    ClearWords::launch_tiled(
+    dispatch::<_, ClearTiles>(
         device,
+        overwrite_words,
         Tiling::over(WORD, words, device.workgroup()),
         |binder| ClearTilesLaunch {
             words: binder.bind(tensor, &[WORD], &[words]),
@@ -44,20 +46,15 @@ struct ClearTiles {
     scope: ClearScope,
 }
 
-struct ClearWords;
-
-#[cube]
-impl Kernel for ClearWords {
-    type Input = ClearTiles;
-
-    fn execute(mut input: ClearTiles, space: &Partitioning) {
-        let words = input.words.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                let index = unit.origin(WORD) as u32;
-                if index < input.count && cleared(index, comptime!(input.scope)) {
-                    CellMut::of(words.at(&unit)).set(input.value);
-                }
+#[system(raw)]
+fn overwrite_words(input: Config<ClearTiles>, space: &Partitioning) {
+    let mut input = input.value;
+    let words = input.words.tile_mut(space);
+    for group in space {
+        for unit in &group {
+            let index = unit.origin(WORD) as u32;
+            if index < input.count && cleared(index, comptime!(input.scope)) {
+                CellMut::of(words.at(&unit)).set(input.value);
             }
         }
     }

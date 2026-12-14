@@ -47,10 +47,7 @@ mod tests {
                 state.set(Field::NutritionNeed, 0, 1000);
                 let mut simulation =
                     Simulation::from_state(scenario.clone(), state, device.clone())?;
-                simulation
-                    .subsystems
-                    .demography
-                    .age(&simulation.world.hosted()?)?;
+                simulation.run_stage("age_population")?;
                 let model = simulation.subsystems.demography.model;
                 let context = format!("{model:?}, {case:?}");
                 assert_eq!(
@@ -88,7 +85,7 @@ mod tests {
 
         let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
         for workgroup in [32, 256] {
-            let simulation = Simulation::new(
+            let mut simulation = Simulation::new(
                 scenario.clone(),
                 bad_econ_compute::testing::device(workgroup)?,
             )?;
@@ -129,18 +126,14 @@ mod tests {
             assert_eq!(grown, simulation.world.device.read(&fused.audited)?);
             let shared = fused.clone();
             assert!(Arc::ptr_eq(&shared.snapshot, &fused.snapshot));
-            fused.observe(&simulation.world.hosted()?)?;
+            let original = std::mem::replace(&mut simulation.subsystems.demography, fused.clone());
+            simulation.run_stage("observe_households")?;
             assert_eq!(
                 *shared.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Dirty,
             );
             assert_eq!(
-                *simulation
-                    .subsystems
-                    .demography
-                    .snapshot
-                    .lock()
-                    .expect("person snapshot state"),
+                *original.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Current,
             );
             shared.copy(&simulation.world.device, CopyDirection::Save);

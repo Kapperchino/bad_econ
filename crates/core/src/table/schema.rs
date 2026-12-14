@@ -1,5 +1,6 @@
 use super::{Column, ColumnId, ColumnSpan, Extents, KeyCount, TableLayout};
 use crate::policy::{Policy, PolicyEntry};
+use bad_econ_compute::system::{Reach, Touch};
 
 const ROW_ALIGNMENT: usize = 64;
 
@@ -86,6 +87,16 @@ pub struct TableSchema {
 }
 
 impl TableSchema {
+    pub fn touches(&self) -> Vec<Touch> {
+        self.columns
+            .iter()
+            .map(|column| Touch {
+                column: column.id,
+                reach: Reach::Any,
+            })
+            .collect()
+    }
+
     pub fn column(&self, id: ColumnId) -> Option<&ColumnSchema> {
         self.columns.iter().find(|column| column.id == id)
     }

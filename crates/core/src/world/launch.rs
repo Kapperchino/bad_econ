@@ -2,17 +2,16 @@ use super::{World, store::Wrote};
 use crate::{
     fault::{Faults, FaultsLaunch},
     index::IndexStore,
-    kernel::{BoundArgument, Stage},
     stream::{Counts, StreamStore, Words},
     system::{
-        ClockInput, ClockInputLaunch, Extent, Form, LaneMode, Lanes, StreamBindings, System,
-        SystemInstance,
+        ClockInput, ClockInputLaunch, ConfigId, Extent, Form, LaneMode, Lanes, StreamBindings,
+        System, SystemInstance,
     },
     table::{ColumnId, TableInput, TableInputLaunch, TableLayout},
 };
 use bad_econ_compute::{
     capabilities::{PlaneWidth, SIMDGROUP_WIDTH},
-    system::{AsBufferArg, Binder, ITEMS, Tiling},
+    system::{AsBufferArg, Binder, BoundArgument, ITEMS, Stage, Tiling},
 };
 use std::{
     any::TypeId,
@@ -244,15 +243,23 @@ impl World {
             .collect()
     }
 
-    pub fn launch_over(&self, instances: &[SystemInstance], streams: &StreamSet) {
-        let configs = instances
+    pub fn supplies(&self, config: ConfigId) -> bool {
+        self.configs.contains_key(&config)
+    }
+
+    pub(crate) fn own_configs(&self, instances: &[SystemInstance]) -> Vec<BoundArgument> {
+        instances
             .iter()
             .flat_map(|instance| &instance.spec.configs)
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|config| self.configs[config]())
-            .collect();
-        self.launch_bound(instances, streams, configs);
+            .filter_map(|config| self.configs.get(config))
+            .map(|argument| argument())
+            .collect()
+    }
+
+    pub fn launch_over(&self, instances: &[SystemInstance], streams: &StreamSet) {
+        self.launch_bound(instances, streams, self.own_configs(instances));
     }
 
     pub fn launch_bound(

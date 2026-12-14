@@ -8,6 +8,7 @@ use super::trades::TradeBook;
 use crate::{
     Ticks, record,
     stream::{Counts, FieldMarker, FieldSpan, Record, StreamStore},
+    system,
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -23,7 +24,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{equal, lt, minus, ticks, zero},
     },
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -312,26 +313,17 @@ impl PlaceInput {
     }
 }
 
-struct PlaceRows;
-
-#[cube]
-impl Kernel for PlaceRows {
-    type Input = PlaceInput;
-
-    fn execute(mut input: PlaceInput, space: &Partitioning) {
-        let count = input.counts.get(input.count_word);
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < count {
-                    let node = input.node(row);
-                    input.records.set(
-                        comptime!(input.fields.node.start) * input.capacity + row,
-                        node,
-                    );
-                }
-            }
-        }
+#[system(threads)]
+fn place_rows(input: Config<PlaceInput>, members: Members) {
+    let mut input = input.value;
+    let count = input.counts.get(input.count_word);
+    let row = members.item;
+    if row < count {
+        let node = input.node(row);
+        input.records.set(
+            comptime!(input.fields.node.start) * input.capacity + row,
+            node,
+        );
     }
 }
 
@@ -410,24 +402,15 @@ impl StallInput {
     }
 }
 
-struct SetStalls;
-
-#[cube]
-impl Kernel for SetStalls {
-    type Input = StallInput;
-
-    fn execute(mut input: StallInput, space: &Partitioning) {
-        let count = input.supply_counts.get(input.supply_count);
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < count {
-                    match comptime!(input.pass) {
-                        StallPass::Open => input.open(row),
-                        StallPass::Number => input.number(row),
-                    }
-                }
-            }
+#[system(threads)]
+fn set_stalls(input: Config<StallInput>, members: Members) {
+    let mut input = input.value;
+    let count = input.supply_counts.get(input.supply_count);
+    let row = members.item;
+    if row < count {
+        match comptime!(input.pass) {
+            StallPass::Open => input.open(row),
+            StallPass::Number => input.number(row),
         }
     }
 }
@@ -510,26 +493,17 @@ impl ChoiceInput {
     }
 }
 
-struct ChooseStalls;
-
-#[cube]
-impl Kernel for ChooseStalls {
-    type Input = ChoiceInput;
-
-    fn execute(mut input: ChoiceInput, space: &Partitioning) {
-        let count = input.want_counts.get(input.want_count);
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < count {
-                    let node = input.best(row);
-                    input.wants.set(
-                        comptime!(input.buyer.node.start) * input.want_capacity + row,
-                        node,
-                    );
-                }
-            }
-        }
+#[system(threads)]
+fn choose_stalls(input: Config<ChoiceInput>, members: Members) {
+    let mut input = input.value;
+    let count = input.want_counts.get(input.want_count);
+    let row = members.item;
+    if row < count {
+        let node = input.best(row);
+        input.wants.set(
+            comptime!(input.buyer.node.start) * input.want_capacity + row,
+            node,
+        );
     }
 }
 
@@ -559,54 +533,43 @@ struct ReturnInput {
     pass: ReturnPass,
 }
 
-struct ReturnRows;
-
-#[cube]
-impl Kernel for ReturnRows {
-    type Input = ReturnInput;
-
-    fn execute(mut input: ReturnInput, space: &Partitioning) {
-        let count = input.counts.get(input.count_word);
-        let words = comptime!(TICK_WORDS as u32);
-        for group in space {
-            for unit in &group {
-                let position = Members::of(space, &unit).item;
-                if position < count {
-                    let mut row = position;
-                    if comptime!(input.pass == ReturnPass::Leftover) {
-                        row = Grouped::new(input.items, input.region).item(&input.order, position);
-                    }
-                    let amount =
-                        comptime!(input.fields.amount.start) * input.capacity + row * words;
-                    if comptime!(input.pass == ReturnPass::Leftover) {
-                        let offered = input.offered.amount(
-                            comptime!(input.fields.amount.start) * input.capacity
-                                + position * words,
-                        );
-                        let traded = minus(offered, input.left.amount(position * words));
-                        let remaining = minus(input.records.amount(amount), traded);
-                        input.records.set_amount(amount, remaining);
-                        match comptime!(input.fields.budget) {
-                            Some(budget) => {
-                                let purse = comptime!(budget.start) * input.capacity + row * words;
-                                let kept = minus(
-                                    input.records.amount(purse),
-                                    input.spent.amount(position * words),
-                                );
-                                input.records.set_amount(purse, kept);
-                            }
-                            None => (),
-                        }
-                    }
-                    let owner = input
-                        .records
-                        .get(comptime!(input.fields.owner.start) * input.capacity + row);
-                    let left = input.records.amount(amount);
-                    input.by_owner.set_amount(owner * words, left);
-                    input.flags.set(row, u32::cast_from(!equal(left, zero())));
+#[system(threads)]
+fn return_rows(input: Config<ReturnInput>, members: Members) {
+    let mut input = input.value;
+    let count = input.counts.get(input.count_word);
+    let words = comptime!(TICK_WORDS as u32);
+    let position = members.item;
+    if position < count {
+        let mut row = position;
+        if comptime!(input.pass == ReturnPass::Leftover) {
+            row = Grouped::new(input.items, input.region).item(&input.order, position);
+        }
+        let amount = comptime!(input.fields.amount.start) * input.capacity + row * words;
+        if comptime!(input.pass == ReturnPass::Leftover) {
+            let offered = input
+                .offered
+                .amount(comptime!(input.fields.amount.start) * input.capacity + position * words);
+            let traded = minus(offered, input.left.amount(position * words));
+            let remaining = minus(input.records.amount(amount), traded);
+            input.records.set_amount(amount, remaining);
+            match comptime!(input.fields.budget) {
+                Some(budget) => {
+                    let purse = comptime!(budget.start) * input.capacity + row * words;
+                    let kept = minus(
+                        input.records.amount(purse),
+                        input.spent.amount(position * words),
+                    );
+                    input.records.set_amount(purse, kept);
                 }
+                None => (),
             }
         }
+        let owner = input
+            .records
+            .get(comptime!(input.fields.owner.start) * input.capacity + row);
+        let left = input.records.amount(amount);
+        input.by_owner.set_amount(owner * words, left);
+        input.flags.set(row, u32::cast_from(!equal(left, zero())));
     }
 }
 
@@ -629,32 +592,21 @@ struct OwnerInput {
     seller: FieldSpan,
 }
 
-struct NameOwners;
-
-#[cube]
-impl Kernel for NameOwners {
-    type Input = OwnerInput;
-
-    fn execute(mut input: OwnerInput, space: &Partitioning) {
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < input.capacity && input.flags.get(row) != 0 {
-                    let claim = comptime!(input.claim.start) * input.capacity + row;
-                    let offer = comptime!(input.offer.start) * input.capacity + row;
-                    let buyer = input.wants.get(
-                        comptime!(input.buyer.start) * input.want_capacity
-                            + input.trades.get(claim),
-                    );
-                    let seller = input.supplies.get(
-                        comptime!(input.seller.start) * input.supply_capacity
-                            + input.trades.get(offer),
-                    );
-                    input.trades.set(claim, buyer);
-                    input.trades.set(offer, seller);
-                }
-            }
-        }
+#[system(threads)]
+fn name_owners(input: Config<OwnerInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    if row < input.capacity && input.flags.get(row) != 0 {
+        let claim = comptime!(input.claim.start) * input.capacity + row;
+        let offer = comptime!(input.offer.start) * input.capacity + row;
+        let buyer = input
+            .wants
+            .get(comptime!(input.buyer.start) * input.want_capacity + input.trades.get(claim));
+        let seller = input
+            .supplies
+            .get(comptime!(input.seller.start) * input.supply_capacity + input.trades.get(offer));
+        input.trades.set(claim, buyer);
+        input.trades.set(offer, seller);
     }
 }
 
@@ -808,8 +760,9 @@ impl<'a> Queue<'a> {
             Places::Areas { node_of, .. } => node_of.clone(),
             _ => self.device.empty(1),
         };
-        PlaceRows::launch_tiled(
+        dispatch::<_, PlaceInput>(
             self.device,
+            place_rows,
             Tiling::whole(ITEMS, rows.capacity, self.device.workgroup()),
             |_| PlaceInputLaunch {
                 records: rows.records().buffer_arg(),
@@ -842,8 +795,9 @@ impl<'a> Queue<'a> {
             rows: StreamStore::new::<Supply>(self.device, "stalls", supplies.capacity, ROWS),
         };
         let launch = |pass| {
-            SetStalls::launch_tiled(
+            dispatch::<_, StallInput>(
                 self.device,
+                set_stalls,
                 Tiling::whole(ITEMS, supplies.capacity, self.device.workgroup()),
                 |_| StallInputLaunch {
                     supplies: supplies.records().buffer_arg(),
@@ -870,8 +824,9 @@ impl<'a> Queue<'a> {
     }
 
     fn choose(&self, rows: &StreamStore, stalls: &Stalls, fare: Fare, turn: Turn, choice: Choice) {
-        ChooseStalls::launch_tiled(
+        dispatch::<_, ChoiceInput>(
             self.device,
+            choose_stalls,
             Tiling::whole(ITEMS, rows.capacity, self.device.workgroup()),
             |_| ChoiceInputLaunch {
                 wants: rows.records().buffer_arg(),
@@ -897,8 +852,9 @@ impl<'a> Queue<'a> {
     fn give_back(&self, rows: &StreamStore, leftover: Option<Leftover<'_>>) {
         let unused = self.device.empty(1);
         let launch = |order, offered, left, spent, placed: GroupedOrder, pass| {
-            ReturnRows::launch_tiled(
+            dispatch::<_, ReturnInput>(
                 self.device,
+                return_rows,
                 Tiling::whole(ITEMS, rows.capacity, self.device.workgroup()),
                 |_| ReturnInputLaunch {
                     records: rows.records().buffer_arg(),
@@ -1151,8 +1107,9 @@ impl Ladder<'_> {
             fare: self.fare,
         }
         .run(device, demand.sorted(), supply.sorted(), &trades);
-        NameOwners::launch_tiled(
+        dispatch::<_, OwnerInput>(
             device,
+            name_owners,
             Tiling::whole(ITEMS, trades.capacity, device.workgroup()),
             |_| OwnerInputLaunch {
                 trades: trades.records().buffer_arg(),

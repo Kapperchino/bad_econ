@@ -1,6 +1,5 @@
-use bad_econ_compute::system::Kernel;
-use bad_econ_compute::system::System;
-use bad_econ_compute::system::Tiling;
+use bad_econ_compute::system::{Config, dispatch};
+use bad_econ_compute::{system, system::Tiling};
 use bad_econ_domain::CommercialAccount;
 use bad_econ_domain::commerce::PORTFOLIO_SLOTS;
 use bad_econ_domain::commerce::SETTLED_ORDERS;
@@ -33,7 +32,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use bad_econ_compute::storage::flags::CONTROL_WORDS;
-    use bad_econ_compute::system::Partitioning;
     use bad_econ_domain::{
         Experiment, FirmSeed, HouseholdSeed, Market, PerGood, Phase, PhaseEvidence, Population,
         Position, Scenario, Technique,
@@ -49,35 +47,25 @@ pub(crate) mod tests {
         amounts: Words,
     }
 
-    struct QuoteQuantities;
-
-    #[cube]
-    impl Kernel for QuoteQuantities {
-        type Input = QuoteQuantitiesInput;
-
-        fn execute(mut input: QuoteQuantitiesInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    let slot = members.item;
-                    if slot < input.amounts.len() {
-                        let row = slot * 6;
-                        let cash = ticks(input.inputs.get(row + 3), input.inputs.get(row + 4));
-                        let stock = ticks(input.inputs.get(row + 5), 0);
-                        input.amounts.set(
-                            slot,
-                            funded_quantity(
-                                input.inputs.get(row),
-                                input.inputs.get(row + 1),
-                                input.inputs.get(row + 2),
-                                cash,
-                                stock,
-                            )
-                            .extract(LOW_WORD),
-                        );
-                    }
-                }
-            }
+    #[system(threads)]
+    fn quote_quantities(input: Config<QuoteQuantitiesInput>, members: Members) {
+        let mut input = input.value;
+        let slot = members.item;
+        if slot < input.amounts.len() {
+            let row = slot * 6;
+            let cash = ticks(input.inputs.get(row + 3), input.inputs.get(row + 4));
+            let stock = ticks(input.inputs.get(row + 5), 0);
+            input.amounts.set(
+                slot,
+                funded_quantity(
+                    input.inputs.get(row),
+                    input.inputs.get(row + 1),
+                    input.inputs.get(row + 2),
+                    cash,
+                    stock,
+                )
+                .extract(LOW_WORD),
+            );
         }
     }
 
@@ -105,8 +93,9 @@ pub(crate) mod tests {
             expected.push(affordable.min(u128::from(stock)) as u32);
         }
         let output = device.empty(expected.len());
-        QuoteQuantities::launch_tiled(
+        dispatch::<_, QuoteQuantitiesInput>(
             &device,
+            quote_quantities,
             Tiling::whole(ITEMS, expected.len(), device.workgroup()),
             |_| QuoteQuantitiesInputLaunch {
                 inputs: (device.tensor(&inputs)).buffer_arg(),
@@ -125,34 +114,25 @@ pub(crate) mod tests {
         trades: Words,
     }
 
-    struct SettlePortfolio;
-
-    #[cube]
-    impl Kernel for SettlePortfolio {
-        type Input = SettlePortfolioInput;
-
-        fn execute(mut input: SettlePortfolioInput, space: &Partitioning) {
-            for group in space {
-                for _unit in &group {
-                    refresh_topology(&input.config, &mut input.tables, input.buyer);
-                    for row in 0..input.trades.len() / 3 {
-                        let trade = Trade {
-                            buyer: input.buyer,
-                            day: 90,
-                            quantity: ticks(1, 0),
-                            value: ticks(input.trades.get(row * 3 + 2), 0),
-                        };
-                        Relationship::record(
-                            &input.config,
-                            &mut input.tables,
-                            &trade,
-                            input.trades.get(row * 3 + 1),
-                            input.trades.get(row * 3),
-                            comptime!(SearchLanes::Single),
-                        );
-                    }
-                }
-            }
+    #[system(threads)]
+    fn settle_portfolio(input: Config<SettlePortfolioInput>) {
+        let mut input = input.value;
+        refresh_topology(&input.config, &mut input.tables, input.buyer);
+        for row in 0..input.trades.len() / 3 {
+            let trade = Trade {
+                buyer: input.buyer,
+                day: 90,
+                quantity: ticks(1, 0),
+                value: ticks(input.trades.get(row * 3 + 2), 0),
+            };
+            Relationship::record(
+                &input.config,
+                &mut input.tables,
+                &trade,
+                input.trades.get(row * 3 + 1),
+                input.trades.get(row * 3),
+                comptime!(SearchLanes::Single),
+            );
         }
     }
 
@@ -194,14 +174,17 @@ pub(crate) mod tests {
         let trades = device.tensor(&[
             tools, peers[3], 1, tools, peers[4], 50, bread, peers[4], 3, bread, peers[4], 4,
         ]);
-        SettlePortfolio::launch_tiled(&device, Tiling::whole(ITEMS, 1, 1), |_| {
-            SettlePortfolioInputLaunch {
+        dispatch::<_, SettlePortfolioInput>(
+            &device,
+            settle_portfolio,
+            Tiling::whole(ITEMS, 1, 1),
+            |_| SettlePortfolioInputLaunch {
                 config: simulation.world.economy.config.launch(),
                 tables: simulation.world.economy.config.commercial_tables(),
                 buyer: buyer as u32,
                 trades: trades.buffer_arg(),
-            }
-        });
+            },
+        );
         assert_eq!(
             device.read_range(
                 &simulation.world.economy.config.portfolios,
@@ -222,26 +205,17 @@ pub(crate) mod tests {
         good: u32,
     }
 
-    struct RecordMiss;
-
-    #[cube]
-    impl Kernel for RecordMiss {
-        type Input = RecordMissInput;
-
-        fn execute(mut input: RecordMissInput, space: &Partitioning) {
-            for group in space {
-                for _unit in &group {
-                    relationships::missed(
-                        &input.config,
-                        &mut input.tables,
-                        input.owner,
-                        input.peer,
-                        input.good,
-                        90,
-                    );
-                }
-            }
-        }
+    #[system(threads)]
+    fn record_miss(input: Config<RecordMissInput>) {
+        let mut input = input.value;
+        relationships::missed(
+            &input.config,
+            &mut input.tables,
+            input.owner,
+            input.peer,
+            input.good,
+            90,
+        );
     }
 
     #[test]
@@ -257,7 +231,7 @@ pub(crate) mod tests {
         let live = before.len() / 2;
         let peer = (first + live / PORTFOLIO_WORDS + 1) as u32;
         let tools = Good::Tools as u32;
-        RecordMiss::launch_tiled(&device, Tiling::whole(ITEMS, 1, 1), |_| {
+        dispatch::<_, RecordMissInput>(&device, record_miss, Tiling::whole(ITEMS, 1, 1), |_| {
             RecordMissInputLaunch {
                 config: simulation.world.economy.config.launch(),
                 tables: simulation.world.economy.config.commercial_tables(),
@@ -869,30 +843,21 @@ pub(crate) mod tests {
         broker: u32,
     }
 
-    struct SubmitProfiledQuote;
-
-    #[cube]
-    impl Kernel for SubmitProfiledQuote {
-        type Input = SubmitProfiledQuoteInput;
-
-        fn execute(mut input: SubmitProfiledQuoteInput, space: &Partitioning) {
-            for group in space {
-                for _unit in &group {
-                    mark(&input.config, &mut input.tables, input.buyer, input.broker);
-                    if input.parameters.matching_round == 0 {
-                        let mut totals = RequestTotals::none();
-                        totals.add(&input.config, &input.tables, input.buyer, input.broker);
-                        post_requests(
-                            &input.config,
-                            &mut input.tables,
-                            &mut input.control,
-                            input.broker,
-                            &totals,
-                            1u32,
-                        );
-                    }
-                }
-            }
+    #[system(threads)]
+    fn submit_profiled_quote(input: Config<SubmitProfiledQuoteInput>) {
+        let mut input = input.value;
+        mark(&input.config, &mut input.tables, input.buyer, input.broker);
+        if input.parameters.matching_round == 0 {
+            let mut totals = RequestTotals::none();
+            totals.add(&input.config, &input.tables, input.buyer, input.broker);
+            post_requests(
+                &input.config,
+                &mut input.tables,
+                &mut input.control,
+                input.broker,
+                &totals,
+                1u32,
+            );
         }
     }
 
@@ -953,16 +918,19 @@ pub(crate) mod tests {
                 Market::Input(Good::Tools),
                 sim.world.economy.config.actors as usize,
             )?;
-            SubmitProfiledQuote::launch_tiled(&device, Tiling::whole(ITEMS, 1, 1), |_| {
-                SubmitProfiledQuoteInputLaunch {
+            dispatch::<_, SubmitProfiledQuoteInput>(
+                &device,
+                submit_profiled_quote,
+                Tiling::whole(ITEMS, 1, 1),
+                |_| SubmitProfiledQuoteInputLaunch {
                     config: sim.world.economy.config.launch(),
                     tables: sim.world.economy.config.commercial_tables(),
                     parameters: params.launch(),
                     control: sim.world.economy.control.buffer_arg(),
                     buyer: buyer as u32,
                     broker: broker as u32,
-                }
-            });
+                },
+            );
             let forecast = device.read_range(
                 &sim.world.economy.config.portfolios,
                 row(broker) + REQUESTED_UNITS,
@@ -1042,15 +1010,7 @@ pub(crate) mod tests {
             initial.commercial_history[row + REQUESTED_ORDERS] = 2;
             initial.commercial_history[row + EXPECTED_FEES] = fees;
             let mut simulation = Simulation::from_state(scenario.clone(), initial, device.clone())?;
-            let parameters = simulation.markets_ref().context().first_round_parameters(
-                Phase::Proposal,
-                Market::Labor,
-                simulation.world.economy.config.actors as usize,
-            )?;
-            bad_econ_economy::phases::actors::advance(
-                &simulation.world.hosted()?,
-                parameters.phase,
-            );
+            simulation.run_stage("plan_production")?;
             let state = simulation.download()?;
             assert_eq!(
                 state.get(Field::Plan, broker) > 0,
@@ -1781,44 +1741,34 @@ pub(crate) mod tests {
         grants: Words,
     }
 
-    struct DeskWorkloads;
-
-    #[cube]
-    impl Kernel for DeskWorkloads {
-        type Input = DeskWorkloadsInput;
-
-        fn execute(mut input: DeskWorkloadsInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    let order = members.item;
-                    if order < 100 {
-                        let desk = BrokerLabor {
-                            capacity: 100,
-                            prior_orders: 0,
-                            minutes: 1,
-                            output: 1,
-                        };
-                        input
-                            .grants
-                            .set(order, desk.grant(u64::cast_from(order), order, 1));
-                        if order == 0 {
-                            input.grants.set(100u32, desk.grant(0, 0, 100));
-                            let shared = BrokerLabor {
-                                capacity: 100,
-                                prior_orders: 1,
-                                minutes: 60,
-                                output: 1,
-                            };
-                            input
-                                .grants
-                                .set(101u32, shared.administration(1, 44) as u32);
-                            input
-                                .grants
-                                .set(102u32, shared.administration(1, 45) as u32);
-                        }
-                    }
-                }
+    #[system(threads)]
+    fn desk_workloads(input: Config<DeskWorkloadsInput>, members: Members) {
+        let mut input = input.value;
+        let order = members.item;
+        if order < 100 {
+            let desk = BrokerLabor {
+                capacity: 100,
+                prior_orders: 0,
+                minutes: 1,
+                output: 1,
+            };
+            input
+                .grants
+                .set(order, desk.grant(u64::cast_from(order), order, 1));
+            if order == 0 {
+                input.grants.set(100u32, desk.grant(0, 0, 100));
+                let shared = BrokerLabor {
+                    capacity: 100,
+                    prior_orders: 1,
+                    minutes: 60,
+                    output: 1,
+                };
+                input
+                    .grants
+                    .set(101u32, shared.administration(1, 44) as u32);
+                input
+                    .grants
+                    .set(102u32, shared.administration(1, 45) as u32);
             }
         }
     }
@@ -1828,11 +1778,14 @@ pub(crate) mod tests {
     -> anyhow::Result<()> {
         let device = bad_econ_compute::testing::device(64)?;
         let grants = device.empty(103);
-        DeskWorkloads::launch_tiled(&device, Tiling::whole(ITEMS, 100, 64), |_| {
-            DeskWorkloadsInputLaunch {
+        dispatch::<_, DeskWorkloadsInput>(
+            &device,
+            desk_workloads,
+            Tiling::whole(ITEMS, 100, 64),
+            |_| DeskWorkloadsInputLaunch {
                 grants: grants.buffer_arg(),
-            }
-        });
+            },
+        );
         let amounts = device.read(&grants)?;
         assert_eq!(amounts[..100].iter().sum::<u32>(), 42);
         assert_eq!(&amounts[100..], &[84, 0, 1]);

@@ -1,4 +1,5 @@
 use super::{TableStore, World};
+use crate::system;
 use crate::table::{ColumnId, ColumnSpan};
 use bad_econ_compute::{
     Device,
@@ -8,7 +9,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{plus, ticks, zero},
     },
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -25,47 +26,37 @@ struct ColumnSumInput {
     span: ColumnSpan,
 }
 
-struct ColumnSum;
-
-#[cube]
-impl Kernel for ColumnSum {
-    type Input = ColumnSumInput;
-
-    fn execute(input: ColumnSumInput, space: &Partitioning) {
-        let mut partial = input.partial;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let outer = members.group / input.groups;
-                let block = members.group % input.groups;
-                let row = block * members.width + members.unit;
-                let mut tree = TickTree::new(zero(), &members);
-                let mut total = zero();
-                if outer < comptime!(input.span.outer) && row < input.rows {
-                    for inner in 0..comptime!(input.span.inner) {
-                        let key = outer * comptime!(input.span.inner) + inner;
-                        let at = (comptime!(input.span.start) + key * comptime!(input.span.words))
-                            * input.stride
-                            + row * comptime!(input.span.words);
-                        let value = match comptime!(input.span.words) {
-                            1 => ticks(input.table.get(at), 0),
-                            _ => input.table.amount(at),
-                        };
-                        let sum = plus(total, value);
-                        tree.faults.insert(sum.faults);
-                        total = sum.value;
-                    }
-                }
-                tree.values[members.unit as usize] = total;
-                WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
-                if members.unit == 0 && outer < comptime!(input.span.outer) {
-                    partial.set_amount(
-                        input.target + members.group * comptime!(TICK_WORDS as u32),
-                        tree.values[0],
-                    );
-                }
-            }
+#[system(threads)]
+fn sum_column(input: Config<ColumnSumInput>, members: Members) {
+    let input = input.value;
+    let mut partial = input.partial;
+    let outer = members.group / input.groups;
+    let block = members.group % input.groups;
+    let row = block * members.width + members.unit;
+    let mut tree = TickTree::new(zero(), &members);
+    let mut total = zero();
+    if outer < comptime!(input.span.outer) && row < input.rows {
+        for inner in 0..comptime!(input.span.inner) {
+            let key = outer * comptime!(input.span.inner) + inner;
+            let at = (comptime!(input.span.start) + key * comptime!(input.span.words))
+                * input.stride
+                + row * comptime!(input.span.words);
+            let value = match comptime!(input.span.words) {
+                1 => ticks(input.table.get(at), 0),
+                _ => input.table.amount(at),
+            };
+            let sum = plus(total, value);
+            tree.faults.insert(sum.faults);
+            total = sum.value;
         }
+    }
+    tree.values[members.unit as usize] = total;
+    WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
+    if members.unit == 0 && outer < comptime!(input.span.outer) {
+        partial.set_amount(
+            input.target + members.group * comptime!(TICK_WORDS as u32),
+            tree.values[0],
+        );
     }
 }
 
@@ -79,35 +70,24 @@ struct PartialSumInput {
     groups: u32,
 }
 
-struct PartialSum;
-
-#[cube]
-impl Kernel for PartialSum {
-    type Input = PartialSumInput;
-
-    fn execute(input: PartialSumInput, space: &Partitioning) {
-        let mut partial = input.partial;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let channel = members.group / input.groups;
-                let at = (members.group % input.groups) * members.width + members.unit;
-                let mut value = zero();
-                if channel < input.channels && at < input.blocks {
-                    value = partial.amount(
-                        input.source + (channel * input.blocks + at) * comptime!(TICK_WORDS as u32),
-                    );
-                }
-                let mut tree = TickTree::new(value, &members);
-                WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
-                if members.unit == 0 && channel < input.channels {
-                    partial.set_amount(
-                        input.target + members.group * comptime!(TICK_WORDS as u32),
-                        tree.values[0],
-                    );
-                }
-            }
-        }
+#[system(threads)]
+fn sum_partials(input: Config<PartialSumInput>, members: Members) {
+    let input = input.value;
+    let mut partial = input.partial;
+    let channel = members.group / input.groups;
+    let at = (members.group % input.groups) * members.width + members.unit;
+    let mut value = zero();
+    if channel < input.channels && at < input.blocks {
+        value = partial
+            .amount(input.source + (channel * input.blocks + at) * comptime!(TICK_WORDS as u32));
+    }
+    let mut tree = TickTree::new(value, &members);
+    WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
+    if members.unit == 0 && channel < input.channels {
+        partial.set_amount(
+            input.target + members.group * comptime!(TICK_WORDS as u32),
+            tree.values[0],
+        );
     }
 }
 
@@ -127,8 +107,9 @@ impl ColumnTotals {
         })
         .collect::<Vec<_>>();
         let words = device.empty(levels.iter().sum::<usize>() * channels * TICK_WORDS);
-        ColumnSum::launch_tiled(
+        dispatch::<_, ColumnSumInput>(
             device,
+            sum_column,
             Tiling::whole(ITEMS, channels * blocks * width, width as u32),
             |_| ColumnSumInputLaunch {
                 table: table.owned().buffer_arg(),
@@ -142,8 +123,9 @@ impl ColumnTotals {
         );
         let start = levels.iter().skip(1).fold(0, |source, &groups| {
             let target = source + blocks * channels * TICK_WORDS;
-            PartialSum::launch_tiled(
+            dispatch::<_, PartialSumInput>(
                 device,
+                sum_partials,
                 Tiling::whole(ITEMS, channels * groups * width, width as u32),
                 |_| PartialSumInputLaunch {
                     partial: words.buffer_arg(),

@@ -22,8 +22,9 @@ pub fn partition_point<P: SortedProbe>(probe: &P, start: u32, end: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::storage::tiles::{Row, RowMut, Words};
-    use crate::system::{
-        Kernel, Partitioning, RESULT_WORD, System, TARGET, TARGET_WORD, Tiling, VALUE,
+    use crate::{
+        system,
+        system::{Config, Partitioning, RESULT_WORD, TARGET, TARGET_WORD, Tiling, VALUE, dispatch},
     };
     use cubecl::tile::{Tile, TileTensor};
 
@@ -58,24 +59,19 @@ mod tests {
         count: u32,
     }
 
-    struct PartitionProbe;
-
-    #[cube]
-    impl Kernel for PartitionProbe {
-        type Input = PartitionTiles;
-
-        fn execute(mut input: PartitionTiles, space: &Partitioning) {
-            let values = input.values.tile(space);
-            let targets = input.targets.tile(space);
-            let output = input.output.tile_mut(space);
-            for group in space {
-                for unit in &group {
-                    if (unit.origin(TARGET) as u32) < input.count {
-                        let target = Row::of(&targets.at(&unit), TARGET_WORD).number(0usize);
-                        let mut result = RowMut::of(output.at(&unit));
-                        result.set_number(0usize, below(&values, input.value_count, target, 0u32));
-                        result.set_number(1usize, below(&values, input.value_count, target, 1u32));
-                    }
+    #[system(raw)]
+    fn partition_probe(input: Config<PartitionTiles>, space: &Partitioning) {
+        let mut input = input.value;
+        let values = input.values.tile(space);
+        let targets = input.targets.tile(space);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(TARGET) as u32) < input.count {
+                    let target = Row::of(&targets.at(&unit), TARGET_WORD).number(0usize);
+                    let mut result = RowMut::of(output.at(&unit));
+                    result.set_number(0usize, below(&values, input.value_count, target, 0u32));
+                    result.set_number(1usize, below(&values, input.value_count, target, 1u32));
                 }
             }
         }
@@ -89,8 +85,9 @@ mod tests {
         let output = device.empty(targets.len() * 2);
         let sorted = device.tensor(&values);
         let probes = device.tensor(&targets);
-        PartitionProbe::launch_tiled(
+        dispatch::<_, PartitionTiles>(
             &device,
+            partition_probe,
             Tiling::over(TARGET, targets.len(), device.workgroup())
                 .axis(TARGET_WORD, 1)
                 .axis(VALUE, values.len())

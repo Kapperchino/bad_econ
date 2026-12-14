@@ -1,0 +1,93 @@
+use super::{
+    Arguments, LaneMode, Lanes, Members, PartitioningExpand, StreamBindings, System, SystemSpec,
+    declared,
+};
+use cubecl::prelude::*;
+
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub struct Place {
+    pub thread: u32,
+    pub item: u32,
+    pub row: u32,
+    pub key: u32,
+    pub lane: u32,
+    pub width: u32,
+    pub group: u32,
+    pub present: bool,
+}
+
+#[cube]
+impl Place {
+    pub fn of(members: &Members, #[comptime] lanes: Lanes) -> Place {
+        let item = match comptime!(lanes) {
+            Lanes::Single => members.item,
+            _ => members.group,
+        };
+        Place {
+            thread: members.item,
+            item,
+            row: item,
+            key: 0u32,
+            lane: members.unit,
+            width: members.width,
+            group: members.group,
+            present: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Spread<'a> {
+    Thread(PlaceExpand),
+    Whole(&'a PartitioningExpand),
+}
+
+pub struct Unit<'a> {
+    pub scope: &'a Scope,
+    pub arguments: &'a Arguments,
+    pub streams: &'a StreamBindings,
+    pub spread: Spread<'a>,
+    pub lane_mode: LaneMode,
+    pub spec: &'a SystemSpec,
+}
+
+pub trait SystemParam: CubeType {
+    const TABLES: &'static [&'static str] = &[];
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType;
+}
+
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub struct RowId {
+    pub row: u32,
+}
+
+impl SystemParam for RowId {
+    fn fetch(unit: &Unit<'_>) -> RowIdExpand {
+        RowIdExpand {
+            row: unit.place().row,
+        }
+    }
+}
+
+impl Unit<'_> {
+    pub fn expand<S: System>(&self, system: &S) {
+        declared::expanding(self.spec, || system.expand(self));
+    }
+
+    pub fn place(&self) -> PlaceExpand {
+        match self.spread {
+            Spread::Thread(place) => place,
+            Spread::Whole(_) => panic!("{} runs as a whole kernel", self.spec.name),
+        }
+    }
+
+    pub fn space(&self) -> &PartitioningExpand {
+        match self.spread {
+            Spread::Whole(space) => space,
+            Spread::Thread(_) => panic!("{} runs one thread at a time", self.spec.name),
+        }
+    }
+}

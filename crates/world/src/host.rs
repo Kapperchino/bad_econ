@@ -1,21 +1,20 @@
 use crate::{
     buffers::DeviceEconomy,
-    configuration::{Configuration, EconomyConfig, MarketTables},
+    configuration::{Configuration, EconomyConfig},
     state::ActorTable,
     tables::{self, Actor, Firm},
 };
 use bad_econ_compute::Device;
 use bad_econ_compute::storage::{flags::FAULT_WORD, layout::TICK_WORDS, tiles::Words};
-use bad_econ_compute::system::{AsBufferArg, Binder, Tiling};
+use bad_econ_compute::system::{AsBufferArg, Binder, BoundArgument, Tiling};
 use bad_econ_core::{
     fault::{ArithmeticOverflow, Fault, FaultId, FaultKinds},
-    kernel::BoundArgument,
     policy::PolicyPlan,
+    schedule::{StageLaunch, StageTiling},
     system::{ConfigId, Moment, System, SystemParam, Unit},
     table::{Extents, Storage, Table, TableLayout, TableName, TableSchema},
     world::{HostedShape, Hosting, StreamSet, TableStore, World as CoreWorld},
 };
-use bad_econ_domain::enterprise::CommercialNetworks;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::{
@@ -83,7 +82,7 @@ impl SystemParam for Books {
     const TABLES: &'static [&'static str] = &[Actor::NAME];
 
     fn fetch(unit: &Unit<'_>) -> BooksExpand {
-        let arguments = unit.arguments();
+        let arguments = unit.arguments;
         BooksExpand {
             words: arguments.read::<Words>(Actor::NAME).clone_unchecked(),
             actors: arguments.read::<ActorTable>(PROFILE).clone_unchecked(),
@@ -100,37 +99,11 @@ pub struct Control {
 impl SystemParam for Control {
     fn fetch(unit: &Unit<'_>) -> ControlExpand {
         ControlExpand {
-            words: unit
-                .arguments()
-                .read::<Box<[u32]>>(CONTROL)
-                .clone_unchecked(),
+            words: unit.arguments.read::<Box<[u32]>>(CONTROL).clone_unchecked(),
         }
     }
 }
 
-#[derive(CubeType)]
-pub struct Tables {
-    pub market: MarketTables,
-}
-
-impl SystemParam for Tables {
-    fn fetch(unit: &Unit<'_>) -> TablesExpand {
-        TablesExpand {
-            market: unit
-                .arguments()
-                .read::<MarketTables>(TABLES)
-                .clone_unchecked(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TableAccess {
-    Market,
-    Commercial,
-}
-
-const TABLES: &str = "tables";
 const PROFILE: &str = "profile";
 const CONFIG: &str = "config";
 const CONTROL: &str = "control";
@@ -297,31 +270,7 @@ impl<'a> DeviceEconomy<'a> {
 
 impl EconomyHost<'_> {
     pub fn run<S: System>(&self, system: S) {
-        self.run_with(system, Vec::new());
-    }
-
-    pub fn run_with<S: System>(&self, system: S, configs: Vec<BoundArgument>) {
-        self.launch(&[self.core.instance(system)], configs);
-    }
-
-    pub fn commercial_access(&self) -> TableAccess {
-        match self.economy.config.commercial_networks {
-            CommercialNetworks::Enabled => TableAccess::Commercial,
-            CommercialNetworks::Disabled
-            | CommercialNetworks::Relationships
-            | CommercialNetworks::Information => TableAccess::Market,
-        }
-    }
-
-    pub fn run_trading<S: System>(&self, system: S, access: TableAccess) {
-        let tables = match access {
-            TableAccess::Market => self.economy.config.tables(),
-            TableAccess::Commercial => self.economy.config.commercial_tables(),
-        };
-        self.run_with(
-            system,
-            vec![BoundArgument::new::<MarketTables>(TABLES, tables)],
-        );
+        self.launch(&[self.core.instance(system)], Vec::new());
     }
 
     pub fn economy(&self) -> DeviceEconomy<'_> {
@@ -394,8 +343,22 @@ impl EconomyHost<'_> {
         instances: &[bad_econ_core::system::SystemInstance],
         configs: Vec<BoundArgument>,
     ) {
-        let arguments = configs.into_iter().chain(self.shared()).collect();
-        self.core
-            .launch_bound(instances, &StreamSet::none(&self.core), arguments);
+        self.launch_stage(StageLaunch {
+            systems: instances,
+            configs,
+            tiling: StageTiling::Extent,
+        });
+    }
+
+    pub fn launch_stage(&self, launch: StageLaunch<'_>) {
+        let arguments = launch.configs.into_iter().chain(self.shared()).collect();
+        let streams = StreamSet::none(&self.core);
+        match launch.tiling {
+            StageTiling::Extent => self.core.launch_bound(launch.systems, &streams, arguments),
+            StageTiling::Stated(tiling) => {
+                self.core
+                    .launch_tiled(launch.systems, &streams, arguments, tiling)
+            }
+        }
     }
 }

@@ -1,3 +1,4 @@
+use super::{SystemParam, Unit};
 use crate::storage::{layout::WORD_BYTES, words::ceildiv};
 use crate::{Device, capabilities::Backend};
 use burn_wgpu::CubeTensor;
@@ -59,13 +60,6 @@ pub const VALUE_WORD: Dimension = Dimension(41);
 pub const WORD: Dimension = Dimension(42);
 pub const WORK: Dimension = Dimension(43);
 
-#[cube]
-pub trait Kernel: Send + Sync + 'static {
-    type Input: LaunchArg;
-
-    fn execute(input: Self::Input, space: &Partitioning);
-}
-
 #[derive(CubeType, Clone)]
 pub struct Members {
     pub unit: u32,
@@ -85,6 +79,18 @@ impl Members {
             width,
             item,
             group: item / width,
+        }
+    }
+}
+
+impl SystemParam for Members {
+    fn fetch(unit: &Unit<'_>) -> MembersExpand {
+        let place = unit.place();
+        MembersExpand {
+            unit: place.lane,
+            width: place.width,
+            item: place.thread,
+            group: place.group,
         }
     }
 }
@@ -137,7 +143,7 @@ enum Dispatch {
     },
 }
 
-enum Route {
+pub(super) enum Route {
     Levels,
     Counted(CubeCount),
     Bounded { counts: BufferArg, offset: u32 },
@@ -295,7 +301,11 @@ impl Tiling {
         )
     }
 
-    fn launcher(&self, device: &Device, route: &Route) -> Launcher {
+    pub(super) fn route(&self, device: &Device) -> Route {
+        self.dispatch.route(device.capabilities.backend)
+    }
+
+    pub(super) fn launcher(&self, device: &Device, route: &Route) -> Launcher {
         let concrete = self.partitioning();
         let cube_count = match route {
             Route::Counted(count) => count.clone(),
@@ -323,7 +333,11 @@ pub fn word_count(tensor: &CubeTensor) -> usize {
     tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
 }
 
-impl Binder<'_> {
+impl<'a> Binder<'a> {
+    pub(super) fn over(launcher: &'a Launcher) -> Self {
+        Self { launcher }
+    }
+
     pub fn bind(
         &self,
         tensor: &CubeTensor,
@@ -401,59 +415,5 @@ impl Binder<'_> {
             .boundary(BoundaryPolicy::AnyExtent(Boundary::Zero))
             .build()
             .unwrap_or_else(|decline| panic!("kernel operand declined: {decline}"))
-    }
-}
-
-pub trait System: Kernel + Sized {
-    fn launch_tiled(
-        device: &Device,
-        tiling: Tiling,
-        input: impl FnOnce(&Binder<'_>) -> <Self::Input as LaunchArg>::RuntimeArg,
-    ) {
-        let route = tiling.dispatch.route(device.capabilities.backend);
-        let launcher = tiling.launcher(device, &route);
-        let input = input(&Binder {
-            launcher: &launcher,
-        });
-        match route {
-            Route::Levels | Route::Counted(_) => launch_tiles::launch::<Self>(
-                &device.client,
-                launcher.cube_count(),
-                launcher.cube_dim(),
-                input,
-                launcher.partitioning_arg(),
-            ),
-            Route::Bounded { counts, offset } => launch_tiles_bounded::launch::<Self>(
-                &device.client,
-                launcher.cube_count(),
-                launcher.cube_dim(),
-                input,
-                launcher.partitioning_arg(),
-                counts,
-                offset,
-            ),
-        }
-    }
-}
-
-impl<K: Kernel> System for K {}
-
-#[cube(launch)]
-fn launch_tiles<K: Kernel>(input: K::Input, space: Partitioning) {
-    K::execute(input, &space);
-}
-
-#[cube(launch)]
-fn launch_tiles_bounded<K: Kernel>(
-    input: K::Input,
-    space: Partitioning,
-    counts: &[u32],
-    offset: u32,
-) {
-    let work = comptime!(space.levels()[0].dimensions()[0]);
-    let group = space.walk().region(0usize).coord(work);
-    let active = counts[offset as usize] as usize * counts[offset as usize + 1] as usize;
-    if group < active {
-        K::execute(input, &space);
     }
 }

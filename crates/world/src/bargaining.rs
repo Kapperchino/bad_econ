@@ -417,10 +417,11 @@ mod tests {
     use bad_econ_compute::storage::layout::TICK_WORDS;
     use bad_econ_compute::storage::rows::{RecordView, word_layout};
     use bad_econ_compute::storage::tiles::Words;
-    use bad_econ_compute::system::{
-        AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling,
-    };
     use bad_econ_compute::{Device, gpu::control::ControlBuffer, storage::flags::FaultFlags};
+    use bad_econ_compute::{
+        system,
+        system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    };
     use bad_econ_domain::ledger::TickLayout;
 
     word_layout!(#[derive(Debug)] struct IncomeCase {
@@ -438,35 +439,26 @@ mod tests {
         control: Box<[u32]>,
     }
 
-    struct IncomeProbe;
-
-    #[cube]
-    impl Kernel for IncomeProbe {
-        type Input = IncomeProbeInput;
-
-        fn execute(mut probe: IncomeProbeInput, space: &Partitioning) {
-            let cases = probe.input.len() as usize / IncomeCase::WORDS;
-            for group in space {
-                for unit in &group {
-                    let id = Members::of(space, &unit).item as usize;
-                    if id < cases {
-                        let case = RecordView::at(&probe.input, id * IncomeCase::WORDS);
-                        let prior = case.amount(IncomeCase::PRIOR);
-                        let need = NetAmount {
-                            whole: case.amount(IncomeCase::WHOLE),
-                            remainder: case.number(IncomeCase::REMAINDER),
-                        };
-                        let gross = required_gross(
-                            prior,
-                            need,
-                            case.number(IncomeCase::DENOMINATOR),
-                            &probe.config,
-                            &mut probe.control,
-                        );
-                        probe.output.set_amount((id * TICK_WORDS) as u32, gross);
-                    }
-                }
-            }
+    #[system(threads)]
+    fn income_probe(probe: Config<IncomeProbeInput>, members: Members) {
+        let mut probe = probe.value;
+        let cases = probe.input.len() as usize / IncomeCase::WORDS;
+        let id = members.item as usize;
+        if id < cases {
+            let case = RecordView::at(&probe.input, id * IncomeCase::WORDS);
+            let prior = case.amount(IncomeCase::PRIOR);
+            let need = NetAmount {
+                whole: case.amount(IncomeCase::WHOLE),
+                remainder: case.number(IncomeCase::REMAINDER),
+            };
+            let gross = required_gross(
+                prior,
+                need,
+                case.number(IncomeCase::DENOMINATOR),
+                &probe.config,
+                &mut probe.control,
+            );
+            probe.output.set_amount((id * TICK_WORDS) as u32, gross);
         }
     }
 
@@ -560,8 +552,9 @@ mod tests {
         let output = device.empty(cases.len() * 2);
         let config = fixture.configuration(&device)?;
         let control = ControlBuffer::new(&device);
-        IncomeProbe::launch_tiled(
+        dispatch::<_, IncomeProbeInput>(
             &device,
+            income_probe,
             Tiling::whole(ITEMS, cases.len(), device.workgroup()),
             |_| IncomeProbeInputLaunch {
                 input: input.buffer_arg(),
@@ -599,38 +592,29 @@ mod tests {
         control: Box<[u32]>,
     }
 
-    struct WageProbe;
-
-    #[cube]
-    impl Kernel for WageProbe {
-        type Input = WageProbeInput;
-
-        fn execute(mut probe: WageProbeInput, space: &Partitioning) {
-            let cases = probe.input.len() as usize / WageCase::WORDS;
-            for group in space {
-                for unit in &group {
-                    let id = Members::of(space, &unit).item as usize;
-                    if id < cases {
-                        let case = RecordView::at(&probe.input, id * WageCase::WORDS);
-                        let mut faults = KernelFaults::none();
-                        let quote = KernelWageBounds {
-                            legal: case.amount(WageCase::LEGAL),
-                            gross_needed: case.amount(WageCase::GROSS),
-                            funded: case.amount(WageCase::FUNDED),
-                            payable_hours: case.number(WageCase::HOURS),
-                            quantum: case.number(WageCase::QUANTUM),
-                        }
-                        .quote(&mut faults);
-                        faults.record(&mut probe.control);
-                        probe
-                            .output
-                            .set_amount((id * 2 * TICK_WORDS) as u32, quote.minimum);
-                        probe
-                            .output
-                            .set_amount(((id * 2 + 1) * TICK_WORDS) as u32, quote.maximum);
-                    }
-                }
+    #[system(threads)]
+    fn wage_probe(probe: Config<WageProbeInput>, members: Members) {
+        let mut probe = probe.value;
+        let cases = probe.input.len() as usize / WageCase::WORDS;
+        let id = members.item as usize;
+        if id < cases {
+            let case = RecordView::at(&probe.input, id * WageCase::WORDS);
+            let mut faults = KernelFaults::none();
+            let quote = KernelWageBounds {
+                legal: case.amount(WageCase::LEGAL),
+                gross_needed: case.amount(WageCase::GROSS),
+                funded: case.amount(WageCase::FUNDED),
+                payable_hours: case.number(WageCase::HOURS),
+                quantum: case.number(WageCase::QUANTUM),
             }
+            .quote(&mut faults);
+            faults.record(&mut probe.control);
+            probe
+                .output
+                .set_amount((id * 2 * TICK_WORDS) as u32, quote.minimum);
+            probe
+                .output
+                .set_amount(((id * 2 + 1) * TICK_WORDS) as u32, quote.maximum);
         }
     }
 
@@ -663,8 +647,9 @@ mod tests {
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * 2 * TICK_WORDS);
         let control = ControlBuffer::new(&device);
-        WageProbe::launch_tiled(
+        dispatch::<_, WageProbeInput>(
             &device,
+            wage_probe,
             Tiling::whole(ITEMS, cases.len(), device.workgroup()),
             |_| WageProbeInputLaunch {
                 input: input.buffer_arg(),

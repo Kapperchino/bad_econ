@@ -1,11 +1,12 @@
 use crate::stream::{Counts, DISPATCH_GROUPS, FieldSpan, Record, StreamStore};
+use crate::system;
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::device::WordRange,
     parallel::group::{Grouped, GroupedOrder, KeyGroups},
     storage::{tiles::Words, words::ceildiv},
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 use std::sync::Arc;
@@ -28,36 +29,26 @@ struct KeyInput {
     key: OrderKey,
 }
 
-struct FillKeys;
-
-#[cube]
-impl Kernel for FillKeys {
-    type Input = KeyInput;
-
-    fn execute(input: KeyInput, space: &Partitioning) {
-        let mut keys = input.keys;
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < input.capacity {
-                    let stored = match comptime!(input.key) {
-                        OrderKey::Emitted => input.source.get(row),
-                        OrderKey::Field(field) => {
-                            let value = input.source.get(
-                                comptime!(field.start) * input.capacity
-                                    + row * comptime!(field.words),
-                            );
-                            select(
-                                row < input.counts.get(input.count_word),
-                                min(value, input.limit) + 1,
-                                0u32,
-                            )
-                        }
-                    };
-                    keys.set(row, stored);
-                }
+#[system(threads)]
+fn fill_keys(input: Config<KeyInput>, members: Members) {
+    let input = input.value;
+    let mut keys = input.keys;
+    let row = members.item;
+    if row < input.capacity {
+        let stored = match comptime!(input.key) {
+            OrderKey::Emitted => input.source.get(row),
+            OrderKey::Field(field) => {
+                let value = input
+                    .source
+                    .get(comptime!(field.start) * input.capacity + row * comptime!(field.words));
+                select(
+                    row < input.counts.get(input.count_word),
+                    min(value, input.limit) + 1,
+                    0u32,
+                )
             }
-        }
+        };
+        keys.set(row, stored);
     }
 }
 
@@ -77,61 +68,52 @@ struct GatherInput {
     fields: Arc<[FieldSpan]>,
 }
 
-struct Gather;
-
-#[cube]
-impl Kernel for Gather {
-    type Input = GatherInput;
-
-    fn execute(input: GatherInput, space: &Partitioning) {
-        let order = Grouped::new(input.items, input.region);
-        let count = min(order.count(&input.order), input.target_capacity);
-        let mut target = input.target;
-        let mut counts = input.counts;
-        for group in space {
-            for unit in &group {
-                let position = Members::of(space, &unit).item;
-                if position < count {
-                    let row = order.item(&input.order, position);
-                    #[unroll]
-                    for at in 0..comptime!(input.fields.len()) {
-                        let field = comptime!(input.fields[at]);
-                        #[unroll]
-                        for word in 0..comptime!(field.words) {
-                            let value = input.source.get(
-                                comptime!(field.start) * input.source_capacity
-                                    + row * comptime!(field.words)
-                                    + word,
-                            );
-                            target.set(
-                                comptime!(field.start) * input.target_capacity
-                                    + position * comptime!(field.words)
-                                    + word,
-                                value,
-                            );
-                        }
-                    }
-                }
-                if position == 0 {
-                    let groups = ceildiv(count, input.span);
-                    let wide = groups > comptime!(DISPATCH_GROUPS);
-                    counts.set(input.count_word, count);
-                    counts.set(
-                        input.count_word + 1,
-                        select(wide, comptime!(DISPATCH_GROUPS), groups),
-                    );
-                    counts.set(
-                        input.count_word + 2,
-                        select(
-                            count == 0,
-                            0u32,
-                            ceildiv(groups, comptime!(DISPATCH_GROUPS)),
-                        ),
-                    );
-                    counts.set(input.count_word + 3, u32::cast_from(count > 0));
-                }
+#[system(threads)]
+fn gather_rows(input: Config<GatherInput>, members: Members) {
+    let input = input.value;
+    let order = Grouped::new(input.items, input.region);
+    let count = min(order.count(&input.order), input.target_capacity);
+    let mut target = input.target;
+    let mut counts = input.counts;
+    let position = members.item;
+    if position < count {
+        let row = order.item(&input.order, position);
+        #[unroll]
+        for at in 0..comptime!(input.fields.len()) {
+            let field = comptime!(input.fields[at]);
+            #[unroll]
+            for word in 0..comptime!(field.words) {
+                let value = input.source.get(
+                    comptime!(field.start) * input.source_capacity
+                        + row * comptime!(field.words)
+                        + word,
+                );
+                target.set(
+                    comptime!(field.start) * input.target_capacity
+                        + position * comptime!(field.words)
+                        + word,
+                    value,
+                );
             }
         }
+    }
+    if position == 0 {
+        let groups = ceildiv(count, input.span);
+        let wide = groups > comptime!(DISPATCH_GROUPS);
+        counts.set(input.count_word, count);
+        counts.set(
+            input.count_word + 1,
+            select(wide, comptime!(DISPATCH_GROUPS), groups),
+        );
+        counts.set(
+            input.count_word + 2,
+            select(
+                count == 0,
+                0u32,
+                ceildiv(groups, comptime!(DISPATCH_GROUPS)),
+            ),
+        );
+        counts.set(input.count_word + 3, u32::cast_from(count > 0));
     }
 }
 
@@ -169,8 +151,9 @@ impl Ordering {
             OrderKey::Emitted => stream.flags(),
             OrderKey::Field(_) => stream.records(),
         };
-        FillKeys::launch_tiled(
+        dispatch::<_, KeyInput>(
             device,
+            fill_keys,
             Tiling::whole(ITEMS, stream.capacity, device.workgroup()),
             |_| KeyInputLaunch {
                 source: source.buffer_arg(),
@@ -194,8 +177,9 @@ pub(super) fn reorder<R: Record>(
     source: &StreamStore,
     target: &StreamStore,
 ) {
-    Gather::launch_tiled(
+    dispatch::<_, GatherInput>(
         device,
+        gather_rows,
         Tiling::whole(ITEMS, target.capacity, device.workgroup()),
         |_| GatherInputLaunch {
             order: ordering.groups.buffer.buffer_arg(),

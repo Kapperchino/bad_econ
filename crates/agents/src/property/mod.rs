@@ -6,22 +6,24 @@ use crate::*;
 use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use bad_econ_compute::storage::rows::RecordView;
 use bad_econ_core::{
+    schedule::{Schedule, tiled},
     system,
     system::{Config, RowId},
 };
 use bad_econ_domain::{
-    Economy,
+    Economy, Scenario,
     codes::word_codes,
-    enterprise::EnterpriseModel,
+    enterprise::{EnterpriseModel, HouseholdProduction},
     food::WheatHusbandry,
     industry::ProductionScale,
     property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
+    subsystem::{Hosted, Placed, Slot},
     tables::{Actor, actor},
+    world::World,
 };
-use burn_wgpu::CubeTensor;
 
 const CONSOLIDATION_WORKGROUP: usize = 256;
 
@@ -97,7 +99,7 @@ fn allocate_land(books: Books, mut control: Control, members: Members) {
         used
     )
 )]
-fn build_property(id: RowId, books: Books, mut control: Control) {
+pub fn build_property(id: RowId, books: Books, mut control: Control) {
     let mut economy = EconomyView::of(&books);
     PropertySite::new(id.row).construct(&mut economy, &mut control.words);
 }
@@ -137,36 +139,49 @@ fn consolidate_farms(
     );
 }
 
-pub fn launch(host: &EconomyHost<'_>, spatial: &CubeTensor, phase: Phase) {
-    let config = host.config();
-    match (
-        config.property,
-        phase,
+pub fn schedule_regions<C: Hosted>(schedule: &mut Schedule<C>, scenario: &Scenario) {
+    scenario.config().property.iter().for_each(|_| {
+        schedule
+            .stage("register_property", register_property)
+            .within(Phase::Opening, Slot::Main)
+            .stage(
+                "allocate_land",
+                tiled(allocate_land, |context: &C| {
+                    let World {
+                        device, economy, ..
+                    } = context.world();
+                    let words = economy.config.property_regions.meta.num_elements();
+                    Tiling::whole(
+                        ITEMS,
+                        words / PropertyRegionRecord::WORDS,
+                        device.workgroup(),
+                    )
+                }),
+            )
+            .within(Phase::Opening, Slot::Main);
+    });
+}
+
+pub fn schedule_consolidation<C: Hosted>(schedule: &mut Schedule<C>, scenario: &Scenario) {
+    let config = scenario.config();
+    if let (None, Economy::Industrial, HouseholdProduction::Available { .. }) = (
+        &config.property,
         config.economy,
-        config.home_production,
+        &config.household_production,
     ) {
-        (PropertyModel::Regional, Phase::Opening, _, _) => {
-            let regions = config.property_regions.meta.num_elements() / PropertyRegionRecord::WORDS;
-            host.run(register_property);
-            host.run_tiled(
-                allocate_land,
-                Tiling::whole(ITEMS, regions, host.device().workgroup()),
-            );
-        }
-        (_, Phase::PhysicalClose, _, _) => host.run(build_property),
-        (
-            PropertyModel::Implicit,
-            Phase::AccountsDecisions,
-            Economy::Industrial,
-            HomeProduction::Available,
-        ) => host.dispatch::<_, LandIndex>(
-            consolidate_farms,
-            Tiling::whole(ITEMS, 1, CONSOLIDATION_WORKGROUP as u32),
-            |_| LandIndexLaunch {
-                spatial: spatial.buffer_arg(),
-            },
-        ),
-        _ => {}
+        schedule
+            .config::<LandIndex>(|context: &mut C| {
+                Ok(LandIndexLaunch {
+                    spatial: context.world().economy.spatial.buffer_arg(),
+                })
+            })
+            .stage(
+                "consolidate_farms",
+                tiled(consolidate_farms, |_: &C| {
+                    Tiling::whole(ITEMS, 1, CONSOLIDATION_WORKGROUP as u32)
+                }),
+            )
+            .within(Phase::AccountsDecisions, Slot::Main);
     }
 }
 

@@ -6,16 +6,17 @@ use crate::{
     pipeline::{Allocating, Pipeline},
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
     record, relation,
-    schedule::{Cadence, ConflictRule, HostStage, StageAccess},
+    schedule::{Cadence, ConflictRule, HostStage, StageAccess, tiled},
     stream::{Emit, Granted},
     system,
-    system::{Clock, Draw, Purpose},
+    system::{Clock, Config, Draw, Purpose},
     table,
     table::{Link, Ref},
 };
 use anyhow::Result;
 use bad_econ_compute::{
     storage::words::{lt, ticks, times, zero},
+    system::{ITEMS, Members, Tiling},
     testing::device,
 };
 use cubecl::prelude::*;
@@ -633,4 +634,76 @@ fn modules_meet_at_anchor_stages_inside_each_phase() -> Result<()> {
         [["wake"], ["clear"], ["work"], ["eat"], ["clear"], ["late"]]
     );
     Ok(())
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct Quota {
+    staff: u32,
+}
+
+#[system(over = Household)]
+#[access(writes(staff))]
+fn assign_staff(mut row: HouseholdRow, quota: Config<Quota>) {
+    row.set_staff(quota.value.staff);
+}
+
+const PROMOTED: u32 = 10;
+
+#[system(threads)]
+#[access(writes(Household::staff))]
+fn promote(households: Households, members: Members) {
+    if members.item < comptime!(PROMOTED) {
+        let mut row = households.at(Ref::<Household>::new(members.item));
+        let staff = row.staff();
+        row.set_staff(staff + 100);
+    }
+}
+
+#[test]
+fn a_schedule_supplies_configs_and_tilings_to_its_systems_on_gpu() -> Result<()> {
+    let mut world = scheduled(|world| {
+        world
+            .schedule()
+            .resolve_conflicts(ConflictRule::Registration)
+            .config::<Quota>(|world: &mut World| {
+                Ok(QuotaLaunch {
+                    staff: world.moment.day + 7,
+                })
+            })
+            .stage("assign_staff", assign_staff)
+            .stage(
+                "promote",
+                tiled(promote, |world: &World| {
+                    Tiling::whole(ITEMS, PROMOTED as usize, world.device.workgroup())
+                }),
+            );
+    })?;
+    world.open()?;
+    for day in 0..2 {
+        world.advance()?;
+        let households = world.download::<Household, HouseholdMirror>()?;
+        assert!((0..HOUSEHOLDS).all(|row| {
+            let promotion = u32::from(row < PROMOTED as usize) * 100;
+            households.staff(row) == day + 7 + promotion
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_compiler_refuses_systems_it_cannot_launch() {
+    let unsupplied = refusal(scheduled(|world| {
+        world.schedule().stage("assign_staff", assign_staff);
+    }));
+    assert_eq!(
+        unsupplied,
+        "assign_staff needs the config Quota, but nothing supplies it"
+    );
+    let untiled = refusal(scheduled(|world| {
+        world.schedule().stage("promotions", promote);
+    }));
+    assert_eq!(
+        untiled,
+        "stage promotions launches promote, which runs over no table; register it with tiled()"
+    );
 }

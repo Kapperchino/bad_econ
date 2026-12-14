@@ -3,13 +3,14 @@ use crate::{
     fault::{DanglingReference, FaultId, Faults, FaultsLaunch},
     pipeline::{CompiledPipeline, Pipeline},
     stream::{Counts, FieldSpan, Record, RecordLoad, Words},
+    system,
     system::{StreamBinding, StreamBindings, System, SystemInstance},
     table::{Column, ColumnLoad, ColumnSpan, Link, Ref, Removal, TableName},
 };
 use anyhow::Result;
 use bad_econ_compute::{
     parallel::{ScanHierarchy, scan},
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System as Launch, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -143,31 +144,22 @@ struct FateInput {
     pass: FatePass,
 }
 
-struct DecideFates;
-
-#[cube]
-impl Kernel for DecideFates {
-    type Input = FateInput;
-
-    fn execute(input: FateInput, space: &Partitioning) {
-        let mut fates = input.fates;
-        let mut places = input.places;
-        for group in space {
-            for unit in &group {
-                let item = Members::of(space, &unit).item;
-                match comptime!(input.pass) {
-                    FatePass::Mark => {
-                        if item < input.counts.get(input.count_word) {
-                            let heir = input.records.get(input.capacity + item);
-                            fates.set(input.records.get(item), heir + 1);
-                        }
-                    }
-                    FatePass::Survive => {
-                        if item < input.rows {
-                            places.set(item, u32::cast_from(fates.get(item) == 0));
-                        }
-                    }
-                }
+#[system(threads)]
+fn decide_fates(input: Config<FateInput>, members: Members) {
+    let input = input.value;
+    let mut fates = input.fates;
+    let mut places = input.places;
+    let item = members.item;
+    match comptime!(input.pass) {
+        FatePass::Mark => {
+            if item < input.counts.get(input.count_word) {
+                let heir = input.records.get(input.capacity + item);
+                fates.set(input.records.get(item), heir + 1);
+            }
+        }
+        FatePass::Survive => {
+            if item < input.rows {
+                places.set(item, u32::cast_from(fates.get(item) == 0));
             }
         }
     }
@@ -186,37 +178,23 @@ struct MoveInput {
     span: ColumnSpan,
 }
 
-struct MoveRows;
-
-#[cube]
-impl Kernel for MoveRows {
-    type Input = MoveInput;
-
-    fn execute(input: MoveInput, space: &Partitioning) {
-        let mut target = input.target;
-        for group in space {
-            for unit in &group {
-                let row = Members::of(space, &unit).item;
-                if row < input.rows && input.fates.get(row) == 0 {
-                    let place = input.places.get(row) - 1;
-                    for key in 0..comptime!(input.span.outer * input.span.inner) {
-                        let column =
-                            comptime!(input.span.start) + key * comptime!(input.span.words);
-                        #[unroll]
-                        for word in 0..comptime!(input.span.words) {
-                            target.set(
-                                column * input.target_stride
-                                    + place * comptime!(input.span.words)
-                                    + word,
-                                input.source.get(
-                                    column * input.source_stride
-                                        + row * comptime!(input.span.words)
-                                        + word,
-                                ),
-                            );
-                        }
-                    }
-                }
+#[system(threads)]
+fn move_rows(input: Config<MoveInput>, members: Members) {
+    let input = input.value;
+    let mut target = input.target;
+    let row = members.item;
+    if row < input.rows && input.fates.get(row) == 0 {
+        let place = input.places.get(row) - 1;
+        for key in 0..comptime!(input.span.outer * input.span.inner) {
+            let column = comptime!(input.span.start) + key * comptime!(input.span.words);
+            #[unroll]
+            for word in 0..comptime!(input.span.words) {
+                target.set(
+                    column * input.target_stride + place * comptime!(input.span.words) + word,
+                    input.source.get(
+                        column * input.source_stride + row * comptime!(input.span.words) + word,
+                    ),
+                );
             }
         }
     }
@@ -237,46 +215,37 @@ struct RelinkInput {
     removal: Removal,
 }
 
-struct Relink;
-
-#[cube]
-impl Kernel for Relink {
-    type Input = RelinkInput;
-
-    fn execute(mut input: RelinkInput, space: &Partitioning) {
-        let keys = comptime!(input.span.outer * input.span.inner);
-        for group in space {
-            for unit in &group {
-                let item = Members::of(space, &unit).item;
-                let row = item % input.rows;
-                let key = item / input.rows;
-                let at = (comptime!(input.span.start) + key) * input.stride + row;
-                if key < keys && input.table.get(at) > 0 {
-                    let linked = input.table.get(at) - 1;
-                    let fate = input.fates.get(linked);
-                    let mut next = input.places.get(linked);
-                    if fate > 0 {
-                        next = 0;
-                        match comptime!(input.removal) {
-                            Removal::Clear => {}
-                            Removal::Heir => {
-                                let heir = max(fate, 2) - 2;
-                                if fate > 1 && input.fates.get(heir) == 0 {
-                                    next = input.places.get(heir);
-                                }
-                            }
-                            Removal::Fault => {
-                                input
-                                    .faults
-                                    .raise(comptime!(FaultId::of::<DanglingReference>()), true);
-                            }
-                            Removal::Drop => input.drops.set(row, 1),
-                        }
+#[system(threads)]
+fn relink_rows(input: Config<RelinkInput>, members: Members) {
+    let mut input = input.value;
+    let keys = comptime!(input.span.outer * input.span.inner);
+    let item = members.item;
+    let row = item % input.rows;
+    let key = item / input.rows;
+    let at = (comptime!(input.span.start) + key) * input.stride + row;
+    if key < keys && input.table.get(at) > 0 {
+        let linked = input.table.get(at) - 1;
+        let fate = input.fates.get(linked);
+        let mut next = input.places.get(linked);
+        if fate > 0 {
+            next = 0;
+            match comptime!(input.removal) {
+                Removal::Clear => {}
+                Removal::Heir => {
+                    let heir = max(fate, 2) - 2;
+                    if fate > 1 && input.fates.get(heir) == 0 {
+                        next = input.places.get(heir);
                     }
-                    input.table.set(at, next);
                 }
+                Removal::Fault => {
+                    input
+                        .faults
+                        .raise(comptime!(FaultId::of::<DanglingReference>()), true);
+                }
+                Removal::Drop => input.drops.set(row, 1),
             }
         }
+        input.table.set(at, next);
     }
 }
 
@@ -326,8 +295,9 @@ impl World {
         [capacity, count_word, rows]: [usize; 3],
         pass: FatePass,
     ) {
-        DecideFates::launch_tiled(
+        dispatch::<_, FateInput>(
             &self.device,
+            decide_fates,
             Tiling::whole(ITEMS, capacity.max(rows), self.device.workgroup()),
             |_| FateInputLaunch {
                 records: records.buffer_arg(),
@@ -346,8 +316,9 @@ impl World {
         let table = self.table(name);
         let mut resized = table.sized(&self.device, rows);
         table.layout.spans().iter().for_each(|&span| {
-            MoveRows::launch_tiled(
+            dispatch::<_, MoveInput>(
                 &self.device,
+                move_rows,
                 Tiling::whole(ITEMS, table.rows, self.device.workgroup()),
                 |_| MoveInputLaunch {
                     source: table.owned().buffer_arg(),
@@ -382,8 +353,9 @@ impl World {
                             .map(|link| (column.id, link.removal))
                     })
                     .filter_map(|(column, removal)| {
-                        Relink::launch_tiled(
+                        dispatch::<_, RelinkInput>(
                             &self.device,
+                            relink_rows,
                             Tiling::whole(
                                 ITEMS,
                                 table.rows * table.layout.span(column).keys() as usize,

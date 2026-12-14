@@ -27,10 +27,11 @@ mod mirror;
 mod reference;
 mod schema;
 
-pub use cells::{Cells, CellsExpand, Storage, TableInput, TableInputLaunch};
-pub use column::{Column, ColumnLoad, Domain};
-pub use key::{At, AtExpand, Extents, Key, KeyCount};
-pub use layout::{ColumnId, ColumnSpan, TableLayout};
+pub use bad_econ_compute::system::{ColumnId, Domain, KeyCount};
+pub use cells::{Cells, CellsExpand, Storage, TableInput, TableInputExpand, TableInputLaunch};
+pub use column::{Column, ColumnLoad};
+pub use key::{At, AtExpand, Extents, Key};
+pub use layout::{ColumnSpan, TableLayout};
 pub use mirror::Mirror;
 pub use reference::{Cell, Link, Ref};
 pub use schema::{

@@ -1,52 +1,19 @@
 use super::{
-    ConfigId, Extent, Form, LaneMode, Lanes, Place, PlaceExpand, System, SystemSpec, Unit,
-    unit::Spread,
+    Extent, Form, LaneMode, Lanes, Place, PlaceExpand, Spread, StreamBindings, System, SystemSpec,
+    Unit,
 };
 use crate::{
-    kernel::{Arguments, Stage, SystemBody, SystemHandle},
     stream::StreamInput,
     table::{Extents, TableInput},
 };
 use bad_econ_compute::{
-    Device,
     storage::tiles::Words,
-    system::{Binder, Members, MembersExpand, PartitioningExpand, Tiling},
+    system::{
+        Arguments, MembersExpand, PartitioningExpand, SystemBody, SystemHandle, discovery_session,
+    },
 };
 use cubecl::{frontend::branch::if_expand, prelude::*};
-use std::{
-    any::TypeId,
-    collections::BTreeMap,
-    sync::{Arc, RwLock},
-};
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct StreamBinding {
-    pub record: &'static str,
-    pub label: Arc<str>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct StreamBindings {
-    pub input: Option<StreamBinding>,
-    pub emitted: Vec<StreamBinding>,
-}
-
-impl StreamBindings {
-    pub fn input(&self) -> &str {
-        self.input
-            .as_ref()
-            .map(|binding| binding.label.as_ref())
-            .expect("the system reads no stream")
-    }
-
-    pub fn emitted(&self, record: &str) -> &str {
-        self.emitted
-            .iter()
-            .find(|binding| binding.record == record)
-            .map(|binding| binding.label.as_ref())
-            .unwrap_or_else(|| panic!("the system emits no {record}"))
-    }
-}
+use std::{any::TypeId, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Scheduled<S> {
@@ -59,24 +26,6 @@ struct Scheduled<S> {
     lane_mode: LaneMode,
     streams: StreamBindings,
     discovery: Option<u32>,
-}
-
-#[cube]
-fn spread(members: &Members, #[comptime] lanes: Lanes) -> Place {
-    let item = match comptime!(lanes) {
-        Lanes::Single => members.item,
-        _ => members.group,
-    };
-    Place {
-        thread: members.item,
-        item,
-        row: item,
-        key: 0u32,
-        lane: members.unit,
-        width: members.width,
-        group: members.group,
-        present: true,
-    }
 }
 
 #[cube]
@@ -102,7 +51,7 @@ fn over_records(place: Place, stream: &StreamInput, counts: &Words) -> Place {
 
 impl<S: System> Scheduled<S> {
     fn place(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) -> PlaceExpand {
-        let place = spread::expand(scope, members, self.lanes);
+        let place = Place::__expand_of(scope, members, self.lanes);
         match self.extent {
             Extent::Rows { table, .. } => over_rows::expand(
                 scope,
@@ -121,17 +70,15 @@ impl<S: System> Scheduled<S> {
     }
 
     fn expand_at(&self, scope: &Scope, arguments: &Arguments, spread: Spread<'_>) {
-        let spec = shared_spec(&self.system);
-        super::declared::expanding(&spec, || {
-            self.system.expand(&Unit {
-                scope,
-                arguments,
-                streams: &self.streams,
-                spread,
-                lane_mode: self.lane_mode,
-                spec: &spec,
-            })
-        });
+        Unit {
+            scope,
+            arguments,
+            streams: &self.streams,
+            spread,
+            lane_mode: self.lane_mode,
+            spec: &SystemSpec::shared(&self.system),
+        }
+        .expand(&self.system);
     }
 }
 
@@ -151,21 +98,6 @@ impl<S: System> SystemBody for Scheduled<S> {
     }
 }
 
-fn shared_spec<S: System>(system: &S) -> Arc<SystemSpec> {
-    static SPECS: RwLock<BTreeMap<TypeId, Arc<SystemSpec>>> = RwLock::new(BTreeMap::new());
-    const { assert!(size_of::<S>() == 0, "a system carries no state") };
-    let kind = TypeId::of::<S>();
-    let known = SPECS.read().expect("system specs").get(&kind).cloned();
-    known.unwrap_or_else(|| {
-        SPECS
-            .write()
-            .expect("system specs")
-            .entry(kind)
-            .or_insert_with(|| Arc::new(system.spec()))
-            .clone()
-    })
-}
-
 #[derive(Clone, Debug)]
 pub struct SystemInstance {
     pub kind: TypeId,
@@ -182,7 +114,7 @@ impl SystemInstance {
         lane_mode: LaneMode,
         streams: StreamBindings,
     ) -> Self {
-        let spec = shared_spec(&system);
+        let spec = SystemSpec::shared(&system);
         let keys = match spec.extent {
             Extent::Rows { keys, .. } => extents.count(keys),
             Extent::Records { .. } | Extent::Dispatched => 1,
@@ -196,7 +128,7 @@ impl SystemInstance {
             lanes: spec.lanes,
             lane_mode,
             streams: streams.clone(),
-            discovery: super::declared::discovery_session(),
+            discovery: discovery_session(),
         });
         Self {
             kind: TypeId::of::<S>(),
@@ -205,28 +137,5 @@ impl SystemInstance {
             streams,
             handle,
         }
-    }
-}
-
-pub fn dispatch<S: System, C: LaunchArg>(
-    device: &Device,
-    system: S,
-    tiling: Tiling,
-    input: impl FnOnce(&Binder<'_>) -> C::RuntimeArg,
-) where
-    C::RuntimeArg: 'static,
-{
-    let instance = SystemInstance::new(
-        system,
-        &Extents::default(),
-        LaneMode::Shared,
-        StreamBindings::default(),
-    );
-    let whole = instance.spec.form == Form::Raw;
-    let stage = Stage::new([instance.handle]);
-    let bind = |binder: &Binder<'_>| vec![ConfigId::argument::<C>(input(binder))];
-    match whole {
-        true => stage.launch_whole(device, tiling, bind),
-        false => stage.launch_threads(device, tiling, bind),
     }
 }

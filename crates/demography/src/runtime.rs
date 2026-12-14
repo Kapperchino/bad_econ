@@ -1,17 +1,11 @@
 use super::households::{FormationInput, FormationInputLaunch, FormationRecord, split_households};
 use super::kernels::{HouseholdRegistry, HouseholdRegistryLaunch};
 use super::*;
-use bad_econ_core::schedule::{HostStage, Schedule};
+use bad_econ_core::schedule::Schedule;
 use bad_econ_world::recovery::CopyDirection;
 use bad_econ_world::registry::HouseholdFormation;
-use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem, Turn, hosted_stage};
+use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem};
 use bad_econ_world::world::World;
-
-fn household_stage<C: Hosts<DemographyRuntime>>(
-    run: fn(&DemographyRuntime, &EconomyHost<'_>) -> Result<()>,
-) -> HostStage<C> {
-    hosted_stage(move |turn: Turn<'_, DemographyRuntime>| run(turn.runtime, &turn.world.hosted()?))
-}
 
 #[derive(Clone)]
 pub struct DemographyRuntime {
@@ -80,6 +74,7 @@ impl DemographyRuntime {
     }
 
     fn registry(&self) -> HouseholdRegistryLaunch {
+        *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
         HouseholdRegistryLaunch {
             people: People::launch(&self.people),
             ranges: RangeTable::launch(&self.ranges),
@@ -93,73 +88,43 @@ impl DemographyRuntime {
         Tiling::over(HOUSEHOLD, self.range_counts.len(), device.workgroup())
     }
 
-    fn mark_dirty(&self) {
-        *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
-    }
-
-    fn visit_households<S: System>(&self, host: &EconomyHost<'_>, system: S) {
-        self.mark_dirty();
-        host.dispatch::<_, HouseholdRegistry>(system, self.households(host.device()), |_| {
-            self.registry()
-        });
-    }
-
-    fn age_households<S: System>(&self, host: &EconomyHost<'_>, system: S) -> Result<()> {
+    fn mortality(&self, device: &Device, day: u32) -> Result<MortalityInputLaunch> {
         let samples = bad_econ_compute::gpu::random::samples(
-            host.device(),
+            device,
             self.seed,
-            u64::from(host.core().moment.day),
+            u64::from(day),
             bad_econ_compute::gpu::random::Stream::Demography,
             self.model
                 .mortality_draws(self.count, self.range_counts.len()),
         )?;
-        self.mark_dirty();
-        host.dispatch::<_, MortalityInput>(system, self.households(host.device()), |_| {
-            MortalityInputLaunch {
-                registry: self.registry(),
-                samples: Samples::launch(&samples),
-            }
-        });
-        Ok(())
+        Ok(MortalityInputLaunch {
+            registry: self.registry(),
+            samples: Samples::launch(&samples),
+        })
     }
 
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .stage("observe_households", household_stage(Self::observe))
-            .within(Phase::Observation, Slot::Prepare);
-        schedule
-            .stage("assess_food", household_stage(Self::assess_food))
+            .config::<HouseholdRegistry>(|context: &mut C| Ok(context.turn().runtime.registry()))
+            .config::<MortalityInput>(|context: &mut C| {
+                let turn = context.turn();
+                let day = turn.world.clock.kernel_day()?;
+                turn.runtime.mortality(&turn.world.device, day)
+            })
+            .stage("observe_households", observe_households)
+            .within(Phase::Observation, Slot::Prepare)
+            .stage("assess_food", assess_food_requirements)
             .within(Phase::PhysicalClose, Slot::Prepare);
         scenario.config().food.iter().for_each(|_| {
             schedule
-                .stage("plan_diets", household_stage(Self::plan_diets))
+                .stage("plan_diets", plan_household_diets)
                 .within(Phase::WorkPayment, Slot::Close);
         });
-        schedule
-            .stage("age_population", household_stage(Self::age))
-            .within(Phase::PhysicalClose, Slot::Close);
-    }
-
-    pub fn observe(&self, host: &EconomyHost<'_>) -> Result<()> {
-        self.visit_households(host, observe_households);
-        Ok(())
-    }
-
-    fn assess_food(&self, host: &EconomyHost<'_>) -> Result<()> {
-        self.visit_households(host, assess_food_requirements);
-        Ok(())
-    }
-
-    fn plan_diets(&self, host: &EconomyHost<'_>) -> Result<()> {
-        self.visit_households(host, plan_household_diets);
-        Ok(())
-    }
-
-    pub fn age(&self, host: &EconomyHost<'_>) -> Result<()> {
-        match self.model {
-            PopulationModel::Cohorts => self.age_households(host, age_cohorts),
-            PopulationModel::Individuals => self.age_households(host, age_people),
+        match PopulationModel::of(scenario.config()) {
+            PopulationModel::Cohorts => schedule.stage("age_population", age_cohorts),
+            PopulationModel::Individuals => schedule.stage("age_population", age_people),
         }
+        .within(Phase::PhysicalClose, Slot::Close);
     }
 
     pub fn copy(&self, device: &Device, direction: CopyDirection) {

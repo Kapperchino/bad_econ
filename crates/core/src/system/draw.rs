@@ -99,10 +99,10 @@ impl<P: Purpose> Draw<P> {
 impl<P: Purpose> SystemParam for Draw<P> {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         Draw::<P>::__expand_over(
-            unit.scope(),
-            &unit.clock(),
-            unit.item(),
-            name_seed(unit.system()),
+            unit.scope,
+            &unit.arguments.read::<ClockInput>(""),
+            unit.place().item,
+            name_seed(unit.spec.name),
         )
     }
 }

@@ -1,13 +1,8 @@
+use super::ColumnId;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ColumnId {
-    pub table: &'static str,
-    pub name: &'static str,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ColumnSpan {

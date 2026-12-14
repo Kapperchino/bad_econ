@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use bad_econ_compute::system::{PROBE, WORD};
 use bad_econ_compute::testing as support;
 use bad_econ_compute::{
-    MemoryBudget,
-    system::{Kernel, Partitioning, System, Tiling},
+    MemoryBudget, system,
+    system::{Config, Partitioning, Tiling, dispatch},
 };
 use bad_econ_domain::*;
 use bad_econ_simulation::{MemoryEstimate, Simulation};
@@ -18,8 +18,6 @@ struct ProbeInput {
     seed: u32,
 }
 
-struct BufferProbes;
-
 #[cube]
 fn coordinate(first: u32) -> Sequence<u32> {
     let mut coordinates = Sequence::<u32>::new();
@@ -27,26 +25,23 @@ fn coordinate(first: u32) -> Sequence<u32> {
     coordinates
 }
 
-#[cube]
-impl Kernel for BufferProbes {
-    type Input = ProbeInput;
-
-    fn execute(mut input: ProbeInput, space: &Partitioning) {
-        let positions = input.positions.tile(space);
-        let mut buffer = input.buffer.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                let item = unit.origin(PROBE) as u32;
-                if item < input.count {
-                    let position = positions
-                        .values()
-                        .read::<u32>(comptime!(vec![PROBE]), &coordinate(item));
-                    let mut view = buffer.view_mut::<u32, Const<1>>();
-                    view.write(
-                        coordinate(position),
-                        Vector::<u32, Const<1>>::cast_from(position ^ input.seed),
-                    );
-                }
+#[system(raw)]
+fn buffer_probes(input: Config<ProbeInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let positions = input.positions.tile(space);
+    let mut buffer = input.buffer.tile_mut(space);
+    for group in space {
+        for unit in &group {
+            let item = unit.origin(PROBE) as u32;
+            if item < input.count {
+                let position = positions
+                    .values()
+                    .read::<u32>(comptime!(vec![PROBE]), &coordinate(item));
+                let mut view = buffer.view_mut::<u32, Const<1>>();
+                view.write(
+                    coordinate(position),
+                    Vector::<u32, Const<1>>::cast_from(position ^ input.seed),
+                );
             }
         }
     }
@@ -65,8 +60,9 @@ fn gpu_buffer_larger_than_two_gib_preserves_distant_writes() -> Result<()> {
     let buffer = device.empty(words);
     let probes = device.tensor(&positions);
     for seed in [0x923a5ce1, 0x6dc5a31e] {
-        BufferProbes::launch_tiled(
+        dispatch::<_, ProbeInput>(
             &device,
+            buffer_probes,
             Tiling::over(PROBE, positions.len(), device.workgroup()).axis(WORD, words),
             |binder| ProbeInputLaunch {
                 buffer: binder.bind(&buffer, &[WORD], &[words]),

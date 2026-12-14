@@ -412,10 +412,10 @@ impl<'a> HouseholdDay<'a> {
         if comptime!(model == PopulationModel::Cohorts) {
             profile.living = self.number(Field::LivingMembers);
             for band in 0..AGE_BANDS {
-                profile.demand += u64::cast_from(
-                    self.ledger
-                        .number_at(LedgerField::member(config, Field::Infants, band), self.household),
-                ) * u64::cast_from(self.policy.food(band));
+                profile.demand += u64::cast_from(self.ledger.number_at(
+                    LedgerField::member(config, Field::Infants, band),
+                    self.household,
+                )) * u64::cast_from(self.policy.food(band));
             }
             profile.demand *= u64::cast_from(config.household_need);
             profile.workers = self.number(Field::YoungAdults) + self.number(Field::OlderAdults);
@@ -740,78 +740,70 @@ mod tests {
     use anyhow::Result;
     use bad_econ_compute::gpu::batch::{self, RecordTiles};
     use bad_econ_compute::storage::tiles::{Row, RowMut};
-    use bad_econ_compute::system::{Kernel, Partitioning, RECORD, RECORD_WORD};
+    use bad_econ_compute::{
+        system,
+        system::{Config, Partitioning, RECORD, RECORD_WORD},
+    };
 
-    struct RiskProbe;
-
-    #[cube]
-    impl Kernel for RiskProbe {
-        type Input = RecordTiles;
-
-        fn execute(mut probe: RecordTiles, space: &Partitioning) {
-            let records = probe.records.tile(space);
-            let output = probe.output.tile_mut(space);
-            for group in space {
-                for unit in &group {
-                    if (unit.origin(RECORD) as u32) < probe.count {
-                        let case = Row::of(&records.at(&unit), RECORD_WORD);
-                        let risk = OccupationalExposure {
-                            minutes: case.number(1usize),
-                            condition: case.number(2usize),
-                            safety: case.number(3usize),
-                            fatigue: case.number(4usize),
-                            method: case.number(5usize),
-                        }
-                        .risk(case.number(0usize), 144_000);
-                        let draw = probability_draw(
-                            (case.number(6usize) >> 8) as f32 / 16777216.0,
-                            (case.number(7usize) >> 8) as f32 / 16777216.0,
-                        );
-                        let daily = rate(case.number(0usize));
-                        let mut result = RowMut::of(output.at(&unit));
-                        result.set_number(0usize, risk.extract(0usize));
-                        result.set_number(1usize, risk.extract(1usize));
-                        result.set_number(2usize, draw.extract(0usize));
-                        result.set_number(3usize, draw.extract(1usize));
-                        result.set_number(4usize, daily.extract(0usize));
-                        result.set_number(5usize, daily.extract(1usize));
+    #[system(raw)]
+    fn risk_probe(probe: Config<RecordTiles>, space: &Partitioning) {
+        let mut probe = probe.value;
+        let records = probe.records.tile(space);
+        let output = probe.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < probe.count {
+                    let case = Row::of(&records.at(&unit), RECORD_WORD);
+                    let risk = OccupationalExposure {
+                        minutes: case.number(1usize),
+                        condition: case.number(2usize),
+                        safety: case.number(3usize),
+                        fatigue: case.number(4usize),
+                        method: case.number(5usize),
                     }
+                    .risk(case.number(0usize), 144_000);
+                    let draw = probability_draw(
+                        (case.number(6usize) >> 8) as f32 / 16777216.0,
+                        (case.number(7usize) >> 8) as f32 / 16777216.0,
+                    );
+                    let daily = rate(case.number(0usize));
+                    let mut result = RowMut::of(output.at(&unit));
+                    result.set_number(0usize, risk.extract(0usize));
+                    result.set_number(1usize, risk.extract(1usize));
+                    result.set_number(2usize, draw.extract(0usize));
+                    result.set_number(3usize, draw.extract(1usize));
+                    result.set_number(4usize, daily.extract(0usize));
+                    result.set_number(5usize, daily.extract(1usize));
                 }
             }
         }
     }
 
-    struct FamineProbe;
-
-    #[cube]
-    impl Kernel for FamineProbe {
-        type Input = RecordTiles;
-
-        fn execute(mut probe: RecordTiles, space: &Partitioning) {
-            let records = probe.records.tile(space);
-            let output = probe.output.tile_mut(space);
-            for group in space {
-                for unit in &group {
-                    if (unit.origin(RECORD) as u32) < probe.count {
-                        let case = Row::of(&records.at(&unit), RECORD_WORD);
-                        let exposure =
-                            famine_exposure(case.number(0usize), case.number(1usize), 500);
-                        let risk = famine_risk(exposure, 20_000, case.number(2usize));
-                        let mut result = RowMut::of(output.at(&unit));
-                        result.set_number(0usize, exposure);
-                        result.set_number(1usize, risk.extract(0usize));
-                        result.set_number(2usize, risk.extract(1usize));
-                        result.set_number(
-                            3usize,
-                            MortalityRisks {
-                                background: ticks(10, 0),
-                                occupational: ticks(20, 0),
-                                famine: ticks(30, 0),
-                                cold: zero(),
-                            }
-                            .cause(ticks(case.number(3usize), 0)),
-                        );
-                    }
+    #[system(raw)]
+    fn famine_probe(probe: Config<RecordTiles>, space: &Partitioning) {
+        let mut probe = probe.value;
+        let records = probe.records.tile(space);
+        let output = probe.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < probe.count {
+                    let case = Row::of(&records.at(&unit), RECORD_WORD);
+                    let exposure = famine_exposure(case.number(0usize), case.number(1usize), 500);
+                    let risk = famine_risk(exposure, 20_000, case.number(2usize));
+                    let mut result = RowMut::of(output.at(&unit));
+                    result.set_number(0usize, exposure);
+                    result.set_number(1usize, risk.extract(0usize));
+                    result.set_number(2usize, risk.extract(1usize));
+                    result.set_number(
+                        3usize,
+                        MortalityRisks {
+                            background: ticks(10, 0),
+                            occupational: ticks(20, 0),
+                            famine: ticks(30, 0),
+                            cold: zero(),
+                        }
+                        .cause(ticks(case.number(3usize), 0)),
+                    );
                 }
             }
         }
@@ -830,7 +822,7 @@ mod tests {
             [365_000, 1000, 1000, 60],
             [10, 0, 1000, u32::MAX],
         ];
-        let rows = batch::records::<FamineProbe, [u32; 4], [u32; 4]>(&device, &cases)?;
+        let rows = batch::records::<_, [u32; 4], [u32; 4]>(&device, famine_probe, &cases)?;
         let risk = |index: usize| u64::from(rows[index][1]) | (u64::from(rows[index][2]) << 32);
         assert_eq!(
             rows.iter().map(|row| row[0]).collect::<Vec<_>>(),
@@ -869,7 +861,7 @@ mod tests {
             [1_000_000, 480, 1000, 0, 0, 0, 7, 8],
             [u32::MAX, 480, 1000, 0, 0, 0, 9, 10],
         ];
-        let rows = batch::records::<RiskProbe, [u32; 6], [u32; 8]>(&device, &cases)?;
+        let rows = batch::records::<_, [u32; 6], [u32; 8]>(&device, risk_probe, &cases)?;
         let risks = rows
             .iter()
             .map(|row| u64::from(row[0]) | (u64::from(row[1]) << 32))

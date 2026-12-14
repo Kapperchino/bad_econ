@@ -147,7 +147,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
 
         impl ::bad_econ_core::system::SystemParam for #name {
             fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
-                unit.record::<#name>()
+                ::bad_econ_core::stream::StreamInputExpand::record::<#name>(unit)
             }
         }
     })

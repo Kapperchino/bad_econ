@@ -9,7 +9,8 @@ use super::{
 use crate::{
     Device,
     storage::{tiles::Words, words::ceildiv},
-    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system,
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -169,8 +170,9 @@ impl ScatterGroups {
     ) {
         let tiles = Self::tiles(self.items);
         let buckets = Self::buckets(self.keys);
-        ScatterSort::launch_tiled(
+        dispatch::<_, ScatterInput>(
             device,
+            sort_scatter_tiles,
             Tiling::whole(ITEMS, tiles * LANES as usize, LANES),
             |_| ScatterInputLaunch {
                 words: self.buffer.buffer_arg(),
@@ -181,8 +183,9 @@ impl ScatterGroups {
                 mode: ScanMode::new(device),
             },
         );
-        ScatterCombine::launch_tiled(
+        dispatch::<_, CombineInput>(
             device,
+            combine_scatter_buckets,
             Tiling::whole(ITEMS, buckets * LANES as usize, LANES),
             |_| CombineInputLaunch {
                 words: self.buffer.buffer_arg(),
@@ -272,167 +275,155 @@ impl TreeStorage for RunTree {
     }
 }
 
-struct ScatterSort;
-
-#[cube]
-impl Kernel for ScatterSort {
-    type Input = ScatterInput;
-
-    fn execute(input: ScatterInput, space: &Partitioning) {
-        let mut words = input.words;
-        let layout = ScatterLayout::new(input.items, input.tiles);
-        let folds = comptime!(input.folds);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let tile = members.group;
-                let mut pairs = Shared::<[u64]>::new_slice(comptime!(TILE as usize));
-                let mut stored = Array::<u32>::new(comptime!(ITEMS_PER_LANE as usize));
-                let mut present = 0u32;
-                #[unroll]
-                for item in 0..comptime!(ITEMS_PER_LANE) {
-                    let index = tile * comptime!(TILE) + item * comptime!(LANES) + members.unit;
-                    let mut key = 0u32;
-                    if index < input.items {
-                        key = words.get(index);
-                    }
-                    stored[item as usize] = key;
-                    present += u32::cast_from(key != 0);
-                }
-                let placed = scan_prefix(present, comptime!(input.mode), &members);
-                let total = placed.total;
-                let length = max(next_power_of_two(total), comptime!(MIN_SORT));
-                let mut rank = placed.inclusive - present;
-                #[unroll]
-                for item in 0..comptime!(ITEMS_PER_LANE) {
-                    let key = stored[item as usize];
-                    let local = item * comptime!(LANES) + members.unit;
-                    if key != 0 {
-                        pairs[rank as usize] =
-                            (u64::cast_from(key - 1) << 32) | u64::cast_from(local);
-                        rank += 1;
-                    }
-                }
-                let mut padding = total + members.unit;
-                while padding < length {
-                    pairs[padding as usize] = u64::MAX;
-                    padding += comptime!(LANES);
-                }
-                sync_cube();
-                sort_pairs(&mut pairs, length, &members);
-                sync_cube();
-                let mut runs = ScatterRuns::new();
-                let mut first = initial(comptime!(folds.first));
-                let mut second = initial(comptime!(folds.second));
-                let mut opened = 0u32;
-                let mut tails = 0u32;
-                #[unroll]
-                for item in 0..comptime!(ITEMS_PER_LANE) {
-                    let position = members.unit * comptime!(ITEMS_PER_LANE) + item;
-                    let entry = pairs[position as usize];
-                    let key = (entry >> 32) as u32;
-                    let previous = (pairs[(max(position, 1) - 1) as usize] >> 32) as u32;
-                    let next =
-                        (pairs[min(position + 1, comptime!(TILE) - 1) as usize] >> 32) as u32;
-                    let valid = position < total;
-                    let head = valid && (position == 0 || previous != key);
-                    let tail = valid && (position + 1 == total || next != key);
-                    let mut value_first = initial(comptime!(folds.first));
-                    let mut value_second = initial(comptime!(folds.second));
-                    if valid {
-                        let index = tile * comptime!(TILE) + entry as u32;
-                        value_first = words.get(input.items + index);
-                        value_second = words.get(2 * input.items + index);
-                    }
-                    first = select(
-                        head,
-                        value_first,
-                        combine::<u32>(first, value_first, comptime!(folds.first)),
-                    );
-                    second = select(
-                        head,
-                        value_second,
-                        combine::<u32>(second, value_second, comptime!(folds.second)),
-                    );
-                    opened |= u32::cast_from(head);
-                    runs.keys[item as usize] = key;
-                    runs.firsts[item as usize] = first;
-                    runs.seconds[item as usize] = second;
-                    runs.opened[item as usize] = opened;
-                    runs.tails[item as usize] = u32::cast_from(tail);
-                    tails += u32::cast_from(tail);
-                }
-                let mut tree = RunTree {
-                    firsts: WorkgroupTree::lanes::<u32>(first, &members),
-                    seconds: WorkgroupTree::lanes::<u32>(second, &members),
-                    flags: WorkgroupTree::lanes::<u32>(opened, &members),
-                    ranks: WorkgroupTree::lanes::<u32>(tails, &members),
-                    folds,
-                };
-                WorkgroupTree::inclusive_scan::<RunTree>(&mut tree, &members);
-                let before = (max(members.unit, 1) - 1) as usize;
-                let leading = members.unit == 0;
-                let carry_first = select(
-                    leading,
-                    initial(comptime!(folds.first)),
-                    tree.firsts[before],
-                );
-                let carry_second = select(
-                    leading,
-                    initial(comptime!(folds.second)),
-                    tree.seconds[before],
-                );
-                let count = tree.ranks[(members.width - 1) as usize];
-                let mut rank = tree.ranks[members.unit as usize] - tails;
-                sync_cube();
-                #[unroll]
-                for item in 0..comptime!(ITEMS_PER_LANE) {
-                    if runs.tails[item as usize] != 0 {
-                        let carried = runs.opened[item as usize] == 0;
-                        let slot = tile * comptime!(TILE) + rank;
-                        words.set(layout.key(slot), runs.keys[item as usize]);
-                        words.set(
-                            layout.first(slot),
-                            select(
-                                carried,
-                                combine::<u32>(
-                                    carry_first,
-                                    runs.firsts[item as usize],
-                                    comptime!(folds.first),
-                                ),
-                                runs.firsts[item as usize],
-                            ),
-                        );
-                        words.set(
-                            layout.second(slot),
-                            select(
-                                carried,
-                                combine::<u32>(
-                                    carry_second,
-                                    runs.seconds[item as usize],
-                                    comptime!(folds.second),
-                                ),
-                                runs.seconds[item as usize],
-                            ),
-                        );
-                        pairs[rank as usize] = u64::cast_from(runs.keys[item as usize]);
-                        rank += 1;
-                    }
-                }
-                if members.unit == 0 {
-                    words.set(layout.count(tile), count);
-                }
-                sync_cube();
-                let mut bucket = members.unit;
-                while bucket <= input.buckets {
-                    words.set(
-                        layout.bound(bucket, tile),
-                        bucket_bound(&pairs, count, bucket * comptime!(BUCKET)),
-                    );
-                    bucket += comptime!(LANES);
-                }
-            }
+#[system(threads)]
+fn sort_scatter_tiles(input: Config<ScatterInput>, members: Members) {
+    let input = input.value;
+    let mut words = input.words;
+    let layout = ScatterLayout::new(input.items, input.tiles);
+    let folds = comptime!(input.folds);
+    let tile = members.group;
+    let mut pairs = Shared::<[u64]>::new_slice(comptime!(TILE as usize));
+    let mut stored = Array::<u32>::new(comptime!(ITEMS_PER_LANE as usize));
+    let mut present = 0u32;
+    #[unroll]
+    for item in 0..comptime!(ITEMS_PER_LANE) {
+        let index = tile * comptime!(TILE) + item * comptime!(LANES) + members.unit;
+        let mut key = 0u32;
+        if index < input.items {
+            key = words.get(index);
         }
+        stored[item as usize] = key;
+        present += u32::cast_from(key != 0);
+    }
+    let placed = scan_prefix(present, comptime!(input.mode), &members);
+    let total = placed.total;
+    let length = max(next_power_of_two(total), comptime!(MIN_SORT));
+    let mut rank = placed.inclusive - present;
+    #[unroll]
+    for item in 0..comptime!(ITEMS_PER_LANE) {
+        let key = stored[item as usize];
+        let local = item * comptime!(LANES) + members.unit;
+        if key != 0 {
+            pairs[rank as usize] = (u64::cast_from(key - 1) << 32) | u64::cast_from(local);
+            rank += 1;
+        }
+    }
+    let mut padding = total + members.unit;
+    while padding < length {
+        pairs[padding as usize] = u64::MAX;
+        padding += comptime!(LANES);
+    }
+    sync_cube();
+    sort_pairs(&mut pairs, length, &members);
+    sync_cube();
+    let mut runs = ScatterRuns::new();
+    let mut first = initial(comptime!(folds.first));
+    let mut second = initial(comptime!(folds.second));
+    let mut opened = 0u32;
+    let mut tails = 0u32;
+    #[unroll]
+    for item in 0..comptime!(ITEMS_PER_LANE) {
+        let position = members.unit * comptime!(ITEMS_PER_LANE) + item;
+        let entry = pairs[position as usize];
+        let key = (entry >> 32) as u32;
+        let previous = (pairs[(max(position, 1) - 1) as usize] >> 32) as u32;
+        let next = (pairs[min(position + 1, comptime!(TILE) - 1) as usize] >> 32) as u32;
+        let valid = position < total;
+        let head = valid && (position == 0 || previous != key);
+        let tail = valid && (position + 1 == total || next != key);
+        let mut value_first = initial(comptime!(folds.first));
+        let mut value_second = initial(comptime!(folds.second));
+        if valid {
+            let index = tile * comptime!(TILE) + entry as u32;
+            value_first = words.get(input.items + index);
+            value_second = words.get(2 * input.items + index);
+        }
+        first = select(
+            head,
+            value_first,
+            combine::<u32>(first, value_first, comptime!(folds.first)),
+        );
+        second = select(
+            head,
+            value_second,
+            combine::<u32>(second, value_second, comptime!(folds.second)),
+        );
+        opened |= u32::cast_from(head);
+        runs.keys[item as usize] = key;
+        runs.firsts[item as usize] = first;
+        runs.seconds[item as usize] = second;
+        runs.opened[item as usize] = opened;
+        runs.tails[item as usize] = u32::cast_from(tail);
+        tails += u32::cast_from(tail);
+    }
+    let mut tree = RunTree {
+        firsts: WorkgroupTree::lanes::<u32>(first, &members),
+        seconds: WorkgroupTree::lanes::<u32>(second, &members),
+        flags: WorkgroupTree::lanes::<u32>(opened, &members),
+        ranks: WorkgroupTree::lanes::<u32>(tails, &members),
+        folds,
+    };
+    WorkgroupTree::inclusive_scan::<RunTree>(&mut tree, &members);
+    let before = (max(members.unit, 1) - 1) as usize;
+    let leading = members.unit == 0;
+    let carry_first = select(
+        leading,
+        initial(comptime!(folds.first)),
+        tree.firsts[before],
+    );
+    let carry_second = select(
+        leading,
+        initial(comptime!(folds.second)),
+        tree.seconds[before],
+    );
+    let count = tree.ranks[(members.width - 1) as usize];
+    let mut rank = tree.ranks[members.unit as usize] - tails;
+    sync_cube();
+    #[unroll]
+    for item in 0..comptime!(ITEMS_PER_LANE) {
+        if runs.tails[item as usize] != 0 {
+            let carried = runs.opened[item as usize] == 0;
+            let slot = tile * comptime!(TILE) + rank;
+            words.set(layout.key(slot), runs.keys[item as usize]);
+            words.set(
+                layout.first(slot),
+                select(
+                    carried,
+                    combine::<u32>(
+                        carry_first,
+                        runs.firsts[item as usize],
+                        comptime!(folds.first),
+                    ),
+                    runs.firsts[item as usize],
+                ),
+            );
+            words.set(
+                layout.second(slot),
+                select(
+                    carried,
+                    combine::<u32>(
+                        carry_second,
+                        runs.seconds[item as usize],
+                        comptime!(folds.second),
+                    ),
+                    runs.seconds[item as usize],
+                ),
+            );
+            pairs[rank as usize] = u64::cast_from(runs.keys[item as usize]);
+            rank += 1;
+        }
+    }
+    if members.unit == 0 {
+        words.set(layout.count(tile), count);
+    }
+    sync_cube();
+    let mut bucket = members.unit;
+    while bucket <= input.buckets {
+        words.set(
+            layout.bound(bucket, tile),
+            bucket_bound(&pairs, count, bucket * comptime!(BUCKET)),
+        );
+        bucket += comptime!(LANES);
     }
 }
 
@@ -541,141 +532,126 @@ fn tile_of<'a>(starts: &'a Shared<[u32]>, tiles: u32, entry: u32) -> u32 {
     partition_point::<StartsReached<'a>>(&reached, 1u32, tiles) - 1
 }
 
-struct ScatterCombine;
-
-#[cube]
-impl Kernel for ScatterCombine {
-    type Input = CombineInput;
-
-    fn execute(input: CombineInput, space: &Partitioning) {
-        let words = input.words;
-        let mut output = input.output;
-        let layout = ScatterLayout::new(input.items, input.tiles);
-        let folds = comptime!(input.folds);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let bucket = members.group;
-                let base = bucket * comptime!(BUCKET);
-                let mut cells = Shared::<[u32]>::new_slice(comptime!(CELLS as usize));
-                let mut starts = Shared::<[u32]>::new_slice(comptime!(LANES as usize + 1));
-                let mut lows = Shared::<[u32]>::new_slice(comptime!(LANES as usize));
-                let mut entries = BucketEntries::new();
-                let mut totals = KeyTotals::new(folds);
-                let mut block = 0u32;
-                while block * comptime!(LANES) < input.tiles {
-                    let first_tile = block * comptime!(LANES);
-                    let tile = min(first_tile + members.unit, input.tiles - 1);
-                    let inside = first_tile + members.unit < input.tiles;
-                    let low = select(inside, words.get(layout.bound(bucket, tile)), 0u32);
-                    let high = select(inside, words.get(layout.bound(bucket + 1, tile)), 0u32);
-                    let prefix = scan_prefix(high - low, comptime!(input.mode), &members);
-                    starts[(members.unit + 1) as usize] = prefix.inclusive;
-                    lows[members.unit as usize] = low;
-                    if members.unit == 0 {
-                        starts[0] = 0u32;
-                    }
-                    let last_tile = min(first_tile + comptime!(LANES), input.tiles) - first_tile;
-                    sync_cube();
-                    let total = prefix.total;
-                    if total > 0 {
-                        #[unroll]
-                        for cell in 0..comptime!(CELLS / LANES) {
-                            cells[(cell * comptime!(LANES) + members.unit) as usize] = 0u32;
-                        }
-                    }
-                    let mut begin = 0u32;
-                    while begin < total {
-                        let end = min(begin + comptime!(CHUNK_ENTRIES), total);
-                        let mut entry = members.unit;
-                        while begin + entry < end {
-                            let global = begin + entry;
-                            let local = tile_of(&starts, last_tile, global);
-                            let slot = (first_tile + local) * comptime!(TILE)
-                                + lows[local as usize]
-                                + global
-                                - starts[local as usize];
-                            entries.keys[entry as usize] =
-                                (local << 16) | (words.get(layout.key(slot)) - base);
-                            entries.firsts[entry as usize] = words.get(layout.first(slot));
-                            entries.seconds[entry as usize] = words.get(layout.second(slot));
-                            entry += comptime!(LANES);
-                        }
-                        sync_cube();
-                        let mut step = tile_of(&starts, last_tile, begin);
-                        let last_step = tile_of(&starts, last_tile, end - 1) + 1;
-                        while step < last_step {
-                            let stop_tile = min(step + comptime!(STEP_TILES), last_step);
-                            let from = max(starts[step as usize], begin) - begin;
-                            let to = min(starts[stop_tile as usize], end) - begin;
-                            let mut entry = from + members.unit;
-                            while entry < to {
-                                let packed = entries.keys[entry as usize];
-                                let cell =
-                                    ((packed >> 16) - step) * comptime!(BUCKET) + (packed & 0xffff);
-                                cells[cell as usize] = entry + 1;
-                                entry += comptime!(LANES);
-                            }
-                            sync_cube();
-                            #[unroll]
-                            for key in 0..comptime!(KEYS_PER_LANE) {
-                                #[unroll]
-                                for offset in 0..comptime!(STEP_TILES) {
-                                    let cell = offset * comptime!(BUCKET)
-                                        + key * comptime!(LANES)
-                                        + members.unit;
-                                    let stored = cells[cell as usize];
-                                    if stored != 0 {
-                                        totals.add(
-                                            key,
-                                            entries.firsts[(stored - 1) as usize],
-                                            entries.seconds[(stored - 1) as usize],
-                                            folds,
-                                        );
-                                        cells[cell as usize] = 0u32;
-                                    }
-                                }
-                            }
-                            sync_cube();
-                            step = stop_tile;
-                        }
-                        begin = end;
-                    }
-                    sync_cube();
-                    block += 1;
+#[system(threads)]
+fn combine_scatter_buckets(input: Config<CombineInput>, members: Members) {
+    let input = input.value;
+    let words = input.words;
+    let mut output = input.output;
+    let layout = ScatterLayout::new(input.items, input.tiles);
+    let folds = comptime!(input.folds);
+    let bucket = members.group;
+    let base = bucket * comptime!(BUCKET);
+    let mut cells = Shared::<[u32]>::new_slice(comptime!(CELLS as usize));
+    let mut starts = Shared::<[u32]>::new_slice(comptime!(LANES as usize + 1));
+    let mut lows = Shared::<[u32]>::new_slice(comptime!(LANES as usize));
+    let mut entries = BucketEntries::new();
+    let mut totals = KeyTotals::new(folds);
+    let mut block = 0u32;
+    while block * comptime!(LANES) < input.tiles {
+        let first_tile = block * comptime!(LANES);
+        let tile = min(first_tile + members.unit, input.tiles - 1);
+        let inside = first_tile + members.unit < input.tiles;
+        let low = select(inside, words.get(layout.bound(bucket, tile)), 0u32);
+        let high = select(inside, words.get(layout.bound(bucket + 1, tile)), 0u32);
+        let prefix = scan_prefix(high - low, comptime!(input.mode), &members);
+        starts[(members.unit + 1) as usize] = prefix.inclusive;
+        lows[members.unit as usize] = low;
+        if members.unit == 0 {
+            starts[0] = 0u32;
+        }
+        let last_tile = min(first_tile + comptime!(LANES), input.tiles) - first_tile;
+        sync_cube();
+        let total = prefix.total;
+        if total > 0 {
+            #[unroll]
+            for cell in 0..comptime!(CELLS / LANES) {
+                cells[(cell * comptime!(LANES) + members.unit) as usize] = 0u32;
+            }
+        }
+        let mut begin = 0u32;
+        while begin < total {
+            let end = min(begin + comptime!(CHUNK_ENTRIES), total);
+            let mut entry = members.unit;
+            while begin + entry < end {
+                let global = begin + entry;
+                let local = tile_of(&starts, last_tile, global);
+                let slot = (first_tile + local) * comptime!(TILE) + lows[local as usize] + global
+                    - starts[local as usize];
+                entries.keys[entry as usize] = (local << 16) | (words.get(layout.key(slot)) - base);
+                entries.firsts[entry as usize] = words.get(layout.first(slot));
+                entries.seconds[entry as usize] = words.get(layout.second(slot));
+                entry += comptime!(LANES);
+            }
+            sync_cube();
+            let mut step = tile_of(&starts, last_tile, begin);
+            let last_step = tile_of(&starts, last_tile, end - 1) + 1;
+            while step < last_step {
+                let stop_tile = min(step + comptime!(STEP_TILES), last_step);
+                let from = max(starts[step as usize], begin) - begin;
+                let to = min(starts[stop_tile as usize], end) - begin;
+                let mut entry = from + members.unit;
+                while entry < to {
+                    let packed = entries.keys[entry as usize];
+                    let cell = ((packed >> 16) - step) * comptime!(BUCKET) + (packed & 0xffff);
+                    cells[cell as usize] = entry + 1;
+                    entry += comptime!(LANES);
                 }
+                sync_cube();
                 #[unroll]
-                for at in 0..comptime!(KEYS_PER_LANE) {
-                    let key = base + at * comptime!(LANES) + members.unit;
-                    let first = totals.firsts[at as usize];
-                    let second = totals.seconds[at as usize];
-                    let present = key < input.keys && totals.present[at as usize] != 0;
-                    match comptime!(input.sink) {
-                        ScatterSink::Complement => {
-                            if present {
-                                output.set(input.primary + key, u32::MAX - first);
-                            }
-                        }
-                        ScatterSink::Pair => {
-                            if present {
-                                output.set(input.primary + 2 * key, first);
-                                output.set(input.primary + 2 * key + 1, second);
-                            }
-                        }
-                        ScatterSink::Counts => {
-                            if key < input.keys {
-                                output.set(input.primary + key, first);
-                            }
-                        }
-                        ScatterSink::CountsAndKept => {
-                            if key < input.keys {
-                                output.set(input.primary + key, first);
-                            }
-                            if present && second > 0 {
-                                output.set(input.secondary + 2 * key + 1, second);
-                            }
+                for key in 0..comptime!(KEYS_PER_LANE) {
+                    #[unroll]
+                    for offset in 0..comptime!(STEP_TILES) {
+                        let cell =
+                            offset * comptime!(BUCKET) + key * comptime!(LANES) + members.unit;
+                        let stored = cells[cell as usize];
+                        if stored != 0 {
+                            totals.add(
+                                key,
+                                entries.firsts[(stored - 1) as usize],
+                                entries.seconds[(stored - 1) as usize],
+                                folds,
+                            );
+                            cells[cell as usize] = 0u32;
                         }
                     }
+                }
+                sync_cube();
+                step = stop_tile;
+            }
+            begin = end;
+        }
+        sync_cube();
+        block += 1;
+    }
+    #[unroll]
+    for at in 0..comptime!(KEYS_PER_LANE) {
+        let key = base + at * comptime!(LANES) + members.unit;
+        let first = totals.firsts[at as usize];
+        let second = totals.seconds[at as usize];
+        let present = key < input.keys && totals.present[at as usize] != 0;
+        match comptime!(input.sink) {
+            ScatterSink::Complement => {
+                if present {
+                    output.set(input.primary + key, u32::MAX - first);
+                }
+            }
+            ScatterSink::Pair => {
+                if present {
+                    output.set(input.primary + 2 * key, first);
+                    output.set(input.primary + 2 * key + 1, second);
+                }
+            }
+            ScatterSink::Counts => {
+                if key < input.keys {
+                    output.set(input.primary + key, first);
+                }
+            }
+            ScatterSink::CountsAndKept => {
+                if key < input.keys {
+                    output.set(input.primary + key, first);
+                }
+                if present && second > 0 {
+                    output.set(input.secondary + 2 * key + 1, second);
                 }
             }
         }

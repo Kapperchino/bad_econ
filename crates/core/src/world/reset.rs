@@ -1,59 +1,45 @@
 use super::World;
 use crate::{
-    kernel::{Arguments, BoundArgument, Stage, SystemBody, SystemHandle},
     policy::PolicyPlan,
-    table::{ColumnSpan, TableInput, TableInputLaunch, TableLayout, TableSchema},
+    system,
+    table::{ColumnSpan, TableSchema},
 };
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{ITEMS, MembersExpand, Tiling},
+    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct ResetColumns {
-    table: &'static str,
+#[derive(CubeType, CubeLaunch)]
+struct ResetInput {
+    words: Words,
+    base: u32,
+    stride: u32,
+    rows: u32,
+    #[cube(comptime)]
     spans: Arc<[ColumnSpan]>,
 }
 
-#[cube]
-fn reset_row(
-    words: &mut Words,
-    table: &TableInput,
-    row: u32,
-    #[comptime] spans: Arc<[ColumnSpan]>,
-) {
-    if row < table.rows {
+#[system(threads)]
+fn reset_columns(input: Config<ResetInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    if row < input.rows {
         #[unroll]
-        for at in 0..comptime!(spans.len()) {
-            let span = comptime!(spans[at]);
+        for at in 0..comptime!(input.spans.len()) {
+            let span = comptime!(input.spans[at]);
             for key in 0..comptime!(span.outer * span.inner) {
                 #[unroll]
                 for word in 0..comptime!(span.words) {
-                    words.set(
-                        table.base
-                            + (comptime!(span.start) + key * comptime!(span.words)) * table.stride
-                            + row * comptime!(span.words)
-                            + word,
+                    let start = comptime!(span.start) + key * comptime!(span.words);
+                    input.words.set(
+                        input.base + start * input.stride + row * comptime!(span.words) + word,
                         0,
                     );
                 }
             }
         }
-    }
-}
-
-impl SystemBody for ResetColumns {
-    fn expand(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) {
-        let table = arguments.read::<TableInput>(self.table);
-        reset_row::expand(
-            scope,
-            &mut arguments.write::<Words>(table.storage.owner),
-            &table,
-            members.item,
-            self.spans.clone(),
-        );
     }
 }
 
@@ -86,22 +72,18 @@ impl World {
                 .map(|reset| table.layout.span(reset.column))
                 .collect::<Arc<[_]>>();
             if !spans.is_empty() {
-                Stage::new([SystemHandle::new(ResetColumns { table: name, spans })])
-                    .bind(table.words_argument())
-                    .bind(BoundArgument::new::<TableInput>(
-                        name,
-                        TableInputLaunch {
-                            storage: table.storage,
-                            base: table.base as u32,
-                            stride: table.stride as u32,
-                            rows: table.rows as u32,
-                            layout: TableLayout::new([]),
-                        },
-                    ))
-                    .launch(
-                        &self.device,
-                        Tiling::whole(ITEMS, table.rows, self.device.workgroup()),
-                    );
+                dispatch::<_, ResetInput>(
+                    &self.device,
+                    reset_columns,
+                    Tiling::whole(ITEMS, table.rows, self.device.workgroup()),
+                    |_| ResetInputLaunch {
+                        words: table.buffer.buffer_arg(),
+                        base: table.base as u32,
+                        stride: table.stride as u32,
+                        rows: table.rows as u32,
+                        spans,
+                    },
+                );
             }
         });
     }

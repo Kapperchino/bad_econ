@@ -9,6 +9,7 @@ testing = []
 
 [dependencies]
 bad_econ_domain.workspace = true
+bad_econ_macros.workspace = true
 anyhow.workspace = true
 bitflags.workspace = true
 burn.workspace = true

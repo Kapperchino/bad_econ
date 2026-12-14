@@ -1,12 +1,21 @@
 use crate::*;
-use bad_econ_compute::storage::rows::{RecordView, word_layout};
-use bad_econ_core::{system, system::Config};
+use bad_econ_compute::{
+    Device,
+    storage::rows::{RecordView, word_layout},
+};
+use bad_econ_core::{
+    schedule::{Gating, Schedule, tiled},
+    system,
+    system::Config,
+};
 use bad_econ_domain::{
     landlords::{EXPANSION_OCCUPANCY_PERCENT, MAINTENANCE_DAYS},
     property::CONSTRUCTION_WORK_PER_PLOT,
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    configuration::Configuration,
+    host::{Books, Control},
+    subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, actor},
 };
 
@@ -131,22 +140,67 @@ fn settle_rentals(books: Books, mut control: Control, members: Members) {
     }
 }
 
-pub fn launch(host: &EconomyHost<'_>, phase: Phase) {
-    let device = host.device();
-    let width = device.workgroup();
-    let businesses = host.config().rental_businesses as usize;
-    let grouped = || Tiling::whole(ITEMS, businesses * width as usize, width);
-    match (businesses, phase) {
-        (1.., Phase::Observation) => {
-            host.run(reset_rentals);
-            host.run_tiled(open_rentals, Tiling::whole(ITEMS, businesses, width));
-            host.dispatch::<_, RentalScan>(allocate_rentals, grouped(), |_| RentalScanLaunch {
-                mode: parallel::ScanMode::new(device),
-            });
-        }
-        (1.., Phase::AccountsDecisions) => host.run_tiled(settle_rentals, grouped()),
-        _ => {}
+fn letting<C: Hosted>(context: &C) -> Gating {
+    match context.world().economy.config.rental_businesses {
+        0 => Gating::Skip,
+        _ => Gating::Run,
     }
+}
+
+fn per_business(device: &Device, config: &Configuration) -> Tiling {
+    Tiling::whole(ITEMS, config.rental_businesses as usize, device.workgroup())
+}
+
+fn group_per_business(device: &Device, config: &Configuration) -> Tiling {
+    let width = device.workgroup();
+    Tiling::whole(
+        ITEMS,
+        config.rental_businesses as usize * width as usize,
+        width,
+    )
+}
+
+fn businesses<C: Hosted>(
+    tiling: fn(&Device, &Configuration) -> Tiling,
+) -> impl Fn(&C) -> Tiling + Send + Sync + 'static {
+    move |context| {
+        let world = context.world();
+        tiling(&world.device, &world.economy.config)
+    }
+}
+
+pub fn schedule_rentals<C: Hosted>(schedule: &mut Schedule<C>) {
+    schedule
+        .config::<RentalScan>(|context: &mut C| {
+            Ok(RentalScanLaunch {
+                mode: parallel::ScanMode::new(&context.world().device),
+            })
+        })
+        .stage("reset_rentals", reset_rentals)
+        .within(Phase::Observation, Slot::Main)
+        .when(letting)
+        .stage(
+            "open_rentals",
+            tiled(open_rentals, businesses(per_business)),
+        )
+        .within(Phase::Observation, Slot::Main)
+        .when(letting)
+        .stage(
+            "allocate_rentals",
+            tiled(allocate_rentals, businesses(group_per_business)),
+        )
+        .within(Phase::Observation, Slot::Main)
+        .when(letting);
+}
+
+pub fn schedule_settlement<C: Hosted>(schedule: &mut Schedule<C>) {
+    schedule
+        .stage(
+            "settle_rentals",
+            tiled(settle_rentals, businesses(group_per_business)),
+        )
+        .within(Phase::AccountsDecisions, Slot::Main)
+        .when(letting);
 }
 
 #[cube]
@@ -483,7 +537,6 @@ impl RentalGroup {
 mod tests {
     use super::*;
     use crate::buffers::DeviceEconomy;
-    use crate::configuration::Configuration;
     use anyhow::Result;
     use bad_econ_compute::{
         gpu::control::ControlBuffer,
@@ -493,6 +546,20 @@ mod tests {
     use bad_econ_domain::{
         Experiment, Scenario, enterprise::ExpansionPolicy, landlords::RentalRegistry,
     };
+    use bad_econ_world::host::EconomyHost;
+
+    fn assign_rentals(host: &EconomyHost<'_>) {
+        let (device, config) = (host.device(), host.config());
+        host.run(reset_rentals);
+        host.run_tiled(open_rentals, per_business(device, config));
+        host.dispatch::<_, RentalScan>(
+            allocate_rentals,
+            group_per_business(device, config),
+            |_| RentalScanLaunch {
+                mode: parallel::ScanMode::new(device),
+            },
+        );
+    }
 
     #[test]
     fn rental_batches_preserve_tenant_priority_wide_payments_and_overflow_on_gpu() -> Result<()> {
@@ -545,7 +612,7 @@ mod tests {
             let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
             let control = ControlBuffer::new(&device);
             let mut actual = initial.clone();
-            launch(
+            assign_rentals(
                 &DeviceEconomy {
                     device: &device,
                     state: &state,
@@ -553,22 +620,19 @@ mod tests {
                     config: &config,
                 }
                 .hosted(control.tensor(), 0),
-                Phase::Observation,
             );
             actual.values = decode(&device.read(&state)?);
             let departed = eligible[0];
             actual.set(Field::LivingMembers, departed, 0);
             device.write(&state, bytemuck::cast_slice(&encode(&actual.values)));
-            launch(
-                &DeviceEconomy {
-                    device: &device,
-                    state: &state,
-                    actors: &actors,
-                    config: &config,
-                }
-                .hosted(control.tensor(), 0),
-                Phase::AccountsDecisions,
-            );
+            DeviceEconomy {
+                device: &device,
+                state: &state,
+                actors: &actors,
+                config: &config,
+            }
+            .hosted(control.tensor(), 0)
+            .run_tiled(settle_rentals, group_per_business(&device, &config));
             actual.values = decode(&device.read(&state)?);
             control.check(&device)?;
             let housed = eligible
@@ -611,16 +675,14 @@ mod tests {
         overflow.set(Field::RentPending, account.tenants[0], u64::MAX);
         let state = device.tensor(bytemuck::cast_slice(&encode(&overflow.values)));
         let control = ControlBuffer::new(&device);
-        launch(
-            &DeviceEconomy {
-                device: &device,
-                state: &state,
-                actors: &actors,
-                config: &config,
-            }
-            .hosted(control.tensor(), 0),
-            Phase::AccountsDecisions,
-        );
+        DeviceEconomy {
+            device: &device,
+            state: &state,
+            actors: &actors,
+            config: &config,
+        }
+        .hosted(control.tensor(), 0)
+        .run_tiled(settle_rentals, group_per_business(&device, &config));
         assert!(
             control
                 .read(&device)?

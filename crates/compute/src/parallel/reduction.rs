@@ -8,7 +8,8 @@ use crate::{
         flags::{FaultFlags, KernelFaults},
         tiles::{Row, RowMut},
     },
-    system::{AsBufferArg, Kernel, Members, Partitioning, System, Tiling},
+    system,
+    system::{AsBufferArg, Config, Members, Partitioning, Tiling, dispatch},
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -178,8 +179,9 @@ pub fn sum_ticks(
         u64::elem_type_native(),
     );
     if elements > 0 {
-        WideSum::launch_tiled(
+        dispatch::<_, SumInput>(
             device,
+            total_wide_lanes,
             Tiling::over(ELEMENT, elements, device.workgroup())
                 .axis(SUM_WORD, 4)
                 .axis(OUT_WORD, 2),
@@ -271,33 +273,28 @@ struct SumInput {
     count: u32,
 }
 
-struct WideSum;
-
-#[cube]
-impl Kernel for WideSum {
-    type Input = SumInput;
-
-    fn execute(mut input: SumInput, space: &Partitioning) {
-        let sums = input.sums.tile(space);
-        let output = input.output.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(ELEMENT) as u32) < input.count {
-                    let halves = Row::of(&sums.at(&unit), SUM_WORD);
-                    let low = u64::cast_from(halves.number(0usize))
-                        | (u64::cast_from(halves.number(1usize)) << 32);
-                    let carried = u64::cast_from(halves.number(2usize))
-                        | (u64::cast_from(halves.number(3usize)) << 32);
-                    let high = carried + (low >> 32);
-                    let mut total = RowMut::of(output.at(&unit));
-                    total.set_number(0usize, u32::cast_from(low));
-                    total.set_number(1usize, u32::cast_from(high));
-                    KernelFaults::when(
-                        high > 0xffff_ffffu64,
-                        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
-                    )
-                    .record(&mut input.control);
-                }
+#[system(raw)]
+fn total_wide_lanes(input: Config<SumInput>, space: &Partitioning) {
+    let mut input = input.value;
+    let sums = input.sums.tile(space);
+    let output = input.output.tile_mut(space);
+    for group in space {
+        for unit in &group {
+            if (unit.origin(ELEMENT) as u32) < input.count {
+                let halves = Row::of(&sums.at(&unit), SUM_WORD);
+                let low = u64::cast_from(halves.number(0usize))
+                    | (u64::cast_from(halves.number(1usize)) << 32);
+                let carried = u64::cast_from(halves.number(2usize))
+                    | (u64::cast_from(halves.number(3usize)) << 32);
+                let high = carried + (low >> 32);
+                let mut total = RowMut::of(output.at(&unit));
+                total.set_number(0usize, u32::cast_from(low));
+                total.set_number(1usize, u32::cast_from(high));
+                KernelFaults::when(
+                    high > 0xffff_ffffu64,
+                    KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+                )
+                .record(&mut input.control);
             }
         }
     }

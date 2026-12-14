@@ -10,7 +10,7 @@ pub mod workgroup;
 use super::{
     Device,
     storage::words::ceildiv,
-    system::{DISPATCH_WORDS, System, Tiling},
+    system::{DISPATCH_WORDS, Tiling, dispatch},
 };
 use crate::capabilities::{PlaneOps, PlaneSizes, PlaneWidth};
 use burn_wgpu::CubeTensor;
@@ -81,8 +81,9 @@ pub fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
 fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
     use crate::gpu::device::MAX_WORKGROUP_SIZE;
     use crate::system::{AsBufferArg, ITEMS};
-    FlatScan::launch_tiled(
+    dispatch::<_, FlatScanInput>(
         device,
+        scan_flat,
         Tiling::whole(ITEMS, MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
         |_| FlatScanInputLaunch {
             buffer: buffer.buffer_arg(),
@@ -99,8 +100,9 @@ fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize)
     let hierarchy = ScanHierarchy::new(offset, count, device.workgroup(), 1);
     let words = buffer.meta.num_elements();
     for level in &hierarchy.levels {
-        BlockScan::launch_tiled(
+        dispatch::<_, BlockScanInput>(
             device,
+            accumulate_blocks,
             Tiling::over(SLOT, level.count, device.workgroup()).axis(WORD, words),
             |binder| BlockScanInputLaunch {
                 buffer: binder.bind(buffer, &[WORD], &[words]),
@@ -111,8 +113,9 @@ fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize)
         );
     }
     for level in hierarchy.offset_levels().iter().rev() {
-        BlockOffsets::launch_tiled(
+        dispatch::<_, BlockOffsetInput>(
             device,
+            carry_block_totals,
             Tiling::over(SLOT, level.count, device.workgroup()).axis(WORD, words),
             |binder| BlockOffsetInputLaunch {
                 buffer: binder.bind(buffer, &[WORD], &[words]),
@@ -180,8 +183,9 @@ mod tests {
                     let mut words = vec![u32::MAX; offset + count + blocks + 16];
                     words[offset..offset + count].copy_from_slice(&input);
                     let buffer = device.tensor(&words);
-                    BlockScan::launch_tiled(
+                    dispatch::<_, BlockScanInput>(
                         &device,
+                        accumulate_blocks,
                         Tiling::over(SLOT, count, workgroup).axis(WORD, words.len()),
                         |binder| BlockScanInputLaunch {
                             buffer: binder.bind(&buffer, &[WORD], &[words.len()]),
@@ -340,8 +344,9 @@ pub fn scan_histogram(
     let words = buffer.meta.num_elements();
     let control_words = control.meta.num_elements();
     let launch = |index: usize, level: &ScanLevel, pass| {
-        HistogramKernel::launch_tiled(
+        dispatch::<_, HistogramInput>(
             device,
+            accumulate_histogram,
             Tiling::over(
                 SLOT,
                 level.blocks * device.workgroup() as usize,

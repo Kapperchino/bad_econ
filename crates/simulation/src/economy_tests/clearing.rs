@@ -1,3 +1,4 @@
+use bad_econ_compute::system;
 use bad_econ_economy::configuration::EconomyConfig;
 use bad_econ_economy::configuration::MarketTables;
 use bad_econ_economy::prelude::*;
@@ -9,9 +10,10 @@ pub(crate) mod tests {
     use anyhow::Result;
     use bad_econ_compute::storage::flags::CONTROL_WORDS;
     use bad_econ_compute::storage::layout::encode;
-    use bad_econ_compute::system::{Kernel, Partitioning, Tiling};
+    use bad_econ_compute::system::{Config, Tiling, dispatch};
     use bad_econ_domain::{Experiment, Market, Scenario};
     use bad_econ_economy::flags;
+    use bad_econ_world::tables::{actor, firm};
 
     #[derive(CubeType, CubeLaunch)]
     struct BuyerProbeInput {
@@ -25,8 +27,6 @@ pub(crate) mod tests {
         parameters: EconomyParameters,
     }
 
-    struct BuyerProbe;
-
     #[derive(Debug, PartialEq, Eq)]
     struct BuyerOutcome {
         state: Vec<u32>,
@@ -34,34 +34,49 @@ pub(crate) mod tests {
         statuses: Vec<u32>,
     }
 
-    #[cube]
-    impl Kernel for BuyerProbe {
-        type Input = BuyerProbeInput;
-
-        fn execute(mut input: BuyerProbeInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                    let actor = members.item;
-                    if actor < input.parameters.count {
-                        let other = input
-                            .proposals
-                            .get(proposal_word(actor, ProposalLayout::ACTOR));
-                        buyer_settlement(
-                            &mut input.tables,
-                            &mut economy,
-                            &mut input.proposals,
-                            &mut input.control,
-                            &input.parameters,
-                            actor,
-                            other,
-                            comptime!(Posting::CheckActor),
-                        )
-                        .store(&mut input.statuses, actor);
-                    }
-                }
-            }
+    #[system(threads)]
+    #[access(reads(
+        Actor::basic_output_ticks,
+        Actor::cash,
+        Actor::enterprise_model,
+        Actor::enterprise_status,
+        Actor::food_need,
+        Actor::grain_quote,
+        Actor::grain_reserve,
+        Actor::inventory,
+        Actor::labor_minutes,
+        Actor::output_ticks,
+        Actor::price,
+        Actor::purchased,
+        Actor::replacement_cost,
+        Actor::retail_open,
+        Actor::sales,
+        Actor::stock_coverage,
+        Actor::wage,
+        Firm::brokerage,
+        Firm::retail_cost,
+        Firm::retail_demand,
+        Firm::retail_quote
+    ))]
+    fn buyer_probe(input: Config<BuyerProbeInput>, members: Members) {
+        let mut input = input.value;
+        let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+        let actor = members.item;
+        if actor < input.parameters.count {
+            let other = input
+                .proposals
+                .get(proposal_word(actor, ProposalLayout::ACTOR));
+            buyer_settlement(
+                &mut input.tables,
+                &mut economy,
+                &mut input.proposals,
+                &mut input.control,
+                &input.parameters,
+                actor,
+                other,
+                comptime!(Posting::CheckActor),
+            )
+            .store(&mut input.statuses, actor);
         }
     }
 
@@ -85,60 +100,75 @@ pub(crate) mod tests {
         execution: EmptySellerExecution,
     }
 
-    struct EmptySellerProbe;
-
-    #[cube]
-    impl Kernel for EmptySellerProbe {
-        type Input = EmptySellerProbeInput;
-
-        fn execute(mut input: EmptySellerProbeInput, space: &Partitioning) {
-            for group in space {
-                for unit in &group {
-                    let members = Members::of(space, &unit);
-                    let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                    let actor = members.item;
-                    if actor < input.parameters.count {
-                        let peer = input
-                            .proposals
-                            .get(proposal_word(actor, ProposalLayout::ACTOR));
-                        let prior = KernelEventStatus::load(&input.statuses, actor);
-                        let status = match comptime!(input.execution) {
-                            EmptySellerExecution::Direct => empty_seller_settlement(
-                                &mut economy,
-                                &input.proposals,
-                                &mut input.control,
-                                &input.parameters,
-                                actor,
-                                peer,
-                                &prior,
-                            ),
-                            EmptySellerExecution::Peer => {
-                                let mut balances = PeerBalances::new(
-                                    &input.tables,
-                                    &mut economy,
-                                    &input.parameters,
-                                    peer,
-                                );
-                                let status = balances.offer(
-                                    &mut input.tables,
-                                    &mut economy,
-                                    &mut input.proposals,
-                                    &mut input.control,
-                                    &input.parameters,
-                                    PeerOffer {
-                                        actor,
-                                        peer,
-                                        status: prior,
-                                    },
-                                );
-                                balances.store(&mut economy, &input.parameters, peer);
-                                status
-                            }
-                        };
-                        status.store(&mut input.statuses, actor);
-                    }
+    #[system(threads)]
+    #[access(
+        reads(
+            Actor::basic_output_ticks,
+            Actor::enterprise_model,
+            Actor::enterprise_status,
+            Actor::food_need,
+            Actor::grain_quote,
+            Actor::grain_reserve,
+            Actor::labor_minutes,
+            Actor::output_ticks,
+            Actor::price,
+            Actor::replacement_cost,
+            Actor::retail_open,
+            Actor::stock_coverage,
+            Actor::wage,
+            Firm::brokerage,
+            Firm::retail_cost,
+            Firm::retail_demand,
+            Firm::retail_quote
+        ),
+        writes(
+            Actor::cash,
+            Actor::grain_sales,
+            Actor::inventory,
+            Actor::pipeline,
+            Actor::retail_sold_final,
+            Actor::sales
+        )
+    )]
+    fn empty_seller_probe(input: Config<EmptySellerProbeInput>, members: Members) {
+        let mut input = input.value;
+        let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+        let actor = members.item;
+        if actor < input.parameters.count {
+            let peer = input
+                .proposals
+                .get(proposal_word(actor, ProposalLayout::ACTOR));
+            let prior = KernelEventStatus::load(&input.statuses, actor);
+            let status = match comptime!(input.execution) {
+                EmptySellerExecution::Direct => empty_seller_settlement(
+                    &mut economy,
+                    &input.proposals,
+                    &mut input.control,
+                    &input.parameters,
+                    actor,
+                    peer,
+                    &prior,
+                ),
+                EmptySellerExecution::Peer => {
+                    let mut balances =
+                        PeerBalances::new(&input.tables, &mut economy, &input.parameters, peer);
+                    let status = balances.offer(
+                        &mut input.tables,
+                        &mut economy,
+                        &mut input.proposals,
+                        &mut input.control,
+                        &input.parameters,
+                        PeerOffer {
+                            actor,
+                            peer,
+                            status: prior,
+                        },
+                    );
+                    balances.store(&mut economy, &input.parameters, peer);
+                    status
                 }
-            }
+            };
+            status.store(&mut input.statuses, actor);
         }
     }
 
@@ -227,8 +257,9 @@ pub(crate) mod tests {
                 let control = device.tensor(&[0; CONTROL_WORDS]);
                 let statuses = device.tensor(&priors);
                 let proposals = device.tensor(&requests);
-                EmptySellerProbe::launch_tiled(
+                dispatch::<_, EmptySellerProbeInput>(
                     &device,
+                    empty_seller_probe,
                     Tiling::whole(ITEMS, 64, device.workgroup()),
                     |_| EmptySellerProbeInputLaunch {
                         state: state.buffer_arg(),
@@ -399,8 +430,9 @@ pub(crate) mod tests {
                 );
                 let expected_control = device.tensor(&[0; CONTROL_WORDS]);
                 let expected_status = device.empty(1);
-                BuyerProbe::launch_tiled(
+                dispatch::<_, BuyerProbeInput>(
                     &device,
+                    buyer_probe,
                     Tiling::whole(ITEMS, 1, device.workgroup()),
                     |_| BuyerProbeInputLaunch {
                         state: expected_state.buffer_arg(),

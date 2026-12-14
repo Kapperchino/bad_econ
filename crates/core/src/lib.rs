@@ -2,7 +2,6 @@ extern crate self as bad_econ_core;
 
 pub mod fault;
 pub mod index;
-pub mod kernel;
 pub mod operator;
 pub mod pipeline;
 pub mod policy;
