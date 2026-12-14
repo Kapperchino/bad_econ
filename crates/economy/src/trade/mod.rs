@@ -58,7 +58,6 @@ impl MarketReplay {
 pub enum MatchingState {
     Searching,
     DeviceInput { capacity: usize },
-    BreadOrders { capacity: usize },
     Exhausted,
 }
 
@@ -80,13 +79,16 @@ pub enum Provisioning {
 }
 
 impl Provisioning {
-    pub(super) fn rounds(self, standard: usize) -> usize {
-        match self {
-            Self::Standard | Self::Nonfuel { .. } => standard,
-            Self::Minimum => MATCHING_ROUNDS - 1,
-            Self::Choice => 1,
+    fn passes(self, market: Market) -> &'static [MatchingRound] {
+        match (self, market) {
+            (
+                Self::Standard,
+                Market::Household | Market::Consumer(Good::Coal | Good::Wood),
+            ) => &[MatchingRound::FIRST, MatchingRound::LAST],
+            _ => &[MatchingRound::FIRST],
         }
     }
+
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,27 +180,6 @@ impl MarketTurn {
             trace,
             round,
             provisioning,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CheckoutPool {
-    Pooled,
-    Separate,
-}
-
-#[derive(Clone, Copy)]
-enum CheckoutBatch {
-    Pooled,
-    Single,
-}
-
-impl CheckoutBatch {
-    fn first_word(self) -> usize {
-        match self {
-            Self::Pooled => flags::SEARCHES_WORD,
-            Self::Single => flags::BREAD_FILLED_WORD,
         }
     }
 }

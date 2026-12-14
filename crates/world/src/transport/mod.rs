@@ -6,7 +6,7 @@ pub use route::{
     Delivery, Mode, NO_OPERATOR, Route, RouteAvailability, TransportMode, travel_days,
 };
 pub use runtime::{
-    BookingExecution, BookingPlan, BookingProgress, BookingStorage, HaulBuffers, NetworkActivity,
+    BookingExecution, BookingPlan, BookingProgress, BookingStorage, NetworkActivity,
     ResourceSelection, TradeBooking, TradeSession, TransportRuntime, TransportStage,
 };
 

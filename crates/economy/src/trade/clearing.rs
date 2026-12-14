@@ -1,13 +1,19 @@
 use super::Markets;
 use super::feedback::FeedbackTiming;
-use super::submission::MarketBuyers;
+use super::settlement::SettlementOrders;
 use super::{MarketRound, MarketTurn, MatchingState};
-use crate::{flags::EventStatus, scratch::ScratchRegion, subsystem::Trace};
+use crate::{
+    flags::EventStatus,
+    market::assignment::{Assignment, Buyers},
+    scratch::ScratchRegion,
+    subsystem::Trace,
+};
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::control::ControlWords,
     storage::flags::{ControlLayout, FaultFlags},
 };
+use bad_econ_core::operator::TradeBook;
 use bad_econ_domain::{Good, Market, PhaseEvidence};
 
 pub struct MarketClearing<'a> {
@@ -54,17 +60,8 @@ impl<'a> MarketClearing<'a> {
         turn: MarketTurn,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
-        self.clear_device_market(turn, evidence, MarketBuyers::All)
-    }
-
-    pub(super) fn clear_device_market(
-        &mut self,
-        turn: MarketTurn,
-        evidence: &mut PhaseEvidence,
-        buyers: MarketBuyers,
-    ) -> Result<MatchingState> {
         let mut round = MarketRound::open(self.markets.shared(), turn)?;
-        let submission = round.submission().submit(&mut self.markets, buyers)?;
+        let submission = round.submission().submit(&mut self.markets)?;
         round.parameters.sort_source = submission.sort_source;
         let matching = round.complete_matching(&mut self.markets, submission.activity)?;
         round.finish_commercial(self.markets.shared());
@@ -79,6 +76,131 @@ impl<'a> MarketClearing<'a> {
             self.record_market_decisions(round.count, evidence)?;
         }
         Ok(matching)
+    }
+
+    pub(super) fn assign(&mut self, turn: MarketTurn) -> Result<Vec<Assignment>> {
+        let markets = self.markets.shared();
+        let round = MarketRound::open(markets, turn)?;
+        round.preparation().prepare_buyers(markets);
+        Buyers::of(turn.market)
+            .iter()
+            .map(|&side| {
+                Assignment::new(
+                    &round.host(markets),
+                    &markets.runtime.market,
+                    &round.parameters,
+                    round.preparation().sellers(markets),
+                    side,
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn settle_trades(
+        &mut self,
+        turn: MarketTurn,
+        evidence: &mut PhaseEvidence,
+        assignment: &Assignment,
+    ) -> Result<()> {
+        let (strangers, settlement) = {
+            let markets = self.markets.shared();
+            let round = MarketRound::open(markets, turn)?;
+            let host = round.host(markets);
+            (
+                assignment.strangers(&host, &round.parameters),
+                assignment.settlement(
+                    &host,
+                    &round.parameters,
+                    turn.market,
+                    markets.runtime.modes.network_activity,
+                )?,
+            )
+        };
+        if let Some(book) = &settlement.posted {
+            self.post_trades(turn, assignment, book)?;
+        }
+        if let Some(book) = &settlement.waved {
+            (0..book.waves(&self.markets.world.device)?)
+                .try_for_each(|wave| self.settle_wave(turn, evidence, assignment, book, wave))?;
+        }
+        strangers.map_or(Ok(()), |strangers| {
+            let markets = self.markets.shared();
+            let round = MarketRound::open(markets, turn)?;
+            assignment.introduce(&round.host(markets), &round.parameters, &strangers)
+        })
+    }
+
+    fn post_trades(
+        &self,
+        turn: MarketTurn,
+        assignment: &Assignment,
+        book: &TradeBook,
+    ) -> Result<()> {
+        let markets = self.markets.shared();
+        let round = MarketRound::open(markets, turn)?;
+        assignment.post(&round.host(markets), &round.parameters, book);
+        Ok(())
+    }
+
+    fn settle_wave(
+        &mut self,
+        turn: MarketTurn,
+        evidence: &mut PhaseEvidence,
+        assignment: &Assignment,
+        book: &TradeBook,
+        wave: usize,
+    ) -> Result<()> {
+        let markets = self.markets.shared();
+        let round = MarketRound::open(markets, turn)?;
+        round.preparation().open_exchange(markets);
+        assignment.load(
+            &round.host(markets),
+            &markets.runtime.market,
+            &round.parameters,
+            book,
+            wave,
+        );
+        self.settle(round, evidence)?
+            .record_feedback(&mut self.markets, FeedbackTiming::During)
+    }
+
+    pub(super) fn settle_shortfalls(
+        &mut self,
+        turn: MarketTurn,
+        evidence: &mut PhaseEvidence,
+        assignments: &[Assignment],
+    ) -> Result<()> {
+        let markets = self.markets.shared();
+        let round = MarketRound::open(markets, turn)?;
+        round.preparation().prepare_buyers(markets);
+        round.preparation().open_exchange(markets);
+        assignments.iter().try_for_each(|assignment| {
+            assignment.name_shortfalls(
+                &round.host(markets),
+                &markets.runtime.market,
+                &round.parameters,
+            )
+        })?;
+        self.settle(round, evidence)?
+            .record_feedback(&mut self.markets, FeedbackTiming::Terminal)
+    }
+
+    fn settle(
+        &mut self,
+        mut round: MarketRound,
+        evidence: &mut PhaseEvidence,
+    ) -> Result<MarketRound> {
+        round.preparation().submit_orders(self.markets.shared());
+        round.parameters.sort_source = round
+            .settlement()
+            .settle_orders(&mut self.markets, SettlementOrders::FullMarket)?;
+        round.finish_booking(&mut self.markets)?;
+        round.finish_commercial(self.markets.shared());
+        if let Trace::Record = round.trace {
+            self.markets.world.faults().check()?;
+            self.record_market_decisions(round.count, evidence)?;
+        }
+        Ok(round)
     }
 
     pub fn continue_input(&mut self, turn: MarketTurn, capacity: usize) -> Result<MatchingState> {

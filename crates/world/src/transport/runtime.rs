@@ -110,12 +110,6 @@ pub struct TradeBooking<'a> {
     pub routes: Option<RouteAvailability>,
 }
 
-#[derive(Clone, Copy)]
-pub struct HaulBuffers<'a> {
-    pub manifest: &'a CubeTensor,
-    pub roster: &'a CubeTensor,
-}
-
 pub trait TransportRuntime {
     fn run(_world: &World, _stage: TransportStage) -> Result<()> {
         Ok(())
@@ -129,7 +123,7 @@ pub trait TransportRuntime {
         Ok(())
     }
 
-    fn haul(_world: &World, _buffers: HaulBuffers<'_>) -> Result<()> {
+    fn haul(_world: &World) -> Result<()> {
         Ok(())
     }
 

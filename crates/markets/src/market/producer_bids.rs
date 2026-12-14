@@ -1,22 +1,17 @@
-use crate::settlement::InputGoods;
+use super::{assignment::SellerRows, posting::Postings};
 use crate::*;
 use anyhow::Result;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::gpu::tensor::word_slice;
-use bad_econ_compute::parallel::{
-    Reduction,
-    scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
-};
 use bad_econ_compute::system::Tiling;
 use bad_econ_core::{
-    operator::{Fare, Ladder, PriceOrder, Rung, Sharing, Supply, Trade, Want},
-    stream::{Counts, RecordLoad, StreamStore},
+    operator::{Fare, Ladder, PriceOrder, Sharing, Supply, TradeRows, Want},
+    stream::{RecordLoad, StreamStore},
 };
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::{
     Market,
     enterprise::{CommercialNetworks, EnterpriseState},
-    railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY,
 };
 pub use bad_econ_world::commerce::bids::*;
 use bad_econ_world::{
@@ -127,91 +122,36 @@ fn clear(
         prices: PriceOrder::DearestFirst,
         fare: Fare {
             speed: config.shipment_speed,
-            rate: CART_BILLABLE_MINUTES_PER_UNIT_DAY * config.starting_wage,
             reach: config.search_radius,
         },
     }
     .run(device, &orders, &[&urgent, &spare])?;
-    match cleared.rungs.as_slice() {
-        [] => (),
-        rungs => deliver(host, parameters, first_seller, rungs),
-    }
-    [urgent, spare]
+    cleared
+        .by_claim(device, bids.count)
         .iter()
-        .zip(&cleared.supplies_left)
-        .for_each(|(offered, left)| {
-            host.dispatch::<_, SaleInput>(record_sales, each_seller(), |_| SaleInputLaunch {
-                flags: offered.flags().buffer_arg(),
-                records: offered.records().buffer_arg(),
-                left: left.buffer_arg(),
-                first_seller,
-                capacity: sellers as u32,
-                parameters: parameters.launch(),
-            })
+        .for_each(|book| {
+            Postings {
+                buyers: &bids.firms,
+                claims: bids.count,
+                sellers: SellerRows {
+                    first: first_seller as usize,
+                    count: sellers,
+                },
+                book,
+            }
+            .post(host, parameters);
+            host.dispatch::<_, CollectionInput>(
+                mark_collected,
+                Tiling::whole(ITEMS, bids.count, device.workgroup()),
+                |_| CollectionInputLaunch {
+                    firms: bids.firms.buffer_arg(),
+                    trades: book.trades.records().buffer_arg(),
+                    trade_count: book.trades.capacity as u32,
+                    inbox: config.market_table.buffer_arg(),
+                },
+            );
         });
     Ok(())
-}
-
-fn deliver(
-    host: &EconomyHost<'_>,
-    parameters: &EconomyParameters,
-    first_seller: u32,
-    rungs: &[Rung],
-) {
-    let device = host.device();
-    let config = host.config();
-    let bids = &config.producer_bids;
-    let trades = rungs.iter().map(|rung| rung.trades.capacity).sum::<usize>();
-    let keys = bids.count * config.ring as usize;
-    let deliveries = ScatterGroups::over(
-        device.empty(ScatterGroups::words(trades, keys)),
-        trades,
-        keys,
-    );
-    rungs.iter().fold(0, |first_delivery, rung| {
-        let capacity = rung.trades.capacity;
-        host.dispatch::<_, DeliveryInput>(
-            price_deliveries,
-            Tiling::whole(ITEMS, capacity, device.workgroup()),
-            |_| DeliveryInputLaunch {
-                firms: bids.firms.buffer_arg(),
-                first_seller,
-                trades: rung.trades.records().buffer_arg(),
-                counts: rung.counts.words.buffer_arg(),
-                count_word: Counts::count_word(rung.trades.slot) as u32,
-                capacity: capacity as u32,
-                deliveries: deliveries.buffer.buffer_arg(),
-                first_delivery: first_delivery as u32,
-                all_deliveries: trades as u32,
-                parameters: parameters.launch(),
-            },
-        );
-        first_delivery + capacity
-    });
-    deliveries.reduce(
-        device,
-        Folds {
-            first: Reduction::Sum,
-            second: Reduction::Sum,
-        },
-        ScatterSink::Pair,
-        &bids.collection,
-        SinkOffsets {
-            primary: 0,
-            secondary: 0,
-        },
-    );
-    host.dispatch::<_, ReceiptInput>(
-        receive_orders,
-        Tiling::whole(ITEMS, bids.count, device.workgroup()),
-        |_| ReceiptInputLaunch {
-            tables: config.tables(),
-            firms: bids.firms.buffer_arg(),
-            collection: bids.collection.buffer_arg(),
-            inbox: config.market_table.buffer_arg(),
-            parameters: parameters.launch(),
-        },
-    );
 }
 
 #[cube]
@@ -312,6 +252,7 @@ fn list_surplus(
             capacity,
             Supply {
                 owner: members.item,
+                kind: 0u32,
                 home,
                 node: 0u32,
                 rank,
@@ -327,6 +268,7 @@ fn list_surplus(
             capacity,
             Supply {
                 owner: members.item,
+                kind: 0u32,
                 home,
                 node: 0u32,
                 rank,
@@ -395,6 +337,7 @@ struct OrderInput {
     Actor::pipeline,
     Actor::plan,
     Actor::price,
+    Actor::purchased,
     Actor::rail_built,
     Actor::rail_ledger,
     Actor::rent_arrears,
@@ -471,293 +414,15 @@ fn list_orders(
                     home: input.value.towns.get(input.value.grid.cell_at(x, y)),
                     node: 0u32,
                     rank: dearest_first(limit, buyer),
+                    access: 1u32,
                     limit,
+                    rate: cartage::rate(&books.config, 1),
                     x,
                     y,
                     amount: ticks(amount, 0),
+                    budget: times32(amount, limit),
                 },
             );
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct DeliveryInput {
-    firms: Words,
-    first_seller: u32,
-    trades: Words,
-    counts: Words,
-    count_word: u32,
-    capacity: u32,
-    deliveries: Words,
-    first_delivery: u32,
-    all_deliveries: u32,
-    parameters: EconomyParameters,
-}
-
-#[system(threads)]
-#[access(reads(Actor::grain_quote, Actor::price, Firm::retail_quote))]
-fn price_deliveries(mut books: Books, mut input: Config<DeliveryInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
-    let config = &books.config;
-    let item = members.item;
-    let delivery = input.value.first_delivery + item;
-    let slots = ScatterSlots::new(0u32, input.value.all_deliveries);
-    if item < input.value.counts.get(input.value.count_word) {
-        let trade = Trade::load(&input.value.trades, input.value.capacity, item);
-        let economy = EconomyView::of(&books);
-        let seller = input.value.first_seller + trade.offer;
-        let buyer = input.value.firms.get(trade.claim);
-        let terms = eligibility::TradeFields::new(
-            &economy.actors,
-            config,
-            seller,
-            input.value.parameters.traded_good(),
-        );
-        let units = trade.amount.extract(LOW_WORD);
-        let band = ceildiv(
-            economy.actors.distance(buyer, seller),
-            config.shipment_speed,
-        );
-        slots.store(
-            &mut input.value.deliveries,
-            delivery,
-            trade.claim * config.ring + band,
-            units,
-            units * economy.ledger.number_at(terms.price, seller),
-        );
-    } else if item < input.value.capacity {
-        slots.clear(&mut input.value.deliveries, delivery);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct SaleInput {
-    flags: Words,
-    records: Words,
-    left: Words,
-    first_seller: u32,
-    capacity: u32,
-    parameters: EconomyParameters,
-}
-
-#[system(threads)]
-#[access(
-    reads(Actor::grain_quote, Actor::price, Firm::retail_quote),
-    writes(
-        Actor::cash,
-        Actor::grain_sales,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::sales
-    )
-)]
-fn record_sales(
-    mut books: Books,
-    mut control: Control,
-    mut input: Config<SaleInput>,
-    members: Members,
-) {
-    input.value.parameters.refresh(&mut books.config);
-    let row = members.item;
-    let seller = input.value.first_seller + row;
-    if seller < books.config.actors {
-        let mut sold = 0u32;
-        if input.value.flags.get(row) != 0 {
-            let offered = Supply::load(&input.value.records, input.value.capacity, row).amount;
-            let left = input.value.left.amount(row * comptime!(TICK_WORDS as u32));
-            sold = minus(offered, left).extract(LOW_WORD);
-        }
-        if sold > 0 {
-            sell(
-                &mut EconomyView::of(&books),
-                &mut control.words,
-                &input.value.parameters,
-                seller,
-                sold,
-            );
-        }
-    }
-}
-
-#[cube]
-fn sell(
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
-    parameters: &EconomyParameters,
-    seller: u32,
-    sold: u32,
-) {
-    let config = economy.ledger.config;
-    let terms =
-        eligibility::TradeFields::new(&economy.actors, config, seller, parameters.traded_good());
-    let quantity = ticks(sold, 0);
-    let proceeds = times32(sold, economy.ledger.number_at(terms.price, seller));
-    economy
-        .ledger
-        .increase(control, Field::Cash, seller, proceeds);
-    let stock = economy.ledger.value_at(terms.stock, seller);
-    economy
-        .ledger
-        .set_at(terms.stock, seller, minus(stock, quantity));
-    economy
-        .ledger
-        .increase_at(control, terms.sales, seller, quantity);
-}
-
-#[derive(CubeType)]
-struct Receipt {
-    units: Ticks,
-    paid: Ticks,
-    escrow: Ticks,
-    road: Ticks,
-}
-
-#[cube]
-impl Receipt {
-    fn empty() -> Receipt {
-        Receipt {
-            units: zero(),
-            paid: zero(),
-            escrow: zero(),
-            road: zero(),
-        }
-    }
-
-    fn book(
-        &mut self,
-        economy: &mut EconomyView<'_>,
-        control: &mut [u32],
-        parameters: &EconomyParameters,
-        buyer: u32,
-        band: u32,
-        units: u32,
-        paid: u32,
-    ) {
-        let config = economy.ledger.config;
-        let quantity = ticks(units, 0);
-        if units > 0 {
-            let field = cartage::booking_field(
-                config,
-                parameters.traded_good(),
-                parameters.day,
-                max(band, 1),
-                band,
-            );
-            economy.ledger.increase_at(control, field, buyer, quantity);
-        }
-        self.units = plus(self.units, quantity).record(control);
-        self.paid = plus(self.paid, ticks(paid, 0)).record(control);
-        self.escrow =
-            plus(self.escrow, times32(units, cartage::rate(config, band))).record(control);
-        self.road = plus(self.road, select(band > 0, quantity, zero())).record(control);
-    }
-
-    fn settle(
-        &self,
-        economy: &mut EconomyView<'_>,
-        control: &mut [u32],
-        parameters: &EconomyParameters,
-        buyer: u32,
-    ) {
-        let good = parameters.traded_good();
-        let cost = plus(self.paid, self.escrow).record(control);
-        let cash = economy.ledger.value(Field::Cash, buyer);
-        if lt(cash, cost) {
-            KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
-        }
-        economy.ledger.set(Field::Cash, buyer, positive(cash, cost));
-        economy
-            .ledger
-            .increase(control, Field::DeliveryEscrow, buyer, self.escrow);
-        economy
-            .ledger
-            .increase(control, Field::RoadFreight, buyer, self.road);
-        economy
-            .ledger
-            .increase_good(control, GoodAccount::Transit, good, buyer, self.units);
-        economy
-            .ledger
-            .increase(control, Field::Transit, buyer, self.units);
-        economy
-            .ledger
-            .increase(control, Field::Purchased, buyer, self.units);
-        let delivered = CheckedTicks::ceiling_ratio(cost, 1, max(self.units.extract(LOW_WORD), 1))
-            .record(control);
-        InputGoods::record_cost(&mut economy.ledger, &economy.actors, buyer, good, delivered);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct ReceiptInput {
-    tables: MarketTables,
-    firms: Words,
-    collection: Words,
-    inbox: Words,
-    parameters: EconomyParameters,
-}
-
-#[system(threads)]
-#[access(
-    reads(
-        Actor::enterprise_model,
-        Actor::first_input,
-        Actor::inventory,
-        Actor::second_input
-    ),
-    writes(
-        Actor::awaiting_cartage,
-        Actor::cash,
-        Actor::delivery_escrow,
-        Actor::first_input_cost,
-        Actor::goods_transit,
-        Actor::purchased,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Actor::road_freight,
-        Actor::second_input_cost,
-        Actor::shipments,
-        Actor::transit
-    )
-)]
-fn receive_orders(
-    mut books: Books,
-    mut control: Control,
-    mut input: Config<ReceiptInput>,
-    members: Members,
-) {
-    input.value.parameters.refresh(&mut books.config);
-    let config = &books.config;
-    let parameters = &input.value.parameters;
-    let slot = members.item;
-    if slot < input.value.firms.len() {
-        let buyer = input.value.firms.get(slot);
-        let mut economy = EconomyView::of(&books);
-        let mut receipt = Receipt::empty();
-        for band in 0..config.ring {
-            let at = 2 * (slot * config.ring + band);
-            receipt.book(
-                &mut economy,
-                &mut control.words,
-                parameters,
-                buyer,
-                band,
-                input.value.collection.get(at),
-                input.value.collection.get(at + 1),
-            );
-            input.value.collection.set(at, 0u32);
-            input.value.collection.set(at + 1, 0u32);
-        }
-        if !equal(receipt.units, zero()) {
-            receipt.settle(&mut economy, &mut control.words, parameters, buyer);
-            input
-                .value
-                .tables
-                .mark_ring_occupancy(buyer, parameters.traded_good() - 1);
-            input
-                .value
-                .inbox
-                .set(comptime!(MAILBOX_START as u32) + buyer, 1u32);
         }
     }
 }
@@ -846,4 +511,27 @@ pub(crate) fn collected(config: &EconomyConfig, buyer: u32) -> bool {
         .market_table
         .get(comptime!(MAILBOX_START as u32) + buyer)
         > 0
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct CollectionInput {
+    firms: Words,
+    trades: Words,
+    trade_count: u32,
+    inbox: Words,
+}
+
+#[system(threads)]
+fn mark_collected(mut input: Config<CollectionInput>, members: Members) {
+    let slot = members.item;
+    if slot < input.value.firms.len() {
+        let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
+        if trades.holds(trades.first(slot), slot) {
+            let buyer = input.value.firms.get(slot);
+            input
+                .value
+                .inbox
+                .set(comptime!(MAILBOX_START as u32) + buyer, 1u32);
+        }
+    }
 }

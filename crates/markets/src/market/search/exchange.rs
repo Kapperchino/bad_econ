@@ -12,6 +12,7 @@ use bad_econ_domain::{
 use listings::*;
 
 pub mod allocation;
+pub mod brokerage;
 pub mod cells;
 pub mod commissions;
 pub(crate) mod congestion;
@@ -46,6 +47,7 @@ use masks::*;
 pub use quotes::Propagation;
 pub use quotes::QuoteExchange;
 use relationships::{Connection, Relationship, Trade};
+pub(crate) use relationships::{SupplierTrade, remember_supplier};
 pub use requests::ExchangeRequests;
 use requests::*;
 pub(super) use requests::{
@@ -60,6 +62,10 @@ pub(crate) const fn brokered(market: MarketFlag) -> bool {
         market,
         MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
     )
+}
+
+pub(crate) fn applies_to(networks: CommercialNetworks, market: MarketFlag) -> bool {
+    !networks.is_disabled() && matches!(market, MarketFlag::Input(_))
 }
 
 pub fn applies(networks: CommercialNetworks, market: bad_econ_domain::Market) -> bool {

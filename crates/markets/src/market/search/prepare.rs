@@ -42,7 +42,6 @@ pub struct BuyerPreparation<'a> {
     market_table: Words,
     tables: MarketTables,
     spatial: Words,
-    proposals: Words,
     searches: Words,
     successes: Box<[u32]>,
     scratch: Words,
@@ -64,7 +63,6 @@ impl<'a> BuyerPreparation<'a> {
             market_table: input.config.market_table.clone(),
             tables: input.tables.clone(),
             spatial: input.spatial.clone(),
-            proposals: input.proposals.clone(),
             searches: input.searches.clone(),
             successes: input.successes.clone(),
             scratch: input.scratch.clone(),
@@ -364,26 +362,6 @@ impl<'a> BuyerPreparation<'a> {
         let market = comptime!(self.parameters.market);
         let mut economy = EconomyView::new(&self.state, &self.actors, self.config);
         if request.searching {
-            if comptime!(matches!(market, MarketFlag::Input(_))) {
-                let mut candidates = max_word();
-                if comptime!(self.program.options.local_shops == StapleShops::Indexed)
-                    && economy.actors.kind(id).is_household()
-                {
-                    candidates = local::pickup_mask(&economy, &self.searches, id);
-                }
-                local::staple(
-                    &self.tables,
-                    &economy,
-                    &self.spatial,
-                    &mut self.control,
-                    self.parameters,
-                    id,
-                    request.wanted,
-                    request.purchasing_power,
-                    candidates,
-                )
-                .store(&mut self.proposals, id);
-            }
             BuyerDemand::new(request.wanted, request.purchasing_power).store(
                 &mut self.searches,
                 self.config.actors,
@@ -466,6 +444,7 @@ impl<'a> BuyerPreparation<'a> {
         Actor::pipeline,
         Actor::plan,
         Actor::price,
+        Actor::purchased,
         Actor::project_status,
         Actor::rail_built,
         Actor::rail_ledger,

@@ -8,9 +8,13 @@ use bad_econ_compute::{
     Device,
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     storage::{
-        layout::TICK_WORDS,
+        codes::max_word,
+        layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         tiles::Words,
-        words::{ceildiv, equal, lt, minimum, minus, plus, ticks, zero},
+        words::{
+            bounded_product_ratio, ceildiv, divide, equal, lt, minimum, minus, plus, ticks, times,
+            zero,
+        },
     },
     system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
 };
@@ -38,11 +42,45 @@ pub enum Terms {
         price: FieldSpan,
     },
     Delivered {
-        limit: FieldSpan,
+        purse: Purse,
+        access: FieldSpan,
         price: FieldSpan,
+        kind: FieldSpan,
         claim: Site,
         offer: Site,
     },
+}
+
+const EXEMPT_SHIFT: u32 = 16;
+
+#[derive(CubeType)]
+pub struct Welcome {
+    pub access: u32,
+    pub limit: u32,
+}
+
+impl Welcome {
+    pub const fn exempt(kinds: u32) -> u32 {
+        kinds << EXEMPT_SHIFT
+    }
+}
+
+#[cube]
+impl Welcome {
+    pub(super) fn tolerates(&self, kind: u32, cost: u32) -> bool {
+        (self.access >> (kind + comptime!(EXEMPT_SHIFT))) & 1 == 1 || cost <= self.limit
+    }
+
+    pub(super) fn accepts(&self, kind: u32, cost: u32) -> bool {
+        (self.access >> kind) & 1 == 1 && self.tolerates(kind, cost)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Purse {
+    pub limit: FieldSpan,
+    pub budget: FieldSpan,
+    pub rate: FieldSpan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,21 +92,18 @@ pub struct Site {
 #[derive(CubeType, CubeLaunch, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fare {
     pub speed: u32,
-    pub rate: u32,
     pub reach: u32,
 }
 
 impl Fare {
     pub const FREE: Self = Self {
         speed: 1,
-        rate: 0,
         reach: u32::MAX,
     };
 
     pub(super) fn launch(self) -> FareLaunch {
         FareLaunch {
             speed: self.speed,
-            rate: self.rate,
             reach: self.reach,
         }
     }
@@ -76,8 +111,8 @@ impl Fare {
 
 #[cube]
 impl Fare {
-    pub(super) fn cost(&self, distance: u32) -> u32 {
-        ceildiv(distance, self.speed) * self.rate
+    pub(super) fn trips(&self, distance: u32) -> u32 {
+        ceildiv(distance, self.speed)
     }
 }
 
@@ -154,7 +189,9 @@ struct ClearingInput {
     flags: Words,
     trades: Words,
     served: Words,
+    spent: Words,
     claims_left: Words,
+    claims_spent: Words,
     offers_left: Words,
     capacity: u32,
     fare: Fare,
@@ -166,15 +203,20 @@ struct ClearingInput {
 
 #[cube]
 impl ClearingInput {
-    fn agreed(&self, claim: u32, offer: u32) -> bool {
+    fn price(&self, claim: u32, offer: u32) -> u32 {
+        let mut asked = max_word();
         match comptime!(self.terms) {
-            Terms::Any => true,
+            Terms::Any => asked = 0u32,
             Terms::WithinLimit { limit, price } => {
-                self.offers.word(offer, price) <= self.claims.word(claim, limit)
+                if self.offers.word(offer, price) <= self.claims.word(claim, limit) {
+                    asked = self.offers.word(offer, price);
+                }
             }
             Terms::Delivered {
-                limit,
+                purse,
+                access,
                 price,
+                kind,
                 claim: here,
                 offer: there,
             } => {
@@ -185,30 +227,62 @@ impl ClearingInput {
                     self.claims.word(claim, comptime!(here.y)),
                     self.offers.word(offer, comptime!(there.y)),
                 );
-                let fare = self.fare.cost(distance);
-                distance <= self.fare.reach
-                    && self.offers.word(offer, price) + fare <= self.claims.word(claim, limit)
+                let delivered = self.offers.word(offer, price)
+                    + self.fare.trips(distance) * self.claims.word(claim, comptime!(purse.rate));
+                let welcome = Welcome {
+                    access: self.claims.word(claim, access),
+                    limit: self.claims.word(claim, comptime!(purse.limit)),
+                };
+                if distance <= self.fare.reach
+                    && welcome.accepts(self.offers.word(offer, kind), delivered)
+                {
+                    asked = delivered;
+                }
             }
         }
+        asked
+    }
+
+    fn afforded(&self, claim: u32, price: u32, amount: Ticks) -> Ticks {
+        let mut afforded = amount;
+        match comptime!(self.terms) {
+            Terms::Any | Terms::WithinLimit { .. } => (),
+            Terms::Delivered { purse, .. } => {
+                let units = self.claims.quantity(claim);
+                let share = divide(
+                    self.claims.amount(claim, comptime!(purse.budget)),
+                    units.extract(LOW_WORD),
+                );
+                let bounded = units.extract(HIGH_WORD) == 0 && share.extract(HIGH_WORD) == 0;
+                if bounded && share.extract(LOW_WORD) < price {
+                    afforded = bounded_product_ratio(share, amount, ticks(price, 0));
+                }
+            }
+        }
+        afforded
     }
 
     fn settle(&mut self, slot: u32, claim: u32, offer: u32, from: Ticks) {
-        if self.agreed(claim, offer) {
+        let price = self.price(claim, offer);
+        if price != max_word() {
             let until = minimum(self.claims.through(claim), self.offers.through(offer));
-            let amount = minus(until, from);
-            self.flags.set(slot, 1u32);
-            self.served
-                .set_amount(slot * comptime!(TICK_WORDS as u32), amount);
-            Trade::store(
-                &mut self.trades,
-                self.capacity,
-                slot,
-                Trade {
-                    claim,
-                    offer,
-                    amount,
-                },
-            );
+            let amount = self.afforded(claim, price, minus(until, from));
+            if !equal(amount, zero()) {
+                let at = slot * comptime!(TICK_WORDS as u32);
+                self.flags.set(slot, 1u32);
+                self.served.set_amount(at, amount);
+                self.spent.set_amount(at, times(amount, price).value);
+                Trade::store(
+                    &mut self.trades,
+                    self.capacity,
+                    slot,
+                    Trade {
+                        claim,
+                        offer,
+                        amount,
+                    },
+                );
+            }
         }
     }
 
@@ -243,25 +317,32 @@ impl ClearingInput {
         }
     }
 
-    fn served_before(&self, slot: u32) -> Ticks {
-        let mut served = zero();
-        if slot > 0 {
-            served = self
-                .served
-                .amount((slot - 1) * comptime!(TICK_WORDS as u32));
-        }
-        served
-    }
-
-    fn left(&self, side: &Segments, slots: &Words, row: u32) -> Ticks {
-        let rows = side.count();
+    fn between(&self, totals: &Words, slots: &Words, rows: u32, row: u32) -> Ticks {
         let mut end = self.claims.count() + self.offers.count();
         if row + 1 < rows {
             end = slots.get(row + 1);
         }
-        let served = minus(self.served_before(end), self.served_before(slots.get(row)));
-        minus(side.quantity(row), served)
+        minus(
+            total_before(totals, end),
+            total_before(totals, slots.get(row)),
+        )
     }
+
+    fn left(&self, side: &Segments, slots: &Words, row: u32) -> Ticks {
+        minus(
+            side.quantity(row),
+            self.between(&self.served, slots, side.count(), row),
+        )
+    }
+}
+
+#[cube]
+fn total_before(totals: &Words, slot: u32) -> Ticks {
+    let mut total = zero();
+    if slot > 0 {
+        total = totals.amount((slot - 1) * comptime!(TICK_WORDS as u32));
+    }
+    total
 }
 
 struct ClearingKernel;
@@ -289,7 +370,14 @@ impl Kernel for ClearingKernel {
                     ClearingPass::ClaimsLeft => {
                         if row < input.claims.count() {
                             let left = input.left(&input.claims, &input.claim_slots, row);
+                            let spent = input.between(
+                                &input.spent,
+                                &input.claim_slots,
+                                input.claims.count(),
+                                row,
+                            );
                             input.claims_left.set_amount(at, left);
+                            input.claims_spent.set_amount(at, spent);
                         }
                     }
                     ClearingPass::OffersLeft => {
@@ -312,6 +400,7 @@ pub struct Sorted<'a> {
 
 pub struct Leftovers {
     pub claims: CubeTensor,
+    pub spent: CubeTensor,
     pub offers: CubeTensor,
 }
 
@@ -339,12 +428,15 @@ impl Clearing {
         let demand = side(claims, self.claims);
         let supply = side(offers, self.offers);
         let served = device.empty(prefix_words(device, trades.capacity));
+        let spent = device.empty(prefix_words(device, trades.capacity));
         device.clear(&served);
+        device.clear(&spent);
         trades.clear_flags(device);
         let claim_slots = device.empty(claims.rows.capacity);
         let offer_slots = device.empty(offers.rows.capacity);
         let left = Leftovers {
             claims: device.empty(claims.rows.capacity * TICK_WORDS),
+            spent: device.empty(claims.rows.capacity * TICK_WORDS),
             offers: device.empty(offers.rows.capacity * TICK_WORDS),
         };
         let launch = |pass, rows| {
@@ -359,7 +451,9 @@ impl Clearing {
                     flags: trades.flags().buffer_arg(),
                     trades: trades.records().buffer_arg(),
                     served: served.buffer_arg(),
+                    spent: spent.buffer_arg(),
                     claims_left: left.claims.buffer_arg(),
+                    claims_spent: left.spent.buffer_arg(),
                     offers_left: left.offers.buffer_arg(),
                     capacity: trades.capacity as u32,
                     fare: self.fare.launch(),
@@ -371,6 +465,7 @@ impl Clearing {
         launch(ClearingPass::Claims, claims.rows.capacity);
         launch(ClearingPass::Offers, offers.rows.capacity);
         tick_prefix(device, &served, trades.capacity);
+        tick_prefix(device, &spent, trades.capacity);
         launch(ClearingPass::ClaimsLeft, claims.rows.capacity);
         launch(ClearingPass::OffersLeft, offers.rows.capacity);
         left

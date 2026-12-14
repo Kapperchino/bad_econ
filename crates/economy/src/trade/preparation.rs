@@ -1,12 +1,13 @@
-use super::sellers::{GrainSearch, InputOffers, PriceRanking, SellerIndex};
-use super::{CheckoutPool, LargeTier, MarketRound, MarketScale};
+use super::sellers::{GrainSearch, InputOffers, SellerIndex};
+use super::{LargeTier, MarketRound, MarketScale};
 use super::{Markets, MarketsRef};
 use crate::scratch;
 use crate::{
     EconomyStage,
     configuration::HomeProduction,
     market::{
-        indexing, orders,
+        assignment::SellerRows,
+        hiring, indexing, orders,
         search::{
             self, BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid,
             JobQueue, LaunchContext, LocalCollection, MatchPlan, OfferList, OrderCollection,
@@ -135,6 +136,15 @@ impl OrderPreparation {
         search.refresh_index(markets.shared(), preparation);
         search.prepare_suppliers(markets.shared());
         let boundary = match self.round.market {
+            Market::Labor if preparation != Preparation::RetainedLabor => {
+                hiring::offer_jobs(
+                    &self.round.host(markets.shared()),
+                    &markets.runtime.market,
+                    &self.round.parameters,
+                )?;
+                self.submit_orders(markets.shared());
+                Boundary::Prepared
+            }
             Market::Labor | Market::Payroll => {
                 self.prepare_proposals(markets.shared(), preparation);
                 Boundary::Pending
@@ -148,9 +158,47 @@ impl OrderPreparation {
         Ok(())
     }
 
-    pub(super) fn fill_checkout(self, markets: MarketsRef<'_>) {
-        OrderSearch::new(self.round, markets, OrderCollection::Bitmap)
-            .launch(markets, SearchStage::Checkout(CheckoutStep::Fill));
+    pub(super) fn prepare_buyers(self, markets: MarketsRef<'_>) {
+        let search = OrderSearch::new(self.round, markets, OrderCollection::Bitmap);
+        search.refresh_index(
+            markets,
+            Preparation::new(self.round.market, self.round.round.index()),
+        );
+        search.prepare_quotes(markets);
+        search.launch_prepared(markets, SearchStage::Prepare(search.preparation()));
+    }
+
+    pub(super) fn open_exchange(self, markets: MarketsRef<'_>) {
+        let search = OrderSearch::new(self.round, markets, OrderCollection::Bitmap);
+        if search::exchange::applies(
+            markets.world.economy.config.commercial_networks,
+            self.round.market,
+        ) {
+            search.launch(markets, SearchStage::Exchange(ExchangeStep::Reset));
+        }
+    }
+
+    pub(super) fn submit_orders(self, markets: MarketsRef<'_>) {
+        let search = OrderSearch::new(self.round, markets, OrderCollection::Bitmap);
+        self.round.launch_market_boundary(markets);
+        search.scan_successes(markets);
+        search.launch(markets, SearchStage::Compact);
+        self.round.launch_market_boundary(markets);
+    }
+
+    pub(super) fn sellers(self, markets: MarketsRef<'_>) -> SellerRows {
+        let config = &markets.world.economy.config;
+        let first = match (self.round.market, config.home_production) {
+            (
+                Market::Household | Market::Consumer(Good::Bread) | Market::Input(Good::Bread),
+                HomeProduction::Unavailable,
+            ) => 0,
+            _ => config.first_firm as usize,
+        };
+        SellerRows {
+            first,
+            count: self.round.count - first,
+        }
     }
 
     pub(super) fn sort_input_queue(mut self, markets: MarketsRef<'_>, limit: usize) -> u32 {
@@ -237,10 +285,7 @@ impl OrderSearch {
                 markets.world.economy.config.store_network == StoreNetwork::Combined
             }
             (
-                Market::Labor
-                | Market::Household
-                | Market::Input(Good::Bread)
-                | Market::Consumer(Good::Bread),
+                Market::Household | Market::Input(Good::Bread) | Market::Consumer(Good::Bread),
                 Preparation::First | Preparation::Repeat,
             )
             | (Market::Input(_) | Market::Consumer(_), Preparation::First) => true,
@@ -277,6 +322,13 @@ impl OrderSearch {
         }
     }
 
+    fn prepare_quotes(&self, markets: MarketsRef<'_>) {
+        self.index
+            .quoted_steps()
+            .into_iter()
+            .for_each(|step| self.launch(markets, SearchStage::Index(step)));
+    }
+
     fn prepare_suppliers(&self, markets: MarketsRef<'_>) {
         self.index
             .supply_steps()
@@ -284,22 +336,17 @@ impl OrderSearch {
             .for_each(|step| self.launch(markets, SearchStage::Index(step)));
     }
 
-    fn collect(&self, markets: &mut Markets<'_>) -> Result<Boundary> {
-        let round = match (
-            self.round.market,
-            self.round.checkout,
-            self.round.round.index(),
-            markets.context().matching_rounds(self.round.market),
-            self.round.trace,
-        ) {
-            (Market::Household, CheckoutPool::Pooled, 0, _, _) => PreparationRound::Capture,
-            (Market::Household, CheckoutPool::Pooled, _, _, _) => PreparationRound::Selected,
-            (Market::Household, _, 1.., _, _) => PreparationRound::Continue,
-            (Market::Input(_), _, 0, 1, Trace::Discard) => PreparationRound::First,
-            (Market::Input(_) | Market::Consumer(_), _, 0, _, _) => PreparationRound::Capture,
-            (Market::Input(_) | Market::Consumer(_), _, _, _, _) => PreparationRound::Selected,
+    fn preparation(&self) -> PreparationRound {
+        match (self.round.market, self.round.round.index()) {
+            (Market::Household, 1..) => PreparationRound::Continue,
+            (Market::Input(_) | Market::Consumer(_), 0) => PreparationRound::Capture,
+            (Market::Input(_) | Market::Consumer(_), _) => PreparationRound::Selected,
             _ => PreparationRound::First,
-        };
+        }
+    }
+
+    fn collect(&self, markets: &mut Markets<'_>) -> Result<Boundary> {
+        let round = self.preparation();
         let brokers = BrokerSearch::new(markets.shared(), &self.round);
         brokers
             .opening()
@@ -327,9 +374,6 @@ impl OrderSearch {
         let stage = match (self.round.market, self.index.grain, self.index.input_offers) {
             (_, _, InputOffers::Listed) => matched(SupplySource::Listed, JobQueue::Searches),
             (_, _, InputOffers::Exchange) => matched(SupplySource::Exchange, JobQueue::Searches),
-            _ if self.index.prices == PriceRanking::Indexed => {
-                SearchStage::Retail(OfferList::PriceRanked)
-            }
             (Market::Household | Market::Consumer(_), _, _) => {
                 SearchStage::Retail(OfferList::Spatial)
             }

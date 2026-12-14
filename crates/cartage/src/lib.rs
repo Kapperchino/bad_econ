@@ -1,3 +1,4 @@
+mod haulage;
 mod road;
 mod roads;
 

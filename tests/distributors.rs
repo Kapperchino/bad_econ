@@ -3,11 +3,11 @@ use anyhow::Result;
 use bad_econ_compute::testing as support;
 use bad_econ_domain::PerMille;
 use bad_econ_domain::ScenarioVersion;
+use bad_econ_domain::network::{Depth, Observation, StateColumns};
 use bad_econ_domain::{
     enterprise::{Distributor, HouseholdProduction},
     *,
 };
-use bad_econ_domain::network::{Depth, Observation, StateColumns};
 use bad_econ_simulation::reporting::network::{NetworkReport, geometry};
 use bad_econ_simulation::{Simulation, Trace};
 
@@ -231,7 +231,7 @@ fn grocery_restock_and_same_day_checkout_conserve_food_and_cash_on_gpu() -> Resu
 }
 
 #[test]
-fn pooled_bread_orders_sell_through_in_seeded_family_order_on_gpu() -> Result<()> {
+fn scarce_bread_is_shared_among_families_in_seeded_order_on_gpu() -> Result<()> {
     let mut config = economy()?.config().clone();
     config.households = 70;
     config.firms = 6;
@@ -280,18 +280,16 @@ fn pooled_bread_orders_sell_through_in_seeded_family_order_on_gpu() -> Result<()
             let cash = after.get(Field::Cash, actor);
             let balance = before.get(Field::Cash, actor);
             if after.actors.kind(actor).is_household() {
-                assert!(matches!(bread, 0 | 2));
+                assert!(bread <= 1);
                 paid += balance - cash;
-                if bread == 2 {
-                    winners.push(after.actors.at(actor).identity);
-                }
+                winners.extend((bread == 1).then_some(after.actors.at(actor).identity));
             } else {
                 assert_eq!(bread, 0);
                 assert_eq!(cash - balance, 3 * before.get(Field::Price, actor));
                 receipts += cash - balance;
             }
         }
-        assert_eq!(winners.len(), 9);
+        assert_eq!(winners.len(), 18);
         assert_eq!(paid, receipts);
         Ok(winners)
     };
@@ -644,7 +642,8 @@ fn sold_counts_every_sellers_units_per_good_and_final_use_on_gpu() -> Result<()>
     let scenario = economy()?;
     let layout = scenario.layout();
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    let retail = |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
+    let retail =
+        |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
     let days = (0..3)
         .map(|_| {
             simulation.advance()?;
@@ -664,7 +663,8 @@ fn sold_counts_every_sellers_units_per_good_and_final_use_on_gpu() -> Result<()>
                 state.get(Field::Sales, firm)
             );
             assert!(
-                total(state, RetailAccount::SoldFinal, firm) <= total(state, RetailAccount::Sold, firm)
+                total(state, RetailAccount::SoldFinal, firm)
+                    <= total(state, RetailAccount::Sold, firm)
             );
         });
     });
@@ -682,7 +682,8 @@ fn shops_sell_every_consumer_good_to_final_users_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(2_000, 7, Experiment::Baseline)?;
     let layout = scenario.layout();
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    let retail = |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
+    let retail =
+        |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
     let days = (0..30)
         .map(|_| {
             simulation.advance()?;
@@ -764,7 +765,8 @@ fn rival_survey_matches_the_cheapest_delivered_dealer_ask_per_good_on_gpu() -> R
     let layout = scenario.layout();
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     let geometry = geometry(&simulation);
-    let retail = |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
+    let retail =
+        |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
     let reviewed = (0..10)
         .map(|_| {
             let day = simulation.snapshot.day;
@@ -908,7 +910,9 @@ fn merchants_ration_cash_by_daily_sales_across_the_lines_still_to_buy_on_gpu() -
             let scenario = Scenario::new(config)?;
             let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
             let column = |account: RetailAccount, good: Good| {
-                scenario.layout().column(LayoutColumn::Retail { account, good })
+                scenario
+                    .layout()
+                    .column(LayoutColumn::Retail { account, good })
             };
             let mut initial = scenario.initial()?;
             [(Good::Steel, 24), (Good::Tools, tools_demand)]
@@ -940,7 +944,9 @@ fn merchants_ration_cash_by_daily_sales_across_the_lines_still_to_buy_on_gpu() -
 
 #[test]
 fn heating_fuel_lines_hold_stock_and_price_through_the_warm_season_on_gpu() -> Result<()> {
-    let track = |opening: position::PositionState, day: u64| -> Result<Vec<[(position::PositionState, u64); 2]>> {
+    let track = |opening: position::PositionState,
+                 day: u64|
+     -> Result<Vec<[(position::PositionState, u64); 2]>> {
         let mut config = ScenarioFixture::of(&economy()?).config();
         config.behavior.price_response = PerMille::WHOLE;
         let firm = &mut config.population.as_mut().unwrap().firms[1];
@@ -949,14 +955,20 @@ fn heating_fuel_lines_hold_stock_and_price_through_the_warm_season_on_gpu() -> R
         let scenario = Scenario::new(config)?;
         let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
         let column = |account: RetailAccount, good: Good| {
-            scenario.layout().column(LayoutColumn::Retail { account, good })
+            scenario
+                .layout()
+                .column(LayoutColumn::Retail { account, good })
         };
         let mut initial = scenario.initial()?;
         initial.day = day;
         [Good::Coal, Good::Steel].into_iter().for_each(|good| {
             initial.set(column(RetailAccount::Quote, good), dealer, 20);
             initial.set(column(RetailAccount::Cost, good), dealer, 10);
-            initial.set(column(RetailAccount::Position, good), dealer, opening.opening_word());
+            initial.set(
+                column(RetailAccount::Position, good),
+                dealer,
+                opening.opening_word(),
+            );
         });
         let mut simulation = resume_state(&scenario, &initial)?;
         (0..14)
@@ -980,7 +992,11 @@ fn heating_fuel_lines_hold_stock_and_price_through_the_warm_season_on_gpu() -> R
         .iter()
         .position(|[(coal, _), _]| *coal == position::PositionState::Holding)
         .expect("coal is held in summer");
-    assert!(summer[held..].iter().all(|[coal, _]| *coal == summer[held][0]));
+    assert!(
+        summer[held..]
+            .iter()
+            .all(|[coal, _]| *coal == summer[held][0])
+    );
     let [_, (steel, _)] = summer[summer.len() - 1];
     assert_eq!(steel, position::PositionState::Liquidating);
     let cleared = summer

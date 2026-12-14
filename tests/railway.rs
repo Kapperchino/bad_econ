@@ -268,22 +268,16 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
 
         assert_eq!(state.get(Field::Cash, 4), 10_000 + quantity * 10);
         assert_eq!(state.get(Field::Cash, shop), 60 - quantity * 10 - fare);
-        assert_eq!(
-            (0..4)
-                .map(|worker| state.get(Field::CartageIncome, worker))
-                .sum::<u64>(),
-            fare
-        );
-        assert!(
-            (0..4)
-                .map(|worker| state.get(Field::CartageMinutes, worker))
+        let carted = |field| {
+            (0..state.actors.len())
+                .map(|carter| state.get(field, carter))
                 .sum::<u64>()
-                >= quantity * 9 * 2
-        );
+        };
+        assert_eq!(carted(Field::CartageIncome), fare);
+        assert!(carted(Field::CartageMinutes) >= quantity * 9 * 2);
+        assert_eq!(carted(Field::RailRevenue), 0);
         assert_eq!(state.get(Field::RoadFreight, shop), 0);
         assert_eq!(state.get(Field::CartagePayable, shop), 0);
-        assert_eq!(state.get(Field::Cash, 5), 0);
-        assert_eq!(state.get(Field::Cash, 6), 0);
         if missing.is_some() {
             assert_eq!(state.get(Field::RailBuilt, 6), 0);
             assert_eq!(state.get(Field::Used, 6), 0);

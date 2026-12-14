@@ -185,19 +185,8 @@ impl PurchaseRequest {
                 let replenishment_days = select(mill, 2u32, 1u32);
                 let capacity = times32(economy.actors.capacity(id), units);
                 let replenishment = times(capacity, replenishment_days).record(control);
-                let rounds = select(
-                    dealer,
-                    1u32,
-                    comptime!(crate::policy::MATCHING_ROUNDS as u32),
-                );
-                let lot = divide(
-                    plus(
-                        replenishment,
-                        ticks(rounds - 1 - min(parameters.matching_round, rounds - 1), 0),
-                    )
-                    .record(control),
-                    rounds,
-                );
+                let bought = select(mill, economy.ledger.value(Field::Purchased, id), zero());
+                let lot = positive(replenishment, bought);
                 let collected = dealer && market::producer_bids::collected(config, id);
                 order.wanted = select(
                     collected,
@@ -228,6 +217,7 @@ impl PurchaseRequest {
                     id,
                     good,
                     order.purchasing_power,
+                    market::earmarks::restocking_visits(parameters),
                 );
             }
             order.search = order.search && !equal(order.purchasing_power, zero());

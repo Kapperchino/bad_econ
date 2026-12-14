@@ -1,5 +1,6 @@
 use crate::*;
 use bad_econ_domain::RetailAccount;
+use bad_econ_world::policy::MATCHING_ROUNDS;
 
 const SHARE_SCALE: u32 = 1_000_000;
 
@@ -103,10 +104,30 @@ pub fn spendable(
     firm: u32,
     good: u32,
     power: Ticks,
+    visits: u32,
 ) -> Ticks {
-    let kept = min(
+    let share = min(
         ledger.number_at(earmarked_field(ledger.config, good), firm),
         SHARE_SCALE,
     );
-    ratio(power, SHARE_SCALE - kept, SHARE_SCALE).record(control)
+    let mut kept = power;
+    for _ in 0..visits {
+        kept = ratio(kept, share, SHARE_SCALE).record(control);
+    }
+    positive(power, kept)
+}
+
+#[cube]
+pub fn restocking_visits(parameters: &EconomyParameters) -> u32 {
+    let good = parameters.traded_good();
+    let staple = good == good_word(Good::Grain)
+        || good == good_word(Good::Flour)
+        || good == good_word(Good::Bread)
+        || good == good_word(Good::Coal)
+        || good == good_word(Good::Wood);
+    select(
+        staple && parameters.matching_round == 0,
+        comptime!(MATCHING_ROUNDS as u32 - 1),
+        1u32,
+    )
 }

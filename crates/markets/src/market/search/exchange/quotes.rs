@@ -748,6 +748,11 @@ fn source_listing(member: u32, #[comptime] pass: Propagation) -> u32 {
     }
 }
 
+#[cube]
+pub(super) fn desk_labor(tables: &MarketTables, ledger: &Ledger<'_>, broker: u32) -> BrokerLabor {
+    DeskInputs::load(tables, ledger, broker).labor()
+}
+
 #[derive(CubeType)]
 struct DeskInputs {
     settled: u32,

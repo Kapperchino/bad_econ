@@ -4,7 +4,7 @@ mod transports;
 
 pub use bad_econ_cartage as cartage;
 pub use bad_econ_world::transport::{
-    BookingExecution, BookingPlan, BookingProgress, BookingStorage, Delivery, HaulBuffers, Mode,
+    BookingExecution, BookingPlan, BookingProgress, BookingStorage, Delivery, Mode,
     NO_OPERATOR, NetworkActivity, ResourceSelection, Route, RouteAvailability, TradeBooking,
     TradeSession, TransportMode, TransportRuntime, TransportStage, travel_days,
 };

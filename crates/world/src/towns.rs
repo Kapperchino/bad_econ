@@ -1,6 +1,6 @@
 use crate::spatial::{CellEntry, CellIndex, SpatialGrid};
 use bad_econ_compute::Device;
-use bad_econ_core::operator::{Level, Places};
+use bad_econ_core::operator::{Choice, Level, Places};
 use bad_econ_domain::{ActorRows, OccupiedGround, Position, State};
 use burn_wgpu::CubeTensor;
 use std::cmp::Reverse;
@@ -357,6 +357,21 @@ pub struct TownIndex {
 }
 
 impl TownIndex {
+    pub fn nationwide(&self) -> Vec<Level> {
+        let everywhere = Level {
+            places: Places::Lots { bits: 0 },
+            shortest_trip: 0,
+        };
+        let (last, nearby) = self.markets.split_last().unzip();
+        nearby
+            .unwrap_or_default()
+            .iter()
+            .chain(std::iter::once(&everywhere))
+            .chain(last)
+            .cloned()
+            .collect()
+    }
+
     pub fn words(map_size: u32) -> usize {
         TownMap::grid(map_size).cells() as usize
     }
@@ -376,9 +391,10 @@ impl TownIndex {
                 shortest_trip: 1,
             }))
             .chain(std::iter::once(Level {
-                places: Places::Nearest {
+                places: Places::Stalls {
                     side: map.map_size,
                     rounds: NEAREST_ROUNDS,
+                    choice: Choice::Nearest,
                 },
                 shortest_trip: 0,
             }))

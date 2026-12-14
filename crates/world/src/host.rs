@@ -336,6 +336,10 @@ impl EconomyHost<'_> {
         self.economy.config
     }
 
+    pub fn control(&self) -> &CubeTensor {
+        self.control
+    }
+
     pub fn run_tiled<S: System>(&self, system: S, tiling: Tiling) {
         self.core.launch_with(
             &[self.core.instance(system)],

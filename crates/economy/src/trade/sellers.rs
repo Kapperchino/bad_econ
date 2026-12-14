@@ -1,5 +1,5 @@
 use super::preparation::BrokerSearch;
-use super::{CheckoutPool, LargeTier, MarketRound, MarketScale, MarketsRef};
+use super::{LargeTier, MarketRound, MarketScale, MarketsRef};
 use crate::{
     configuration::HomeProduction,
     market::search::{
@@ -52,25 +52,6 @@ impl GrainSearch {
                 &[IndexStep::Records(SupplyRecords::Grain(FirmList::Retain))]
             }
             (Self::Standard, _) => &[],
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PriceRanking {
-    Indexed,
-    Scanned,
-}
-
-impl PriceRanking {
-    fn new(round: &MarketRound, markets: MarketsRef<'_>) -> Self {
-        match (
-            round.checkout,
-            markets.world.economy.config.spatial_side,
-            markets.world.device.capabilities.backend,
-        ) {
-            (CheckoutPool::Pooled, 1, Backend::Metal) => Self::Indexed,
-            _ => Self::Scanned,
         }
     }
 }
@@ -240,7 +221,6 @@ pub(super) struct SellerIndex {
     summaries: Summaries,
     pub(super) quotes: QuoteSource,
     pub(super) input_offers: InputOffers,
-    pub(super) prices: PriceRanking,
     shop_prices: ShopPrices,
     pub(super) staple: StapleShops,
     pub(super) grain: GrainSearch,
@@ -260,7 +240,6 @@ impl SellerIndex {
             summaries: Summaries::of(round.market),
             quotes: Self::quote_source(round, markets, members),
             input_offers: InputOffers::new(round, markets),
-            prices: PriceRanking::new(round, markets),
             shop_prices: ShopPrices::of(round.market),
             staple: Self::staple_shops(round, markets),
             grain: GrainSearch::new(round, markets),
@@ -281,6 +260,10 @@ impl SellerIndex {
             self.locations.steps(),
         ]
         .concat()
+    }
+
+    pub(super) fn quoted_steps(&self) -> Vec<IndexStep> {
+        [self.summaries.steps(), Self::quote_steps(self.quotes)].concat()
     }
 
     pub(super) fn prepared_steps(&self) -> &'static [IndexStep] {

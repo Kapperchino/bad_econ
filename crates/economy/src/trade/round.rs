@@ -2,10 +2,7 @@ use super::feedback::{FeedbackTiming, MarketFeedback};
 use super::preparation::OrderPreparation;
 use super::settlement::{OrderSettlement, RangeEvidence};
 use super::submission::{InputActivity, OrderSubmission, rounded_capacity};
-use super::{
-    CheckoutBatch, CheckoutPool, MarketScale, MarketTurn, MatchingRound, MatchingState,
-    Provisioning,
-};
+use super::{MarketScale, MarketTurn, MatchingRound, MatchingState, Provisioning};
 use super::{Markets, MarketsRef};
 use crate::{
     EconomyStage, StageExtent, flags,
@@ -21,8 +18,8 @@ use crate::{
     scratch::ScratchRegion,
     subsystem::Trace,
     transport::{
-        BookingExecution, BookingPlan, BookingStorage, NetworkActivity, ResourceSelection,
-        RouteAvailability, TradeBooking, TradeSession, TransportRuntime,
+        BookingExecution, BookingPlan, BookingProgress, BookingStorage, NetworkActivity,
+        ResourceSelection, RouteAvailability, TradeBooking, TradeSession, TransportRuntime,
     },
 };
 use anyhow::Result;
@@ -31,7 +28,7 @@ use bad_econ_compute::{
     storage::flags::CONSTRUCTED_EVENTS_WORD,
     system::{ITEMS, Tiling},
 };
-use bad_econ_domain::{Good, Market, Phase, StoreNetwork};
+use bad_econ_domain::{Market, Phase};
 use bad_econ_world::host::EconomyHost;
 
 #[derive(Clone, Copy)]
@@ -41,7 +38,6 @@ pub struct MarketRound {
     pub(super) count: usize,
     pub(super) scale: MarketScale,
     pub(super) booking: BookingPlan,
-    pub(super) checkout: CheckoutPool,
     pub(super) round: MatchingRound,
     pub(super) provisioning: Provisioning,
     pub(super) resources: ResourceSelection,
@@ -71,34 +67,12 @@ impl MarketRound {
         if market == Market::Household {
             parameters.sort_count = count as u32;
         }
-        parameters.empty_orders = match (market, trace) {
-            (Market::Consumer(good), Trace::Discard) if good != Good::Bread => {
-                EmptyOrderMode::FeedbackOnly
-            }
-            _ => EmptyOrderMode::Settle,
-        };
         Ok(Self {
             market,
             trace,
             count,
             scale,
             booking: markets.context().market_booking(market),
-            checkout: match (
-                scale,
-                market,
-                trace,
-                provisioning,
-                markets.world.economy.config.store_network,
-            ) {
-                (
-                    MarketScale::Large(_),
-                    Market::Household,
-                    Trace::Discard,
-                    Provisioning::Minimum | Provisioning::Choice,
-                    StoreNetwork::Separate,
-                ) => CheckoutPool::Pooled,
-                _ => CheckoutPool::Separate,
-            },
             round,
             provisioning,
             resources: ResourceSelection::MarketSuppliers,
@@ -144,17 +118,14 @@ impl MarketRound {
     }
 
     pub(super) fn initialize(&self, markets: MarketsRef<'_>) {
-        let start = match (self.market, self.round.index(), self.trace, self.checkout) {
-            (Market::Household, 0, _, CheckoutPool::Pooled)
-            | (Market::Input(_) | Market::Consumer(_), 0, Trace::Discard, _) => {
+        let start = match (self.market, self.round.index(), self.trace) {
+            (Market::Input(_) | Market::Consumer(_), 0, Trace::Discard) => {
                 MarketStart::PrepareCandidates
             }
-            (Market::Input(_) | Market::Consumer(_), 0, Trace::Record, _) => {
+            (Market::Input(_) | Market::Consumer(_), 0, Trace::Record) => {
                 MarketStart::ResetCandidatesAndOrders
             }
-            (Market::Input(_) | Market::Consumer(_), _, Trace::Record, _) => {
-                MarketStart::ResetOrders
-            }
+            (Market::Input(_) | Market::Consumer(_), _, Trace::Record) => MarketStart::ResetOrders,
             _ => MarketStart::Standard,
         };
         markets
@@ -238,22 +209,26 @@ impl MarketRound {
             .launch(stage, dispatch, &self.parameters);
     }
 
-    pub(super) fn complete_matching(
-        self,
-        markets: &mut Markets<'_>,
-        activity: Option<InputActivity>,
-    ) -> Result<MatchingState> {
-        let matching = match (
+    pub(super) fn finish_booking(&self, markets: &mut Markets<'_>) -> Result<BookingProgress> {
+        match (
             self.booking,
             self.trace,
             markets.runtime.modes.booking_execution,
         ) {
             (BookingPlan::Booked, Trace::Record, _)
-            | (BookingPlan::Booked, _, BookingExecution::Synchronous) => MatchingState::from(
-                Modes::finish(markets.world, &self.trade(markets.runtime, None))?,
-            ),
-            _ => MatchingState::Searching,
-        };
+            | (BookingPlan::Booked, _, BookingExecution::Synchronous) => {
+                Modes::finish(markets.world, &self.trade(markets.runtime, None))
+            }
+            _ => Ok(BookingProgress::Searching),
+        }
+    }
+
+    pub(super) fn complete_matching(
+        self,
+        markets: &mut Markets<'_>,
+        activity: Option<InputActivity>,
+    ) -> Result<MatchingState> {
+        let matching = MatchingState::from(self.finish_booking(markets)?);
         match (
             self.trace,
             self.market,
@@ -268,20 +243,13 @@ impl MarketRound {
     }
 
     pub(super) fn checkout_matching(&self, markets: MarketsRef<'_>) -> Result<MatchingState> {
-        let batch = match (self.checkout, self.parameters.clock) {
-            (CheckoutPool::Pooled, MarketClock::Device) => CheckoutBatch::Pooled,
-            _ => CheckoutBatch::Single,
-        };
-        let words = ControlWords::read(
+        let filled = ControlWords::single(
             &markets.world.device,
             &markets.world.economy.control,
-            batch.first_word()..=flags::BREAD_FILLED_WORD,
+            flags::BREAD_FILLED_WORD,
         )?;
-        Ok(match (words.word(flags::BREAD_FILLED_WORD)?, batch) {
-            (0, _) => MatchingState::Exhausted,
-            (_, CheckoutBatch::Pooled) => MatchingState::BreadOrders {
-                capacity: rounded_capacity(words.word(flags::SEARCHES_WORD)? as usize, self.count),
-            },
+        Ok(match filled {
+            0 => MatchingState::Exhausted,
             _ => MatchingState::Searching,
         })
     }

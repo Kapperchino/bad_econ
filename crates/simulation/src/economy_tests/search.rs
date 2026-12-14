@@ -24,7 +24,7 @@ use bad_econ_economy::*;
 
 pub(crate) mod tests {
     use super::*;
-    use crate::{Simulation, Trace};
+    use crate::Simulation;
     use anyhow::Result;
     use bad_econ_compute::{parallel::ScanMode, testing::device};
     use bad_econ_domain::{

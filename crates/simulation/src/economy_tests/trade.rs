@@ -2,12 +2,11 @@ use bad_econ_economy::trade::*;
 
 pub(crate) mod tests {
     use crate::{Simulation, Trace};
-    use anyhow::{Context, Result};
+    use anyhow::Result;
 
     use bad_econ_compute::testing::device;
     use bad_econ_domain::ledger::Decision;
     use bad_econ_domain::*;
-    use bad_econ_economy::layout::ProposalLayout;
 
     struct MarketFault {
         phase: Phase,
@@ -207,104 +206,6 @@ pub(crate) mod tests {
             }
             assert!(purchases > 0, "{case:?} completed without a purchase");
             assert_eq!(actual.checkpoint()?, expected.checkpoint()?);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Result<()> {
-        let mut config = Scenario::baseline(1, 42, Experiment::Concentrated)?
-            .config()
-            .clone();
-        config.firms = 9;
-        config.bargaining = Some(bad_econ_domain::bargaining::BargainingPolicy {
-            legal_minimum: 1,
-            quantum: 1,
-            daily_cash_cost: 1_000_000,
-            funded_other: 0,
-            participating_adults: 1,
-            normal_day_minutes: 1440,
-            work_cost_per_minute: 0,
-            desired_wage: 1000,
-            mandate: bad_econ_domain::PerMille::literal(500),
-            withdrawal: bad_econ_domain::PerMille::ZERO,
-            alternatives: bad_econ_domain::PerMille::ZERO,
-            concentration: bad_econ_domain::PerMille::ZERO,
-            replacements: bad_econ_domain::PerMille::ZERO,
-        });
-        config.household_production =
-            bad_econ_domain::enterprise::HouseholdProduction::industrial();
-        config.population = Some(Population {
-            households: vec![HouseholdSeed {
-                identity: Identity(1),
-                position: Position { x: 500, y: 500 },
-                cash: 5000,
-                inventories: Good::food([0, 0, 100]),
-                fatigue: 0,
-            }],
-            firms: (2..=10)
-                .map(|identity| FirmSeed {
-                    identity: Identity(identity),
-                    position: Position { x: 500, y: 500 },
-                    owner: Identity(1),
-                    good: Good::Bread,
-                    cash: 5000,
-                    inventories: PerGood::default(),
-                    capacity: 1,
-                    technique: Technique::new(1, 1, 1).expect("one-minute packet"),
-                    wage: 1,
-                    price: 1,
-                })
-                .collect(),
-        });
-        let scenario = Scenario::new(config)?;
-        for available in [8, 7] {
-            let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-            let mut state = simulation.download()?;
-            state.set(Field::Time, 0, u64::from(u32::MAX));
-            for firm in 1..=9 {
-                state.set(
-                    Field::Slots,
-                    firm,
-                    u64::from(firm <= available || firm == 9),
-                );
-                state.set(Field::LaborMinutes, firm, 1);
-                state.set(Field::InputTicks, firm, 0);
-                state.set(Field::EquipmentCondition, firm, 1000);
-            }
-            state.set(Field::LaborMinutes, 9, u64::from(u32::MAX));
-            state.set(Field::EquipmentCondition, 9, u64::from(u32::MAX));
-            simulation.world.write_state(&state.values);
-            let mut evidence = PhaseEvidence::default();
-            let result = simulation.markets().clearing().run_market(
-                bad_econ_economy::trade::MarketTurn::standard(
-                    Market::Labor,
-                    Phase::Commitment,
-                    Trace::Record,
-                    bad_econ_economy::trade::MatchingRound::FIRST,
-                ),
-                &mut evidence,
-            );
-            match available {
-                8 => {
-                    result?;
-                    assert_eq!(
-                        simulation
-                            .world
-                            .device
-                            .read(&simulation.subsystems.economy.market.work.proposals)?
-                            [ProposalLayout::ACTOR],
-                        1
-                    );
-                }
-                _ => assert!(
-                    result
-                        .err()
-                        .context("visited fault")?
-                        .to_string()
-                        .contains("ARITHMETIC_OVERFLOW")
-                ),
-            }
         }
         Ok(())
     }

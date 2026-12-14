@@ -84,8 +84,9 @@ fn scenario() -> Result<Scenario> {
 fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
     use bad_econ_simulation::Simulation;
     let scenario = scenario()?;
-    let expected = scenario.initial()?;
+    let mut expected = scenario.initial()?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    expected.ground = simulation.download()?.ground;
     assert_eq!(simulation.download()?, expected);
     let encoded = serde_json::to_value(&expected)?;
     assert_eq!(

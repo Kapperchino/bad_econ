@@ -8,8 +8,8 @@ use bad_econ_freight::Railways;
 use bad_econ_world::configuration::Configuration;
 use bad_econ_world::firms::ShiftBudget;
 use bad_econ_world::transport::{
-    BookingPlan, BookingProgress, BookingStorage, Delivery, HaulBuffers, NetworkActivity, Route,
-    TradeBooking, TradeSession, TransportMode, TransportRuntime, TransportStage, travel_days,
+    BookingPlan, BookingProgress, BookingStorage, Delivery, NetworkActivity, Route, TradeBooking,
+    TradeSession, TransportMode, TransportRuntime, TransportStage, travel_days,
 };
 use bad_econ_world::world::World;
 use bad_econ_world::*;
@@ -87,9 +87,9 @@ where
         B::close_trade(world, session)
     }
 
-    fn haul(world: &World, buffers: HaulBuffers<'_>) -> Result<()> {
-        A::haul(world, buffers)?;
-        B::haul(world, buffers)
+    fn haul(world: &World) -> Result<()> {
+        A::haul(world)?;
+        B::haul(world)
     }
 
     fn booking(scenario: &Scenario) -> BookingPlan {

@@ -5,7 +5,6 @@ use bad_econ_domain::Market;
 use bad_econ_domain::Phase;
 use bad_econ_domain::PhaseEvidence;
 use bad_econ_economy::subsystem::Trace;
-use bad_econ_economy::trade::MatchingState;
 use bad_econ_economy::trade::Provisioning;
 use bad_econ_economy::trade::provision::*;
 
@@ -495,13 +494,12 @@ pub(crate) mod tests {
 mod seller_feedback_canary {
     use super::*;
     use crate::Simulation;
-    use bad_econ_compute::{Device, capabilities::Backend, storage::layout::TICK_WORDS};
+    use bad_econ_compute::{Device, capabilities::Backend};
     use bad_econ_domain::{
         Experiment, Field, FirmSeed, HouseholdSeed, Identity, LayoutColumn, PerGood, PerMille,
         Population, Position, RetailAccount, Scenario, ScenarioConfig, State, Technique,
         enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
     };
-    use bad_econ_economy::layout::ProposalLayout;
 
     const HOUSEHOLDS: usize = 4096;
     const FIRST_STORE: usize = HOUSEHOLDS;
@@ -644,53 +642,6 @@ mod seller_feedback_canary {
         eprintln!("backend={}", device.name);
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
             for trace in [Trace::Discard, Trace::Record] {
-                let mut first = fixture(&device, case)?;
-                let matching = first.markets().clearing().device_market(
-                    bad_econ_economy::trade::MarketTurn {
-                        provisioning: Provisioning::Choice,
-                        ..bad_econ_economy::trade::MarketTurn::standard(
-                            Market::Household,
-                            Phase::ProvisionPurchase,
-                            trace,
-                            bad_econ_economy::trade::MatchingRound::FIRST,
-                        )
-                    },
-                    &mut PhaseEvidence::default(),
-                )?;
-                let path = match (trace, matching) {
-                    (Trace::Discard, MatchingState::BreadOrders { .. }) => "pooled",
-                    (Trace::Record, MatchingState::Searching) => "traced",
-                    _ => panic!("unexpected checkout flow for {trace:?}"),
-                };
-                let proposals = device.read_range(
-                    &first.subsystems.economy.market.work.proposals,
-                    0,
-                    2 * ProposalLayout::WORDS,
-                )?;
-                let peers = [0, 1]
-                    .map(|buyer| proposals[buyer * ProposalLayout::WORDS + ProposalLayout::ACTOR]);
-                assert_eq!(peers, [FIRST_STORE as u32; 2]);
-                let state = first.download()?;
-                let mut first_buyer_bread =
-                    [state.get(Field::Bread, 0), state.get(Field::Bread, 1)];
-                first_buyer_bread.sort();
-                let first_stock = case.shelves()[0].stock;
-                assert_eq!(first_buyer_bread, [1, 2 * case.ration()]);
-                assert_eq!(state.get(Field::Sales, FIRST_STORE), first_stock);
-                assert_eq!(state.get(Field::Cash, FIRST_STORE), 1000 + 10 * first_stock);
-                let cursor = CONTROL_WORDS + FIRST_STORE * TICK_WORDS;
-                assert_eq!(
-                    device.read_range(
-                        &first.subsystems.economy.market.work.feedback,
-                        cursor,
-                        TICK_WORDS
-                    )?,
-                    [0, 0]
-                );
-                eprintln!(
-                    "case={case:?} path={path} round=first peers={peers:?} buyer_bread={first_buyer_bread:?} first_store_sold={first_stock} first_store_feedback=0"
-                );
-
                 let mut full = fixture(&device, case)?;
                 ProvisionMarket {
                     market: Market::Household,
@@ -743,7 +694,7 @@ mod seller_feedback_canary {
                     }
                 }
                 eprintln!(
-                    "case={case:?} path={path} round=closing orders={orders:?} sales={sales:?} unfilled={missing:?} seller_cash={cash:?} seller_stock={stock:?} buyer_bread={bread:?}"
+                    "{case:?} {trace:?} orders={orders:?} sales={sales:?} unfilled={missing:?} stock={stock:?} bread={bread:?}"
                 );
             }
         }

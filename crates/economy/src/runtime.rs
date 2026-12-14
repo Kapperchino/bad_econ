@@ -250,24 +250,24 @@ fn launch_input_quotes(turn: EconomyTurn<'_>, phase: Phase) -> Result<()> {
     Ok(())
 }
 
+const LABOR_ROUNDS: [usize; 4] = [policy::RETAINED_LABOR_ROUND, 0, 1, MATCHING_ROUNDS - 1];
+
 fn clear_labor_market(turn: EconomyTurn<'_>) -> Result<()> {
     let mut markets = Markets::new(turn.world, turn.runtime);
-    std::iter::once(policy::RETAINED_LABOR_ROUND)
-        .chain(0..MATCHING_ROUNDS)
-        .try_for_each(|round| {
-            markets
-                .clearing()
-                .run_market(
-                    MarketTurn::standard(
-                        Market::Labor,
-                        Phase::Commitment,
-                        turn.trace,
-                        MatchingRound::new(round),
-                    ),
-                    turn.evidence,
-                )
-                .map(|_| ())
-        })?;
+    LABOR_ROUNDS.into_iter().try_for_each(|round| {
+        markets
+            .clearing()
+            .run_market(
+                MarketTurn::standard(
+                    Market::Labor,
+                    Phase::Commitment,
+                    turn.trace,
+                    MatchingRound::new(round),
+                ),
+                turn.evidence,
+            )
+            .map(|_| ())
+    })?;
     markets.clearing().market_result(turn.evidence)
 }
 

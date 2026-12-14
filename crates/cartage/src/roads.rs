@@ -1,9 +1,7 @@
-use crate::road::dispatch;
+use crate::haulage::haul;
 use anyhow::Result;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
-use bad_econ_world::transport::{
-    Delivery, HaulBuffers, Route, TransportMode, TransportRuntime, travel_days,
-};
+use bad_econ_world::transport::{Delivery, Route, TransportMode, TransportRuntime, travel_days};
 use bad_econ_world::world::World;
 use bad_econ_world::*;
 
@@ -62,13 +60,7 @@ impl TransportMode for Roads {
 }
 
 impl TransportRuntime for Roads {
-    fn haul(world: &World, buffers: HaulBuffers<'_>) -> Result<()> {
-        dispatch(
-            &world.hosted()?,
-            world.scenario.config().seed,
-            buffers.manifest,
-            buffers.roster,
-        );
-        Ok(())
+    fn haul(world: &World) -> Result<()> {
+        haul(&world.hosted()?, world.scenario.config().seed as u32)
     }
 }

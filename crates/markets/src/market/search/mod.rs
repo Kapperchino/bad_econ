@@ -50,7 +50,7 @@ use success::{SettlementRotation, SuccessBitmap, keep_success};
 pub mod stage;
 use bad_econ_compute::storage::rows::{ColumnIndex, Columns, ColumnsMut};
 use layout::*;
-pub use layout::{BreadColumn, InputColumn, SearchColumn};
+pub use layout::{BreadColumn, BuyerDemand, InputColumn, SearchColumn};
 use stage::*;
 pub use stage::{
     BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, FirmList, Grid, IndexStep,
@@ -407,8 +407,20 @@ pub fn record_success(
     parameters: &EconomyParameters,
     actor: u32,
 ) {
+    mark_order(actors, requests, successes, parameters, actor, 1u32);
+}
+
+#[cube]
+pub fn mark_order(
+    actors: u32,
+    requests: &Words,
+    successes: &mut [u32],
+    parameters: &EconomyParameters,
+    actor: u32,
+    kept: u32,
+) {
     let position = order_position(requests, parameters, actor);
-    keep_success(successes, actors, position, 1);
+    keep_success(successes, actors, position, kept);
 }
 
 #[cube]

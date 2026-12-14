@@ -288,6 +288,63 @@ pub struct Trade {
 }
 
 #[derive(CubeType)]
+pub(crate) struct SupplierTrade {
+    pub buyer: u32,
+    pub seller: u32,
+    pub quantity: Ticks,
+    pub value: Ticks,
+}
+
+#[cube]
+pub(super) fn knows_supplier(
+    config: &EconomyConfig,
+    tables: &MarketTables,
+    buyer: u32,
+    seller: u32,
+    parameters: &EconomyParameters,
+) -> bool {
+    let good = parameters.traded_good();
+    let mut known = false;
+    for slot in 0..comptime!(PORTFOLIO_SLOTS as u32) {
+        let relationship = Relationship::load(
+            config,
+            tables,
+            buyer,
+            parameters.day,
+            slot,
+            good,
+            comptime!(PortfolioUse::Search),
+        );
+        known = known || (relationship.peer == seller && relationship.code == good);
+    }
+    known
+}
+
+#[cube]
+pub(crate) fn remember_supplier(
+    config: &EconomyConfig,
+    tables: &mut MarketTables,
+    trade: &SupplierTrade,
+    parameters: &EconomyParameters,
+) {
+    if trade.buyer >= config.first_firm && trade.buyer != trade.seller {
+        Relationship::record(
+            config,
+            tables,
+            &Trade {
+                buyer: trade.buyer,
+                day: parameters.day,
+                quantity: trade.quantity,
+                value: trade.value,
+            },
+            trade.seller,
+            code(parameters.traded_good(), comptime!(Connection::Supplier)),
+            comptime!(SearchLanes::Single),
+        );
+    }
+}
+
+#[derive(CubeType)]
 pub struct Relationship {
     pub(super) peer: u32,
     pub(super) code: u32,

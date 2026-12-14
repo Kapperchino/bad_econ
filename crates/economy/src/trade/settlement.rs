@@ -1,6 +1,5 @@
-use super::{CheckoutPool, InputOrders, MarketRound, MarketScale};
+use super::{InputOrders, MarketRound, MarketScale};
 use super::{Markets, MarketsRef};
-use crate::scratch;
 use crate::{
     EconomyStage,
     configuration::HouseholdMembers,
@@ -19,7 +18,7 @@ use crate::{
     transport::{BookingPlan, RouteAvailability, TransportRuntime},
 };
 use anyhow::Result;
-use bad_econ_compute::capabilities::{Backend, Platform};
+use bad_econ_compute::capabilities::Backend;
 use bad_econ_compute::system::ITEMS;
 use bad_econ_compute::system::{AsBufferArg, Tiling};
 use bad_econ_domain::{Good, Market};
@@ -114,15 +113,7 @@ impl OrderSettlement {
             _ => self.prepare_ranges(markets.shared(), observed, limit),
         }
         let batch = self.settlement_batch(markets.shared());
-        match (
-            self.round.checkout,
-            markets.world.device.capabilities.platform,
-        ) {
-            (CheckoutPool::Pooled, Platform::MetalSimdgroups) => {
-                self.round.preparation().fill_checkout(markets.shared())
-            }
-            _ => self.execute_orders(markets.shared(), batch, limit),
-        }
+        self.execute_orders(markets.shared(), batch, limit);
         if let Market::Household | Market::Input(Good::Flour) = self.round.market {
             self.round
                 .launch_stage(markets.shared(), GroupRemainder, limit);
@@ -153,23 +144,8 @@ impl OrderSettlement {
             markets.world.scenario.population_rows() as u32,
             markets.world.economy.config.home_production,
         );
-        match (
-            self.round.checkout,
-            self.round.round.index(),
-            limit,
-            markets.world.device.capabilities.backend,
-            observed,
-        ) {
-            (CheckoutPool::Pooled, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _) => {
-                sorting::sort_checkout(
-                    &markets.world.device,
-                    &markets.runtime.market.work.scratch,
-                    &markets.world.economy.control,
-                    self.round.count as u32,
-                );
-                scratch::ScratchRegion::AlternatePeers.start(self.round.count) as u32
-            }
-            (.., Some(1..=INPUT_TILE)) => {
+        match observed {
+            Some(1..=INPUT_TILE) => {
                 self.sort_input_tile(markets);
                 0
             }

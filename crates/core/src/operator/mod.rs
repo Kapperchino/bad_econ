@@ -7,17 +7,22 @@ mod prefix;
 mod rationing;
 mod scatter;
 mod segments;
+mod trades;
 
-pub use admission::{Admission, PriceOrder};
+pub use admission::{Admission, PriceOrder, Trip};
 pub use allocate::{Allocation, FillMode};
-pub use clearing::{Clearing, Fare, Leftovers, Side, Site, Sorted, Terms, Trade, TradeHost};
+pub use clearing::{
+    Clearing, Fare, Leftovers, Purse, Side, Site, Sorted, Terms, Trade, TradeHost, Welcome, trade,
+};
 pub use ladder::{
-    Cleared, Ladder, Level, Places, Rung, Supply, SupplyHost, Turn, Want, WantHost,
+    Choice, Cleared, LOT_BITS, Ladder, Level, Places, Rung, Supply, SupplyHost, Turn, Want,
+    WantHost, supply, want,
 };
 pub use order::{OrderKey, Ordering, compact, sort};
 pub use prefix::{prefix_words, tick_prefix};
 pub use rationing::{Rationing, Sharing};
 pub use scatter::{Posting, Scatter};
+pub use trades::{TradeBook, TradeRows};
 
 #[cfg(test)]
 mod tests {

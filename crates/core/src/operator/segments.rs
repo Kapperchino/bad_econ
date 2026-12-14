@@ -74,6 +74,11 @@ impl Segments {
             .get(comptime!(field.start) * self.capacity + row * comptime!(field.words))
     }
 
+    pub fn amount(&self, row: u32, #[comptime] field: FieldSpan) -> Ticks {
+        self.source
+            .amount(comptime!(field.start) * self.capacity + row * comptime!(TICK_WORDS as u32))
+    }
+
     pub fn past(&self, group: u32) -> u32 {
         let probe = GroupProbe {
             side: self.clone(),

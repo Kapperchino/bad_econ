@@ -1,15 +1,9 @@
-use super::feedback::MarketFeedback;
 use super::settlement::SettlementOrders;
 use super::{InputOrders, LargeTier, MarketRound, MarketScale};
 use super::{Markets, MarketsRef};
 use crate::{
-    EconomyStage,
-    configuration::CHECKOUT_BATCH_ROUNDS,
-    flags,
-    market::{
-        MarketStart, feedback::StapleRequests, orders::FeedbackSource, search::OrderCollection,
-        sorting::INPUT_TILE,
-    },
+    EconomyStage, flags,
+    market::{search::OrderCollection, sorting::INPUT_TILE},
     parameters::MarketClock,
     subsystem::Trace,
     transport::{BookingExecution, RouteAvailability},
@@ -27,14 +21,8 @@ const QUEUED_INPUT_CEILING: usize = 32_768;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SubmissionScope {
     SingleInput,
-    SellerRecovery { capacity: usize },
     PrepareOrders,
     FullMarket,
-}
-
-pub enum MarketBuyers {
-    All,
-    SellerRetries(usize),
 }
 
 pub(super) fn rounded_capacity(orders: usize, actors: usize) -> usize {
@@ -119,22 +107,13 @@ impl OrderSubmission {
         }
     }
 
-    pub(super) fn submit(
-        self,
-        markets: &mut Markets<'_>,
-        buyers: MarketBuyers,
-    ) -> Result<MarketSubmission> {
+    pub(super) fn submit(self, markets: &mut Markets<'_>) -> Result<MarketSubmission> {
         let routing = markets.world.economy.config.transport.availability();
-        let scope = match (self.scope(markets.shared()), buyers, routing) {
-            (SubmissionScope::SingleInput, MarketBuyers::SellerRetries(count), _) => {
-                SubmissionScope::SellerRecovery {
-                    capacity: input_capacity(count, self.round.count),
-                }
-            }
-            (SubmissionScope::SingleInput, MarketBuyers::All, RouteAvailability::Available) => {
+        let scope = match (self.scope(markets.shared()), routing) {
+            (SubmissionScope::SingleInput, RouteAvailability::Available) => {
                 SubmissionScope::PrepareOrders
             }
-            (scope, _, _) => scope,
+            (scope, _) => scope,
         };
         match scope {
             SubmissionScope::SingleInput => {
@@ -156,12 +135,6 @@ impl OrderSubmission {
                 }
                 .map(MarketSubmission::settled)
             }
-            SubmissionScope::SellerRecovery { capacity } => self
-                .round
-                .routed()
-                .submission()
-                .prepare_bounded_input(markets, capacity, routing)
-                .map(MarketSubmission::settled),
             SubmissionScope::PrepareOrders => {
                 self.round
                     .preparation()
@@ -174,31 +147,6 @@ impl OrderSubmission {
                 .prepare_and_settle(markets)
                 .map(MarketSubmission::settled),
         }
-    }
-
-    pub(super) fn submit_checkout_continuation(self, markets: &mut Markets<'_>) -> Result<()> {
-        let mut round = self.round;
-        for _ in 0..CHECKOUT_BATCH_ROUNDS {
-            markets
-                .context()
-                .market_buffers()
-                .start(MarketStart::ContinueCheckout, &round.parameters);
-            round.parameters.sort_source = self.prepare_and_settle(markets)?;
-            let source = match (
-                self.round.market_feedback(markets.shared()),
-                markets.feedback().staple_requests(self.round.market),
-            ) {
-                (MarketFeedback::Recorded, _) => Some(FeedbackSource::UnfilledCheckout),
-                (MarketFeedback::Skipped, StapleRequests::Observed) => {
-                    Some(FeedbackSource::ObserveStaples)
-                }
-                (MarketFeedback::Skipped, StapleRequests::Unobserved) => None,
-            };
-            if let Some(source) = source {
-                round.record_feedback_from(markets, source)?;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn submit_input_continuation(

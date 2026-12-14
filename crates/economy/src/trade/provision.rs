@@ -1,24 +1,18 @@
 use super::Markets;
-use super::submission::MarketBuyers;
-use super::{MarketReplay, MarketRound, MarketTurn, MatchingRound, MatchingState, Provisioning};
+use super::{MarketReplay, MarketTurn, MatchingRound, Provisioning};
 use crate::trade::ConsumerReserves;
 use crate::trade::FoodIncome;
 use crate::{
     EconomyStage,
-    configuration::CHECKOUT_BATCH_ROUNDS,
     faults::StapleCapacityDemand,
-    flags,
-    market::{
-        feedback::StapleRequests,
-        search::exchange::{self, SellerRecovery},
-    },
+    market::{assignment::Assignment, feedback::StapleRequests, search::exchange},
     routing::Modes,
     subsystem::Trace,
-    transport::{HaulBuffers, TradeSession, TransportRuntime, TransportStage},
+    transport::{TradeSession, TransportRuntime, TransportStage},
 };
 use anyhow::Result;
 use bad_econ_compute::{
-    gpu::{control::ControlWords, tensor::word_slice},
+    gpu::control::ControlWords,
     storage::flags::{CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
 };
 use bad_econ_domain::Scenario;
@@ -63,13 +57,7 @@ impl ProvisionMarket {
             markets.world.metadata.actors.len(),
             &parameters,
         );
-        Modes::haul(
-            markets.world,
-            HaulBuffers {
-                manifest: &markets.runtime.market.searches.requests,
-                roster: &markets.runtime.market.work.proposals,
-            },
-        )?;
+        Modes::haul(markets.world)?;
         let [feedback, hauled] = markets.world.device.read_ranges([
             bad_econ_compute::gpu::device::WordRange::prefix(
                 &markets.runtime.market.work.feedback,
@@ -153,8 +141,16 @@ impl ProvisionMarket {
             markets.feedback().clear_staple_observations();
         }
         let last = match market {
-            Market::Household => self.clear_bread_orders(markets, trace, evidence)?,
-            _ => self.clear_rounds(markets, trace, evidence)?,
+            Market::Input(Good::Grain) => {
+                self.restock_dealers(markets, trace, MatchingRound::FIRST)?;
+                self.clear_by_ladder(markets, trace, evidence)?
+            }
+            Market::Input(_) => {
+                let last = self.clear_by_ladder(markets, trace, evidence)?;
+                self.restock_dealers(markets, trace, last)?;
+                last
+            }
+            _ => self.clear_by_ladder(markets, trace, evidence)?,
         };
         if let (
             StapleRequests::Observed,
@@ -179,143 +175,52 @@ impl ProvisionMarket {
         Ok(())
     }
 
-    fn clear_rounds(
+    fn restock_dealers(
+        &self,
+        markets: &Markets<'_>,
+        trace: Trace,
+        round: MatchingRound,
+    ) -> Result<()> {
+        markets
+            .context()
+            .collect_producer_bids(MarketTurn::provision(
+                self.market,
+                trace,
+                round,
+                self.provisioning,
+            ))
+    }
+
+    fn clear_by_ladder(
         &self,
         markets: &mut Markets<'_>,
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingRound> {
         let market = self.market;
-        let rounds = self
-            .provisioning
-            .rounds(markets.context().matching_rounds(market));
         let turn = |round| MarketTurn::provision(market, trace, round, self.provisioning);
-        let (_, last) = (0..rounds).map(MatchingRound::new).try_fold(
-            (MatchingState::Searching, MatchingRound::FIRST),
-            |(state, last), round| match (
-                state,
-                self.provisioning,
-                market,
-                round.next().index() == rounds,
-            ) {
-                (MatchingState::Searching, _, _, _)
-                | (
-                    MatchingState::Exhausted,
-                    Provisioning::Standard,
-                    Market::Consumer(Good::Coal | Good::Wood),
-                    true,
-                ) => Ok((markets.clearing().run_market(turn(round), evidence)?, round)),
-                (MatchingState::DeviceInput { capacity }, _, _, _) => Ok((
-                    markets.clearing().continue_input(turn(round), capacity)?,
-                    round,
-                )),
-                _ => Ok::<_, anyhow::Error>((MatchingState::Exhausted, last)),
+        let assigned = self.provisioning.passes(market).iter().try_fold(
+            None,
+            |_, &pass| -> Result<Option<Vec<Assignment>>> {
+                let assignments = markets.clearing().assign(turn(pass))?;
+                assignments.iter().try_for_each(|assignment| {
+                    markets.clearing().settle_trades(
+                        turn(MatchingRound::LAST),
+                        evidence,
+                        assignment,
+                    )
+                })?;
+                Ok(Some(assignments))
             },
         )?;
-        let recovery = match self.provisioning {
-            Provisioning::Standard => SellerRecovery::for_market(
-                markets.world.economy.config.commercial_networks,
-                market,
-                rounds,
-            )
-            .prepare(&*markets.world, &markets.runtime.market)?,
-            _ => 0,
-        };
-        let last = match recovery {
-            0 => Ok(last),
-            buyers => {
-                let round = MatchingRound::new(rounds);
-                markets.clearing().clear_device_market(
-                    turn(round),
-                    evidence,
-                    MarketBuyers::SellerRetries(buyers),
-                )?;
-                Ok::<_, anyhow::Error>(round)
-            }
-        }?;
-        match market {
-            Market::Input(Good::Grain) => (),
-            _ => markets.context().collect_producer_bids(turn(last))?,
+        match (self.provisioning, &assigned) {
+            (Provisioning::Minimum, _) | (_, None) => (),
+            (_, Some(assignments)) => markets.clearing().settle_shortfalls(
+                turn(MatchingRound::LAST),
+                evidence,
+                assignments,
+            )?,
         }
-        Ok(last)
-    }
-
-    fn clear_bread_orders(
-        &self,
-        markets: &mut Markets<'_>,
-        trace: Trace,
-        evidence: &mut PhaseEvidence,
-    ) -> Result<MatchingRound> {
-        let mut round = MatchingRound::FIRST;
-        let mut matching = MatchingState::Searching;
-        while !matches!(matching, MatchingState::Exhausted) {
-            let turn = MarketTurn::provision(Market::Household, trace, round, self.provisioning);
-            (matching, round) = match matching {
-                MatchingState::BreadOrders { capacity } => (
-                    Self::continue_checkout(markets, turn, capacity)?,
-                    round.after(CHECKOUT_BATCH_ROUNDS),
-                ),
-                _ => (
-                    markets.clearing().device_market(turn, evidence)?,
-                    round.next(),
-                ),
-            };
-        }
-        Ok(round)
-    }
-
-    fn continue_checkout(
-        markets: &mut Markets<'_>,
-        turn: MarketTurn,
-        capacity: usize,
-    ) -> Result<MatchingState> {
-        use crate::{
-            configuration::CHECKOUT_CLOCK_START, market::CheckoutClock, parameters::MarketClock,
-        };
-        let mut round = MarketRound::new(
-            markets.shared(),
-            MarketTurn {
-                trace: Trace::Discard,
-                ..turn
-            },
-        )?;
-        round.parameters.sort_count = capacity as u32;
-        round.parameters.clock = MarketClock::Device;
-        let mut clock = CheckoutClock {
-            cursor: 0,
-            rotations: Default::default(),
-        };
-        for (offset, rotation) in clock.rotations.iter_mut().enumerate() {
-            *rotation = markets
-                .context()
-                .parameters(
-                    Phase::ProvisionPurchase,
-                    Market::Household,
-                    round.count,
-                    turn.round.after(offset),
-                    turn.provisioning,
-                )?
-                .settlement_rotation;
-        }
-        let table = word_slice(
-            &markets.world.economy.config.market_table,
-            CHECKOUT_CLOCK_START,
-            CheckoutClock::WORDS,
-        );
-        markets
-            .world
-            .device
-            .write(&table, bytemuck::cast_slice(&[clock]));
-        round.submission().submit_checkout_continuation(markets)?;
-        Ok(
-            match ControlWords::single(
-                &markets.world.device,
-                &markets.world.economy.control,
-                flags::BREAD_FILLED_WORD,
-            )? {
-                0 => MatchingState::Exhausted,
-                _ => MatchingState::BreadOrders { capacity },
-            },
-        )
+        Ok(MatchingRound::LAST)
     }
 }
