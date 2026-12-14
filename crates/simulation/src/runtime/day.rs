@@ -1,6 +1,7 @@
 use super::lifecycle::PhaseChecks;
 use crate::Simulation;
-use anyhow::{Result, anyhow};
+use anyhow::Result;
+use bad_econ_compute::{Device, system::Sharing};
 use bad_econ_core::{
     pipeline::CompiledPipeline,
     schedule::{
@@ -21,6 +22,7 @@ use bad_econ_economy::{
 use bad_econ_enterprise::runtime::EnterpriseRuntime;
 use bad_econ_finance::FinanceRuntime;
 use bad_econ_research::ResearchRuntime;
+use bad_econ_world::host::control;
 use std::sync::Arc;
 
 pub(crate) type DaySchedule = Arc<CompiledSchedule<Simulation>>;
@@ -49,13 +51,17 @@ impl Context for Simulation {
         u32::try_from(self.world.clock.day).unwrap_or(u32::MAX)
     }
 
+    fn device(&self) -> &Device {
+        &self.world.device
+    }
+
     fn launch(&self, launch: StageLaunch<'_>) -> Result<()> {
-        self.world.hosted()?.launch_stage(launch);
+        self.hosted()?.launch_stage(launch);
         Ok(())
     }
 
-    fn run_pipeline(&self, _pipeline: &CompiledPipeline) -> Result<()> {
-        Err(anyhow!("the economy has no pipelines yet"))
+    fn run_pipeline(&self, pipeline: &CompiledPipeline) -> Result<()> {
+        pipeline.run(self.hosted()?.core()).map(|_| ())
     }
 }
 
@@ -90,8 +96,32 @@ hosts! {
     Option<FinanceRuntime> => finance,
 }
 
-fn anchor(run: fn(&mut Simulation) -> Result<()>) -> HostStage<Simulation> {
-    HostStage::new(StageAccess::everything(), run)
+fn control_stage(
+    sharing: Sharing,
+    run: fn(&mut Simulation) -> Result<()>,
+) -> HostStage<Simulation> {
+    HostStage::new(StageAccess::default().touching([control(sharing)]), run)
+}
+
+fn idle_stage() -> HostStage<Simulation> {
+    HostStage::new(StageAccess::default(), |_| Ok(()))
+}
+
+fn settling_stage(phase: Phase) -> HostStage<Simulation> {
+    match phase {
+        Phase::AccountsDecisions => control_stage(Sharing::Read, check_world),
+        Phase::Audit => HostStage::new(StageAccess::everything(), audit_day),
+        _ => idle_stage(),
+    }
+}
+
+fn checking_stage(phase: Phase) -> HostStage<Simulation> {
+    match phase {
+        Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose => {
+            control_stage(Sharing::Read, check_faults)
+        }
+        _ => idle_stage(),
+    }
 }
 
 fn clear_faults(simulation: &mut Simulation) -> Result<()> {
@@ -105,21 +135,14 @@ fn clear_faults(simulation: &mut Simulation) -> Result<()> {
     Ok(())
 }
 
-fn settle_work(simulation: &mut Simulation) -> Result<()> {
-    match simulation.turn.phase {
-        Phase::AccountsDecisions => simulation.world.faults().check(),
-        Phase::Audit => audit_day(simulation),
-        _ => Ok(()),
-    }
+fn check_world(simulation: &mut Simulation) -> Result<()> {
+    simulation.world.faults().check()
 }
 
 fn check_faults(simulation: &mut Simulation) -> Result<()> {
-    match (simulation.turn.checks, simulation.turn.phase) {
-        (
-            PhaseChecks::Immediate,
-            Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose,
-        ) => simulation.world.faults().check(),
-        _ => Ok(()),
+    match simulation.turn.checks {
+        PhaseChecks::Immediate => check_world(simulation),
+        PhaseChecks::Batched => Ok(()),
     }
 }
 
@@ -140,15 +163,15 @@ fn schedule_anchors(schedule: &mut Schedule<Simulation>) {
     Phase::ALL.into_iter().for_each(|phase| {
         let name = phase_name(phase);
         schedule
-            .stage(CLEAR_FAULTS, anchor(clear_faults))
+            .stage(CLEAR_FAULTS, control_stage(Sharing::Write, clear_faults))
             .during(name)
-            .stage(START_WORK, anchor(|_| Ok(())))
+            .stage(START_WORK, idle_stage())
             .during(name)
             .after(CLEAR_FAULTS)
-            .stage(SETTLE_WORK, anchor(settle_work))
+            .stage(SETTLE_WORK, settling_stage(phase))
             .during(name)
             .after(START_WORK)
-            .stage(CHECK_FAULTS, anchor(check_faults))
+            .stage(CHECK_FAULTS, checking_stage(phase))
             .during(name)
             .after(SETTLE_WORK);
     });
@@ -166,8 +189,8 @@ pub(crate) fn compile(scenario: &Scenario, world: &CoreWorld) -> Result<DaySched
     if scenario.config().research.is_some() {
         ResearchRuntime::schedule(&mut schedule);
     }
-    if scenario.config().finance.is_some() {
-        FinanceRuntime::schedule(&mut schedule);
+    if let Some(finance) = &scenario.config().finance {
+        FinanceRuntime::schedule(&mut schedule, finance);
     }
     schedule.compile(world).map(Arc::new)
 }

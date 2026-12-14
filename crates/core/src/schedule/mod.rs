@@ -1,8 +1,11 @@
+mod admission;
 mod compile;
 mod graph;
+mod scratch;
 
+pub(crate) use admission::Admission;
 pub use compile::{CompiledSchedule, CompiledStep};
-pub use graph::{AccessScope, ConflictRule, Edge, EdgeReason, StageAccess};
+pub use graph::{AccessScope, ConflictRule, Edge, EdgeReason, Shared, StageAccess};
 
 use crate::{
     pipeline::{CompiledPipeline, Pipeline},
@@ -11,9 +14,15 @@ use crate::{
     world::{StreamSet, World},
 };
 use anyhow::Result;
-use bad_econ_compute::system::{BoundArgument, Tiling};
+use bad_econ_compute::{
+    Device,
+    system::{
+        BoundArgument, Constant, Resource, ResourceId, ResourceTouch, SystemSet, Tiling, Transient,
+    },
+};
+use burn_wgpu::CubeTensor;
 use cubecl::prelude::LaunchArg;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cadence {
@@ -49,6 +58,7 @@ pub struct StageLaunch<'a> {
 
 pub trait Context {
     fn day(&self) -> u32;
+    fn device(&self) -> &Device;
     fn launch(&self, launch: StageLaunch<'_>) -> Result<()>;
     fn run_pipeline(&self, pipeline: &CompiledPipeline) -> Result<()>;
 }
@@ -56,6 +66,10 @@ pub trait Context {
 impl Context for World {
     fn day(&self) -> u32 {
         self.moment.day
+    }
+
+    fn device(&self) -> &Device {
+        &self.device
     }
 
     fn launch(&self, launch: StageLaunch<'_>) -> Result<()> {
@@ -75,8 +89,7 @@ impl Context for World {
     }
 
     fn run_pipeline(&self, pipeline: &CompiledPipeline) -> Result<()> {
-        pipeline.run(self);
-        Ok(())
+        pipeline.run(self).map(|_| ())
     }
 }
 
@@ -84,6 +97,12 @@ pub type Gate<C> = fn(&C) -> Gating;
 type Instantiate = Box<dyn Fn(&World) -> SystemInstance + Send + Sync>;
 type HostRun<C> = Box<dyn Fn(&mut C) -> Result<()> + Send + Sync>;
 type TilingSource<C> = Box<dyn Fn(&C) -> Tiling + Send + Sync>;
+struct TransientSource<C> {
+    resource: ResourceId,
+    words: Box<dyn Fn(&C) -> usize + Send + Sync>,
+    bind: Box<dyn Fn(&CubeTensor) -> BoundArgument + Send + Sync>,
+}
+
 type ConfigSource<C> = Box<dyn Fn(&mut C) -> Result<BoundArgument> + Send + Sync>;
 
 pub enum Node<C> {
@@ -98,6 +117,7 @@ pub enum Node<C> {
     },
     Host {
         access: StageAccess,
+        launches: Arc<SystemSet>,
         run: HostRun<C>,
     },
 }
@@ -122,10 +142,12 @@ impl<C> Node<C> {
         }
     }
 
-    fn fusable(&self) -> Option<Extent> {
+    fn fusable(&self) -> Option<(Extent, Option<&'static str>)> {
         match self {
             Self::System { spec, .. } => match (spec.form, spec.lanes) {
-                (Form::Rows, Lanes::Single) => Some(spec.extent),
+                (Form::Rows, Lanes::Single) => {
+                    Some((spec.extent, spec.filter.as_ref().map(|filter| filter.name)))
+                }
                 _ => None,
             },
             Self::Pipeline { .. } | Self::Host { .. } => None,
@@ -184,6 +206,7 @@ impl<C, R: Record> IntoNode<C> for Pipeline<R> {
 
 pub struct HostStage<C> {
     pub access: StageAccess,
+    pub launches: Arc<SystemSet>,
     pub run: HostRun<C>,
 }
 
@@ -194,8 +217,25 @@ impl<C> HostStage<C> {
     ) -> Self {
         Self {
             access,
+            launches: Arc::default(),
             run: Box::new(run),
         }
+    }
+
+    pub fn launching(
+        systems: SystemSet,
+        run: impl Fn(&mut C) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            access: StageAccess::of(systems.specs()),
+            launches: Arc::new(systems),
+            run: Box::new(run),
+        }
+    }
+
+    pub fn touching(mut self, resources: impl IntoIterator<Item = ResourceTouch>) -> Self {
+        self.access = self.access.touching(resources);
+        self
     }
 }
 
@@ -203,6 +243,7 @@ impl<C> IntoNode<C> for HostStage<C> {
     fn into_node(self) -> Node<C> {
         Node::Host {
             access: self.access,
+            launches: self.launches,
             run: self.run,
         }
     }
@@ -223,6 +264,7 @@ pub struct Schedule<C = World> {
     pub(crate) phases: Vec<&'static str>,
     pub(crate) conflicts: ConflictRule,
     configs: BTreeMap<ConfigId, ConfigSource<C>>,
+    transients: BTreeMap<ConfigId, TransientSource<C>>,
 }
 
 impl<C> Default for Schedule<C> {
@@ -232,6 +274,7 @@ impl<C> Default for Schedule<C> {
             phases: Vec::new(),
             conflicts: ConflictRule::default(),
             configs: BTreeMap::new(),
+            transients: BTreeMap::new(),
         }
     }
 }
@@ -256,7 +299,7 @@ impl<C> Schedule<C> {
         StageHandle { schedule: self, at }
     }
 
-    pub fn config<P: LaunchArg>(
+    fn source<P: LaunchArg>(
         &mut self,
         source: impl Fn(&mut C) -> Result<P::RuntimeArg> + Send + Sync + 'static,
     ) -> &mut Self
@@ -266,6 +309,44 @@ impl<C> Schedule<C> {
         self.configs.insert(
             ConfigId::of::<P>(),
             Box::new(move |context| source(context).map(ConfigId::argument::<P>)),
+        );
+        self
+    }
+
+    pub fn config<P: Constant>(
+        &mut self,
+        source: impl Fn(&mut C) -> Result<P::RuntimeArg> + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        P::RuntimeArg: 'static,
+    {
+        self.source::<P>(source)
+    }
+
+    pub fn resource<P: Resource>(
+        &mut self,
+        source: impl Fn(&mut C) -> Result<P::RuntimeArg> + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        P::RuntimeArg: 'static,
+    {
+        self.source::<P>(source)
+    }
+
+    pub fn transient<P: Transient>(
+        &mut self,
+        words: impl Fn(&C) -> usize + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        P::RuntimeArg: 'static,
+    {
+        self.transients.insert(
+            ConfigId::of::<P>(),
+            TransientSource {
+                resource: ResourceId { name: P::NAME },
+                words: Box::new(words),
+                bind: Box::new(|buffer| ConfigId::argument::<P>(P::bind(buffer))),
+            },
         );
         self
     }

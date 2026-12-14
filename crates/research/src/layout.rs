@@ -1,15 +1,13 @@
-use super::access::ResearchParametersLaunch;
-use super::actor_index;
+use super::encoding::actor_index;
 use anyhow::Result;
-pub use bad_econ_compute::storage::rows::{row_layout, word_layout};
+use bad_econ_compute::storage::{layout::TICK_WORDS, rows::row_layout};
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
-    Good, MillModel, ProductionMethod, Scenario, State,
+    Good, ProductionMethod, Scenario, State,
     codes::WordCode,
-    research::{Equipment, NaturalStock, ResearchProject, ResearchSummary, StrikePolicy},
+    research::{Equipment, NaturalStock, ResearchProject, StrikePolicy},
 };
 use bytemuck::{Pod, Zeroable};
-use cubecl::prelude::*;
 
 macro_rules! state_layout {
     ($rows:ident, $record:ident { $($field:ident : $ty:ty => $constant:ident),+ $(,)? }) => {
@@ -24,18 +22,8 @@ macro_rules! state_layout {
     };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ResearchTable {
-    Lab,
-    Project,
-    Machine,
-    Stock,
-    Strike,
-}
-
 #[repr(C)]
-#[derive(CubeType, CubeLaunch, Clone, Copy, Pod, Zeroable)]
-#[expand(derive(Clone))]
+#[derive(Clone, Copy, Pod, Zeroable)]
 pub struct ResearchTables {
     pub lab_count: u32,
     pub project_count: u32,
@@ -57,26 +45,58 @@ pub struct ResearchTables {
 }
 
 impl ResearchTables {
-    fn launch(self, records: u32) -> ResearchTablesLaunch {
-        ResearchTablesLaunch {
-            lab_count: self.lab_count,
-            project_count: self.project_count,
-            machine_count: self.machine_count,
-            stock_count: self.stock_count,
-            strike_count: self.strike_count,
-            labs: self.labs - records,
-            methods: self.methods - records,
-            method_count: self.method_count,
-            projects: self.projects - records,
-            machines: self.machines - records,
-            stocks: self.stocks - records,
-            strikes: self.strikes - records,
-            lab_state: self.lab_state,
-            project_state: self.project_state,
-            machine_state: self.machine_state,
-            stock_state: self.stock_state,
-            strike_state: self.strike_state,
+    pub fn consumption(&self) -> Consumption {
+        let labs = self.lab_count as usize;
+        Consumption {
+            start: self.lab_state as usize + LabState::CONSUMED * labs,
+            labs,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Consumption {
+    start: usize,
+    labs: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Grid {
+    rows: usize,
+    columns: usize,
+}
+
+impl Consumption {
+    pub fn saved(self, stored: &[u32]) -> Vec<u32> {
+        self.turned(
+            stored,
+            Grid {
+                rows: Good::COUNT,
+                columns: self.labs,
+            },
+        )
+    }
+
+    pub fn stored(self, saved: &[u32]) -> Vec<u32> {
+        self.turned(
+            saved,
+            Grid {
+                rows: self.labs,
+                columns: Good::COUNT,
+            },
+        )
+    }
+
+    fn turned(self, words: &[u32], grid: Grid) -> Vec<u32> {
+        let (before, rest) = words.split_at(self.start);
+        let (amounts, after) = rest.split_at(grid.rows * grid.columns * TICK_WORDS);
+        let turned = (0..grid.columns).flat_map(|column| {
+            (0..grid.rows).flat_map(move |row| {
+                let at = (row * grid.columns + column) * TICK_WORDS;
+                &amounts[at..at + TICK_WORDS]
+            })
+        });
+        before.iter().chain(turned).chain(after).copied().collect()
     }
 }
 
@@ -90,13 +110,6 @@ pub struct Header {
 
 impl Header {
     pub const WORDS: usize = size_of::<Self>() / size_of::<u32>();
-
-    pub fn launch(self, mills: MillModel) -> ResearchParametersLaunch {
-        ResearchParametersLaunch {
-            mills,
-            tables: self.tables.launch(Self::WORDS as u32),
-        }
-    }
 }
 
 row_layout!(LabLayoutRows, LabLayout {
@@ -194,28 +207,6 @@ state_layout!(StrikeStateRows, StrikeState {
     probability: u32 => PROBABILITY,
     participation: u32 => PARTICIPATION,
 });
-
-word_layout!(SummaryLayout {
-    consumed: [TickLayout; Good::COUNT] => CONSUMED,
-    attempts: TickLayout => ATTEMPTS,
-    discoveries: TickLayout => DISCOVERIES,
-    remaining_service: TickLayout => REMAINING_SERVICE,
-    natural_stock: TickLayout => NATURAL_STOCK,
-    striking: TickLayout => STRIKING,
-});
-
-impl SummaryLayout {
-    pub fn research_summary(&self) -> ResearchSummary {
-        ResearchSummary {
-            consumed: self.consumed.map(u64::from).into(),
-            attempts: self.attempts.into(),
-            discoveries: self.discoveries.into(),
-            remaining_service: self.remaining_service.into(),
-            natural_stock: self.natural_stock.into(),
-            striking: self.striking.into(),
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct SnapshotTable {

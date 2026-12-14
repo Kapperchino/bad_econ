@@ -10,6 +10,7 @@ pub struct StreamBinding {
 pub struct StreamBindings {
     pub input: Option<StreamBinding>,
     pub emitted: Vec<StreamBinding>,
+    pub looked: Vec<StreamBinding>,
 }
 
 impl StreamBindings {
@@ -20,11 +21,20 @@ impl StreamBindings {
             .expect("the system reads no stream")
     }
 
-    pub fn emitted(&self, record: &str) -> &str {
-        self.emitted
+    fn labelled<'a>(bindings: &'a [StreamBinding], record: &str) -> Option<&'a str> {
+        bindings
             .iter()
             .find(|binding| binding.record == record)
             .map(|binding| binding.label.as_ref())
+    }
+
+    pub fn emitted(&self, record: &str) -> &str {
+        Self::labelled(&self.emitted, record)
             .unwrap_or_else(|| panic!("the system emits no {record}"))
+    }
+
+    pub fn looked(&self, record: &str) -> &str {
+        Self::labelled(&self.looked, record)
+            .unwrap_or_else(|| panic!("no joined stream holds {record}"))
     }
 }

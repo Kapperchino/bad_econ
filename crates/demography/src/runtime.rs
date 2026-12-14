@@ -88,7 +88,7 @@ impl DemographyRuntime {
         Tiling::over(HOUSEHOLD, self.range_counts.len(), device.workgroup())
     }
 
-    fn mortality(&self, device: &Device, day: u32) -> Result<MortalityInputLaunch> {
+    fn mortality(&self, device: &Device, day: u32) -> Result<SamplesLaunch> {
         let samples = bad_econ_compute::gpu::random::samples(
             device,
             self.seed,
@@ -97,16 +97,13 @@ impl DemographyRuntime {
             self.model
                 .mortality_draws(self.count, self.range_counts.len()),
         )?;
-        Ok(MortalityInputLaunch {
-            registry: self.registry(),
-            samples: Samples::launch(&samples),
-        })
+        Ok(Samples::launch(&samples))
     }
 
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .config::<HouseholdRegistry>(|context: &mut C| Ok(context.turn().runtime.registry()))
-            .config::<MortalityInput>(|context: &mut C| {
+            .resource::<HouseholdRegistry>(|context: &mut C| Ok(context.turn().runtime.registry()))
+            .resource::<Samples>(|context: &mut C| {
                 let turn = context.turn();
                 let day = turn.world.clock.kernel_day()?;
                 turn.runtime.mortality(&turn.world.device, day)

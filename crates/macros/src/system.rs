@@ -29,6 +29,7 @@ struct SystemArguments {
     over: Over,
     per: Option<Type>,
     lanes: Option<Expr>,
+    filter: Option<Path>,
 }
 
 fn separator(input: ParseStream) -> Result<()> {
@@ -44,6 +45,7 @@ impl Parse for SystemArguments {
         let mut over = None;
         let mut per = None;
         let mut lanes = None;
+        let mut filter = None;
         while !input.is_empty() {
             let name: Ident = input.parse()?;
             match name.to_string().as_str() {
@@ -78,9 +80,14 @@ impl Parse for SystemArguments {
                     lanes = Some(input.parse()?);
                     Ok(())
                 }
+                "filter" => {
+                    input.parse::<Token![=]>()?;
+                    filter = Some(input.parse()?);
+                    Ok(())
+                }
                 _ => Err(syn::Error::new(
                     name.span(),
-                    "expected raw, threads, over, per or lanes",
+                    "expected raw, threads, over, per, lanes or filter",
                 )),
             }?;
             separator(input)?;
@@ -90,12 +97,16 @@ impl Parse for SystemArguments {
             (None, Form::Raw | Form::Threads) => Ok(Over::Dispatched),
             (None, Form::Rows) => Err(input.error("a system needs over = ...")),
         }?;
-        Ok(Self {
-            form,
-            over,
-            per,
-            lanes,
-        })
+        match (&filter, &over, &per, &lanes) {
+            (None, ..) | (Some(_), Over::Table(_), None, None) => Ok(Self {
+                form,
+                over,
+                per,
+                lanes,
+                filter,
+            }),
+            _ => Err(input.error("a filter picks whole rows of one table, without per or lanes")),
+        }
     }
 }
 
@@ -193,6 +204,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         over,
         per,
         lanes,
+        filter,
     } = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
     let access = item
@@ -278,7 +290,8 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let owned = parameters
         .iter()
         .map(|parameter| &parameter.outer)
-        .filter(|ty| !matches!(ty, Type::Reference(_)));
+        .filter(|ty| !matches!(ty, Type::Reference(_)))
+        .collect::<Vec<_>>();
     let read_markers = reads.iter().map(|touched| &touched.marker);
     let write_markers = writes
         .iter()
@@ -318,6 +331,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         || quote!(::bad_econ_compute::system::Lanes::Single),
         |lanes| quote!(::bad_econ_compute::system::Lanes::#lanes),
     );
+    let filter = filter.map_or_else(
+        || quote!(None),
+        |filter| quote!(Some(<#filter as ::bad_econ_core::filter::Filter>::touch())),
+    );
     let form = match form {
         Form::Rows => quote!(::bad_econ_compute::system::Form::Rows),
         Form::Threads => quote!(::bad_econ_compute::system::Form::Threads),
@@ -325,7 +342,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     };
     Ok(quote! {
         #[allow(non_camel_case_types)]
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
         #visibility struct #name;
 
         #(impl ::bad_econ_core::table::Reads<#only_reads> for #name {})*
@@ -358,6 +375,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     name: #label,
                     form: Self::FORM,
                     extent: #extent,
+                    filter: #filter,
                     lanes: #lanes,
                     reads: [
                         vec![#(::bad_econ_compute::system::Touch {
@@ -376,9 +394,12 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                         #(<#indexes as ::bad_econ_core::index::Index>::id()),*
                     ],
                     emits: vec![#(<#emitted as ::bad_econ_core::stream::Record>::NAME),*],
+                    looks: [#(<#owned as ::bad_econ_compute::system::SystemParam>::looks()),*].concat(),
                     tables: [#(<#owned as ::bad_econ_compute::system::SystemParam>::TABLES),*]
                         .concat(),
                     configs: vec![#(::bad_econ_compute::system::ConfigId::of::<#configs>()),*],
+                    resources: [#(<#owned as ::bad_econ_compute::system::SystemParam>::resources()),*]
+                        .concat(),
                 }
             }
 
@@ -386,5 +407,14 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                 #body_name::expand(unit);
             }
         }
+
+        const _: () = {
+            #[::bad_econ_compute::system::linkme::distributed_slice(
+                ::bad_econ_compute::system::SYSTEMS
+            )]
+            #[linkme(crate = ::bad_econ_compute::system::linkme)]
+            static REGISTERED: ::bad_econ_compute::system::Registered =
+                ::bad_econ_compute::system::Registered::of::<#name>(module_path!());
+        };
     })
 }

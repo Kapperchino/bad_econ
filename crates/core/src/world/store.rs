@@ -1,6 +1,7 @@
 use super::{DayReport, launch::LaunchPlans, lifecycle::LifecycleStage};
 use crate::{
     fault::FaultKinds,
+    filter::ActiveSet,
     index::{IndexId, IndexStore},
     policy::PolicyPlan,
     schedule::CompiledSchedule,
@@ -19,9 +20,8 @@ use bad_econ_compute::{
 };
 use burn_wgpu::CubeTensor;
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 pub type ConfigArgument = Box<dyn Fn() -> BoundArgument + Send + Sync>;
@@ -35,12 +35,68 @@ pub struct TableStore {
     pub base: usize,
     pub stride: usize,
     pub rows: usize,
+    pub derived: Derived,
+}
+
+#[derive(Clone)]
+pub struct TableShape {
+    pub schema: Arc<TableSchema>,
+    pub layout: TableLayout,
+}
+
+impl TableShape {
+    pub fn of<T: Table>(extents: &Extents) -> Self {
+        let schema = Arc::new(T::schema());
+        Self {
+            layout: schema.layout(extents),
+            schema,
+        }
+    }
 }
 
 impl TableStore {
+    pub fn within(
+        shape: &TableShape,
+        buffer: CubeTensor,
+        storage: Storage,
+        base: usize,
+        rows: usize,
+    ) -> Self {
+        Self {
+            schema: shape.schema.clone(),
+            layout: shape.layout.clone(),
+            buffer,
+            storage,
+            base,
+            stride: rows,
+            rows,
+            derived: Derived::default(),
+        }
+    }
+
     pub fn new(device: &Device, schema: Arc<TableSchema>, extents: &Extents, rows: usize) -> Self {
         let layout = schema.layout(extents);
         Self::allocated(device, schema, layout, rows)
+    }
+
+    pub fn filled<T: Table, M: From<Mirror> + Into<Mirror>, R>(
+        device: &Device,
+        records: impl IntoIterator<Item = R, IntoIter: ExactSizeIterator>,
+        fill: impl Fn(&mut M, usize, R),
+    ) -> Self {
+        let records = records.into_iter();
+        let mut store = Self::new(
+            device,
+            Arc::new(T::schema()),
+            &Extents::default(),
+            records.len(),
+        );
+        let mut mirror = M::from(store.mirror());
+        records
+            .enumerate()
+            .for_each(|(row, record)| fill(&mut mirror, row, record));
+        store.upload(device, &mirror.into());
+        store
     }
 
     fn allocated(
@@ -60,6 +116,7 @@ impl TableStore {
             base: 0,
             stride,
             rows,
+            derived: Derived::default(),
         }
     }
 
@@ -93,11 +150,25 @@ impl TableStore {
         Self::allocated(device, self.schema.clone(), self.layout.clone(), rows)
     }
 
+    pub fn with_rows(&self, rows: usize) -> Self {
+        assert!(
+            rows <= self.stride,
+            "{} has no room for {rows} rows",
+            self.schema.name
+        );
+        Self {
+            rows,
+            derived: Derived::default(),
+            ..self.clone()
+        }
+    }
+
     pub fn duplicate(&self, device: &Device) -> Self {
         let buffer = device.empty(self.words());
         tensor::copy_contiguous(device, self.owned(), &buffer);
         Self {
             buffer,
+            derived: Derived::default(),
             ..self.clone()
         }
     }
@@ -118,6 +189,7 @@ impl TableStore {
     }
 
     pub fn upload(&mut self, device: &Device, mirror: &Mirror) {
+        self.derived.clear();
         self.buffer = device.tensor(&mirror.words);
         self.stride = mirror.stride;
         self.rows = mirror.rows;
@@ -133,7 +205,8 @@ pub struct World {
     pub fault_kinds: FaultKinds,
     pub faults: CubeTensor,
     pub report: DayReport,
-    pub(crate) opened: Arc<BTreeSet<ColumnId>>,
+    pub(super) opened: Arc<BTreeSet<ColumnId>>,
+    pub(super) adopted: Vec<&'static str>,
     pub(super) plans: Arc<LaunchPlans>,
     pub(super) configs: BTreeMap<ConfigId, ConfigArgument>,
     pub(super) schedule: Option<CompiledSchedule>,
@@ -141,7 +214,71 @@ pub struct World {
     pub(super) audited: BTreeMap<&'static str, CubeTensor>,
     pub(super) changed: BTreeSet<ColumnId>,
     pub(super) retired: BTreeMap<&'static str, TableStore>,
-    pub(super) indexes: RefCell<BTreeMap<IndexId, IndexStore>>,
+    pub(super) identities: BTreeMap<&'static str, u64>,
+    pub(super) audited_identities: BTreeMap<&'static str, u64>,
+}
+
+#[derive(Default)]
+struct DerivedStores {
+    indexes: BTreeMap<IndexId, Arc<IndexStore>>,
+    active: BTreeMap<&'static str, Arc<ActiveSet>>,
+}
+
+#[derive(Clone, Default)]
+pub struct Derived {
+    stores: Arc<Mutex<DerivedStores>>,
+}
+
+impl Derived {
+    fn stores(&self) -> MutexGuard<'_, DerivedStores> {
+        self.stores.lock().expect("derived stores")
+    }
+
+    pub fn clear(&self) {
+        *self.stores() = DerivedStores::default();
+    }
+
+    pub(super) fn index(
+        &self,
+        id: IndexId,
+        domain: usize,
+        build: impl FnOnce() -> IndexStore,
+    ) -> Arc<IndexStore> {
+        let known = self
+            .stores()
+            .indexes
+            .get(&id)
+            .filter(|index| index.spans(domain))
+            .cloned();
+        known.unwrap_or_else(|| {
+            let built = Arc::new(build());
+            self.stores().indexes.insert(id, built.clone());
+            built
+        })
+    }
+
+    pub(super) fn active(
+        &self,
+        name: &'static str,
+        build: impl FnOnce() -> ActiveSet,
+    ) -> Arc<ActiveSet> {
+        let known = self.stores().active.get(name).cloned();
+        known.unwrap_or_else(|| {
+            let built = Arc::new(build());
+            self.stores().active.insert(name, built.clone());
+            built
+        })
+    }
+
+    fn wrote(&self, columns: &BTreeSet<ColumnId>) {
+        let mut stores = self.stores();
+        stores
+            .indexes
+            .retain(|index, _| !columns.contains(&index.column));
+        stores
+            .active
+            .retain(|_, active| active.reads.iter().all(|column| !columns.contains(column)));
+    }
 }
 
 pub struct HostedShape {
@@ -200,6 +337,7 @@ impl World {
             faults: hosting.faults,
             report: DayReport::default(),
             opened: shape.opened.clone(),
+            adopted: Vec::new(),
             plans: shape.plans.clone(),
             configs: BTreeMap::new(),
             schedule: None,
@@ -207,7 +345,8 @@ impl World {
             audited: BTreeMap::new(),
             changed: BTreeSet::new(),
             retired: BTreeMap::new(),
-            indexes: RefCell::default(),
+            identities: BTreeMap::new(),
+            audited_identities: BTreeMap::new(),
         }
     }
 
@@ -236,21 +375,33 @@ impl World {
     }
 
     pub(super) fn upload_named(&mut self, name: &'static str, mirror: &Mirror) {
+        let mirror = &self.identified(name, mirror);
         self.tables
             .get_mut(name)
             .unwrap_or_else(|| panic!("no module declares the table {name}"))
             .upload(&self.device, mirror);
-        self.stale_indexes();
+        self.forget_derived();
     }
 
-    pub(super) fn stale_indexes(&self) {
-        self.indexes.borrow_mut().clear();
+    pub(super) fn forget_derived(&self) {
+        self.tables.values().for_each(|table| table.derived.clear());
+    }
+
+    pub fn adopt(&mut self, tables: impl IntoIterator<Item = TableStore>) {
+        tables.into_iter().for_each(|table| {
+            self.adopted.push(table.schema.name);
+            self.tables.insert(table.schema.name, table);
+        });
+    }
+
+    pub(crate) fn opens(&self, column: ColumnId) -> bool {
+        self.opened.contains(&column) || self.adopted.contains(&column.table)
     }
 
     pub fn wrote(&self, columns: &BTreeSet<ColumnId>) {
-        self.indexes
-            .borrow_mut()
-            .retain(|index, _| !columns.contains(&index.column));
+        self.tables
+            .values()
+            .for_each(|table| table.derived.wrote(columns));
     }
 
     pub fn check(&self) -> Result<()> {

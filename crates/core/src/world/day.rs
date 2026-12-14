@@ -181,21 +181,38 @@ impl World {
         })
     }
 
-    pub fn open(&mut self) -> Result<()> {
-        let everything = self
+    fn rebase(&mut self, renewed: &BTreeSet<&'static str>) {
+        let changed = std::mem::take(&mut self.changed);
+        self.changed = self
             .tables
-            .values()
-            .flat_map(|table| table.layout.spans())
-            .map(|span| span.column)
-            .collect::<BTreeSet<_>>();
-        let changed = std::mem::replace(&mut self.changed, everything);
+            .iter()
+            .flat_map(|(name, table)| {
+                let spans = table.layout.spans().iter().map(|span| span.column);
+                spans.filter(|column| renewed.contains(name) || changed.contains(column))
+            })
+            .collect();
+        let mut audited = std::mem::take(&mut self.audited);
         self.audited = self
             .tables
             .iter()
-            .map(|(&name, table)| (name, self.device.empty(table.words())))
+            .map(|(&name, table)| {
+                let kept = audited
+                    .remove(name)
+                    .filter(|buffer| buffer.meta.num_elements() == table.words());
+                (
+                    name,
+                    kept.unwrap_or_else(|| self.device.empty(table.words())),
+                )
+            })
             .collect();
         self.copy_audited(Direction::Save);
         self.changed = changed;
+        self.audited_identities = self.identities.clone();
+    }
+
+    pub fn open(&mut self) -> Result<()> {
+        self.stamp_unidentified();
+        self.rebase(&self.tables.keys().copied().collect());
         self.report = DayReport {
             day: self.moment.day,
             totals: self.totals()?,
@@ -217,16 +234,12 @@ impl World {
         self.schedule = Some(schedule);
         match outcome {
             Ok((lifecycle, report)) => {
-                self.retired.clear();
+                let renewed = std::mem::take(&mut self.retired).into_keys().collect();
                 self.report = report;
                 self.moment.day += 1;
                 match lifecycle {
                     Population::Unchanged => self.copy_audited(Direction::Save),
-                    Population::Changed => {
-                        let report = std::mem::take(&mut self.report);
-                        self.open()?;
-                        self.report = report;
-                    }
+                    Population::Changed => self.rebase(&renewed),
                 }
                 Ok(&self.report)
             }

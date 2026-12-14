@@ -110,3 +110,7 @@ fn start_market(
 pub fn is_open(control: &[u32]) -> bool {
     control[LATCH_WORD] == 0
 }
+
+pub fn systems() -> bad_econ_compute::system::SystemSet {
+    bad_econ_compute::system::SystemSet::within(module_path!())
+}

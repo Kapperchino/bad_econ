@@ -1,6 +1,8 @@
 mod admission;
 mod allocate;
 mod clearing;
+mod extreme;
+mod interface;
 mod ladder;
 mod order;
 mod prefix;
@@ -16,6 +18,7 @@ pub use clearing::{
     Clearing, Delivery, Fare, Leftovers, Purse, Side, Site, Sorted, Terms, Trade, TradeHost,
     Welcome, trade,
 };
+pub use interface::{Matching, Operator, OperatorRun};
 pub use ladder::{
     Choice, Cleared, LOT_BITS, Ladder, Level, Places, Rung, Supply, SupplyHost, Turn, Want,
     WantHost, supply, want,
@@ -23,7 +26,7 @@ pub use ladder::{
 pub use order::{OrderKey, Ordering, compact, sort};
 pub use prefix::{prefix_words, tick_prefix};
 pub use rationing::{Rationing, Sharing};
-pub use scatter::{Posting, Scatter};
+pub use scatter::{Posted, Posting, Scatter};
 pub use trades::{TradeBook, TradeRows};
 
 #[cfg(test)]
@@ -201,11 +204,13 @@ mod tests {
                 }
                 .run(
                     device,
-                    &counts,
-                    world.table("Seller"),
-                    &granted,
-                    &world.faults,
-                    &world.fault_kinds,
+                    &Posted {
+                        counts: &counts,
+                        table: world.table("Seller"),
+                        stream: &granted,
+                        faults: &world.faults,
+                        kinds: &world.fault_kinds,
+                    },
                 )
             });
             world.check()?;

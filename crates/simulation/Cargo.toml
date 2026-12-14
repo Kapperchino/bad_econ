@@ -8,6 +8,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+bad_econ_world.workspace = true
 bad_econ_routing.workspace = true
 bad_econ_compute.workspace = true
 bad_econ_core.workspace = true

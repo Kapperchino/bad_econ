@@ -1,7 +1,7 @@
 use crate::{
     system,
     system::{SystemParam, Unit},
-    table::{Column, ColumnMarker, ColumnSpan, Domain, Ref},
+    table::{Column, ColumnMarker, ColumnSpan, Domain, LinksTo, Ref, Unique},
     world::{TableStore, World},
 };
 use bad_econ_compute::{
@@ -96,12 +96,20 @@ pub struct IndexStore {
 }
 
 impl IndexStore {
-    pub fn build(device: &Device, table: &TableStore, id: IndexId, world: &World) -> Self {
-        let domain = match id.domain {
+    pub fn domain(id: IndexId, world: &World) -> usize {
+        match id.domain {
             Domain::Rows(target) | Domain::Links(target) => world.table(target).rows.max(1),
             Domain::Codes(codes) => codes as usize,
             Domain::Unbounded => 1,
-        };
+        }
+    }
+
+    pub fn spans(&self, domain: usize) -> bool {
+        self.domain == domain
+    }
+
+    pub fn build(device: &Device, table: &TableStore, id: IndexId, world: &World) -> Self {
+        let domain = Self::domain(id, world);
         let bits = match id.domain {
             Domain::Unbounded => u32::BITS,
             Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => key_bits(domain),
@@ -194,6 +202,16 @@ impl<C: ColumnMarker> Partition<C> {
     pub fn nth(&self, key: u32, at: u32) -> Ref<C::Table> {
         let grouped = Grouped::new(self.input.items, self.input.region);
         Ref::<C::Table>::new(grouped.item(&self.input.order, self.input.ranges.get(key) + at))
+    }
+}
+
+#[cube]
+impl<C: ColumnMarker> Partition<C>
+where
+    C::Value: LinksTo,
+{
+    pub fn own(&self, owner: Unique<<C::Value as LinksTo>::Target>, at: u32) -> Unique<C::Table> {
+        Unique::<C::Table>::assume(self.nth(owner.row(), at))
     }
 }
 

@@ -1,6 +1,6 @@
 use super::{
-    Arguments, LaneMode, Lanes, Members, PartitioningExpand, StreamBindings, System, SystemSpec,
-    declared,
+    Arguments, LaneMode, Lanes, Members, PartitioningExpand, ResourceTouch, StreamBindings, System,
+    SystemSpec, declared,
 };
 use cubecl::prelude::*;
 
@@ -54,6 +54,14 @@ pub struct Unit<'a> {
 
 pub trait SystemParam: CubeType {
     const TABLES: &'static [&'static str] = &[];
+
+    fn resources() -> Vec<ResourceTouch> {
+        Vec::new()
+    }
+
+    fn looks() -> Vec<&'static str> {
+        Vec::new()
+    }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType;
 }

@@ -2,21 +2,26 @@ use super::*;
 use crate::{
     Ticks, extension,
     fault::Fault,
+    filter,
     index::Partition,
-    pipeline::{Allocating, Pipeline},
+    operator::{Clearing, Fare, Posting, Side, Terms, Trade},
+    pipeline::{Allocating, KeyWidth, Pipeline},
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
     record, relation,
     schedule::{Cadence, ConflictRule, HostStage, StageAccess, tiled},
-    stream::{Emit, Granted},
+    stream::{Emit, FieldSpan, Granted, Records},
     system,
-    system::{Clock, Config, Draw, Purpose},
+    system::{Clock, Config, Constant, Draw, Purpose, Res, ResMut, Resource, Transient},
     table,
-    table::{Link, Ref},
+    table::{Link, Ref, Unique},
 };
 use anyhow::Result;
 use bad_econ_compute::{
-    storage::words::{lt, ticks, times, zero},
-    system::{ITEMS, Members, Tiling},
+    storage::{
+        tiles::Words,
+        words::{lt, ticks, times, zero},
+    },
+    system::{AsBufferArg, ITEMS, Members, SystemSet, Tiling},
     testing::device,
 };
 use cubecl::prelude::*;
@@ -87,7 +92,7 @@ pub struct Shareholding {
 
 #[record]
 pub struct Order {
-    buyer: Ref<Household>,
+    buyer: Unique<Household>,
     seller: Ref<Firm>,
     quantity: Ticks,
     priority: u32,
@@ -120,7 +125,7 @@ fn shop(row: HouseholdRow, firms: Firms, draw: Draw<Wander>, mut orders: Emit<Or
     let cost = ticks(2 * price, 0);
     if !lt(row.cash(), cost) {
         orders.emit(Order {
-            buyer: row.id(),
+            buyer: row.own(),
             seller,
             quantity: ticks(2, 0),
             priority: draw.word(1) >> 16,
@@ -138,7 +143,7 @@ fn settle(
 ) {
     let price = firms.at(grant.request.seller).price();
     let amount = times(grant.granted, price).value;
-    let mut buyer = households.at(grant.request.buyer);
+    let mut buyer = households.claim(grant.request.buyer);
     buyer.sub_cash(amount);
     buyer.add_bread(grant.granted);
     payments.emit(Payment {
@@ -524,13 +529,9 @@ fn the_compiler_orders_fuses_and_refuses_schedules() -> Result<()> {
     }));
     assert!(unwritten.contains("reads Household::staff before anything writes it"));
     let host = scheduled(|world| {
-        world.schedule().stage(
-            "host",
-            HostStage {
-                access: StageAccess::default(),
-                run: Box::new(|_| Ok(())),
-            },
-        );
+        world
+            .schedule()
+            .stage("host", HostStage::new(StageAccess::default(), |_| Ok(())));
     })?;
     assert_eq!(groups(&host), [vec!["host"]]);
     Ok(())
@@ -553,7 +554,7 @@ fn look_elsewhere(grant: Granted<Order>, firms: Firms, mut orders: Emit<Order>) 
 #[system(over = Stream<Order>)]
 #[access(writes(Household::bread))]
 fn carry_home(grant: Granted<Order>, households: Households) {
-    let mut buyer = households.at(grant.request.buyer);
+    let mut buyer = households.claim(grant.request.buyer);
     buyer.add_bread(grant.granted);
 }
 
@@ -636,6 +637,8 @@ struct Quota {
     staff: u32,
 }
 
+impl Constant for Quota {}
+
 #[system(over = Household)]
 #[access(writes(staff))]
 fn assign_staff(mut row: HouseholdRow, quota: Config<Quota>) {
@@ -648,7 +651,7 @@ const PROMOTED: u32 = 10;
 #[access(writes(Household::staff))]
 fn promote(households: Households, members: Members) {
     if members.item < comptime!(PROMOTED) {
-        let mut row = households.at(Ref::<Household>::new(members.item));
+        let mut row = households.claim(Unique::<Household>::held_by(&members));
         let staff = row.staff();
         row.set_staff(staff + 100);
     }
@@ -701,4 +704,812 @@ fn the_compiler_refuses_systems_it_cannot_launch() {
         untiled,
         "stage promotions launches promote, which runs over no table; register it with tiled()"
     );
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct Roll {
+    words: Words,
+}
+
+impl Resource for Roll {
+    const NAME: &'static str = "roll";
+}
+
+#[system(over = Household)]
+fn call_roll(row: HouseholdRow, mut roll: ResMut<Roll>) {
+    let household = row.id().row();
+    roll.value.words.set(household, household + 5);
+}
+
+#[system(over = Household)]
+#[access(writes(staff))]
+fn answer_roll(mut row: HouseholdRow, roll: Res<Roll>) {
+    let household = row.id().row();
+    row.set_staff(roll.get().words.get(household));
+}
+
+#[system(over = Household)]
+#[access(writes(bread))]
+fn weigh_roll(mut row: HouseholdRow, roll: Res<Roll>) {
+    let household = row.id().row();
+    row.set_bread(ticks(roll.get().words.get(household), 0));
+}
+
+#[test]
+fn systems_that_share_a_resource_keep_their_order_and_never_fuse_with_its_writer_on_gpu()
+-> Result<()> {
+    let rolled = |conflicts: ConflictRule| {
+        scheduled(move |world| {
+            let roll = device(64).map(|device| device.empty(HOUSEHOLDS));
+            world
+                .schedule()
+                .resolve_conflicts(conflicts)
+                .resource::<Roll>(move |_: &mut World| {
+                    roll.as_ref()
+                        .map(|roll| RollLaunch {
+                            words: roll.buffer_arg(),
+                        })
+                        .map_err(|error| anyhow::anyhow!("{error}"))
+                })
+                .stage("answer_roll", answer_roll)
+                .stage("weigh_roll", weigh_roll)
+                .stage("call_roll", call_roll);
+        })
+    };
+    let groups = |world: &World| {
+        world
+            .schedule()
+            .map(|schedule| schedule.groups())
+            .unwrap_or_default()
+    };
+    let mut called = rolled(ConflictRule::Declared)?;
+    assert_eq!(
+        groups(&called),
+        [vec!["call_roll"], vec!["answer_roll", "weigh_roll"]]
+    );
+    let registered = rolled(ConflictRule::Registration)?;
+    assert_eq!(
+        groups(&registered),
+        [vec!["answer_roll", "weigh_roll"], vec!["call_roll"]]
+    );
+    called.open()?;
+    let error = called.advance().map(|_| ()).unwrap_err().to_string();
+    assert!(error.ends_with("holds 504500"), "{error}");
+    Ok(())
+}
+
+#[table]
+pub struct Deed {
+    #[opening]
+    holder: Unique<Household>,
+    #[opening]
+    issuer: Ref<Firm>,
+    acres: u32,
+}
+
+#[system(over = Deed)]
+#[access(reads(holder), writes(acres, Household::staff))]
+fn settle_deeds(mut row: DeedRow, households: Households) {
+    let holder = households.claim(row.holder());
+    let mut holder = holder;
+    let staff = holder.staff();
+    holder.set_staff(staff + 1);
+    row.set_acres(staff + 1);
+}
+
+#[system(over = Firm)]
+#[access(writes(Deed::acres), index(Partition<deed::issuer>))]
+fn number_deeds(row: FirmRow, deeds: Deeds, issued: Partition<deed::issuer>) {
+    let firm = row.own();
+    for at in 0..issued.count(firm.row()) {
+        let mut deed = deeds.claim(issued.own(firm, at));
+        let acres = deed.acres();
+        deed.set_acres(acres + 10 * (at + 1));
+    }
+}
+
+#[test]
+fn unique_columns_and_owned_partitions_write_other_rows_once_on_gpu() -> Result<()> {
+    const DEEDS: usize = 300;
+    let mut builder = WorldBuilder::default();
+    builder
+        .table::<Household>()
+        .table::<Firm>()
+        .table::<Deed>()
+        .rows::<Household>(HOUSEHOLDS)
+        .rows::<Firm>(FIRMS)
+        .rows::<Deed>(DEEDS);
+    builder
+        .schedule()
+        .resolve_conflicts(ConflictRule::Registration)
+        .stage("settle_deeds", settle_deeds)
+        .stage("number_deeds", number_deeds);
+    let mut world = builder.build(device(64)?, 1)?;
+    let mut deeds = world.empty::<Deed, DeedMirror>();
+    (0..DEEDS).for_each(|row| {
+        deeds.set_holder(row, (row * 3) as u32);
+        deeds.set_issuer(row, (row % FIRMS) as u32);
+    });
+    world.upload::<Deed>(&deeds.cells);
+    world.open()?;
+    world.advance()?;
+    let households = world.download::<Household, HouseholdMirror>()?;
+    let deeds = world.download::<Deed, DeedMirror>()?;
+    assert!(
+        (0..HOUSEHOLDS)
+            .all(|row| { households.staff(row) == u32::from(row % 3 == 0 && row < 3 * DEEDS) })
+    );
+    assert!((0..DEEDS).all(|row| deeds.acres(row) == 1 + 10 * (row / FIRMS + 1) as u32));
+    Ok(())
+}
+
+#[system(over = Firm)]
+#[access(reads(output))]
+fn close_deeds(row: FirmRow, mut closed: Emit<Despawn<Firm>>) {
+    if row.output() == 0 {
+        closed.emit(Despawn::<Firm>::new(row.id()));
+    }
+}
+
+#[test]
+fn removing_rows_moves_plain_and_unique_references_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder
+        .table::<Household>()
+        .table::<Firm>()
+        .table::<Deed>()
+        .rows::<Household>(HOUSEHOLDS)
+        .rows::<Firm>(FIRMS)
+        .rows::<Deed>(FIRMS);
+    builder.despawn::<Firm>(Pipeline::from(close_deeds));
+    let mut world = builder.build(device(64)?, 1)?;
+    let mut firms = world.empty::<Firm, FirmMirror>();
+    (0..FIRMS).for_each(|row| firms.set_output(row, u32::from(row != 4)));
+    world.upload::<Firm>(&firms.cells);
+    let mut deeds = world.empty::<Deed, DeedMirror>();
+    let issuer = |row: usize| if row == 4 { 0 } else { row as u32 };
+    (0..FIRMS).for_each(|row| {
+        deeds.set_holder(row, 7 + row as u32);
+        deeds.set_issuer(row, issuer(row));
+    });
+    world.upload::<Deed>(&deeds.cells);
+    world.open()?;
+    world.advance()?;
+    let deeds = world.download::<Deed, DeedMirror>()?;
+    (0..FIRMS).for_each(|row| {
+        let moved = issuer(row) - u32::from(issuer(row) > 4);
+        assert_eq!(deeds.issuer(row), moved);
+        assert_eq!(deeds.holder(row), 7 + row as u32);
+    });
+    Ok(())
+}
+
+#[filter(over = Firm)]
+#[access(reads(stock))]
+fn in_stock(row: FirmRow) -> bool {
+    !lt(row.stock(), ticks(1, 0))
+}
+
+#[system(over = Firm, filter = in_stock)]
+#[access(writes(output))]
+fn count_stocked(mut row: FirmRow) {
+    let output = row.output();
+    row.set_output(output + 1);
+}
+
+#[system(over = Firm)]
+#[access(reads(price), writes(stock))]
+fn sell_out(mut row: FirmRow) {
+    if row.price() == 3 {
+        row.set_stock(zero());
+    }
+}
+
+#[system(over = Firm, filter = in_stock)]
+#[access(writes(price))]
+fn reprice_stocked(mut row: FirmRow) {
+    row.set_price(50);
+}
+
+#[test]
+fn filtered_systems_visit_only_admitted_rows_and_follow_their_columns_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(HOUSEHOLDS);
+    builder
+        .schedule()
+        .resolve_conflicts(ConflictRule::Registration)
+        .stage("count_stocked", count_stocked)
+        .stage("sell_out", sell_out)
+        .stage("reprice_stocked", reprice_stocked);
+    let mut world = builder.build(device(64)?, 1)?;
+    let groups = world.schedule().map(|schedule| schedule.groups());
+    assert_eq!(
+        groups.unwrap_or_default(),
+        [["count_stocked"], ["sell_out"], ["reprice_stocked"]]
+    );
+    let stock = |row: usize| u64::from(row.is_multiple_of(3));
+    let price = |row: usize| 3 + row as u32 % 2;
+    let mut firms = world.empty::<Firm, FirmMirror>();
+    (0..HOUSEHOLDS).for_each(|row| {
+        firms.set_stock(row, stock(row));
+        firms.set_price(row, price(row));
+    });
+    world.upload::<Firm>(&firms.cells);
+    world.open()?;
+    [
+        world.instance(count_stocked),
+        world.instance(sell_out),
+        world.instance(reprice_stocked),
+    ]
+    .into_iter()
+    .for_each(|instance| world.launch(&[instance]));
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..HOUSEHOLDS).for_each(|row| {
+        assert_eq!(firms.output(row), u32::from(stock(row) > 0), "firm {row}");
+        let kept = stock(row) > 0 && price(row) != 3;
+        assert_eq!(firms.price(row), if kept { 50 } else { price(row) });
+    });
+    Ok(())
+}
+
+pub struct Shift;
+
+impl crate::table::Key for Shift {
+    const COUNT: crate::table::KeyCount = crate::table::KeyCount::Fixed(3);
+}
+
+#[system(over = Household, per = Shift)]
+#[access(writes(staff))]
+fn overstaff(mut row: HouseholdRow) {
+    row.set_staff(1);
+}
+
+#[test]
+fn a_system_that_runs_per_key_cannot_write_a_cell_its_keys_share_on_gpu() -> Result<()> {
+    let mut world = scheduled(|world| {
+        world.schedule().stage("overstaff", overstaff);
+    })?;
+    world.open()?;
+    let error = world.advance().map(|_| ()).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Household::staff has one cell per row"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[record]
+pub struct Countdown {
+    household: Unique<Household>,
+    left: u32,
+}
+
+#[system(over = Household)]
+fn start_countdown(row: HouseholdRow, mut started: Emit<Countdown>) {
+    let left = row.id().row() % 10;
+    if left > 0 {
+        started.emit(Countdown {
+            household: row.own(),
+            left,
+        });
+    }
+}
+
+#[system(over = Stream<Countdown>)]
+#[access(writes(Household::staff))]
+fn tick_down(now: Countdown, households: Households, mut next: Emit<Countdown>) {
+    let mut household = households.claim(now.household);
+    let staff = household.staff();
+    household.set_staff(staff + 1);
+    if now.left > 1 {
+        next.emit(Countdown {
+            household: now.household,
+            left: now.left - 1,
+        });
+    }
+}
+
+#[test]
+fn a_loop_over_an_empty_stream_stops_long_before_its_limit_on_gpu() -> Result<()> {
+    let mut world = scheduled(|world| {
+        world.schedule().stage(
+            "countdown",
+            Pipeline::<Countdown>::from(start_countdown)
+                .repeat_until_empty(1_000_000, |round| round.then(tick_down)),
+        );
+    })?;
+    world.open()?;
+    world.advance()?;
+    let households = world.download::<Household, HouseholdMirror>()?;
+    assert!((0..HOUSEHOLDS).all(|row| households.staff(row) == row as u32 % 10));
+    Ok(())
+}
+
+const STREETS: u32 = 4;
+
+#[record]
+pub struct Appetite {
+    street: u32,
+    wanted: Ticks,
+    buyer: Ref<Household>,
+}
+
+#[record]
+pub struct Shelf {
+    street: u32,
+    stock: Ticks,
+    seller: Ref<Firm>,
+}
+
+#[record]
+pub struct Delivery {
+    buyer: Ref<Household>,
+    seller: Ref<Firm>,
+    amount: Ticks,
+}
+
+#[system(over = Household)]
+fn grow_hungry(row: HouseholdRow, mut hungry: Emit<Appetite>) {
+    let household = row.id().row();
+    hungry.emit(Appetite {
+        street: household % comptime!(STREETS),
+        wanted: ticks(1 + household % 3, 0),
+        buyer: row.id(),
+    });
+}
+
+#[system(over = Firm)]
+#[access(reads(stock))]
+fn stock_shelves(row: FirmRow, mut shelves: Emit<Shelf>) {
+    shelves.emit(Shelf {
+        street: row.id().row() % comptime!(STREETS),
+        stock: row.stock(),
+        seller: row.id(),
+    });
+}
+
+#[system(over = Stream<Trade>)]
+fn name_parties(
+    trade: Trade,
+    hungry: Records<Appetite>,
+    shelves: Records<Shelf>,
+    mut deliveries: Emit<Delivery>,
+) {
+    deliveries.emit(Delivery {
+        buyer: hungry.at(trade.claim).buyer,
+        seller: shelves.at(trade.offer).seller,
+        amount: trade.amount,
+    });
+}
+
+#[test]
+fn joined_streams_clear_inside_a_pipeline_on_gpu() -> Result<()> {
+    let mut world = scheduled(|world| {
+        let streets = KeyWidth::Bits(2);
+        world.schedule().stage(
+            "bread_market",
+            Pipeline::<Appetite>::from(grow_hungry)
+                .sort_by::<appetite::street>(streets)
+                .join(Pipeline::<Shelf>::from(stock_shelves).sort_by::<shelf::street>(streets))
+                .through(Clearing {
+                    claims: Side {
+                        group: FieldSpan::of::<appetite::street>(),
+                        quantity: FieldSpan::of::<appetite::wanted>(),
+                    },
+                    offers: Side {
+                        group: FieldSpan::of::<shelf::street>(),
+                        quantity: FieldSpan::of::<shelf::stock>(),
+                    },
+                    terms: Terms::Any,
+                    fare: Fare::FREE,
+                })
+                .then::<_, Delivery>(name_parties)
+                .scatter::<delivery::buyer, delivery::amount, household::bread>(Posting::Credit)
+                .scatter::<delivery::seller, delivery::amount, firm::stock>(Posting::Debit),
+        );
+    })?;
+    let stock = |firm: usize| [10, 2000, 37, 0][firm % STREETS as usize];
+    let mut firms = world.empty::<Firm, FirmMirror>();
+    (0..FIRMS).for_each(|row| firms.set_stock(row, stock(row)));
+    world.upload::<Firm>(&firms.cells);
+    world.open()?;
+    world.advance()?;
+    let households = world.download::<Household, HouseholdMirror>()?;
+    let firms = world.download::<Firm, FirmMirror>()?;
+    let on = |rows: usize, street: usize| (street..rows).step_by(STREETS as usize);
+    (0..STREETS as usize).for_each(|street| {
+        let wanted = on(HOUSEHOLDS, street)
+            .map(|row| 1 + row as u64 % 3)
+            .sum::<u64>();
+        let supplied = on(FIRMS, street).map(stock).sum::<u64>();
+        let eaten = on(HOUSEHOLDS, street)
+            .map(|row| households.bread(row))
+            .sum::<u64>();
+        let left = on(FIRMS, street).map(|row| firms.stock(row)).sum::<u64>();
+        assert_eq!(eaten, wanted.min(supplied), "street {street}");
+        assert_eq!(left, supplied - eaten, "street {street}");
+    });
+    Ok(())
+}
+
+#[table(spare_percent = 100)]
+pub struct Citizen {
+    #[identity]
+    number: Ticks,
+    #[opening]
+    age: u32,
+    parent: Option<Ref<Citizen>>,
+}
+
+#[table]
+pub struct Letter {
+    #[opening]
+    recipient: Ticks,
+    delivered: Option<Ref<Citizen>>,
+}
+
+#[record]
+pub struct Cradle {
+    parent: Ref<Citizen>,
+}
+
+#[system(over = Citizen)]
+#[access(writes(age))]
+fn grow_older(mut row: CitizenRow) {
+    let age = row.age();
+    row.set_age(age + 1);
+}
+
+#[system(over = Citizen)]
+#[access(reads(age))]
+fn give_birth(row: CitizenRow, mut cradles: Emit<Cradle>) {
+    if row.age() == 20 {
+        cradles.emit(Cradle { parent: row.id() });
+    }
+}
+
+#[system(over = Citizen)]
+#[access(reads(age))]
+fn pass_away(row: CitizenRow, mut gone: Emit<Despawn<Citizen>>) {
+    if row.age() >= 80 {
+        gone.emit(Despawn::<Citizen>::new(row.id()));
+    }
+}
+
+#[system(over = Stream<Cradle>)]
+#[access(writes(Citizen::parent))]
+fn name_parent(cradle: Cradle, mut child: CitizenRow) {
+    child.set_parent(Link::<Citizen>::some(cradle.parent));
+}
+
+#[system(over = Letter)]
+#[access(reads(recipient, Citizen::number), writes(delivered))]
+fn deliver_letters(mut row: LetterRow, citizens: Citizens) {
+    row.set_delivered(citizens.find(row.recipient()));
+}
+
+const CITIZENS: usize = 100;
+
+fn town() -> Result<World> {
+    let mut builder = WorldBuilder::default();
+    builder
+        .table::<Citizen>()
+        .table::<Letter>()
+        .rows::<Citizen>(CITIZENS)
+        .rows::<Letter>(CITIZENS * 2);
+    builder
+        .schedule()
+        .resolve_conflicts(ConflictRule::Registration)
+        .stage("deliver_letters", deliver_letters)
+        .stage("grow_older", grow_older);
+    builder.despawn::<Citizen>(Pipeline::from(pass_away));
+    builder.spawn::<Citizen, Cradle, _>(Pipeline::from(give_birth), name_parent);
+    let mut world = builder.build(device(64)?, 3)?;
+    let mut citizens = world.empty::<Citizen, CitizenMirror>();
+    (0..CITIZENS).for_each(|row| citizens.set_age(row, row as u32));
+    world.upload::<Citizen>(&citizens.cells);
+    let mut letters = world.empty::<Letter, LetterMirror>();
+    (0..CITIZENS * 2).for_each(|row| letters.set_recipient(row, row as u64));
+    world.upload::<Letter>(&letters.cells);
+    world.open()?;
+    Ok(world)
+}
+
+#[test]
+fn identities_survive_births_and_deaths_and_resolve_to_rows_on_gpu() -> Result<()> {
+    let mut world = town()?;
+    let capacity = world.table("Citizen").stride;
+    (0..3).try_for_each(|_| world.advance().map(|_| ()))?;
+    let citizens = world.download::<Citizen, CitizenMirror>()?;
+    let rows = world.table("Citizen").rows;
+    let expected = (1..=77).chain([101, 102, 103]).collect::<Vec<u64>>();
+    let ids = (0..rows)
+        .map(|row| citizens.number(row))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, expected);
+    (0..3).for_each(|born| {
+        let row = rows - 3 + born;
+        assert_eq!(citizens.parent(row), Some(19 - born as u32));
+        assert_eq!(
+            world.find::<Citizen>(citizens.number(row)).ok(),
+            Some(Some(row))
+        );
+    });
+    assert_eq!(world.find::<Citizen>(100)?, None);
+    assert!(world.table("Citizen").stride <= capacity);
+    world.advance()?;
+    let letters = world.download::<Letter, LetterMirror>()?;
+    let moved = world.download::<Citizen, CitizenMirror>()?;
+    (0..CITIZENS * 2).for_each(|row| {
+        let recipient = letters.recipient(row);
+        let held = letters.delivered(row).map(|at| moved.number(at as usize));
+        let living =
+            ids.contains(&recipient) && world.find::<Citizen>(recipient).ok().flatten().is_some();
+        assert_eq!(held, living.then_some(recipient), "letter {row}");
+    });
+    Ok(())
+}
+
+#[test]
+fn a_birth_fills_spare_rows_without_moving_the_table_on_gpu() -> Result<()> {
+    use bad_econ_compute::gpu::tensor::same_buffer;
+    let mut world = town()?;
+    let mut citizens = world.download::<Citizen, CitizenMirror>()?;
+    (0..CITIZENS).for_each(|row| citizens.set_age(row, if row == 7 { 19 } else { 30 }));
+    world.upload::<Citizen>(&citizens.cells);
+    world.open()?;
+    let before = world.table("Citizen").buffer.clone();
+    world.advance()?;
+    assert!(same_buffer(&before, &world.table("Citizen").buffer));
+    assert_eq!(world.table("Citizen").rows, CITIZENS + 1);
+    let citizens = world.download::<Citizen, CitizenMirror>()?;
+    assert_eq!(citizens.parent(CITIZENS), Some(7));
+    assert_eq!(citizens.age(CITIZENS), 0);
+    assert_eq!(citizens.number(CITIZENS), CITIZENS as u64 + 1);
+    let digest = world.digest()?;
+    let checkpoint = world.checkpoint()?;
+    world.advance()?;
+    let mut resumed = town()?;
+    resumed.restore(&checkpoint)?;
+    assert_eq!(resumed.digest()?, digest);
+    resumed.advance()?;
+    assert_eq!(resumed.digest()?, world.digest()?);
+    Ok(())
+}
+
+macro_rules! ledgers {
+    ($($ledger:ident => $name:literal, $write:ident, $read:ident;)+) => {
+        $(
+            #[derive(CubeType, CubeLaunch)]
+            struct $ledger {
+                words: Words,
+            }
+
+            impl Resource for $ledger {
+                const NAME: &'static str = $name;
+            }
+
+            impl Transient for $ledger {
+                fn bind(buffer: &burn_wgpu::CubeTensor) -> Self::RuntimeArg {
+                    Self::RuntimeArg {
+                        words: buffer.buffer_arg(),
+                    }
+                }
+            }
+
+            #[system(over = Household)]
+            #[access(reads(staff))]
+            fn $write(row: HouseholdRow, mut ledger: ResMut<$ledger>) {
+                ledger.value.words.set(row.id().row(), row.staff() + 1);
+            }
+
+            #[system(over = Household)]
+            #[access(writes(staff))]
+            fn $read(mut row: HouseholdRow, ledger: Res<$ledger>) {
+                let held = ledger.get().words.get(row.id().row());
+                row.set_staff(held * 2);
+            }
+        )+
+    };
+}
+
+ledgers! {
+    Morning => "morning", write_morning, read_morning;
+    Noon => "noon", write_noon, read_noon;
+    Night => "night", write_night, read_night;
+}
+
+fn sized(world: &World) -> usize {
+    world.table("Household").rows
+}
+
+#[test]
+fn transient_resources_share_memory_once_they_are_dead_on_gpu() -> Result<()> {
+    let mut world = scheduled(|world| {
+        world
+            .schedule()
+            .resolve_conflicts(ConflictRule::Registration)
+            .transient::<Morning>(sized)
+            .transient::<Noon>(sized)
+            .transient::<Night>(sized)
+            .stage("recount", recount)
+            .stage("write_morning", write_morning)
+            .stage("read_morning", read_morning)
+            .stage("write_noon", write_noon)
+            .stage("read_noon", read_noon)
+            .stage("write_night", write_night)
+            .stage("read_night", read_night);
+    })?;
+    let buffers = world.schedule().map(|schedule| schedule.scratch_buffers());
+    assert_eq!(buffers, Some(2));
+    world.open()?;
+    for _ in 0..2 {
+        world.advance()?;
+        let households = world.download::<Household, HouseholdMirror>()?;
+        assert!((0..HOUSEHOLDS).all(|row| households.staff(row) == 14));
+    }
+    let unwritten = refusal(scheduled(|world| {
+        world
+            .schedule()
+            .transient::<Morning>(sized)
+            .stage("read_morning", read_morning);
+    }));
+    assert_eq!(
+        unwritten,
+        "step 1 of the day reads the transient morning before anything writes it"
+    );
+    let stranded = refusal(scheduled(|world| {
+        world
+            .schedule()
+            .resolve_conflicts(ConflictRule::Registration)
+            .transient::<Morning>(sized)
+            .stage("recount", recount)
+            .stage("write_morning", write_morning)
+            .every(Cadence::EveryDays(2))
+            .stage("read_morning", read_morning);
+    }));
+    assert_eq!(
+        stranded,
+        "step 3 of the day uses the transient morning on days its writer may not run"
+    );
+    Ok(())
+}
+
+#[table]
+pub struct Stand {
+    #[opening]
+    lowest: Ticks,
+    #[opening]
+    highest: Ticks,
+}
+
+#[table]
+pub struct Quoter {
+    #[opening]
+    stand: Ref<Stand>,
+    #[opening]
+    price: Ticks,
+}
+
+#[record]
+pub struct Quote {
+    stand: Ref<Stand>,
+    price: Ticks,
+}
+
+#[system(over = Quoter)]
+#[access(reads(stand, price))]
+fn call_out(row: QuoterRow, mut quotes: Emit<Quote>) {
+    quotes.emit(Quote {
+        stand: row.stand(),
+        price: row.price(),
+    });
+}
+
+const STANDS: usize = 9;
+const QUOTERS: usize = 5000;
+
+fn called_price(quoter: usize) -> u64 {
+    let spread = (quoter as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    match quoter % 5 {
+        0 => spread,
+        1 => (7 << u32::BITS) | (spread & u64::from(u32::MAX)),
+        2 => spread >> 40,
+        3 => u64::MAX - spread % 3,
+        _ => (7 << u32::BITS) | (u64::from(u32::MAX) - spread % 2),
+    }
+}
+
+#[test]
+fn records_post_the_exact_lowest_and_highest_amount_to_their_row_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder
+        .table::<Stand>()
+        .table::<Quoter>()
+        .rows::<Stand>(STANDS)
+        .rows::<Quoter>(QUOTERS);
+    builder.schedule().stage(
+        "quote",
+        Pipeline::<Quote>::from(call_out)
+            .scatter::<quote::stand, quote::price, stand::lowest>(Posting::Lowest)
+            .scatter::<quote::stand, quote::price, stand::highest>(Posting::Highest),
+    );
+    let mut world = builder.build(device(64)?, 5)?;
+    let opening = |stand: usize| 1u64 << (8 * (stand % 8));
+    let mut stands = world.empty::<Stand, StandMirror>();
+    (0..STANDS).for_each(|row| {
+        stands.set_lowest(row, opening(row));
+        stands.set_highest(row, opening(row));
+    });
+    world.upload::<Stand>(&stands.cells);
+    let mut quoters = world.empty::<Quoter, QuoterMirror>();
+    let visited = |quoter: usize| quoter * quoter % (STANDS - 1);
+    (0..QUOTERS).for_each(|row| {
+        quoters.set_stand(row, visited(row) as u32);
+        quoters.set_price(row, called_price(row));
+    });
+    world.upload::<Quoter>(&quoters.cells);
+    world.open()?;
+    world.advance()?;
+    let stands = world.download::<Stand, StandMirror>()?;
+    (0..STANDS).for_each(|stand| {
+        let heard = || {
+            (0..QUOTERS)
+                .filter(move |&quoter| visited(quoter) == stand)
+                .map(called_price)
+                .chain([opening(stand)])
+        };
+        assert_eq!(Some(stands.lowest(stand)), heard().min(), "stand {stand}");
+        assert_eq!(Some(stands.highest(stand)), heard().max(), "stand {stand}");
+    });
+    Ok(())
+}
+
+#[test]
+fn systems_register_themselves_under_their_module() {
+    let names = |module: &str| {
+        SystemSet::within(module)
+            .specs()
+            .map(|spec| spec.name)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let here = names(module_path!());
+    assert!(here.contains("bake") && here.contains("call_out"));
+    assert!(names("bad_econ_core").is_superset(&here));
+    assert!(names("bad_econ_core::world::test").is_empty());
+}
+
+#[test]
+fn a_host_stage_takes_its_access_from_the_systems_it_launches_on_gpu() {
+    let beside_bake = |launches: SystemSet| {
+        scheduled(|world| {
+            world.schedule().stage("bake", bake).stage(
+                "host",
+                HostStage::launching(launches.clone(), |_: &mut World| Ok(())),
+            );
+        })
+    };
+    let refused = refusal(beside_bake(SystemSet::of(bake)));
+    assert!(
+        refused.starts_with("bake and host both write Firm::"),
+        "{refused}"
+    );
+    assert!(beside_bake(SystemSet::default()).is_ok());
+}
+
+#[test]
+#[should_panic(expected = "the stage sneak launches bake without declaring it")]
+fn a_host_stage_may_not_launch_what_it_never_declared_on_gpu() {
+    let mut world = scheduled(|world| {
+        world.schedule().stage(
+            "sneak",
+            HostStage::launching(SystemSet::of(eat), |world: &mut World| {
+                world.launch(&[world.instance(bake)]);
+                Ok(())
+            }),
+        );
+    })
+    .expect("world");
+    world.open().expect("open");
+    world.advance().expect("day");
 }

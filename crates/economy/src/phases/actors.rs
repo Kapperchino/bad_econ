@@ -2,7 +2,7 @@ use super::ActorDay;
 use crate::*;
 use bad_econ_core::{
     system,
-    system::{Clock, Config, RowId},
+    system::{Clock, Res, ResMut, RowId},
     table::At,
 };
 use bad_econ_world::{
@@ -70,7 +70,7 @@ use bad_econ_world::{
 pub fn plan_production(
     id: RowId,
     books: Books,
-    mut tables: Config<PlanningTables>,
+    mut tables: ResMut<PlanningTables>,
     mut control: Control,
     clock: Clock,
 ) {
@@ -160,12 +160,12 @@ pub fn plan_production(
 pub fn finish_work(
     id: RowId,
     books: Books,
-    tables: Config<MarketTables>,
+    tables: Res<MarketTables>,
     mut control: Control,
     clock: Clock,
 ) {
     let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).finish_work(&tables.value, &mut control.words, &mut economy);
+    ActorDay::new(id.row, clock.day()).finish_work(tables.get(), &mut control.words, &mut economy);
 }
 
 #[system(over = Actor)]
@@ -298,13 +298,13 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
 pub fn update_accounts(
     id: RowId,
     books: Books,
-    tables: Config<MarketTables>,
+    tables: Res<MarketTables>,
     mut control: Control,
     clock: Clock,
 ) {
     let mut economy = EconomyView::of(&books);
     ActorDay::new(id.row, clock.day()).update_accounts(
-        &tables.value,
+        tables.get(),
         &mut control.words,
         &mut economy,
     );

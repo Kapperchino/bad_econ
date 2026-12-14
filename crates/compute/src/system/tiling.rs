@@ -9,6 +9,11 @@ use cubecl::tile::launch::{AccumulateArgLaunch, Bound, BoundaryPolicy};
 use cubecl::tile::space::{CubeOrder, PlaneOrder};
 use cubecl::tile::{Dimension, Launcher, Levels, Region, Space, TileTensorLaunch, Walk};
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
+
 pub use cubecl::tile::Partitioning;
 pub type PartitioningExpand = <Partitioning as CubeType>::ExpandType;
 
@@ -165,37 +170,66 @@ impl Dispatch {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum LaneAxis {
     Absent,
     Launched(u32),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Launch {
     Full,
     Capped(usize),
 }
 
-pub struct Tiling {
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Shape {
     dimension: Dimension,
     extent: usize,
     axes: Vec<(Dimension, usize)>,
     width: u32,
     lanes: LaneAxis,
     launch: Launch,
+}
+
+const KEPT_LAUNCHERS: usize = 4096;
+
+#[derive(Clone, Default)]
+pub(crate) struct Launchers {
+    kept: Arc<RwLock<HashMap<Shape, Launcher>>>,
+}
+
+impl Launchers {
+    fn of(&self, shape: &Shape, build: impl FnOnce() -> Launcher) -> Launcher {
+        let known = self.kept.read().expect("launchers").get(shape).cloned();
+        known.unwrap_or_else(|| {
+            let built = build();
+            let mut kept = self.kept.write().expect("launchers");
+            if kept.len() >= KEPT_LAUNCHERS {
+                kept.clear();
+            }
+            kept.insert(shape.clone(), built.clone());
+            built
+        })
+    }
+}
+
+pub struct Tiling {
+    shape: Shape,
     dispatch: Dispatch,
 }
 
 impl Tiling {
     pub fn over(dimension: Dimension, extent: usize, width: u32) -> Self {
         Self {
-            dimension,
-            extent: extent.max(1),
-            axes: Vec::new(),
-            width,
-            lanes: LaneAxis::Absent,
-            launch: Launch::Full,
+            shape: Shape {
+                dimension,
+                extent: extent.max(1),
+                axes: Vec::new(),
+                width,
+                lanes: LaneAxis::Absent,
+                launch: Launch::Full,
+            },
             dispatch: Dispatch::Levels,
         }
     }
@@ -216,19 +250,25 @@ impl Tiling {
             .num_streaming_multiprocessors
             .unwrap_or(16) as usize;
         Self {
-            launch: Launch::Capped(cores * PERSISTENT_GROUPS_PER_CORE),
+            shape: Shape {
+                launch: Launch::Capped(cores * PERSISTENT_GROUPS_PER_CORE),
+                ..self.shape
+            },
             ..self
         }
     }
 
     pub fn axis(mut self, dimension: Dimension, extent: usize) -> Self {
-        self.axes.push((dimension, extent.max(1)));
+        self.shape.axes.push((dimension, extent.max(1)));
         self
     }
 
     pub fn lanes(self, lanes: u32) -> Self {
         Self {
-            lanes: LaneAxis::Launched(lanes.max(1)),
+            shape: Shape {
+                lanes: LaneAxis::Launched(lanes.max(1)),
+                ..self.shape
+            },
             ..self
         }
     }
@@ -244,26 +284,30 @@ impl Tiling {
     }
 
     fn order(&self) -> PlaneOrder {
-        match (self.launch, self.lanes) {
+        match (self.shape.launch, self.shape.lanes) {
             (Launch::Capped(cubes), LaneAxis::Absent) => {
-                PlaneOrder::new(&[(self.dimension, 1)], CubeOrder::RowMajor).capped(cubes)
+                PlaneOrder::new(&[(self.shape.dimension, 1)], CubeOrder::RowMajor).capped(cubes)
             }
             _ => PlaneOrder::new(&[], CubeOrder::RowMajor),
         }
     }
 
     fn partitioning(&self) -> Partitioning {
-        let launched = match self.lanes {
-            LaneAxis::Absent => vec![(self.dimension, self.extent)],
+        let Shape {
+            dimension,
+            extent,
+            axes,
+            width,
+            lanes,
+            ..
+        } = &self.shape;
+        let launched = match lanes {
+            LaneAxis::Absent => vec![(*dimension, *extent)],
             LaneAxis::Launched(lanes) => {
-                vec![(self.dimension, self.extent), (LANES, lanes as usize)]
+                vec![(*dimension, *extent), (LANES, *lanes as usize)]
             }
         };
-        let extents = launched
-            .iter()
-            .chain(&self.axes)
-            .copied()
-            .collect::<Vec<_>>();
+        let extents = launched.iter().chain(axes).copied().collect::<Vec<_>>();
         let leaf = launched
             .iter()
             .map(|&(dimension, _)| (dimension, 1))
@@ -275,7 +319,7 @@ impl Tiling {
         Partitioning::new(
             Space::new(&extents),
             Levels::leaf(&leaf)
-                .units(&[(self.dimension, self.width as usize)])
+                .units(&[(*dimension, *width as usize)])
                 .launch_planes(&planes, self.order())
                 .build(),
         )
@@ -286,11 +330,17 @@ impl Tiling {
     }
 
     pub(super) fn launcher(&self, device: &Device, route: &Route) -> Launcher {
+        match route {
+            Route::Counted(count) => self.built(device, Some(count.clone())),
+            Route::Levels | Route::Bounded { .. } => device
+                .launchers
+                .of(&self.shape, || self.built(device, None)),
+        }
+    }
+
+    fn built(&self, device: &Device, counted: Option<CubeCount>) -> Launcher {
         let concrete = self.partitioning();
-        let cube_count = match route {
-            Route::Counted(count) => count.clone(),
-            Route::Levels | Route::Bounded { .. } => concrete.cube_count(),
-        };
+        let cube_count = counted.unwrap_or_else(|| concrete.cube_count());
         let space = concrete.space().clone();
         Launcher::new(
             &device.client,
@@ -298,7 +348,7 @@ impl Tiling {
             &space,
             Grid::Stated {
                 cube_count,
-                cube_dim: CubeDim::new_1d(self.width),
+                cube_dim: CubeDim::new_1d(self.shape.width),
             },
         )
         .unwrap_or_else(|decline| panic!("kernel launch declined: {decline}"))

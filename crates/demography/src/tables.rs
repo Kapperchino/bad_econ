@@ -10,6 +10,7 @@ use bad_econ_compute::{
     storage::{tiles::Words, words::*},
     system::{AsBufferArg, Members},
 };
+use bad_econ_core::system::Resource;
 use bad_econ_domain::{Field, Good};
 use bad_econ_world::state::{ActorTable, Ledger};
 use burn_wgpu::CubeTensor;
@@ -158,6 +159,10 @@ impl RangeTable {
 #[expand(derive(Clone))]
 pub(super) struct Samples {
     words: Words,
+}
+
+impl Resource for Samples {
+    const NAME: &'static str = "mortality_samples";
 }
 
 impl Samples {

@@ -6,7 +6,6 @@ use bad_econ_economy::{
     accounting::audit::{AuditInput, ObservationBuffers, RingValidation},
     layout::{ObservationControlLayout, SummaryLayout},
 };
-use bad_econ_research::ResearchRuntime;
 
 struct QuoteTotals {
     count: TickLayout,
@@ -73,30 +72,20 @@ impl<'a> Observer<'a> {
             WordRange::prefix(&world.economy.control, SummaryLayout::CONTROL_WORDS),
             WordRange::prefix(&population, population.meta.num_elements()),
         ];
-        let ([totals, control, population], research) = match &subsystems.research {
-            Some(research) => {
-                let buffer = research.observation_buffer(&host, &world.economy.control)?;
-                let [totals, control, population] = ranges;
-                let [totals, control, population, research] = world.device.read_ranges([
-                    totals,
-                    control,
-                    population,
-                    WordRange::prefix(buffer, buffer.meta.num_elements()),
-                ])?;
-                (
-                    [totals, control, population],
-                    ResearchRuntime::decode_summary(&research),
-                )
-            }
-            None => (world.device.read_ranges(ranges)?, Default::default()),
-        };
+        let [totals, control, population] = world.device.read_ranges(ranges)?;
         let totals = SummaryLayout::new(&totals)?;
         let control = ObservationControlLayout::new(&control)?;
         FaultFlags::gather(&control.scheduler.faults)?.into_result()?;
         let financial = subsystems
             .finance
             .as_ref()
-            .map(|finance| finance.observe(&host))
+            .map(|finance| finance.observe(self.simulation.world.hosted()?))
+            .transpose()?
+            .unwrap_or_default();
+        let research = subsystems
+            .research
+            .as_ref()
+            .map(|research| research.observe(world.hosted()?))
             .transpose()?
             .unwrap_or_default();
         let snapshot = ObservationSnapshot {

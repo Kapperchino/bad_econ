@@ -91,7 +91,8 @@ fn row_view(
 ) -> TokenStream {
     let module = snake(name);
     let row = format_ident!("{name}Row");
-    let accessors = columns.iter().map(|column| column.accessors(&module));
+    let getters = columns.iter().map(|column| column.getter(&module));
+    let setters = columns.iter().map(|column| column.setters(&module));
     quote! {
         #[derive(::cubecl::prelude::CubeType)]
         #visibility struct #row<A: 'static> {
@@ -116,7 +117,8 @@ fn row_view(
 
                 #identity
 
-                #(#accessors)*
+                #(#getters)*
+                #(#setters)*
             }
         };
 
@@ -140,16 +142,53 @@ fn views(
     let module = snake(name);
     let row = format_ident!("{name}Row");
     let rows = format_ident!("{name}s");
+    let view = format_ident!("{name}View");
     let mirror = format_ident!("{name}Mirror");
+    let getters = columns.iter().map(|column| column.getter(&module));
+    let finders = columns.iter().map(|column| column.finder(&module, name));
     let mirrored = columns.iter().map(|column| column.mirror(&module));
     let identity = quote! {
         pub fn id(&self) -> ::bad_econ_core::table::Ref<#name> {
             ::bad_econ_core::table::Ref::<#name>::new(self.cells.row())
         }
     };
-    let row_view = row_view(visibility, name, table, identity, columns);
+    let owned = quote! {
+        #identity
+
+        pub fn own(&self) -> ::bad_econ_core::table::Unique<#name> {
+            self.cells.own::<#name>()
+        }
+    };
+    let row_view = row_view(visibility, name, table, owned, columns);
     quote! {
         #row_view
+
+        #[derive(::cubecl::prelude::CubeType)]
+        #visibility struct #view<A: 'static> {
+            cells: ::bad_econ_core::table::Cells,
+            #[cube(comptime)]
+            access: ::std::marker::PhantomData<A>,
+        }
+
+        const _: () = {
+            #[allow(unused_imports)]
+            use ::cubecl::prelude::*;
+
+            #[::cubecl::prelude::cube]
+            #[allow(dead_code)]
+            impl<A: 'static> #view<A> {
+                pub fn of(cells: ::bad_econ_core::table::Cells) -> #view<A> {
+                    #view::<A> {
+                        cells,
+                        access: comptime!(::std::marker::PhantomData),
+                    }
+                }
+
+                #identity
+
+                #(#getters)*
+            }
+        };
 
         #[derive(::cubecl::prelude::CubeType)]
         #visibility struct #rows<A: 'static> {
@@ -178,9 +217,15 @@ fn views(
                     self.count
                 }
 
-                pub fn at(&self, id: ::bad_econ_core::table::Ref<#name>) -> #row<A> {
-                    #row::<A>::of(self.cells.at_row(id.row()))
+                pub fn at(&self, id: ::bad_econ_core::table::Ref<#name>) -> #view<A> {
+                    #view::<A>::of(self.cells.at_row(id.row()))
                 }
+
+                pub fn claim(&self, id: ::bad_econ_core::table::Unique<#name>) -> #row<A> {
+                    #row::<A>::of(self.cells.claimed(id.row()))
+                }
+
+                #(#finders)*
             }
         };
 
@@ -210,6 +255,12 @@ fn views(
         impl From<::bad_econ_core::table::Mirror> for #mirror {
             fn from(cells: ::bad_econ_core::table::Mirror) -> Self {
                 Self { cells }
+            }
+        }
+
+        impl From<#mirror> for ::bad_econ_core::table::Mirror {
+            fn from(mirror: #mirror) -> Self {
+                mirror.cells
             }
         }
     }

@@ -13,8 +13,9 @@ use anyhow::Result;
 use bad_econ_compute::gpu::profiling::DeviceTimer;
 use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
 use bad_econ_compute::{Device, MemoryBudget};
+use bad_econ_core::world::TableStore;
 use bad_econ_domain::{
-    ActorKind, ActorRows, Checkpoint, Field, Good, Inspection, InspectionRequest, Market,
+    ActorKind, ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Market,
     ObservationSnapshot, Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
     property::PropertySnapshot,
 };
@@ -80,6 +81,13 @@ impl Subsystems {
             &self.research,
             &self.finance,
         ]
+    }
+
+    fn tables(&self, world: &World) -> Vec<TableStore> {
+        self.all()
+            .into_iter()
+            .flat_map(|subsystem| subsystem.tables(world))
+            .collect()
     }
 }
 
@@ -174,7 +182,7 @@ impl Simulation {
                     .enumerate()
                     .map(|(index, actor)| FinancialActor {
                         identity: actor.identity,
-                        cash: initial.coordinate(Field::Cash, index),
+                        row: index as u32,
                         kind: match actor.kind {
                             ActorKind::Household => FinancialActorKind::Household,
                             ActorKind::Firm(_) => FinancialActorKind::Firm,
@@ -210,29 +218,34 @@ impl Simulation {
             },
             recovery,
         };
+        let subsystems = Subsystems {
+            economy: EconomyRuntime {
+                market: MarketWork::new(work, searches),
+                modes: ExecutionModes::initial(),
+                observation: ObservationBuffers { summary, audit },
+            },
+            demography,
+            enterprise: EnterpriseRuntime {
+                ownership,
+                management,
+            },
+            research,
+            finance,
+        };
         let schedule = day::compile(
             &world.scenario,
-            world.gpu().hosted(&world.economy.control, 0).core(),
+            world
+                .gpu()
+                .hosted(&world.economy.control, 0)
+                .adopting(subsystems.tables(&world))
+                .core(),
         )?;
         let mut simulation = Self {
             status: RuntimeState::Paused,
             snapshot,
             timings: Vec::new(),
             world,
-            subsystems: Subsystems {
-                economy: EconomyRuntime {
-                    market: MarketWork::new(work, searches),
-                    modes: ExecutionModes::initial(),
-                    observation: ObservationBuffers { summary, audit },
-                },
-                demography,
-                enterprise: EnterpriseRuntime {
-                    ownership,
-                    management,
-                },
-                research,
-                finance,
-            },
+            subsystems,
             migrations,
             enterprise_requests,
             turn: DayTurn::new(Phase::Opening, Trace::Discard, PhaseChecks::Immediate),
@@ -253,6 +266,13 @@ impl Simulation {
 
     pub fn explain_schedule(&self) -> String {
         self.schedule.explain()
+    }
+
+    pub(crate) fn hosted(&self) -> Result<bad_econ_world::host::EconomyHost<'_>> {
+        Ok(self
+            .world
+            .hosted()?
+            .adopting(self.subsystems.tables(&self.world)))
     }
 
     #[cfg(test)]

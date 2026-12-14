@@ -5,3 +5,7 @@ pub mod clearing;
 pub(crate) mod events;
 pub mod groups;
 pub(crate) mod withholding;
+
+pub fn systems() -> bad_econ_compute::system::SystemSet {
+    bad_econ_compute::system::SystemSet::within(module_path!())
+}

@@ -3,9 +3,14 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::tensor::word_slice,
-    system::{AsBufferArg, BoundArgument, DISPATCH_WORDS},
+    storage::tiles::Words,
+    system,
+    system::{
+        AsBufferArg, BoundArgument, Config, DISPATCH_WORDS, ITEMS, Members, Tiling, dispatch,
+    },
 };
 use burn_wgpu::CubeTensor;
+use cubecl::prelude::*;
 
 pub const DISPATCH_GROUPS: u32 = 1 << 15;
 const COUNT_WORDS: usize = 1 + DISPATCH_WORDS;
@@ -29,6 +34,36 @@ impl Counts {
 
     pub fn dispatch_word(stream: usize) -> usize {
         Self::count_word(stream) + 1
+    }
+
+    pub fn note(&self, device: &Device, stream: usize, log: &CubeTensor, at: usize) {
+        dispatch::<_, NoteInput>(
+            device,
+            note_count,
+            Tiling::whole(ITEMS, 1, device.workgroup()),
+            |_| NoteInputLaunch {
+                counts: self.words.buffer_arg(),
+                log: log.buffer_arg(),
+                count_word: Self::count_word(stream) as u32,
+                at: at as u32,
+            },
+        );
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct NoteInput {
+    counts: Words,
+    log: Words,
+    count_word: u32,
+    at: u32,
+}
+
+#[system(threads)]
+fn note_count(input: Config<NoteInput>, members: Members) {
+    let mut input = input.value;
+    if members.item == 0 {
+        input.log.set(input.at, input.counts.get(input.count_word));
     }
 }
 

@@ -3,6 +3,7 @@ use super::{
     Unit,
 };
 use crate::{
+    filter::ActiveInput,
     stream::StreamInput,
     table::{Extents, TableInput},
 };
@@ -21,6 +22,7 @@ struct Scheduled<S> {
     name: &'static str,
     form: Form,
     extent: Extent,
+    filter: Option<&'static str>,
     keys: u32,
     lanes: Lanes,
     lane_mode: LaneMode,
@@ -42,6 +44,16 @@ fn over_rows(place: Place, rows: u32, #[comptime] keys: u32) -> Place {
 }
 
 #[cube]
+fn over_active(place: Place, active: &ActiveInput) -> Place {
+    let mut place = place;
+    place.present = place.item < active.count();
+    let row = active.row(place.item);
+    place.item = row;
+    place.row = row;
+    place
+}
+
+#[cube]
 fn over_records(place: Place, stream: &StreamInput, counts: &Words) -> Place {
     let mut place = place;
     place.row = stream.base + place.item;
@@ -52,20 +64,23 @@ fn over_records(place: Place, stream: &StreamInput, counts: &Words) -> Place {
 impl<S: System> Scheduled<S> {
     fn place(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) -> PlaceExpand {
         let place = Place::__expand_of(scope, members, self.lanes);
-        match self.extent {
-            Extent::Rows { table, .. } => over_rows::expand(
+        match (self.extent, self.filter) {
+            (Extent::Rows { .. }, Some(filter)) => {
+                over_active::expand(scope, place, &arguments.read::<ActiveInput>(filter))
+            }
+            (Extent::Rows { table, .. }, None) => over_rows::expand(
                 scope,
                 place,
                 arguments.read::<TableInput>(table).rows,
                 self.keys,
             ),
-            Extent::Records { .. } => over_records::expand(
+            (Extent::Records { .. }, _) => over_records::expand(
                 scope,
                 place,
                 &arguments.read::<StreamInput>(self.streams.input()),
                 &arguments.read::<Words>("counts"),
             ),
-            Extent::Dispatched => place,
+            (Extent::Dispatched, _) => place,
         }
     }
 
@@ -124,6 +139,7 @@ impl SystemInstance {
             name: spec.name,
             form: spec.form,
             extent: spec.extent,
+            filter: spec.filter.as_ref().map(|filter| filter.name),
             keys,
             lanes: spec.lanes,
             lane_mode,

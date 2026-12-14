@@ -1,17 +1,18 @@
-use super::World;
+use super::{TableStore, World};
 use crate::{system, table::ColumnSpan};
 use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 #[derive(CubeType, CubeLaunch)]
 struct ResetInput {
     words: Words,
     base: u32,
     stride: u32,
+    first: u32,
     rows: u32,
     #[cube(comptime)]
     spans: Arc<[ColumnSpan]>,
@@ -20,8 +21,8 @@ struct ResetInput {
 #[system(threads)]
 fn reset_columns(input: Config<ResetInput>, members: Members) {
     let mut input = input.value;
-    let row = members.item;
-    if row < input.rows {
+    if members.item < input.rows {
+        let row = input.first + members.item;
         #[unroll]
         for at in 0..comptime!(input.spans.len()) {
             let span = comptime!(input.spans[at]);
@@ -40,6 +41,27 @@ fn reset_columns(input: Config<ResetInput>, members: Members) {
 }
 
 impl World {
+    pub(super) fn clear_rows(
+        &self,
+        table: &TableStore,
+        spans: Arc<[ColumnSpan]>,
+        rows: Range<usize>,
+    ) {
+        dispatch::<_, ResetInput>(
+            &self.device,
+            reset_columns,
+            Tiling::whole(ITEMS, rows.len(), self.device.workgroup()),
+            |_| ResetInputLaunch {
+                words: table.buffer.buffer_arg(),
+                base: table.base as u32,
+                stride: table.stride as u32,
+                first: rows.start as u32,
+                rows: rows.len() as u32,
+                spans,
+            },
+        );
+    }
+
     pub fn reset(&self) {
         self.tables.iter().for_each(|(&name, table)| {
             let spans = self
@@ -52,18 +74,7 @@ impl World {
                 .map(|reset| table.layout.span(reset.column))
                 .collect::<Arc<[_]>>();
             if !spans.is_empty() {
-                dispatch::<_, ResetInput>(
-                    &self.device,
-                    reset_columns,
-                    Tiling::whole(ITEMS, table.rows, self.device.workgroup()),
-                    |_| ResetInputLaunch {
-                        words: table.buffer.buffer_arg(),
-                        base: table.base as u32,
-                        stride: table.stride as u32,
-                        rows: table.rows as u32,
-                        spans,
-                    },
-                );
+                self.clear_rows(table, spans, 0..table.rows);
             }
         });
     }

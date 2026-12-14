@@ -6,7 +6,7 @@ use bad_econ_compute::{
 use bad_econ_core::{
     schedule::{Gating, Schedule, tiled},
     system,
-    system::Config,
+    system::{Config, Constant},
 };
 use bad_econ_domain::{
     landlords::{EXPANSION_OCCUPANCY_PERCENT, MAINTENANCE_DAYS},
@@ -30,6 +30,8 @@ struct RentalScan {
     #[cube(comptime)]
     mode: parallel::ScanMode,
 }
+
+impl Constant for RentalScan {}
 
 #[system(over = Actor)]
 #[access(writes(housing_available, landlord))]

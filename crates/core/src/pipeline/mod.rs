@@ -3,7 +3,9 @@ mod plan;
 pub use plan::{CompiledPipeline, StreamDeclaration};
 
 use crate::{
-    operator::{Allocation, FillMode, Posting, Scatter, compact, sort},
+    operator::{
+        Allocation, FillMode, Matching, Operator, OperatorRun, Posting, Scatter, compact, sort,
+    },
     schedule::StageAccess,
     stream::{Counts, FieldMarker, FieldSpan, Granted, Record, StreamStore},
     system::{
@@ -12,12 +14,14 @@ use crate::{
     table::{ColumnId, ColumnMarker, KeyCount, TableName},
     world::{TableStore, World},
 };
+use anyhow::Result;
 use bad_econ_compute::Device;
 use std::marker::PhantomData;
 
 type Compact = fn(&Device, &Counts, &StreamStore, &StreamStore);
 type Sort = fn(&Device, &Counts, &StreamStore, &StreamStore, FieldSpan, u32);
 type Allocate = fn(&Allocation, &Device, &Counts, &TableStore, &StreamStore, &StreamStore);
+type Operate = Box<dyn Fn(OperatorRun<'_>, &[&StreamStore]) -> Result<()> + Send + Sync>;
 pub(crate) type Instantiate = Box<dyn Fn(&World, StreamBindings) -> SystemInstance + Send + Sync>;
 
 pub(crate) fn instantiate(system: impl System) -> Instantiate {
@@ -26,6 +30,12 @@ pub(crate) fn instantiate(system: impl System) -> Instantiate {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamIndex(pub usize);
+
+impl StreamIndex {
+    fn shifted(self, offset: usize) -> Self {
+        Self(self.0 + offset)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyWidth {
@@ -37,6 +47,23 @@ pub enum KeyWidth {
 pub enum StreamCapacity {
     Rows { table: &'static str, keys: KeyCount },
     Like(StreamIndex),
+    Sum(StreamIndex, StreamIndex),
+}
+
+impl StreamCapacity {
+    fn shifted(self, offset: usize) -> Self {
+        match self {
+            Self::Rows { .. } => self,
+            Self::Like(index) => Self::Like(index.shifted(offset)),
+            Self::Sum(left, right) => Self::Sum(left.shifted(offset), right.shifted(offset)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Until {
+    Rounds,
+    Empty,
 }
 
 pub(crate) struct Emission {
@@ -45,10 +72,21 @@ pub(crate) struct Emission {
     pub compact: Compact,
 }
 
+impl Emission {
+    fn shifted(self, offset: usize) -> Self {
+        Self {
+            raw: self.raw.shifted(offset),
+            dense: self.dense.shifted(offset),
+            compact: self.compact,
+        }
+    }
+}
+
 pub(crate) struct SystemStep {
     pub spec: SystemSpec,
     pub instantiate: Instantiate,
     pub input: Option<StreamIndex>,
+    pub looks: Vec<StreamIndex>,
     pub emission: Option<Emission>,
 }
 
@@ -71,8 +109,15 @@ pub(crate) enum PipelineStep {
         input: StreamIndex,
         scatter: Scatter,
     },
+    Operate {
+        inputs: Vec<StreamIndex>,
+        emission: Emission,
+        access: StageAccess,
+        run: Operate,
+    },
     Repeat {
         rounds: u32,
+        until: Until,
         input: StreamIndex,
         output: StreamIndex,
         carry: Compact,
@@ -80,12 +125,112 @@ pub(crate) enum PipelineStep {
     },
 }
 
+impl PipelineStep {
+    fn shifted(self, offset: usize) -> Self {
+        match self {
+            Self::System(step) => Self::System(SystemStep {
+                input: step.input.map(|input| input.shifted(offset)),
+                looks: step
+                    .looks
+                    .into_iter()
+                    .map(|look| look.shifted(offset))
+                    .collect(),
+                emission: step.emission.map(|emission| emission.shifted(offset)),
+                ..step
+            }),
+            Self::Sort {
+                input,
+                output,
+                field,
+                width,
+                run,
+            } => Self::Sort {
+                input: input.shifted(offset),
+                output: output.shifted(offset),
+                field,
+                width,
+                run,
+            },
+            Self::Allocate {
+                input,
+                output,
+                allocation,
+                run,
+            } => Self::Allocate {
+                input: input.shifted(offset),
+                output: output.shifted(offset),
+                allocation,
+                run,
+            },
+            Self::Scatter { input, scatter } => Self::Scatter {
+                input: input.shifted(offset),
+                scatter,
+            },
+            Self::Operate {
+                inputs,
+                emission,
+                access,
+                run,
+            } => Self::Operate {
+                inputs: inputs
+                    .into_iter()
+                    .map(|input| input.shifted(offset))
+                    .collect(),
+                emission: emission.shifted(offset),
+                access,
+                run,
+            },
+            Self::Repeat {
+                rounds,
+                until,
+                input,
+                output,
+                carry,
+                body,
+            } => Self::Repeat {
+                rounds,
+                until,
+                input: input.shifted(offset),
+                output: output.shifted(offset),
+                carry,
+                body: body.into_iter().map(|step| step.shifted(offset)).collect(),
+            },
+        }
+    }
+}
+
+struct Source {
+    record: &'static str,
+    stream: StreamIndex,
+}
+
 pub struct Pipeline<R> {
     streams: Vec<StreamDeclaration>,
     steps: Vec<PipelineStep>,
     touched: Vec<ColumnId>,
+    sources: Vec<Source>,
     current: StreamIndex,
     record: PhantomData<R>,
+}
+
+pub struct Joined<A, B> {
+    pipeline: Pipeline<A>,
+    right: StreamIndex,
+    record: PhantomData<B>,
+}
+
+impl<A: Record, B: Record> Joined<A, B> {
+    pub fn through<M: Matching<A, B>>(self, matching: M) -> Pipeline<M::Output> {
+        let inputs = [self.pipeline.current, self.right];
+        let capacity = StreamCapacity::Sum(inputs[0], inputs[1]);
+        let access = matching.access();
+        self.pipeline.operating::<M::Output>(
+            inputs.to_vec(),
+            capacity,
+            access,
+            Box::new(move |launch, stores| matching.run(launch, stores[0], stores[1])),
+        )
+    }
 }
 
 pub struct Allocating<R: Record> {
@@ -158,6 +303,7 @@ impl<R: Record> Pipeline<R> {
             streams: Vec::new(),
             steps: Vec::new(),
             touched: Vec::new(),
+            sources: Vec::new(),
             current: StreamIndex(0),
             record: PhantomData,
         }
@@ -169,6 +315,7 @@ impl<R: Record> Pipeline<R> {
             streams: self.streams,
             steps: self.steps,
             touched: self.touched,
+            sources: self.sources,
             current,
             record: PhantomData,
         }
@@ -181,6 +328,89 @@ impl<R: Record> Pipeline<R> {
             capacity,
         });
         StreamIndex(self.streams.len() - 1)
+    }
+
+    fn looks(&self, spec: &SystemSpec) -> Vec<StreamIndex> {
+        spec.looks
+            .iter()
+            .map(|record| {
+                self.sources
+                    .iter()
+                    .rev()
+                    .find(|source| source.record == *record)
+                    .map(|source| source.stream)
+                    .unwrap_or_else(|| {
+                        panic!("{} looks up {record}, which no join kept", spec.name)
+                    })
+            })
+            .collect()
+    }
+
+    fn operating<Q: Record>(
+        mut self,
+        inputs: Vec<StreamIndex>,
+        capacity: StreamCapacity,
+        access: StageAccess,
+        run: Operate,
+    ) -> Pipeline<Q> {
+        let raw = self.declare::<Q>(capacity);
+        let dense = self.declare::<Q>(StreamCapacity::Like(raw));
+        self.touched.extend(access.written());
+        self.steps.push(PipelineStep::Operate {
+            inputs,
+            emission: Emission {
+                raw,
+                dense,
+                compact: compact::<Q>,
+            },
+            access,
+            run,
+        });
+        self.cast(dense)
+    }
+
+    pub fn apply<O: Operator<R>>(self, operator: O) -> Pipeline<O::Output> {
+        let input = self.current;
+        let access = operator.access();
+        self.operating::<O::Output>(
+            vec![input],
+            StreamCapacity::Like(input),
+            access,
+            Box::new(move |launch, stores| operator.run(launch, stores[0])),
+        )
+    }
+
+    pub fn join<Q: Record>(mut self, other: Pipeline<Q>) -> Joined<R, Q> {
+        let offset = self.streams.len();
+        let right = other.current.shifted(offset);
+        self.streams
+            .extend(other.streams.into_iter().map(|stream| StreamDeclaration {
+                capacity: stream.capacity.shifted(offset),
+                ..stream
+            }));
+        self.steps
+            .extend(other.steps.into_iter().map(|step| step.shifted(offset)));
+        self.touched.extend(other.touched);
+        self.sources
+            .extend(other.sources.into_iter().map(|source| Source {
+                stream: source.stream.shifted(offset),
+                ..source
+            }));
+        self.sources.extend([
+            Source {
+                record: R::NAME,
+                stream: self.current,
+            },
+            Source {
+                record: Q::NAME,
+                stream: right,
+            },
+        ]);
+        Joined {
+            pipeline: self,
+            right,
+            record: PhantomData,
+        }
     }
 
     fn emitting<S: System, Q: Record>(
@@ -197,10 +427,12 @@ impl<R: Record> Pipeline<R> {
             spec.name,
             Q::NAME
         );
+        let looks = self.looks(&spec);
         let raw = self.declare::<Q>(capacity);
         let dense = self.declare::<Q>(StreamCapacity::Like(raw));
         self.steps.push(PipelineStep::System(SystemStep {
             spec,
+            looks,
             instantiate: instantiate(system),
             input,
             emission: Some(Emission {
@@ -232,8 +464,10 @@ impl<R: Record> Pipeline<R> {
         let spec = system.spec();
         self.expect_reader(&spec);
         assert!(spec.emits.is_empty(), "{} emits records", spec.name);
+        let looks = self.looks(&spec);
         self.steps.push(PipelineStep::System(SystemStep {
             spec,
+            looks,
             instantiate: instantiate(system),
             input: Some(self.current),
             emission: None,
@@ -296,12 +530,15 @@ impl<R: Record> Pipeline<R> {
         V: FieldMarker<Value = crate::Ticks>,
         C: ColumnMarker<Value = crate::Ticks>,
     {
-        let mut sorted = self.sorted(
-            FieldSpan::of::<T>(),
-            KeyWidth::Rows(<C::Table as TableName>::NAME),
-        );
-        sorted.steps.push(PipelineStep::Scatter {
-            input: sorted.current,
+        let mut posted = match posting {
+            Posting::Credit | Posting::Debit => self.sorted(
+                FieldSpan::of::<T>(),
+                KeyWidth::Rows(<C::Table as TableName>::NAME),
+            ),
+            Posting::Lowest | Posting::Highest => self,
+        };
+        posted.steps.push(PipelineStep::Scatter {
+            input: posted.current,
             scatter: Scatter {
                 target: FieldSpan::of::<T>(),
                 value: FieldSpan::of::<V>(),
@@ -309,11 +546,19 @@ impl<R: Record> Pipeline<R> {
                 posting,
             },
         });
-        sorted.touched.push(C::ID);
-        sorted
+        posted.touched.push(C::ID);
+        posted
     }
 
-    pub fn repeat(mut self, rounds: u32, body: impl FnOnce(Self) -> Self) -> Self {
+    pub fn repeat(self, rounds: u32, body: impl FnOnce(Self) -> Self) -> Self {
+        self.repeating(rounds, Until::Rounds, body)
+    }
+
+    pub fn repeat_until_empty(self, limit: u32, body: impl FnOnce(Self) -> Self) -> Self {
+        self.repeating(limit, Until::Empty, body)
+    }
+
+    fn repeating(mut self, rounds: u32, until: Until, body: impl FnOnce(Self) -> Self) -> Self {
         let input = self.current;
         let before = std::mem::take(&mut self.steps);
         let mut repeated = body(self);
@@ -321,6 +566,7 @@ impl<R: Record> Pipeline<R> {
         let body = std::mem::replace(&mut repeated.steps, before);
         repeated.steps.push(PipelineStep::Repeat {
             rounds,
+            until,
             input,
             output,
             carry: copied::<R>,
@@ -338,7 +584,7 @@ impl<R: Record> Pipeline<R> {
         access
     }
 
-    pub(crate) fn finish(self) -> CompiledPipeline {
+    pub fn finish(self) -> CompiledPipeline {
         CompiledPipeline::new(self.streams, self.steps, self.current)
     }
 }
@@ -361,6 +607,13 @@ fn gather(steps: &[PipelineStep], access: &mut StageAccess) {
             access
                 .writes
                 .extend(writes.iter().map(|touch| anywhere(touch.column)));
+            access.resources.extend(&system.spec.resources);
+        }
+        PipelineStep::Operate {
+            access: operated, ..
+        } => {
+            access.reads.extend(&operated.reads);
+            access.resources.extend(&operated.resources);
         }
         PipelineStep::Repeat { body, .. } => gather(body, access),
         PipelineStep::Sort { .. }
@@ -385,5 +638,6 @@ fn bindings(
             .iter()
             .map(|emission| binding(emission.raw))
             .collect(),
+        looked: step.looks.iter().copied().map(binding).collect(),
     }
 }

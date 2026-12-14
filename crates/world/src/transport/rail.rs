@@ -15,6 +15,8 @@ pub enum RailService {
     Operating,
 }
 
+pub const RAIL_BUFFERS: usize = 11;
+
 #[derive(CubeType, CubeLaunch)]
 pub struct RailNetwork {
     #[cube(comptime)]

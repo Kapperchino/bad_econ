@@ -1,11 +1,13 @@
 use super::World;
 use crate::{
     fault::{Faults, FaultsLaunch},
+    filter::ActiveSet,
     index::IndexStore,
+    schedule::Admission,
     stream::{Counts, StreamStore, Words},
     system::{
-        ClockInput, ClockInputLaunch, ConfigId, Extent, Form, LaneMode, Lanes, StreamBindings,
-        System, SystemInstance,
+        ClockInput, ClockInputLaunch, ConfigId, Extent, FilterTouch, Form, LaneMode, Lanes,
+        StreamBindings, System, SystemInstance,
     },
     table::{ColumnId, TableLayout},
 };
@@ -14,7 +16,7 @@ use bad_econ_compute::{
     memo::Memo,
     system::{AsBufferArg, Binder, BoundArgument, ITEMS, Stage, Tiling},
 };
-use std::{any::TypeId, collections::BTreeSet};
+use std::{any::TypeId, collections::BTreeSet, sync::Arc};
 
 pub(super) struct LaunchPlan {
     tables: Vec<(&'static str, TableLayout)>,
@@ -124,11 +126,19 @@ impl World {
             _ => items.max(1) * width as usize,
         };
         match instance.spec.extent {
-            Extent::Rows { table, .. } => Tiling::whole(
-                ITEMS,
-                spread(self.table(table).rows * instance.keys as usize),
-                width,
-            ),
+            Extent::Rows { table, .. } => match &instance.spec.filter {
+                Some(filter) => {
+                    let active = self.active(filter);
+                    let store = active.store();
+                    Tiling::whole(ITEMS, store.capacity, width)
+                        .indirect(&active.counts().words, Counts::dispatch_word(store.slot))
+                }
+                None => Tiling::whole(
+                    ITEMS,
+                    spread(self.table(table).rows * instance.keys as usize),
+                    width,
+                ),
+            },
             Extent::Records { .. } => {
                 let store = streams.store(instance.streams.input());
                 let tiling = Tiling::whole(ITEMS, spread(store.capacity), width);
@@ -165,7 +175,12 @@ impl World {
                     .emitted
                     .iter()
                     .map(|binding| streams.store(&binding.label).emit_argument());
-                input.chain(emitted)
+                let looked = instance
+                    .streams
+                    .looked
+                    .iter()
+                    .map(|binding| streams.store(&binding.label).read_argument());
+                input.chain(emitted).chain(looked)
             })
             .chain([BoundArgument::new::<Words>(
                 "counts",
@@ -182,14 +197,27 @@ impl World {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|id| {
-                self.indexes
-                    .borrow_mut()
-                    .entry(id)
-                    .or_insert_with(|| {
+                self.table(id.column.table)
+                    .derived
+                    .index(id, IndexStore::domain(id, self), || {
                         IndexStore::build(&self.device, self.table(id.column.table), id, self)
                     })
                     .argument(id)
             })
+            .collect()
+    }
+
+    fn active(&self, filter: &FilterTouch) -> Arc<ActiveSet> {
+        self.table(filter.table)
+            .derived
+            .active(filter.name, || ActiveSet::build(filter, self))
+    }
+
+    fn active_arguments(&self, instances: &[SystemInstance]) -> Vec<BoundArgument> {
+        instances
+            .iter()
+            .filter_map(|instance| instance.spec.filter.as_ref())
+            .map(|filter| self.active(filter).argument(filter))
             .collect()
     }
 
@@ -200,10 +228,10 @@ impl World {
     pub(crate) fn own_configs(&self, instances: &[SystemInstance]) -> Vec<BoundArgument> {
         instances
             .iter()
-            .flat_map(|instance| &instance.spec.configs)
+            .flat_map(|instance| instance.spec.sources())
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter_map(|config| self.configs.get(config))
+            .filter_map(|config| self.configs.get(&config))
             .map(|argument| argument())
             .collect()
     }
@@ -231,6 +259,9 @@ impl World {
         tiling: Tiling,
         bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
     ) {
+        if cfg!(debug_assertions) {
+            Admission::check(instances);
+        }
         let kinds = instances.iter().map(|instance| instance.kind).collect();
         let plan = self.plans.get(kinds, || self.plan(instances));
         let arguments = [
@@ -246,6 +277,7 @@ impl World {
             [table.words_argument(), table.argument(layout.clone())]
         }))
         .chain(self.index_arguments(instances))
+        .chain(self.active_arguments(instances))
         .chain(self.stream_arguments(instances, streams));
         let stage = arguments.fold(
             Stage::new(instances.iter().map(|instance| instance.handle.clone())),

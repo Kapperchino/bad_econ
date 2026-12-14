@@ -208,11 +208,8 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
             );
     }
     assert!(dividends > 0);
-    original
-        .subsystems
-        .enterprise
-        .ownership
-        .distribute(&original.world.hosted()?);
+    original.run_stage("declare_dividends")?;
+    original.run_stage("distribute_dividends")?;
     assert_eq!(
         original.download()?.get(Field::Cash, 2),
         total_cash + dividends
@@ -389,7 +386,6 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
         enterprise::EstateStatus,
         finance::{LoanField, LoanStatus},
     };
-    use bad_econ_finance::FinanceStage;
     let mut config: ScenarioConfig =
         serde_json::from_str(include_str!("../../../../scenarios/institutions.json"))?;
     config.research = None;
@@ -408,11 +404,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
         .context("finance policy")?
         .layout(initial.actors.len() * scenario.fields())?;
     let mut gpu = Simulation::from_state(scenario, initial.clone(), device(64)?)?;
-    gpu.subsystems
-        .finance
-        .as_ref()
-        .context("finance runtime")?
-        .phase(&gpu.world.hosted()?, FinanceStage::Lending)?;
+    gpu.run_stage("issue_loans")?;
     gpu.enterprises().commit_enterprises()?;
     observed(&mut gpu)?;
     let waiting = gpu.download()?;
@@ -427,11 +419,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
     assert!(waiting.get(Field::Cash, 0) > cash);
     assert_eq!(waiting.ownership, initial.ownership);
     gpu.world.clock.day = 60;
-    gpu.subsystems
-        .finance
-        .as_ref()
-        .context("finance runtime")?
-        .phase(&gpu.world.hosted()?, FinanceStage::Opening)?;
+    gpu.run_stage("collect_loans")?;
     gpu.enterprises().commit_enterprises()?;
     observed(&mut gpu)?;
     let settled = gpu.download()?;

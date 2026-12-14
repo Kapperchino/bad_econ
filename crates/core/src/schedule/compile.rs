@@ -1,6 +1,7 @@
 use super::{
     Cadence, ConfigSource, Context, Gate, Gating, Node, Schedule, StageDeclaration, StageLaunch,
     graph::{Edge, EdgeReason, Graph, StageAccess},
+    scratch::{Running, Scratch, ScratchUse},
 };
 use crate::{
     system::{ConfigId, Extent, Reach, SystemInstance},
@@ -8,6 +9,7 @@ use crate::{
     world::World,
 };
 use anyhow::{Result, anyhow};
+use bad_econ_compute::system::Overlap;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -36,6 +38,7 @@ pub struct CompiledSchedule<C = World> {
     steps: Vec<PlannedStep<C>>,
     edges: Vec<Edge>,
     configs: BTreeMap<ConfigId, ConfigSource<C>>,
+    scratch: Scratch<C>,
     pub written: BTreeSet<ColumnId>,
 }
 
@@ -48,6 +51,16 @@ fn crosses(writer: &StageAccess, other: &StageAccess) -> bool {
             )
         })
     })
+}
+
+fn resources<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
+    stages
+        .iter()
+        .flat_map(|&stage| &graph.access(stage).resources)
+        .map(|touch| (touch.id, touch.bindings))
+        .collect::<BTreeMap<_, _>>()
+        .into_values()
+        .sum()
 }
 
 fn tables<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
@@ -89,10 +102,13 @@ fn joins<C>(
     let access = graph.access(stage);
     let independent = group.iter().all(|&member| {
         let other = graph.access(member);
-        !crosses(access, other) && !crosses(other, access)
+        !crosses(access, other)
+            && !crosses(other, access)
+            && access.contends(other) == Overlap::Compatible
     });
     let bindings = group.iter().copied().chain([stage]).collect::<Vec<_>>();
-    same_extent && same_gate && independent && tables(&bindings, graph) <= STAGE_BINDINGS
+    let bound = tables(&bindings, graph) + resources(&bindings, graph);
+    same_extent && same_gate && independent && bound <= STAGE_BINDINGS
 }
 
 fn fuse<C>(
@@ -121,7 +137,7 @@ fn fuse<C>(
 }
 
 fn check_initialized<C>(order: &[usize], graph: &Graph<'_, C>, world: &World) -> Result<()> {
-    let mut written = world.opened.as_ref().clone();
+    let mut written = BTreeSet::new();
     order
         .iter()
         .enumerate()
@@ -131,7 +147,7 @@ fn check_initialized<C>(order: &[usize], graph: &Graph<'_, C>, world: &World) ->
             access
                 .read()
                 .into_iter()
-                .find(|column| !written.contains(column))
+                .find(|&column| !world.opens(column) && !written.contains(&column))
                 .map(|column| (column, position))
         })
         .map_or(Ok(()), |(column, position)| {
@@ -166,12 +182,13 @@ impl<C> Schedule<C> {
             .flat_map(|instance| {
                 instance
                     .spec
-                    .configs
-                    .iter()
-                    .map(|&config| (instance.spec.name, config))
+                    .sources()
+                    .map(|config| (instance.spec.name, config))
             })
             .filter_map(|(system, config)| {
-                match (self.configs.contains_key(&config), world.supplies(config)) {
+                let scheduled =
+                    self.configs.contains_key(&config) || self.transients.contains_key(&config);
+                match (scheduled, world.supplies(config)) {
                     (true, _) => Some(Ok(config)),
                     (false, true) => None,
                     (false, false) => Some(Err(anyhow!(
@@ -204,7 +221,7 @@ impl<C> Schedule<C> {
         let written = (0..self.stages.len())
             .flat_map(|stage| graph.access(stage).written())
             .collect();
-        let steps = fuse(&order, &self.stages, &graph)
+        let steps: Vec<PlannedStep<C>> = fuse(&order, &self.stages, &graph)
             .into_iter()
             .map(|stages| {
                 let first = &self.stages[stages[0]];
@@ -217,12 +234,28 @@ impl<C> Schedule<C> {
                 })
             })
             .collect::<Result<_>>()?;
+        let touches = steps
+            .iter()
+            .map(|step: &PlannedStep<C>| ScratchUse {
+                touches: step
+                    .stages
+                    .iter()
+                    .flat_map(|&stage| graph.access(stage).resources.iter().copied())
+                    .collect(),
+                running: Running {
+                    cadence: step.cadence,
+                    gate: step.gate.map(|gate| gate as usize),
+                },
+            })
+            .collect::<Vec<_>>();
+        let scratch = Scratch::plan(self.transients, &touches)?;
         let edges = graph.edges;
         Ok(CompiledSchedule {
             stages: self.stages,
             steps,
             edges,
             configs: self.configs,
+            scratch,
             written,
         })
     }
@@ -244,43 +277,53 @@ impl<C: Context> CompiledSchedule<C> {
     pub fn run(&self, context: &mut C) -> Result<()> {
         self.steps
             .iter()
-            .try_for_each(|planned| self.run_planned(planned, context))
+            .enumerate()
+            .try_for_each(|(at, planned)| self.run_planned(at, planned, context))
+    }
+
+    pub fn scratch_buffers(&self) -> usize {
+        self.scratch.slots()
     }
 
     pub fn run_phase(&self, phase: &'static str, context: &mut C) -> Result<()> {
         self.steps
             .iter()
-            .filter(|planned| planned.phase == Some(phase))
-            .try_for_each(|planned| self.run_planned(planned, context))
+            .enumerate()
+            .filter(|(_, planned)| planned.phase == Some(phase))
+            .try_for_each(|(at, planned)| self.run_planned(at, planned, context))
     }
 
     pub fn run_stage(&self, name: &str, context: &mut C) -> Result<()> {
         self.steps
             .iter()
-            .find(|planned| {
+            .enumerate()
+            .find(|(_, planned)| {
                 planned
                     .stages
                     .iter()
                     .any(|&stage| self.stages[stage].name == name)
             })
             .ok_or_else(|| anyhow!("no stage is named {name}"))
-            .and_then(|planned| self.run_planned(planned, context))
+            .and_then(|(at, planned)| self.run_planned(at, planned, context))
     }
 
-    fn run_planned(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
+    fn run_planned(&self, at: usize, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
         let gated = planned.gate.map_or(Gating::Run, |gate| gate(context));
         match (planned.cadence.runs_on(context.day()), gated) {
-            (Gating::Run, Gating::Run) => self.run_step(planned, context),
+            (Gating::Run, Gating::Run) => self.run_step(at, planned, context),
             _ => Ok(()),
         }
     }
 
-    fn run_step(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
+    fn run_step(&self, at: usize, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
         match &planned.step {
             CompiledStep::Launch { systems, configs } => {
                 let configs = configs
                     .iter()
-                    .map(|config| self.configs[config](context))
+                    .map(|&config| match self.scratch.holds(config) {
+                        true => Ok(self.scratch.argument(config, at, context)),
+                        false => self.configs[&config](context),
+                    })
                     .collect::<Result<_>>()?;
                 let tiling = self.stages[planned.stages[0]].node.tiling(context);
                 context.launch(StageLaunch {
@@ -292,7 +335,13 @@ impl<C: Context> CompiledSchedule<C> {
             CompiledStep::Stage(stage) => match &self.stages[*stage].node {
                 Node::System { spec, .. } => Err(anyhow!("{} was never instantiated", spec.name)),
                 Node::Pipeline { plan, .. } => context.run_pipeline(plan),
-                Node::Host { run, .. } => run(context),
+                Node::Host {
+                    access,
+                    launches,
+                    run,
+                } => access
+                    .admission(self.stages[*stage].name, launches)
+                    .during(|| run(context)),
             },
         }
     }
@@ -318,16 +367,11 @@ impl<C: Context> CompiledSchedule<C> {
                             let to = self.stages[edge.to].name;
                             let reason = match edge.reason {
                                 EdgeReason::Declared => "declared".to_string(),
-                                EdgeReason::WriteBeforeRead(column) => {
-                                    format!("reads {}::{}", column.table, column.name)
-                                }
+                                EdgeReason::WriteBeforeRead(shared) => format!("reads {shared}"),
                                 EdgeReason::Phase(phase) => format!("starts {phase}"),
                                 EdgeReason::Barrier => "keeps its registered place".to_string(),
-                                EdgeReason::Registered(column) => {
-                                    format!(
-                                        "registered later, shares {}::{}",
-                                        column.table, column.name
-                                    )
+                                EdgeReason::Registered(shared) => {
+                                    format!("registered later, shares {shared}")
                                 }
                             };
                             let _ = writeln!(text, "       {to} after {from}: {reason}");

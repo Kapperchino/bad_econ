@@ -1,12 +1,14 @@
 use super::{
+    interface::{Matching, OperatorRun},
     prefix::{prefix_words, tick_prefix},
     segments::{SegmentBuffers, Segments},
 };
 use crate::{
     Ticks, record,
-    stream::{Counts, FieldSpan, RecordLoad, StreamStore},
+    stream::{Counts, FieldSpan, Record, RecordLoad, StreamStore},
     system,
 };
+use anyhow::Result;
 use bad_econ_compute::{
     Device,
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
@@ -456,6 +458,25 @@ impl Clearing {
         launch(ClearingPass::ClaimsLeft, claims.rows.capacity);
         launch(ClearingPass::OffersLeft, offers.rows.capacity);
         left
+    }
+}
+
+impl<A: Record, B: Record> Matching<A, B> for Clearing {
+    type Output = Trade;
+
+    fn run(&self, launch: OperatorRun<'_>, left: &StreamStore, right: &StreamStore) -> Result<()> {
+        let sorted = |rows| Sorted {
+            counts: launch.counts,
+            rows,
+        };
+        Clearing::run(
+            self,
+            &launch.world.device,
+            sorted(left),
+            sorted(right),
+            launch.output,
+        );
+        Ok(())
     }
 }
 

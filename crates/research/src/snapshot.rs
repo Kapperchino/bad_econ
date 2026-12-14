@@ -1,6 +1,9 @@
-use super::kernels::{AttemptOutcome, StrikeParticipation, StrikeScore};
 use super::layout::{
     LabState, MachineState, ProjectState, SnapshotRow, SnapshotTable, StockState, StrikeState,
+};
+use super::{
+    strikes::StrikeScore,
+    tables::{AttemptOutcome, StrikeParticipation},
 };
 use anyhow::{Context, Result};
 use bad_econ_domain::{

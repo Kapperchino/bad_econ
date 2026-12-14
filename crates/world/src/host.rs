@@ -6,15 +6,21 @@ use crate::{
 };
 use bad_econ_compute::Device;
 use bad_econ_compute::memo::Memo;
-use bad_econ_compute::storage::{flags::FAULT_WORD, layout::TICK_WORDS, tiles::Words};
-use bad_econ_compute::system::{AsBufferArg, Binder, BoundArgument, Tiling};
+use bad_econ_compute::storage::{
+    flags::{FAULT_WORD, FaultFlags, KernelFaults},
+    layout::TICK_WORDS,
+    tiles::Words,
+};
+use bad_econ_compute::system::{
+    AsBufferArg, Binder, BoundArgument, ResourceTouch, Sharing, Tiling,
+};
 use bad_econ_core::{
-    fault::{ArithmeticOverflow, Fault, FaultId, FaultKinds},
+    fault::{ArithmeticOverflow, ArithmeticUnderflow, Fault, FaultId, FaultKinds, Faults},
     policy::PolicyPlan,
     schedule::{StageLaunch, StageTiling},
     system::{ConfigId, Moment, System, SystemParam, Unit},
-    table::{Extents, Storage, Table, TableLayout, TableName, TableSchema},
-    world::{HostedShape, Hosting, StreamSet, TableStore, World as CoreWorld},
+    table::{Extents, Storage, TableName},
+    world::{Derived, HostedShape, Hosting, StreamSet, TableShape, TableStore, World as CoreWorld},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -36,6 +42,10 @@ macro_rules! faults {
                     $(FaultId::of::<$fault>()),+
                 ],
             )
+            .recording(
+                FaultId::of::<ArithmeticUnderflow>(),
+                FaultId::of::<ArithmeticOverflow>(),
+            )
         }
     };
 }
@@ -52,6 +62,20 @@ faults!(
     ClaimCapacity,
     StapleObservationCapacity,
 );
+
+#[cube]
+pub fn raise(faults: &mut Faults, raised: KernelFaults) {
+    let overflow = comptime!(FaultFlags::ARITHMETIC_OVERFLOW.bits());
+    let invalid = comptime!(FaultFlags::INVALID_COORDINATE.bits());
+    faults.raise(
+        comptime!(FaultId::of::<ArithmeticOverflow>()),
+        raised.bits() & overflow != 0,
+    );
+    faults.raise(
+        comptime!(FaultId::of::<InvalidCoordinate>()),
+        raised.bits() & invalid != 0,
+    );
+}
 
 #[derive(CubeType)]
 pub struct Books {
@@ -70,6 +94,13 @@ impl Books {
 impl SystemParam for Books {
     const TABLES: &'static [&'static str] = &[Actor::NAME];
 
+    fn resources() -> Vec<ResourceTouch> {
+        vec![
+            ResourceTouch::hosted(PROFILE, Sharing::Read),
+            economy_config(Sharing::Read),
+        ]
+    }
+
     fn fetch(unit: &Unit<'_>) -> BooksExpand {
         let arguments = unit.arguments;
         BooksExpand {
@@ -86,6 +117,10 @@ pub struct Control {
 }
 
 impl SystemParam for Control {
+    fn resources() -> Vec<ResourceTouch> {
+        vec![control(Sharing::Commute)]
+    }
+
     fn fetch(unit: &Unit<'_>) -> ControlExpand {
         ControlExpand {
             words: unit.arguments.read::<Box<[u32]>>(CONTROL).clone_unchecked(),
@@ -97,24 +132,20 @@ const PROFILE: &str = "profile";
 const CONFIG: &str = "config";
 const CONTROL: &str = "control";
 
-struct HostedTable {
-    schema: Arc<TableSchema>,
-    layout: TableLayout,
-}
-
-impl HostedTable {
-    fn new<T: Table>(extents: &Extents) -> Self {
-        let schema = Arc::new(T::schema());
-        Self {
-            layout: schema.layout(extents),
-            schema,
-        }
+pub fn economy_config(sharing: Sharing) -> ResourceTouch {
+    ResourceTouch {
+        bindings: EconomyConfig::BUFFERS,
+        ..ResourceTouch::hosted("economy_config", sharing)
     }
 }
 
+pub fn control(sharing: Sharing) -> ResourceTouch {
+    ResourceTouch::hosted(CONTROL, sharing)
+}
+
 struct HostedLedger {
-    actor: HostedTable,
-    firm: HostedTable,
+    actor: TableShape,
+    firm: TableShape,
     shape: HostedShape,
 }
 
@@ -127,8 +158,8 @@ struct ActorExtents {
 impl HostedLedger {
     fn new(extents: ActorExtents) -> Self {
         let extents = tables::extents(extents.ring as usize, extents.fields as usize);
-        let actor = HostedTable::new::<Actor>(&extents);
-        let firm = HostedTable::new::<Firm>(&extents);
+        let actor = TableShape::of::<Actor>(&extents);
+        let firm = TableShape::of::<Firm>(&extents);
         Self {
             shape: HostedShape::new(
                 extents,
@@ -209,7 +240,7 @@ impl<'a> DeviceEconomy<'a> {
             fields: self.config.fields,
         });
         let actors = self.config.actors as usize;
-        let table = |hosted: &HostedTable, base, stride, rows| TableStore {
+        let table = |hosted: &TableShape, base, stride, rows| TableStore {
             schema: hosted.schema.clone(),
             layout: hosted.layout.clone(),
             buffer: self.state.clone(),
@@ -217,6 +248,7 @@ impl<'a> DeviceEconomy<'a> {
             base,
             stride,
             rows,
+            derived: Derived::default(),
         };
         EconomyHost {
             economy: self,
@@ -244,6 +276,11 @@ impl<'a> DeviceEconomy<'a> {
 }
 
 impl EconomyHost<'_> {
+    pub fn adopting(mut self, tables: impl IntoIterator<Item = TableStore>) -> Self {
+        self.core.adopt(tables);
+        self
+    }
+
     pub fn run<S: System>(&self, system: S) {
         self.launch(&[self.core.instance(system)], Vec::new());
     }

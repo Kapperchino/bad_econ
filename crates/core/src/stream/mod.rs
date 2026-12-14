@@ -1,10 +1,12 @@
 mod emit;
 mod granted;
+mod records;
 mod store;
 
 pub use bad_econ_compute::storage::tiles::{Words, WordsExpand};
 pub use emit::{Emit, StreamInput, StreamInputExpand, StreamInputLaunch};
 pub use granted::{Granted, GrantedHost};
+pub use records::Records;
 pub use store::{Counts, DISPATCH_GROUPS, StreamStore};
 
 use crate::table::Column;

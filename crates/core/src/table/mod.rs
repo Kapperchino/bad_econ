@@ -28,15 +28,17 @@ mod reference;
 mod schema;
 
 pub use bad_econ_compute::system::{ColumnId, Domain, KeyCount};
-pub use cells::{Cells, CellsExpand, Storage, TableInput, TableInputExpand, TableInputLaunch};
+pub use cells::{
+    Cells, CellsExpand, Holding, Storage, TableInput, TableInputExpand, TableInputLaunch,
+};
 pub use column::{Column, ColumnLoad};
 pub use key::{At, AtExpand, Extents, Key};
 pub use layout::{ColumnSpan, TableLayout};
 pub use mirror::Mirror;
-pub use reference::{Cell, Link, Ref};
+pub use reference::{Cell, Link, LinksTo, Ref, Unique};
 pub use schema::{
-    ColumnSchema, Extension, LinkSchema, Opening, RelationSchema, Removal, Table, TableName,
-    TableSchema,
+    ColumnSchema, Extension, Identity, LinkSchema, Opening, RelationSchema, Removal, Table,
+    TableName, TableSchema,
 };
 
 pub trait ColumnMarker: 'static {

@@ -1,10 +1,31 @@
-use super::StageDeclaration;
+use super::{StageDeclaration, admission::Admission};
 use crate::{
+    policy::PolicyPlan,
     system::{SystemSpec, Touch},
-    table::ColumnId,
+    table::{ColumnId, TableSchema},
 };
 use anyhow::{Result, anyhow};
-use std::collections::BTreeSet;
+use bad_econ_compute::system::{Overlap, Reach, ResourceId, ResourceTouch, Sharing, SystemSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Shared {
+    Column(ColumnId),
+    Resource(ResourceId),
+}
+
+impl fmt::Display for Shared {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Column(column) => write!(formatter, "{}::{}", column.table, column.name),
+            Self::Resource(resource) => resource.fmt(formatter),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AccessScope {
@@ -17,7 +38,19 @@ pub enum AccessScope {
 pub struct StageAccess {
     pub reads: Vec<Touch>,
     pub writes: Vec<Touch>,
+    pub resources: Vec<ResourceTouch>,
     pub scope: AccessScope,
+}
+
+fn widen(reaches: &mut BTreeMap<ColumnId, Reach>, touch: &Touch) {
+    reaches
+        .entry(touch.column)
+        .and_modify(|reach| {
+            if touch.reach == Reach::Any {
+                *reach = Reach::Any;
+            }
+        })
+        .or_insert(touch.reach);
 }
 
 impl StageAccess {
@@ -28,14 +61,78 @@ impl StageAccess {
         }
     }
 
+    pub fn reading(columns: impl IntoIterator<Item = ColumnId>) -> Self {
+        Self {
+            reads: columns
+                .into_iter()
+                .map(|column| Touch {
+                    column,
+                    reach: Reach::Any,
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub fn resetting<'a>(schemas: impl IntoIterator<Item = &'a TableSchema>) -> Self {
+        Self {
+            writes: PolicyPlan::of(schemas)
+                .resets
+                .into_iter()
+                .map(|reset| Touch {
+                    column: reset.column,
+                    reach: Reach::Any,
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn of<'a>(systems: impl IntoIterator<Item = &'a SystemSpec>) -> Self {
-        systems
-            .into_iter()
-            .fold(Self::default(), |mut access, spec| {
-                access.reads.extend(spec.observed());
-                access.writes.extend(&spec.writes);
-                access
-            })
+        let mut reads = BTreeMap::new();
+        let mut writes = BTreeMap::new();
+        let mut resources = Vec::new();
+        systems.into_iter().for_each(|spec| {
+            spec.observed()
+                .iter()
+                .for_each(|touch| widen(&mut reads, touch));
+            spec.writes
+                .iter()
+                .for_each(|touch| widen(&mut writes, touch));
+            resources.extend(&spec.resources);
+        });
+        let listed = |reaches: BTreeMap<ColumnId, Reach>| {
+            reaches
+                .into_iter()
+                .map(|(column, reach)| Touch { column, reach })
+                .collect()
+        };
+        Self {
+            reads: listed(reads),
+            writes: listed(writes),
+            ..Self::default()
+        }
+        .touching(resources)
+    }
+
+    pub fn touching(mut self, resources: impl IntoIterator<Item = ResourceTouch>) -> Self {
+        resources.into_iter().for_each(|touch| {
+            match self.resources.iter_mut().find(|known| known.id == touch.id) {
+                Some(known) => known.sharing = known.sharing.joined(touch.sharing),
+                None => self.resources.push(touch),
+            }
+        });
+        self
+    }
+
+    pub(super) fn admission(&self, stage: &'static str, systems: &Arc<SystemSet>) -> Admission {
+        match self.scope {
+            AccessScope::Everything => Admission::Open,
+            AccessScope::Listed => Admission::Listed {
+                stage,
+                systems: systems.clone(),
+            },
+        }
     }
 
     pub fn reads(&self, column: ColumnId) -> impl Iterator<Item = Touch> {
@@ -53,6 +150,46 @@ impl StageAccess {
     pub fn read(&self) -> BTreeSet<ColumnId> {
         self.reads.iter().map(|touch| touch.column).collect()
     }
+
+    fn sharing(&self, wanted: impl Fn(Sharing) -> bool) -> impl Iterator<Item = Shared> {
+        self.resources
+            .iter()
+            .filter(move |touch| wanted(touch.sharing))
+            .map(|touch| Shared::Resource(touch.id))
+    }
+
+    fn changed(&self) -> BTreeSet<Shared> {
+        self.written()
+            .into_iter()
+            .map(Shared::Column)
+            .chain(self.sharing(|sharing| sharing != Sharing::Read))
+            .collect()
+    }
+
+    fn consulted(&self) -> BTreeSet<Shared> {
+        self.read()
+            .into_iter()
+            .map(Shared::Column)
+            .chain(self.sharing(|sharing| sharing == Sharing::Read))
+            .collect()
+    }
+
+    fn commuted(&self) -> BTreeSet<Shared> {
+        self.sharing(|sharing| sharing == Sharing::Commute)
+            .collect()
+    }
+
+    pub fn contends(&self, other: &Self) -> Overlap {
+        let exclusive = self.resources.iter().any(|touch| {
+            other.resources.iter().any(|shared| {
+                shared.id == touch.id && touch.sharing.with(shared.sharing) == Overlap::Exclusive
+            })
+        });
+        match exclusive {
+            true => Overlap::Exclusive,
+            false => Overlap::Compatible,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,8 +202,8 @@ pub enum ConflictRule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EdgeReason {
     Declared,
-    WriteBeforeRead(ColumnId),
-    Registered(ColumnId),
+    WriteBeforeRead(Shared),
+    Registered(Shared),
     Phase(&'static str),
     Barrier,
 }
@@ -215,13 +352,26 @@ impl<'a, C> Graph<'a, C> {
 
     fn conflict(&self, left: usize, right: usize, rule: ConflictRule) -> Result<Vec<Edge>> {
         let (first, second) = (&self.access[left], &self.access[right]);
+        let commuted = first
+            .commuted()
+            .intersection(&second.commuted())
+            .copied()
+            .collect::<BTreeSet<_>>();
         let both = first
-            .written()
-            .intersection(&second.written())
+            .changed()
+            .intersection(&second.changed())
+            .find(|shared| !commuted.contains(shared))
+            .copied();
+        let forward = first
+            .changed()
+            .intersection(&second.consulted())
             .next()
             .copied();
-        let forward = first.written().intersection(&second.read()).next().copied();
-        let backward = second.written().intersection(&first.read()).next().copied();
+        let backward = second
+            .changed()
+            .intersection(&first.consulted())
+            .next()
+            .copied();
         let edge = |from, to, reason| Edge { from, to, reason };
         let barrier = [first.scope, second.scope].contains(&AccessScope::Everything);
         match (rule, both, forward, backward) {
@@ -229,21 +379,19 @@ impl<'a, C> Graph<'a, C> {
             (ConflictRule::Registration, both, forward, backward) => Ok(both
                 .or(forward)
                 .or(backward)
-                .map(|column| edge(left, right, EdgeReason::Registered(column)))
+                .map(|shared| edge(left, right, EdgeReason::Registered(shared)))
                 .into_iter()
                 .collect()),
-            (ConflictRule::Declared, Some(column), ..) => Err(anyhow!(
-                "{} and {} both write {}::{}; order them with .after() or .before()",
+            (ConflictRule::Declared, Some(shared), ..) => Err(anyhow!(
+                "{} and {} both write {shared}; order them with .after() or .before()",
                 self.stages[left].name,
                 self.stages[right].name,
-                column.table,
-                column.name
             )),
             (ConflictRule::Declared, None, forward, backward) => Ok(forward
-                .map(|column| edge(left, right, EdgeReason::WriteBeforeRead(column)))
+                .map(|shared| edge(left, right, EdgeReason::WriteBeforeRead(shared)))
                 .into_iter()
                 .chain(
-                    backward.map(|column| edge(right, left, EdgeReason::WriteBeforeRead(column))),
+                    backward.map(|shared| edge(right, left, EdgeReason::WriteBeforeRead(shared))),
                 )
                 .collect()),
         }

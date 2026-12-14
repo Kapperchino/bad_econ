@@ -1,4 +1,7 @@
-use std::any::type_name;
+use std::{
+    any::{Any, type_name},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ColumnId {
@@ -72,4 +75,12 @@ pub enum Reach {
 pub struct Touch {
     pub column: ColumnId,
     pub reach: Reach,
+}
+
+#[derive(Clone, Debug)]
+pub struct FilterTouch {
+    pub name: &'static str,
+    pub table: &'static str,
+    pub reads: Vec<Touch>,
+    pub plan: Arc<dyn Any + Send + Sync>,
 }

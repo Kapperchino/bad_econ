@@ -8,6 +8,7 @@ use cubecl::prelude::*;
 
 pub trait Column: ColumnLoad {
     const WORDS: usize;
+    const LINK_BIAS: u32 = 1;
     type Host: Copy + Default + PartialEq + std::fmt::Debug + Send + Sync + 'static;
 
     fn encode(host: Self::Host, words: &mut Vec<u32>);

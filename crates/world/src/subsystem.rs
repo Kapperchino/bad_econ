@@ -1,8 +1,17 @@
-use super::recovery::CopyDirection;
-use super::world::World;
+use super::{
+    configuration::market_tables,
+    host::{control, economy_config},
+    recovery::CopyDirection,
+    world::World,
+};
 use anyhow::Result;
-use bad_econ_core::schedule::{Context, HostStage, StageAccess, StageHandle};
+use bad_econ_compute::system::{ResourceTouch, Sharing, SystemSet};
+use bad_econ_core::{
+    schedule::{Context, HostStage, StageHandle},
+    world::TableStore,
+};
 use bad_econ_domain::{Phase, PhaseEvidence, State};
+use std::any::type_name;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Trace {
@@ -68,15 +77,43 @@ pub trait Hosts<R>: Hosted {
     fn turn(&mut self) -> Turn<'_, R>;
 }
 
-pub fn hosted_stage<C: Hosts<R>, R>(
+pub fn evidence() -> ResourceTouch {
+    ResourceTouch::hosted("evidence", Sharing::Write)
+}
+
+fn runtime<R>() -> ResourceTouch {
+    ResourceTouch::hosted(type_name::<R>(), Sharing::Write)
+}
+
+pub fn hosted_stage<C: Hosts<R>, R: 'static>(
+    launches: SystemSet,
+    run: impl Fn(&World, &mut R) -> Result<()> + Send + Sync + 'static,
+) -> HostStage<C> {
+    HostStage::launching(launches, move |context: &mut C| {
+        let turn = context.turn();
+        run(turn.world, turn.runtime)
+    })
+    .touching([runtime::<R>()])
+}
+
+pub fn recorded_stage<C: Hosts<R>, R: 'static>(
+    launches: SystemSet,
     run: impl Fn(Turn<'_, R>) -> Result<()> + Send + Sync + 'static,
 ) -> HostStage<C> {
-    HostStage::new(StageAccess::everything(), move |context: &mut C| {
-        run(context.turn())
-    })
+    HostStage::launching(launches, move |context: &mut C| run(context.turn())).touching([
+        runtime::<R>(),
+        evidence(),
+        economy_config(Sharing::Write),
+        market_tables(Sharing::Write),
+        control(Sharing::Write),
+    ])
 }
 
 pub trait Subsystem {
+    fn tables(&self, _world: &World) -> Vec<TableStore> {
+        Vec::new()
+    }
+
     fn preserve(&self, _world: &World, _direction: CopyDirection) -> Result<()> {
         Ok(())
     }
@@ -87,6 +124,12 @@ pub trait Subsystem {
 }
 
 impl<T: Subsystem> Subsystem for Option<T> {
+    fn tables(&self, world: &World) -> Vec<TableStore> {
+        self.iter()
+            .flat_map(|subsystem| subsystem.tables(world))
+            .collect()
+    }
+
     fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
         self.as_ref()
             .map_or(Ok(()), |subsystem| subsystem.preserve(world, direction))

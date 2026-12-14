@@ -5,18 +5,25 @@ mod config;
 mod declared;
 mod dispatch;
 mod group;
+mod registry;
+mod resource;
 mod stage;
 mod streams;
 mod tiling;
 mod unit;
 
-pub use access::{ColumnId, Domain, Fault, FaultId, IndexId, KeyCount, Reach, Touch};
+pub use access::{ColumnId, Domain, Fault, FaultId, FilterTouch, IndexId, KeyCount, Reach, Touch};
 pub use argument::{ArgumentKey, Arguments, BoundArgument};
 pub use body::{SystemBody, SystemHandle};
 pub use config::{Config, ConfigId};
 pub use declared::{Access, discovered, discovery_session, touch, touch_read, touch_write};
 pub use dispatch::dispatch;
 pub use group::{Group, LaneMode, Winner};
+pub use linkme;
+pub use registry::{Registered, SYSTEMS, SystemSet};
+pub use resource::{
+    Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing, Transient,
+};
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
@@ -52,13 +59,16 @@ pub struct SystemSpec {
     pub name: &'static str,
     pub form: Form,
     pub extent: Extent,
+    pub filter: Option<FilterTouch>,
     pub lanes: Lanes,
     pub reads: Vec<Touch>,
     pub writes: Vec<Touch>,
     pub faults: Vec<FaultId>,
     pub indexes: Vec<IndexId>,
     pub emits: Vec<&'static str>,
+    pub looks: Vec<&'static str>,
     pub configs: Vec<ConfigId>,
+    pub resources: Vec<ResourceTouch>,
     pub tables: Vec<&'static str>,
 }
 
@@ -69,6 +79,13 @@ impl SystemSpec {
         SPECS.get(TypeId::of::<S>(), || system.spec())
     }
 
+    pub fn sources(&self) -> impl Iterator<Item = ConfigId> {
+        self.configs
+            .iter()
+            .copied()
+            .chain(self.resources.iter().filter_map(|resource| resource.source))
+    }
+
     pub fn observed(&self) -> Vec<Touch> {
         self.reads
             .iter()
@@ -77,6 +94,11 @@ impl SystemSpec {
                 column: index.column,
                 reach: Reach::Any,
             }))
+            .chain(
+                self.filter
+                    .iter()
+                    .flat_map(|filter| filter.reads.iter().copied()),
+            )
             .collect()
     }
 }

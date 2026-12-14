@@ -1,5 +1,6 @@
 use super::{
     clearing::{Side, Sorted},
+    extreme::{Extreme, Reaching},
     segments::{SegmentBuffers, Segments},
 };
 use crate::{
@@ -25,6 +26,14 @@ use cubecl::prelude::*;
 pub enum Posting {
     Credit,
     Debit,
+    Lowest,
+    Highest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Entry {
+    Credit,
+    Debit,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -40,11 +49,12 @@ struct ScatterInput {
     segments: Segments,
     table: Words,
     faults: Faults,
+    base: u32,
     stride: u32,
     #[cube(comptime)]
     column: ColumnSpan,
     #[cube(comptime)]
-    posting: Posting,
+    entry: Entry,
 }
 
 #[system(threads)]
@@ -54,11 +64,12 @@ fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
     let row = members.item;
     if row < count && input.segments.tail(row) {
         let total = input.segments.through(row);
-        let cell = comptime!(input.column.start) * input.stride
+        let cell = input.base
+            + comptime!(input.column.start) * input.stride
             + input.segments.target(row) * comptime!(TICK_WORDS as u32);
         let held = input.table.amount(cell);
-        let posted = match comptime!(input.posting) {
-            Posting::Credit => {
+        let posted = match comptime!(input.entry) {
+            Entry::Credit => {
                 let sum = plus(held, total);
                 input.faults.raise(
                     comptime!(FaultId::of::<ArithmeticOverflow>()),
@@ -66,7 +77,7 @@ fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
                 );
                 sum.value
             }
-            Posting::Debit => {
+            Entry::Debit => {
                 input.faults.raise(
                     comptime!(FaultId::of::<ArithmeticUnderflow>()),
                     lt(held, total),
@@ -78,21 +89,42 @@ fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
     }
 }
 
+pub struct Posted<'a> {
+    pub counts: &'a Counts,
+    pub table: &'a TableStore,
+    pub stream: &'a StreamStore,
+    pub faults: &'a CubeTensor,
+    pub kinds: &'a FaultKinds,
+}
+
 impl Scatter {
-    pub fn run(
-        &self,
-        device: &Device,
-        counts: &Counts,
-        table: &TableStore,
-        sorted: &StreamStore,
-        faults: &CubeTensor,
-        kinds: &FaultKinds,
-    ) {
+    pub fn run(&self, device: &Device, posted: &Posted<'_>) {
+        match self.posting {
+            Posting::Credit => self.settle(device, posted, Entry::Credit),
+            Posting::Debit => self.settle(device, posted, Entry::Debit),
+            Posting::Lowest => self.reaching(posted).run(device, Extreme::Lowest),
+            Posting::Highest => self.reaching(posted).run(device, Extreme::Highest),
+        }
+    }
+
+    fn reaching<'a>(&self, posted: &Posted<'a>) -> Reaching<'a> {
+        Reaching {
+            counts: posted.counts,
+            table: posted.table,
+            stream: posted.stream,
+            target: self.target,
+            value: self.value,
+            column: posted.table.layout.span(self.column),
+        }
+    }
+
+    fn settle(&self, device: &Device, posted: &Posted<'_>, entry: Entry) {
+        let table = posted.table;
         let segments = SegmentBuffers::new(
             device,
             Sorted {
-                counts,
-                rows: sorted,
+                counts: posted.counts,
+                rows: posted.stream,
             },
             Side {
                 group: self.target,
@@ -102,14 +134,15 @@ impl Scatter {
         dispatch::<_, ScatterInput>(
             device,
             scatter_amounts,
-            Tiling::whole(ITEMS, sorted.capacity, device.workgroup()),
+            Tiling::whole(ITEMS, posted.stream.capacity, device.workgroup()),
             |_| ScatterInputLaunch {
                 segments: segments.launch(),
-                table: table.owned().buffer_arg(),
-                faults: FaultsLaunch::bound(faults.buffer_arg(), kinds.clone()),
+                table: table.buffer.buffer_arg(),
+                faults: FaultsLaunch::bound(posted.faults.buffer_arg(), posted.kinds.clone()),
+                base: table.base as u32,
                 stride: table.stride as u32,
                 column: table.layout.span(self.column),
-                posting: self.posting,
+                entry,
             },
         );
     }

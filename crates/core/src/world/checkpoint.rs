@@ -17,6 +17,8 @@ pub struct Checkpoint {
     pub seed: u64,
     pub day: u32,
     pub tables: BTreeMap<String, TableRecord>,
+    #[serde(default)]
+    pub identities: BTreeMap<String, u64>,
 }
 
 fn hexadecimal(bytes: &[u8]) -> String {
@@ -49,6 +51,11 @@ impl World {
             schema: self.schema_hash(),
             seed: self.moment.seed,
             day: self.moment.day,
+            identities: self
+                .identities
+                .iter()
+                .map(|(name, next)| (name.to_string(), *next))
+                .collect(),
             tables: self
                 .tables
                 .iter()
@@ -134,6 +141,11 @@ impl World {
             self.upload_named(name, &mirror);
             Ok::<_, anyhow::Error>(())
         })?;
+        self.identities = self
+            .tables
+            .keys()
+            .filter_map(|&name| checkpoint.identities.get(name).map(|&next| (name, next)))
+            .collect();
         self.moment = Moment {
             seed: checkpoint.seed,
             day: checkpoint.day,

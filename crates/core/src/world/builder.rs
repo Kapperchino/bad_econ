@@ -16,7 +16,10 @@ use crate::{
     },
 };
 use anyhow::{Result, anyhow};
-use bad_econ_compute::Device;
+use bad_econ_compute::{
+    Device,
+    system::{Constant, Resource},
+};
 use cubecl::prelude::LaunchArg;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -97,7 +100,27 @@ impl WorldBuilder {
         self
     }
 
-    pub fn config<C: LaunchArg>(
+    pub fn config<C: Constant>(
+        &mut self,
+        argument: impl Fn() -> C::RuntimeArg + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        C::RuntimeArg: 'static,
+    {
+        self.source::<C>(argument)
+    }
+
+    pub fn resource<C: Resource>(
+        &mut self,
+        argument: impl Fn() -> C::RuntimeArg + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        C::RuntimeArg: 'static,
+    {
+        self.source::<C>(argument)
+    }
+
+    fn source<C: LaunchArg>(
         &mut self,
         argument: impl Fn() -> C::RuntimeArg + Send + Sync + 'static,
     ) -> &mut Self
@@ -178,16 +201,25 @@ impl WorldBuilder {
             configs: self.configs,
             report: DayReport::default(),
             opened: Arc::new(opened),
+            adopted: Vec::new(),
             plans: Default::default(),
             schedule: None,
             lifecycle: self.lifecycle,
             audited: BTreeMap::new(),
             changed: policies_changed,
             retired: BTreeMap::new(),
-            indexes: Default::default(),
+            identities: BTreeMap::new(),
+            audited_identities: BTreeMap::new(),
         };
         let schedule = self.schedule.compile(&world)?;
         world.changed.extend(&schedule.written);
+        let committed = world
+            .lifecycle
+            .iter()
+            .flat_map(|stage| &stage.written)
+            .copied()
+            .collect::<Vec<_>>();
+        world.changed.extend(committed);
         world.schedule = Some(schedule);
         Ok(world)
     }

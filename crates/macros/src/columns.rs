@@ -25,6 +25,13 @@ pub struct ColumnField {
     pub removal: Option<Expr>,
     pub arithmetic: Arithmetic,
     pub opening: Opening,
+    pub identity: Identity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    None,
+    Assigned,
 }
 
 pub enum Opening {
@@ -83,7 +90,7 @@ pub fn type_name(ty: &Type) -> String {
 }
 
 pub fn link_target(ty: &Type) -> Option<&Type> {
-    ["Link", "Ref"]
+    ["Link", "Ref", "Unique"]
         .into_iter()
         .find_map(|name| argument(ty, name))
 }
@@ -123,6 +130,19 @@ impl ColumnField {
         let underflow = attribute::<Type>(&field.attrs, "underflow")?
             .unwrap_or_else(|| parse_quote!(::bad_econ_core::fault::ArithmeticUnderflow));
         let removal = attribute::<Expr>(&field.attrs, "removed")?;
+        let refused = removal.as_ref().and_then(|removal| {
+            let name = quote!(#removal).to_string();
+            match (type_name(&value).as_str(), name.as_str()) {
+                ("Unique" | "Ref", "Clear") => {
+                    Some("only an Option<Ref<T>> can be cleared when its target is removed")
+                }
+                ("Unique", "Heir") => Some("an heir could receive a Unique row twice"),
+                _ => None,
+            }
+        });
+        refused.map_or(Ok(()), |reason| {
+            Err(syn::Error::new(field.ty.span(), reason))
+        })?;
         let arithmetic = match type_name(&value).as_str() {
             "Ticks" => Arithmetic::Checked,
             _ => Arithmetic::Plain,
@@ -135,7 +155,23 @@ impl ColumnField {
             true => Opening::Supplied,
             false => Opening::Derived,
         };
+        let identity = match (
+            field
+                .attrs
+                .iter()
+                .any(|attribute| attribute.path().is_ident("identity")),
+            &arithmetic,
+            &keys,
+        ) {
+            (false, ..) => Ok(Identity::None),
+            (true, Arithmetic::Checked, Keys::Single) => Ok(Identity::Assigned),
+            (true, ..) => Err(syn::Error::new(
+                field.ty.span(),
+                "an identity is one Ticks per row",
+            )),
+        }?;
         Ok(Self {
+            identity,
             name,
             value,
             keys,
@@ -215,16 +251,25 @@ impl ColumnField {
             Opening::Supplied => quote!(.opening()),
             Opening::Derived => quote!(),
         };
+        let identity = match self.identity {
+            Identity::Assigned => quote!(.identity()),
+            Identity::None => quote!(),
+        };
         let link = match (link_target(&self.value), &self.removal) {
             (None, _) => quote!(None),
             (Some(target), removal) => {
-                let removal = removal
-                    .as_ref()
-                    .map_or_else(|| quote!(Clear), |removal| quote!(#removal));
+                let removal = removal.as_ref().map_or_else(
+                    || match generic(&self.value, "Link") {
+                        Some(_) => quote!(Clear),
+                        None => quote!(Fault),
+                    },
+                    |removal| quote!(#removal),
+                );
                 quote! {
                     Some(::bad_econ_core::table::LinkSchema {
                         target: <#target as ::bad_econ_core::table::TableName>::NAME,
                         removal: ::bad_econ_core::table::Removal::#removal,
+                        bias: <#value as ::bad_econ_core::table::Column>::LINK_BIAS,
                     })
                 }
             }
@@ -237,10 +282,58 @@ impl ColumnField {
             )
             #(.policy::<#policies>())*
             #opening
+            #identity
         }
     }
 
-    pub fn accessors(&self, module: &Ident) -> TokenStream {
+    pub fn finder(&self, module: &Ident, table: &Ident) -> TokenStream {
+        let marker = {
+            let name = &self.name;
+            quote!(#module::#name)
+        };
+        match self.identity {
+            Identity::None => quote!(),
+            Identity::Assigned => quote! {
+                pub fn find(&self, identity: ::bad_econ_core::Ticks) -> ::bad_econ_core::table::Link<#table>
+                where
+                    A: ::bad_econ_core::table::Reads<#marker>,
+                {
+                    self.cells.find::<#table>(
+                        comptime!(<#marker as ::bad_econ_core::table::ColumnMarker>::ID),
+                        identity,
+                        self.count,
+                    )
+                }
+            },
+        }
+    }
+
+    pub fn getter(&self, module: &Ident) -> TokenStream {
+        let name = &self.name;
+        let value = &self.value;
+        let marker = quote!(#module::#name);
+        let parameters = self.key_parameters();
+        let index = self.key_index(&marker);
+        let id = quote!(comptime!(<#marker as ::bad_econ_core::table::ColumnMarker>::ID));
+        quote! {
+            pub fn #name(&self, #parameters) -> #value
+            where
+                A: ::bad_econ_core::table::Reads<#marker>,
+            {
+                let key = #index;
+                self.cells.get::<#value>(#id, key)
+            }
+        }
+    }
+
+    pub fn setters(&self, module: &Ident) -> TokenStream {
+        match self.identity {
+            Identity::Assigned => quote!(),
+            Identity::None => self.changes(module),
+        }
+    }
+
+    fn changes(&self, module: &Ident) -> TokenStream {
         let name = &self.name;
         let value = &self.value;
         let marker = quote!(#module::#name);
@@ -288,14 +381,6 @@ impl ColumnField {
             }
         };
         quote! {
-            pub fn #name(&self, #parameters) -> #value
-            where
-                A: ::bad_econ_core::table::Reads<#marker>,
-            {
-                let key = #index;
-                self.cells.get::<#value>(#id, key)
-            }
-
             pub fn #setter(&mut self, #parameters value: #value)
             where
                 A: ::bad_econ_core::table::Writes<#marker>,

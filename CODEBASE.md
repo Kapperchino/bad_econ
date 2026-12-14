@@ -134,7 +134,8 @@ Lower crates are re-exported upward so that kernel code can use short paths. `ag
 
 - Each subsystem registers its own named stages, such as `collect_loans` or `plan_production`, through a `schedule` function. `simulation/src/runtime/day.rs` collects them and compiles the schedule when the simulation starts.
 - Four anchor stages split each phase: `clear_faults`, `start_work`, `settle_work` and `check_faults`. `.within(phase, slot)` places a stage relative to them. `Slot::Prepare` is before the faults are cleared, `Open` is before the main work, `Main` is the work itself, and `Close` is after it.
-- A stage is a `#[system]`, or a host function when the work needs readbacks or several launches. The compiler knows which columns a system touches. A host stage made by `hosted_stage` counts as touching everything, so nothing moves across it.
+- A stage is a `#[system]`, a pipeline, or a host function when the work needs readbacks or many launches. The compiler knows which columns and resources a system touches. A host stage names the systems it may launch, and its access is the union of theirs. Debug builds panic when a stage launches a system it did not name.
+- Only the audit at the end of the day counts as touching everything.
 - `.config::<T>(source)` supplies the value that systems take as `Config<T>`. `tiled(system, tiling)` registers a `threads` or `raw` system with the tiling to launch it over. The schedule refuses to compile when a system's config or tiling is missing.
 - `.when(gate)` skips a stage on days when its gate says so. The rental stages use it while no landlord owns a business.
 - Stages that conflict and have no declared order keep the order they were registered in.
@@ -152,7 +153,9 @@ pub trait Subsystem {
 ```
 
 - `Hosted` gives a stage the shared `World`, and `Hosts<R>` the `Turn` of one subsystem.
-- `hosted_stage` wraps a function over a `Turn`: the world, the subsystem's runtime, the trace setting and the phase evidence.
+- `hosted_stage(systems, run)` gives a function the world to read and the subsystem's runtime to change. `recorded_stage` gives it the whole `Turn`, with the trace setting and the phase evidence, and is meant for markets.
+- `.touching(resources)` adds what the systems cannot show: `economy_config`, `market_tables`, `control` and `evidence`. `Books` reads `economy_config`, because the rail and market tables inside it are written by other stages.
+- `tables` lends the subsystem's tables to every stage the schedule launches.
 - `preserve` saves or restores the subsystem's own audited buffers.
 - `record` writes the subsystem's part of a downloaded `State`.
 - `Option<T>` implements the trait, which is how the optional research and finance subsystems are held.
@@ -173,7 +176,7 @@ pub trait Subsystem {
 | `AccountsDecisions` | Firms total revenue and review prices (`ActorDay::update_accounts`). | Enterprise distributes profits to owners. |
 | `Audit` | Transport closes its day. | The simulation observes, audits and commits registry changes. |
 
-In every phase the economy's `Prepare` slot sets the day's heating need from the weather and refreshes construction demand, and research enqueues its work in `Open` and after selected phases. The property and landlord systems are stages of their own in `agents/src/property/`.
+In every phase the economy's `Prepare` slot sets the day's heating need from the weather and refreshes construction demand, and research runs its systems in `Open` and `Close`. The property and landlord systems are stages of their own in `agents/src/property/`.
 
 The per-actor economy logic is in `economy/src/phases/mod.rs`. `EconomyRuntime::schedule` in `economy/src/runtime.rs` registers the stages of each phase.
 
@@ -278,7 +281,9 @@ pub fn land_deliveries(mut row: ActorRow, good: At<EachGood>, clock: Clock) {
 
 - `over = Table` runs once per row. With `per = Key` it runs once per row and key, and the keys of one row sit in adjacent lanes.
 - `threads` runs once per thread of a tiling that the caller supplies. `raw` gives the body the whole `Partitioning`, for kernels that bind tile tensors or walk the space themselves.
-- `Config<T>` is any launch argument, usually a struct of buffers and constants. `Members` is the position of a thread in its workgroup.
+- `Config<T>` is any launch argument. A system the schedule launches may only take constants that way (`impl Constant`). `Members` is the position of a thread in its workgroup.
+- `Res<T>` and `ResMut<T>` are shared buffers that are not table columns. The schedule orders systems by them as it does by columns, and counts their bindings when it fuses. `BINDINGS` on the `Resource` says how many buffers the value holds.
+- `filter = name` runs the system only over the rows that a `#[filter(over = Table)]` function admits. The rows are compacted once, dispatched indirectly, and kept until a column the filter reads is written.
 - `#[access]` takes `reads`, `writes`, `faults`, `index`, and `every(Table)` for a system that chooses its columns at run time. Expanding a kernel that touches an undeclared column panics with the system and column name.
 - A kernel is expanded only when it is missing from the shader cache. To check declarations, set `CUBECL_ENVIRONMENT` to an unused name. `BAD_ECON_TRACK_WRITES=1` also compares the state before and after every launch. It is slow, and tests that cap readback bytes fail under it.
 - Economy systems take `Books` and `Control` from `world/src/host.rs` and are launched through `EconomyHost` or by the schedule.
@@ -292,6 +297,35 @@ fn fill_keys(input: Config<KeyInput>, members: Members) { ... }
 dispatch::<_, KeyInput>(device, fill_keys, Tiling::whole(ITEMS, rows, width), |_| KeyInputLaunch { ... });
 ```
 
+#### Writing other rows
+
+`Firms`, the parameter for a whole table, is read-only: `firms.at(row)` gives a view. Writing a row needs proof that no other thread holds it, as a `Unique<Firm>`:
+
+- `row.own()` for the row the system runs over. It can travel in a record, and the system that reads the record may claim it.
+- A `Unique<T>` column, for links that no two rows share.
+- `Partition::own(owner, at)`, the members of a group whose owner this thread holds.
+- `Unique::assume(row)` when the proof is outside the type system.
+
+`firms.claim(unique)` then gives a writable row. Amounts that many threads post to one row go through `Pipeline::scatter`: `Posting::Credit` and `Debit` add and subtract the sum, `Lowest` and `Highest` keep the extreme. A system that runs once per key panics at expansion if it writes a column that has one cell per row.
+
+#### Pipelines
+
+A `Pipeline` is a stage made of streams: `from(system)`, `then`, `fill`, `sort_by`, `allocate` and `scatter`. `apply(operator)` runs any `Operator`, and `join(other).through(matching)` any `Matching` of two streams, such as `Clearing`. A later system reads the joined streams by position with `Records<R>`. `repeat_until_empty(limit, body)` launches rounds without waiting and stops once a round two behind reports an empty stream.
+
+#### Identities, births and removals
+
+A `#[identity]` column numbers rows for good. Rows keep their order, so the column stays sorted: `table.find(identity)` searches it in a kernel and `World::find` on the CPU. Births fill spare rows in place (`spare_percent`) and move the table only when it is full. All birth and removal pipelines of a day see the same state, and one readback fetches their counts.
+
+#### Finding systems
+
+Every `#[system]` registers itself under its module when the program links. `SystemSet::within("crate::module")` is all of them below a module, so a list of systems cannot go stale. `of`, `and`, `without` and `joined` build narrower sets.
+
+#### Scratch memory
+
+`schedule.transient::<T>(words)` declares a resource with no owner. The schedule allocates it at its first use, cleared, and lets another transient share the buffer after its last use. Reading one before it is written, or on days its writer may skip, is refused when the schedule compiles.
+
+#### Tilings
+
 A `Tiling` describes the work:
 
 - `Tiling::over(dimension, extent, width)` describes the work: how many items, on which named dimension, in workgroups of which width.
@@ -299,6 +333,7 @@ A `Tiling` describes the work:
 - `.lanes(n)` launches several lanes per item.
 - `.indirect(dispatches, slot)` takes the dispatch count from a GPU buffer, so the CPU does not read a queue length back.
 - The `input` closure receives a `Binder` that binds tensors to the dimensions the kernel indexes.
+- The `Device` keeps the prepared launcher of every tiling shape, so repeated launches of one shape do not plan it again.
 
 ### Storage
 
@@ -407,9 +442,9 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 ### demography, enterprise, finance, research
 
 - `demography`: `lib.rs` has the person record layout and policy tables, `runtime.rs` has `DemographyRuntime`, `kernels.rs` has the daily stages (observation, diet, requirements, mortality), and `cohorts.rs` and `households.rs` are the two population models.
-- `enterprise`: `runtime.rs` has `EnterpriseRuntime`. `management.rs`, `ownership.rs` and `shares.rs` cover managers, owners and dividends. `formation.rs` and `opportunities.rs` cover new firms, `acquisitions.rs` covers takeovers, `settlement.rs` covers estates and `transitions.rs` covers lifecycle changes.
-- `finance`: `lib.rs` has `FinanceRuntime` with its opening, lending and audit stages. `bank.rs`, `credit.rs` and `support.rs` hold the kernels.
-- `research`: `lib.rs` has `ResearchRuntime`. `projects.rs`, `capacity.rs`, `access.rs`, `monitor.rs` and `nonlinear.rs` hold the kernels and `snapshot.rs` the saved form.
+- `enterprise`: `runtime.rs` has `EnterpriseRuntime`. `management.rs` and `ownership.rs` declare the tables of owners and shares with the systems that pick each owner's active firm and pay dividends. `shares.rs` covers the split of an estate. `formation.rs` and `opportunities.rs` cover new firms, `acquisitions.rs` covers takeovers, `settlement.rs` covers estates and `transitions.rs` covers lifecycle changes.
+- `finance`: `tables.rs` declares banks, loans, contract terms and support claimants. The balances lie over the cells the saved state reserves for them. `bank.rs` has the systems that lend, collect and audit, `support.rs` the pipeline that shares out the treasury and `credit.rs` the lending limits. `lib.rs` has `FinanceRuntime`, its stages and its observation. It is the model for a subsystem built only from tables, systems and pipelines.
+- `research`: `tables.rs` declares labs, methods, projects, machines, natural stocks and strikes. Each has a table of fixed rules and, where something changes, a table of state. The state tables share one buffer, so a day is saved with one copy. `labs.rs`, `equipment.rs`, `strikes.rs` and `audit.rs` hold the systems, `nonlinear.rs` the hazard curve. `encoding.rs` turns a configuration into rows and its hash, and `snapshot.rs` reads the saved form, which orders consumption by lab where the table orders it by good.
 
 ### simulation
 

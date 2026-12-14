@@ -197,7 +197,7 @@ impl QuoteSlot {
     Actor::unfilled,
     Actor::wage
 ))]
-fn quote_inputs_by_plane(
+pub(crate) fn quote_inputs_by_plane(
     mut books: Books,
     mut control: Control,
     mut input: Config<MarketInput>,
@@ -262,7 +262,7 @@ fn quote_inputs_by_plane(
     Actor::unfilled,
     Actor::wage
 ))]
-fn quote_inputs(
+pub(crate) fn quote_inputs(
     mut books: Books,
     mut control: Control,
     mut input: Config<MarketInput>,
@@ -294,7 +294,11 @@ fn quote_inputs(
     Actor::replacement_cost,
     Actor::second_input_cost
 ))]
-fn apply_input_quotes(mut books: Books, mut input: Config<MarketInput>, members: Members) {
+pub(crate) fn apply_input_quotes(
+    mut books: Books,
+    mut input: Config<MarketInput>,
+    members: Members,
+) {
     current(&mut books, &mut input.value.parameters);
     let slot = QuoteSlot::new(&books.config, members.item);
     if slot.buyer < books.config.actors {
@@ -311,7 +315,7 @@ fn apply_input_quotes(mut books: Books, mut input: Config<MarketInput>, members:
 }
 
 #[system(threads)]
-fn clear_feedback(mut control: Control, members: Members) {
+pub(crate) fn clear_feedback(mut control: Control, members: Members) {
     if members.item < control.words.len() as u32 {
         control.words[members.item as usize] = 0;
     }
@@ -593,7 +597,7 @@ fn post_actor_orders(
 
 #[system(threads)]
 #[access(every(Actor, Firm))]
-fn inspect_actor(books: Books, mut input: Config<MarketInput>, members: Members) {
+pub(crate) fn inspect_actor(books: Books, mut input: Config<MarketInput>, members: Members) {
     let economy = EconomyView::of(&books);
     economy.ledger.inspect(
         &mut input.value.proposals,
@@ -665,4 +669,8 @@ impl<'a> EconomyBuffers<'a> {
             parameters,
         );
     }
+}
+
+pub fn systems() -> bad_econ_compute::system::SystemSet {
+    bad_econ_compute::system::SystemSet::within(module_path!())
 }

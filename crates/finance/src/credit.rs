@@ -1,5 +1,6 @@
-use super::*;
-pub use bad_econ_compute::storage::flags::KernelFaults;
+use bad_econ_compute::storage::{flags::KernelFaults, words::*};
+use bad_econ_domain::finance::FINANCE_SCALE;
+use cubecl::prelude::*;
 
 #[derive(CubeType, Clone, Copy)]
 pub(super) struct CreditTerms {

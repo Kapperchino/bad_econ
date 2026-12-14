@@ -1,52 +1,64 @@
-use super::{KeyWidth, PipelineStep, StreamCapacity, StreamIndex, SystemStep, bindings};
+use super::{
+    Emission, KeyWidth, PipelineStep, StreamCapacity, StreamIndex, SystemStep, Until, bindings,
+};
 use crate::{
+    memory::{Lifetime, Placement, place},
+    operator::{OperatorRun, Posted},
     stream::{Counts, StreamStore},
     system::SystemInstance,
     world::{StreamSet, World},
 };
-use bad_econ_compute::parallel::group::key_bits;
+use anyhow::{Error, Result};
+use bad_econ_compute::{gpu::device::PendingWord, parallel::group::key_bits};
 use burn_wgpu::CubeTensor;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+
+const ROUNDS_IN_FLIGHT: usize = 2;
+
+enum Halt {
+    Finished,
+    Failed(Error),
+}
+
+struct Rounds<'a> {
+    world: &'a World,
+    streams: &'a StreamSet,
+    log: CubeTensor,
+    slot: usize,
+}
+
+impl Rounds<'_> {
+    fn request(&self, round: u32) -> PendingWord {
+        let device = &self.world.device;
+        self.streams
+            .counts
+            .note(device, self.slot, &self.log, round as usize);
+        device.request_word(&self.log, round as usize)
+    }
+
+    fn advance(
+        &self,
+        round: u32,
+        mut pending: VecDeque<PendingWord>,
+    ) -> Result<VecDeque<PendingWord>, Halt> {
+        pending.push_back(self.request(round));
+        let settled = match pending.len() > ROUNDS_IN_FLIGHT {
+            true => pending.pop_front(),
+            false => None,
+        };
+        match settled.map(PendingWord::wait).transpose() {
+            Ok(Some(0)) => Err(Halt::Finished),
+            Ok(_) => Ok(pending),
+            Err(error) => Err(Halt::Failed(error)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct StreamDeclaration {
     pub record: &'static str,
     pub record_words: usize,
     pub capacity: StreamCapacity,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Lifetime {
-    first: usize,
-    last: usize,
-}
-
-impl Lifetime {
-    fn touched(self, at: usize) -> Self {
-        Self {
-            first: self.first.min(at),
-            last: self.last.max(at),
-        }
-    }
-
-    fn spanning(self, start: usize, end: usize) -> Self {
-        let escapes = self.first <= end && self.last >= start && self.first != usize::MAX;
-        match escapes {
-            true => self.touched(start).touched(end),
-            false => self,
-        }
-    }
-}
-
-struct SharedBuffer {
-    words: usize,
-    free_after: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StreamPlacement {
-    pub buffers: Vec<usize>,
-    pub words: Vec<usize>,
 }
 
 fn lifetimes(steps: &[PipelineStep], streams: &mut [Lifetime], clock: &mut usize) {
@@ -57,7 +69,11 @@ fn lifetimes(steps: &[PipelineStep], streams: &mut [Lifetime], clock: &mut usize
         };
         match step {
             PipelineStep::System(system) => {
-                system.input.iter().for_each(|&input| touch(input, start));
+                system
+                    .input
+                    .iter()
+                    .chain(&system.looks)
+                    .for_each(|&input| touch(input, start));
                 system.emission.iter().for_each(|emission| {
                     touch(emission.raw, start);
                     touch(emission.raw, start + 1);
@@ -70,6 +86,14 @@ fn lifetimes(steps: &[PipelineStep], streams: &mut [Lifetime], clock: &mut usize
                 touch(*output, start);
             }
             PipelineStep::Scatter { input, .. } => touch(*input, start),
+            PipelineStep::Operate {
+                inputs, emission, ..
+            } => {
+                inputs.iter().for_each(|&input| touch(input, start));
+                touch(emission.raw, start);
+                touch(emission.raw, start + 1);
+                touch(emission.dense, start + 1);
+            }
             PipelineStep::Repeat {
                 input,
                 output,
@@ -92,38 +116,6 @@ fn lifetimes(steps: &[PipelineStep], streams: &mut [Lifetime], clock: &mut usize
     });
 }
 
-fn place(lifetimes: &[Lifetime], sizes: &[usize]) -> StreamPlacement {
-    let mut order = (0..lifetimes.len()).collect::<Vec<_>>();
-    order.sort_by_key(|&stream| (lifetimes[stream].first, stream));
-    let mut buffers = Vec::<SharedBuffer>::new();
-    let mut placed = vec![0; lifetimes.len()];
-    order.into_iter().for_each(|stream| {
-        let lifetime = lifetimes[stream];
-        let free = buffers
-            .iter()
-            .enumerate()
-            .filter(|(_, buffer)| buffer.free_after < lifetime.first)
-            .max_by_key(|(_, buffer)| buffer.words)
-            .map(|(at, _)| at);
-        let at = free.unwrap_or(buffers.len());
-        match free {
-            Some(at) => {
-                buffers[at].words = buffers[at].words.max(sizes[stream]);
-                buffers[at].free_after = lifetime.last;
-            }
-            None => buffers.push(SharedBuffer {
-                words: sizes[stream],
-                free_after: lifetime.last,
-            }),
-        }
-        placed[stream] = at;
-    });
-    StreamPlacement {
-        buffers: placed,
-        words: buffers.into_iter().map(|buffer| buffer.words).collect(),
-    }
-}
-
 pub struct CompiledPipeline {
     streams: Vec<StreamDeclaration>,
     steps: Vec<PipelineStep>,
@@ -137,13 +129,7 @@ impl CompiledPipeline {
         steps: Vec<PipelineStep>,
         output: StreamIndex,
     ) -> Self {
-        let mut spans = vec![
-            Lifetime {
-                first: usize::MAX,
-                last: 0,
-            };
-            streams.len()
-        ];
+        let mut spans = vec![Lifetime::UNUSED; streams.len()];
         let mut clock = 0;
         lifetimes(&steps, &mut spans, &mut clock);
         spans[output.0] = spans[output.0].touched(clock);
@@ -168,13 +154,14 @@ impl CompiledPipeline {
                         (world.table(table).rows * world.extents.count(keys) as usize).max(1)
                     }
                     StreamCapacity::Like(index) => capacities[index.0],
+                    StreamCapacity::Sum(left, right) => capacities[left.0] + capacities[right.0],
                 };
                 capacities.push(capacity);
                 capacities
             })
     }
 
-    pub fn placement(&self, world: &World) -> StreamPlacement {
+    pub fn placement(&self, world: &World) -> Placement {
         let sizes = self
             .streams
             .iter()
@@ -184,7 +171,7 @@ impl CompiledPipeline {
         place(&self.lifetimes, &sizes)
     }
 
-    pub fn run(&self, world: &World) -> StreamSet {
+    pub fn run(&self, world: &World) -> Result<StreamSet> {
         let placement = self.placement(world);
         let buffers = placement
             .words
@@ -212,16 +199,19 @@ impl CompiledPipeline {
             stores,
             records: self.streams.iter().map(|stream| stream.record).collect(),
         };
-        self.run_steps(&self.steps, world, &streams);
-        streams
+        self.run_steps(&self.steps, world, &streams)?;
+        Ok(streams)
     }
 
-    fn run_steps(&self, steps: &[PipelineStep], world: &World, streams: &StreamSet) {
+    fn run_steps(&self, steps: &[PipelineStep], world: &World, streams: &StreamSet) -> Result<()> {
         let device = &world.device;
         let counts = &streams.counts;
         let store = |index: StreamIndex| &streams.stores[index.0];
-        steps.iter().for_each(|step| match step {
-            PipelineStep::System(system) => self.run_system(system, world, streams),
+        steps.iter().try_for_each(|step| match step {
+            PipelineStep::System(system) => {
+                self.run_system(system, world, streams);
+                Ok(())
+            }
             PipelineStep::Sort {
                 input,
                 output,
@@ -234,42 +224,101 @@ impl CompiledPipeline {
                     KeyWidth::Rows(table) => key_bits(world.table(table).rows.max(1)),
                 };
                 run(device, counts, store(*input), store(*output), *field, bits);
+                Ok(())
             }
             PipelineStep::Allocate {
                 input,
                 output,
                 allocation,
                 run,
-            } => run(
-                allocation,
-                device,
-                counts,
-                world.table(allocation.capacity.table),
-                store(*input),
-                store(*output),
-            ),
+            } => {
+                run(
+                    allocation,
+                    device,
+                    counts,
+                    world.table(allocation.capacity.table),
+                    store(*input),
+                    store(*output),
+                );
+                Ok(())
+            }
             PipelineStep::Scatter { input, scatter } => {
                 scatter.run(
                     device,
-                    counts,
-                    world.table(scatter.column.table),
-                    store(*input),
-                    &world.faults,
-                    &world.fault_kinds,
+                    &Posted {
+                        counts,
+                        table: world.table(scatter.column.table),
+                        stream: store(*input),
+                        faults: &world.faults,
+                        kinds: &world.fault_kinds,
+                    },
                 );
                 world.wrote(&BTreeSet::from([scatter.column]));
+                Ok(())
+            }
+            PipelineStep::Operate {
+                inputs,
+                emission,
+                access,
+                run,
+            } => {
+                let inputs = inputs.iter().map(|&input| store(input)).collect::<Vec<_>>();
+                store(emission.raw).clear_flags(device);
+                run(
+                    OperatorRun {
+                        world,
+                        counts,
+                        output: store(emission.raw),
+                    },
+                    &inputs,
+                )?;
+                self.compact(emission, world, streams);
+                world.wrote(&access.written());
+                Ok(())
             }
             PipelineStep::Repeat {
                 rounds,
+                until,
                 input,
                 output,
                 carry,
                 body,
-            } => (0..*rounds).for_each(|_| {
-                self.run_steps(body, world, streams);
-                carry(device, counts, store(*output), store(*input));
-            }),
-        });
+            } => {
+                let round = || {
+                    self.run_steps(body, world, streams)?;
+                    carry(device, counts, store(*output), store(*input));
+                    Ok(())
+                };
+                match until {
+                    Until::Rounds => (0..*rounds).try_for_each(|_| round()),
+                    Until::Empty => {
+                        let log = Rounds {
+                            world,
+                            streams,
+                            log: device.empty((*rounds).max(1) as usize),
+                            slot: store(*input).slot,
+                        };
+                        let outcome = (0..*rounds).try_fold(VecDeque::new(), |pending, at| {
+                            round().map_err(Halt::Failed)?;
+                            log.advance(at, pending)
+                        });
+                        match outcome {
+                            Ok(_) | Err(Halt::Finished) => Ok(()),
+                            Err(Halt::Failed(error)) => Err(error),
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    fn compact(&self, emission: &Emission, world: &World, streams: &StreamSet) {
+        (emission.compact)(
+            &world.device,
+            &streams.counts,
+            &streams.stores[emission.raw.0],
+            &streams.stores[emission.dense.0],
+        );
     }
 
     fn run_system(&self, step: &SystemStep, world: &World, streams: &StreamSet) {
@@ -279,32 +328,8 @@ impl CompiledPipeline {
             streams.stores[emission.raw.0].clear_flags(&world.device);
         });
         world.launch_over(&[instance], streams);
-        step.emission.iter().for_each(|emission| {
-            (emission.compact)(
-                &world.device,
-                &streams.counts,
-                &streams.stores[emission.raw.0],
-                &streams.stores[emission.dense.0],
-            );
-        });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn streams_share_memory_only_when_their_lifetimes_do_not_overlap() {
-        let spans =
-            [(0, 1), (1, 3), (3, 4), (4, 6), (5, 6)].map(|(first, last)| Lifetime { first, last });
-        let placement = place(&spans, &[100, 80, 120, 90, 10]);
-        spans.iter().enumerate().for_each(|(a, left)| {
-            spans.iter().enumerate().skip(a + 1).for_each(|(b, right)| {
-                let overlap = left.first <= right.last && right.first <= left.last;
-                assert!(!overlap || placement.buffers[a] != placement.buffers[b]);
-            })
-        });
-        assert_eq!(placement.words.len(), 2);
+        step.emission
+            .iter()
+            .for_each(|emission| self.compact(emission, world, streams));
     }
 }

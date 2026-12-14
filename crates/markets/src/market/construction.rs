@@ -77,3 +77,7 @@ pub fn refresh(host: &EconomyHost<'_>) {
         |_| input(),
     );
 }
+
+pub fn systems() -> bad_econ_compute::system::SystemSet {
+    bad_econ_compute::system::SystemSet::within(module_path!())
+}

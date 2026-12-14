@@ -3,11 +3,15 @@ use super::{
     clear::{ClearScope, fill_words},
     memory::MemoryBudget,
 };
-use crate::{storage::layout::WORD_BYTES, system::word_count};
+use crate::{
+    storage::layout::WORD_BYTES,
+    system::{Launchers, word_count},
+};
 use anyhow::{Context, Result, anyhow};
 use burn::tensor::{DType, Shape};
 use burn_wgpu::{CubeTensor, WgpuSetup, wgpu};
 use cubecl::{client::Client, server::Handle};
+use std::pin::Pin;
 
 pub const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
@@ -15,6 +19,23 @@ const DEDICATED_BUFFER_BYTES: usize = 1024 * 1024;
 const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
+
+type PendingBytes = std::result::Result<Vec<burn::tensor::Bytes>, cubecl::server::ServerError>;
+
+pub struct PendingWord {
+    bytes: Pin<Box<dyn Future<Output = PendingBytes> + Send>>,
+}
+
+impl PendingWord {
+    pub fn wait(self) -> Result<u32> {
+        let buffers = pollster::block_on(self.bytes)?;
+        buffers
+            .first()
+            .and_then(|bytes| bytes.first_chunk::<WORD_BYTES>())
+            .map(|&word| u32::from_le_bytes(word))
+            .context("the requested word was not returned")
+    }
+}
 
 #[derive(Clone, Copy)]
 struct WorkgroupSize(u32);
@@ -65,6 +86,7 @@ pub struct Device {
     pub memory_budget: MemoryBudget,
     pub capabilities: Capabilities,
     pub readbacks: ReadbackMeter,
+    pub(crate) launchers: Launchers,
 }
 #[derive(Clone, Copy)]
 pub struct WordRange<'a> {
@@ -231,6 +253,7 @@ impl Device {
             workgroup,
             memory_budget,
             readbacks: ReadbackMeter::default(),
+            launchers: Launchers::default(),
         }
     }
     pub fn tensor(&self, words: &[u32]) -> CubeTensor {
@@ -318,6 +341,15 @@ impl Device {
         self.read_range(tensor, 0, word_count(tensor))
     }
     pub fn read_ranges<const N: usize>(&self, ranges: [WordRange<'_>; N]) -> Result<[Vec<u32>; N]> {
+        self.read_batch(ranges)?
+            .try_into()
+            .map_err(|_| anyhow!("incomplete GPU readback"))
+    }
+
+    pub fn read_batch<'a>(
+        &self,
+        ranges: impl IntoIterator<Item = WordRange<'a>>,
+    ) -> Result<Vec<Vec<u32>>> {
         let handles = ranges
             .into_iter()
             .map(
@@ -347,15 +379,15 @@ impl Device {
         let data = self.client.read(handles)?;
         self.readbacks
             .record(data.iter().map(|bytes| bytes.len()).sum::<usize>());
-        let results: [_; N] = data
-            .try_into()
-            .map_err(|_| anyhow!("incomplete GPU readback"))?;
-        Ok(results.map(|bytes| {
-            bytes
-                .chunks_exact(WORD_BYTES)
-                .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
-                .collect()
-        }))
+        Ok(data
+            .into_iter()
+            .map(|bytes| {
+                bytes
+                    .chunks_exact(WORD_BYTES)
+                    .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
+                    .collect()
+            })
+            .collect())
     }
     pub fn read_range(&self, tensor: &CubeTensor, start: usize, length: usize) -> Result<Vec<u32>> {
         let mut words = Vec::new();
@@ -411,6 +443,19 @@ impl Device {
             );
         }
         Ok(())
+    }
+
+    pub fn request_word(&self, tensor: &CubeTensor, word: usize) -> PendingWord {
+        let size = tensor.handle.size_in_used();
+        let handle = tensor
+            .handle
+            .clone()
+            .offset_start((word * WORD_BYTES) as u64)
+            .offset_end(size - ((word + 1) * WORD_BYTES) as u64);
+        self.readbacks.record(WORD_BYTES);
+        PendingWord {
+            bytes: Box::pin(self.client.read_async(vec![handle])),
+        }
     }
 
     pub fn write(&self, tensor: &CubeTensor, words: &[u32]) {

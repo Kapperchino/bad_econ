@@ -7,7 +7,7 @@ use crate::commerce::{
 };
 use crate::fatigue::FatigueConfig;
 use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
-use crate::transport::{Transport, TransportNetworks, TransportTables};
+use crate::transport::{Transport, TransportNetworks, TransportTables, rail::RAIL_BUFFERS};
 use crate::{
     bargaining::BargainingConfig,
     recovery::CopyDirection,
@@ -19,7 +19,7 @@ use bad_econ_compute::{
     Device,
     gpu::tensor,
     storage::{layout::WORD_BITS, tiles::Words},
-    system::AsBufferArg,
+    system::{AsBufferArg, Resource, ResourceTouch, Sharing},
 };
 use bad_econ_domain::{
     ActorKind, ActorRows, Economy, Good, MillModel, RetailAccount, Scenario, State, StoreNetwork,
@@ -266,6 +266,31 @@ pub struct MarketTables {
 #[derive(CubeType, CubeLaunch)]
 pub struct PlanningTables {
     pub market: MarketTables,
+}
+
+impl EconomyConfig {
+    pub const BUFFERS: usize = RAIL_BUFFERS + 4;
+}
+
+pub fn market_tables(sharing: Sharing) -> ResourceTouch {
+    ResourceTouch {
+        bindings: PlanningTables::BINDINGS,
+        ..ResourceTouch::hosted(MARKET_TABLES, sharing)
+    }
+}
+
+const MARKET_TABLES: &str = "market_tables";
+const MARKET_BUFFERS: usize = 2;
+const COMMERCIAL_BUFFERS: usize = 2;
+
+impl Resource for MarketTables {
+    const NAME: &'static str = MARKET_TABLES;
+    const BINDINGS: usize = MARKET_BUFFERS;
+}
+
+impl Resource for PlanningTables {
+    const NAME: &'static str = MARKET_TABLES;
+    const BINDINGS: usize = MARKET_BUFFERS + COMMERCIAL_BUFFERS;
 }
 
 impl<'a> From<&'a mut MarketTablesExpand> for &'a MarketTablesExpand {

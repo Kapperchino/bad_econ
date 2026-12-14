@@ -15,9 +15,16 @@ impl Fault for ArithmeticOverflow {}
 impl Fault for ArithmeticUnderflow {}
 impl Fault for DanglingReference {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Alias {
+    fault: FaultId,
+    recorded: FaultId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FaultKinds {
     kinds: Arc<[FaultId]>,
+    aliases: Arc<[Alias]>,
     base: u32,
 }
 
@@ -35,6 +42,7 @@ impl FaultKinds {
         kinds.dedup();
         Self {
             kinds: kinds.into(),
+            aliases: Arc::default(),
             base: 0,
         }
     }
@@ -42,7 +50,20 @@ impl FaultKinds {
     pub fn mapped(base: usize, kinds: impl IntoIterator<Item = FaultId>) -> Self {
         Self {
             kinds: kinds.into_iter().collect(),
+            aliases: Arc::default(),
             base: base as u32,
+        }
+    }
+
+    pub fn recording(self, fault: FaultId, recorded: FaultId) -> Self {
+        Self {
+            aliases: self
+                .aliases
+                .iter()
+                .copied()
+                .chain([Alias { fault, recorded }])
+                .collect(),
+            ..self
         }
     }
 
@@ -51,6 +72,11 @@ impl FaultKinds {
     }
 
     fn kind(&self, fault: FaultId) -> u32 {
+        let fault = self
+            .aliases
+            .iter()
+            .find(|alias| alias.fault == fault)
+            .map_or(fault, |alias| alias.recorded);
         self.kinds
             .iter()
             .position(|kind| *kind == fault)

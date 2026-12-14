@@ -1,246 +1,63 @@
-use bad_econ_compute::gpu::device::WordRange;
-use bad_econ_compute::gpu::random::Stream;
-use bad_econ_compute::gpu::tensor::copy;
-use bad_econ_compute::parallel::reduction::sum_ticks;
-use bad_econ_compute::system::{AsBufferArg, WORK};
-use bad_econ_core::schedule::{HostStage, Schedule};
-use bad_econ_core::system::System;
-use bad_econ_world::buffers::DeviceEconomy;
-use bad_econ_world::host::EconomyHost;
-use bad_econ_world::recovery::CopyDirection;
-use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem, Turn, hosted_stage};
-use bad_econ_world::world::World;
-mod access;
-mod capacity;
-mod kernels;
+mod audit;
+mod encoding;
+mod equipment;
+mod labs;
 mod layout;
-mod monitor;
 mod nonlinear;
-mod projects;
 mod snapshot;
+mod strikes;
+mod tables;
 
-use self::{
-    access::{ResearchStore, ResearchStoreLaunch, ResearchWords},
-    kernels::*,
-    layout::*,
-};
-use anyhow::{Context, Result, anyhow};
-pub use bad_econ_compute::{
-    Device,
-    gpu::control::{ControlBuffer, ControlWords},
-    storage::{flags::CONTROL_WORDS, layout::TICK_WORDS},
-    system::{Tiling, word_count},
-};
-use bad_econ_domain::arithmetic::hex;
-use bad_econ_domain::{Identity, MillModel, Phase, Row, Scenario, State, research::*};
-use burn_wgpu::CubeTensor;
-use bytemuck::Zeroable;
-use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
-pub use kernels::{AttemptOutcome, StrikeParticipation};
-use sha2::{Digest, Sha256};
 pub use snapshot::{
     EquipmentObservation, LabObservation, ProjectObservation, SnapshotReader, StockObservation,
     StrikeObservation,
 };
+pub use tables::{AttemptOutcome, StrikeParticipation};
+
+use anyhow::{Context, Result, anyhow};
+use audit::*;
+use bad_econ_compute::{
+    Device,
+    gpu::{
+        control::ControlBuffer,
+        random::{self, Stream},
+        tensor,
+    },
+};
+use bad_econ_core::{
+    schedule::Schedule,
+    table::{ColumnMarker, Extents, Storage},
+    world::{TableShape, TableStore},
+};
+use bad_econ_domain::{ActorRows, Good, MillModel, Phase, Scenario, State, research::*};
+use bad_econ_world::{
+    buffers::DeviceEconomy,
+    host::EconomyHost,
+    recovery::CopyDirection,
+    subsystem::{Hosts, Placed, Slot, Subsystem},
+    world::World,
+};
+use burn_wgpu::CubeTensor;
+use encoding::{Definitions, EncodedResearch, actor_index};
+use equipment::*;
+use labs::*;
+use layout::*;
 use std::sync::Arc;
+use strikes::call_strikes;
+use tables::*;
 
-struct EncodedResearch {
-    header: Header,
-    configuration: Vec<u32>,
-    state: Vec<u32>,
-    work_items: usize,
-    configuration_hash: String,
-}
-
-fn append(words: &mut Vec<u32>, values: &[u32]) -> Result<u32> {
-    let offset = u32::try_from(words.len()).context("research buffer capacity exceeded")?;
-    words.extend_from_slice(values);
-    Ok(offset)
-}
-
-fn actor_index(scenario: &Scenario, identity: Identity) -> Result<usize> {
-    scenario
-        .row_of(identity)
-        .map(|Row(row)| row)
-        .context("unknown research actor")
-}
-
-#[derive(Default)]
-struct LabTables {
-    labs: LabLayoutRows,
-    methods: MethodLayoutRows,
-    states: LabStateRows,
-    projects: ProjectLayoutRows,
-    project_states: ProjectStateRows,
-}
-
-impl LabTables {
-    fn encode(config: &ResearchConfig, scenario: &Scenario, initial: &State) -> Result<Self> {
-        config.labs.iter().try_fold(Self::default(), |tables, lab| {
-            tables.with(lab, scenario, initial)
-        })
-    }
-
-    fn with(mut self, lab: &ResearchLab, scenario: &Scenario, initial: &State) -> Result<Self> {
-        let first_method = self.methods.len() as u32;
-        let firm = actor_index(scenario, lab.owner)?;
-        let good = initial
-            .actors
-            .kind(firm)
-            .good()
-            .context("research labs require a firm owner")?;
-        self.methods.extend(
-            lab.methods
-                .iter()
-                .map(|&method| MethodLayout::configured(scenario, method, good, firm)),
-        );
-        self.labs.push(LabLayout {
-            first_method,
-            method_count: self.methods.len() as u32 - first_method,
-            owner: firm as u32,
-            researcher: actor_index(scenario, lab.researcher)? as u32,
-            first_project: self.projects.len() as u32,
-            project_count: lab.projects.len() as u32,
-            adoption: lab.adoption.into(),
-            consent: lab.consent.into(),
-            production_requirements: lab.production_requirements,
-            discovered: lab.discovered,
-            mastered: lab.mastered,
-            permitted: lab.permitted,
-            adopted: lab.adopted,
-        });
-        self.states.push(LabState {
-            discovered: lab.discovered,
-            mastered: lab.mastered,
-            permitted: lab.permitted,
-            adopted: lab.adopted,
-            ..LabState::zeroed()
-        });
-        self.projects
-            .extend(lab.projects.iter().map(ProjectLayout::from));
-        self.project_states
-            .extend(lab.projects.iter().map(|project| ProjectState {
-                exposure: project.exposure,
-                ..ProjectState::zeroed()
-            }));
-        Ok(self)
-    }
-}
-
-fn configuration_hash(
-    config: &ResearchConfig,
-    configuration: &[u32],
-    state: &[u32],
-) -> Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(b"bad-econ/research-configuration/ResearchCubekV4\0");
-    hash.update(serde_json::to_vec(config)?);
-    configuration
-        .iter()
-        .skip(1)
-        .chain(state)
-        .for_each(|word| hash.update(word.to_le_bytes()));
-    Ok(hex(&hash.finalize()))
-}
-
-impl EncodedResearch {
-    fn new(config: &ResearchConfig, scenario: &Scenario, initial: &State) -> Result<Self> {
-        let config = ResearchConfig::new(config.clone(), &initial.actors)?;
-        let labs = LabTables::encode(&config, scenario, initial)?;
-        let machines = config
-            .equipment
-            .iter()
-            .map(|machine| MachineLayout::configured(machine, scenario, initial))
-            .collect::<Result<MachineLayoutRows>>()?;
-        let machine_states = config
-            .equipment
-            .iter()
-            .map(|machine| MachineState {
-                remaining: machine.remaining_service.into(),
-                condition: machine.condition,
-                ..MachineState::zeroed()
-            })
-            .collect::<MachineStateRows>();
-        let stocks = config
-            .natural_stocks
-            .iter()
-            .map(|stock| StockLayout::configured(stock, scenario, initial))
-            .collect::<Result<StockLayoutRows>>()?;
-        let stock_states = config
-            .natural_stocks
-            .iter()
-            .map(|stock| StockState {
-                stock: stock.stock,
-                ..StockState::zeroed()
-            })
-            .collect::<StockStateRows>();
-        let strikes = config
-            .strikes
-            .iter()
-            .map(|strike| StrikeLayout::configured(strike, scenario))
-            .collect::<Result<StrikeLayoutRows>>()?;
-        let strike_states =
-            std::iter::repeat_n(StrikeState::zeroed(), strikes.len()).collect::<StrikeStateRows>();
-        let mut configuration = vec![0; Header::WORDS];
-        let mut state = Vec::new();
-        let header = Header {
-            actors: initial.actors.len() as u32,
-            tables: ResearchTables {
-                lab_count: labs.labs.len() as u32,
-                project_count: labs.projects.len() as u32,
-                machine_count: machines.len() as u32,
-                stock_count: stocks.len() as u32,
-                strike_count: strikes.len() as u32,
-                labs: append(&mut configuration, &labs.labs.words())?,
-                methods: append(&mut configuration, &labs.methods.words())?,
-                method_count: labs.methods.len() as u32,
-                projects: append(&mut configuration, &labs.projects.words())?,
-                machines: append(&mut configuration, &machines.words())?,
-                stocks: append(&mut configuration, &stocks.words())?,
-                strikes: append(&mut configuration, &strikes.words())?,
-                lab_state: append(&mut state, &labs.states.words())?,
-                project_state: append(&mut state, &labs.project_states.words())?,
-                machine_state: append(&mut state, &machine_states.words())?,
-                stock_state: append(&mut state, &stock_states.words())?,
-                strike_state: append(&mut state, &strike_states.words())?,
-            },
-            seed: scenario.config().seed.into(),
-        };
-        configuration[..Header::WORDS].copy_from_slice(bytemuck::cast_slice(&[header]));
-        state.resize(state.len().max(1), 0);
-        let work_items = [
-            labs.labs.len(),
-            labs.projects.len(),
-            machines.len(),
-            stocks.len(),
-            strikes.len(),
-            1,
-        ]
-        .into_iter()
-        .max()
-        .unwrap_or(1);
-        Ok(Self {
-            header,
-            configuration_hash: configuration_hash(&config, &configuration, &state)?,
-            configuration,
-            state,
-            work_items,
-        })
-    }
-}
+const STATE: &str = "research";
 
 #[derive(Clone)]
 pub struct ResearchRuntime {
     mills: MillModel,
-    header: Header,
-    configuration: CubeTensor,
-    state: CubeTensor,
-    audited: CubeTensor,
-    table: CubeTensor,
-    summary: CubeTensor,
-    summary_shards: CubeTensor,
+    seed: u64,
+    layout: ResearchTables,
+    live: StateTables,
+    audited: StateTables,
+    hazards: CubeTensor,
     control: ControlBuffer,
-    work_items: usize,
+    draws: usize,
     state_words: usize,
     configuration_hash: String,
     capacity_limits: Arc<[CapacityLimit]>,
@@ -249,6 +66,168 @@ pub struct ResearchRuntime {
 struct CapacityLimit {
     actor: usize,
     maximum: u32,
+}
+
+fn definitions(device: &Device, definitions: &Definitions) -> [TableStore; 7] {
+    [
+        TableStore::filled::<LabRule, LabRuleMirror, _>(
+            device,
+            &definitions.labs,
+            |rules, row, lab| {
+                rules.set_owner(row, lab.owner);
+                rules.set_researcher(row, lab.researcher);
+                rules.set_adoption(row, lab.adoption);
+                rules.set_consent(row, lab.consent);
+                rules.set_production_requirements(row, lab.production_requirements);
+                rules.set_discovered(row, lab.discovered);
+                rules.set_mastered(row, lab.mastered);
+                rules.set_permitted(row, lab.permitted);
+                rules.set_adopted(row, lab.adopted);
+            },
+        ),
+        TableStore::filled::<Method, MethodMirror, _>(
+            device,
+            definitions.method_labs().iter().zip(&definitions.methods),
+            |methods, row, (&lab, method)| {
+                methods.set_lab(row, lab);
+                methods.set_identity(row, method.identity);
+                methods.set_requirements(row, method.requirements);
+                methods.set_labor_minutes(row, method.labor_minutes);
+                methods.set_input_ticks(row, method.input_ticks);
+                methods.set_output_ticks(row, method.output_ticks);
+                methods.set_first_input(row, method.first_input);
+                methods.set_second_input(row, method.second_input);
+            },
+        ),
+        TableStore::filled::<ProjectRule, ProjectRuleMirror, _>(
+            device,
+            definitions.project_labs().iter().zip(&definitions.projects),
+            |rules, row, (&lab, project)| {
+                rules.set_lab(row, lab);
+                rules.set_prerequisites(row, project.prerequisites);
+                rules.set_outcomes(row, project.outcomes);
+                project
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .for_each(|(good, &input)| rules.set_inputs(row, good, input));
+                rules.set_labor_minutes(row, project.labor_minutes);
+                rules.set_minimum_effort(row, project.minimum_effort);
+                rules.set_pioneer_effort(row, project.pioneer_effort);
+                rules.set_capacity(row, project.capacity);
+                rules.set_relatedness(row, project.relatedness);
+                rules.set_shape(row, project.shape);
+                rules.set_signal(row, project.signal);
+            },
+        ),
+        TableStore::filled::<MachineRule, MachineRuleMirror, _>(
+            device,
+            &definitions.machines,
+            |rules, row, machine| {
+                rules.set_firm(row, machine.firm);
+                rules.set_initial_service(row, machine.initial_service.into());
+                rules.set_maximum_packets(row, machine.maximum_packets);
+                rules.set_nameplate(row, machine.nameplate);
+                rules.set_downtime(row, machine.downtime);
+                rules.set_wear(row, machine.wear);
+                rules.set_maintenance_good(row, machine.maintenance_good);
+                rules.set_maintenance_ticks(row, machine.maintenance_ticks);
+                rules.set_restoration(row, machine.restoration);
+            },
+        ),
+        TableStore::filled::<MachineReport, MachineReportMirror, _>(
+            device,
+            &definitions.machines,
+            |_, _, _| (),
+        ),
+        TableStore::filled::<StockRule, StockRuleMirror, _>(
+            device,
+            &definitions.stocks,
+            |rules, row, stock| {
+                rules.set_firm(row, stock.firm);
+                rules.set_maximum_packets(row, stock.maximum_packets);
+                rules.set_capacity(row, stock.capacity);
+                rules.set_renewal(row, stock.renewal);
+                rules.set_extraction(row, stock.extraction);
+            },
+        ),
+        TableStore::filled::<StrikeRule, StrikeRuleMirror, _>(
+            device,
+            &definitions.strikes,
+            |rules, row, strike| {
+                rules.set_household(row, strike.household);
+                rules.set_grievance(row, strike.grievance);
+                rules.set_solidarity(row, strike.solidarity);
+                rules.set_trust(row, strike.trust);
+                rules.set_efficacy(row, strike.efficacy);
+                rules.set_peers(row, strike.peers);
+                rules.set_cost(row, strike.cost);
+                rules.set_risk(row, strike.risk);
+            },
+        ),
+    ]
+}
+
+fn tables_over(
+    state: &CubeTensor,
+    layout: &ResearchTables,
+    definitions: &[TableStore],
+) -> Arc<[TableStore]> {
+    let extents = Extents::default();
+    let held = |shape: TableShape, first: u32, rows: u32| {
+        TableStore::within(
+            &shape,
+            state.clone(),
+            Storage { owner: STATE },
+            first as usize,
+            rows as usize,
+        )
+    };
+    [
+        held(
+            TableShape::of::<Lab>(&extents),
+            layout.lab_state,
+            layout.lab_count,
+        ),
+        held(
+            TableShape::of::<Project>(&extents),
+            layout.project_state,
+            layout.project_count,
+        ),
+        held(
+            TableShape::of::<Machine>(&extents),
+            layout.machine_state,
+            layout.machine_count,
+        ),
+        held(
+            TableShape::of::<Stock>(&extents),
+            layout.stock_state,
+            layout.stock_count,
+        ),
+        held(
+            TableShape::of::<Strike>(&extents),
+            layout.strike_state,
+            layout.strike_count,
+        ),
+    ]
+    .into_iter()
+    .chain(definitions.iter().cloned())
+    .collect()
+}
+
+#[derive(Clone)]
+struct StateTables {
+    words: CubeTensor,
+    tables: Arc<[TableStore]>,
+}
+
+impl StateTables {
+    fn new(words: CubeTensor, layout: &ResearchTables, definitions: &[TableStore]) -> Self {
+        Self {
+            tables: tables_over(&words, layout, definitions),
+            words,
+        }
+    }
 }
 
 impl ResearchRuntime {
@@ -272,19 +251,19 @@ impl ResearchRuntime {
                 })
             })
             .collect::<Result<Arc<[_]>>>()?;
+        let stored = encoded.tables.consumption().stored(&encoded.state);
+        let definitions = definitions(device, &encoded.definitions);
+        let ledger = |words| StateTables::new(words, &encoded.tables, &definitions);
         let runtime = Self {
             mills: scenario.config().mill_model(),
-            header: encoded.header,
-            configuration: device.tensor(&encoded.configuration[Header::WORDS..]),
-            state: device.tensor(&encoded.state),
-            audited: device.empty(encoded.state.len()),
-            table: device.tensor(&nonlinear::HAZARD_TABLE),
-            summary: device.empty(SummaryLayout::WORDS),
-            summary_shards: device
-                .empty(SummaryLayout::WORDS * encoded.work_items.div_ceil(128).clamp(1, 256)),
+            seed: scenario.config().seed,
+            layout: encoded.tables,
+            live: ledger(device.tensor(&stored)),
+            audited: ledger(device.empty(stored.len())),
+            hazards: device.tensor(&nonlinear::HAZARD_TABLE),
             control: ControlBuffer::new(device),
-            work_items: encoded.work_items,
-            state_words: encoded.state.len(),
+            draws: encoded.draws,
+            state_words: stored.len(),
             configuration_hash: encoded.configuration_hash,
             capacity_limits,
         };
@@ -308,256 +287,199 @@ impl ResearchRuntime {
         admitted
             .then_some(())
             .context("research checkpoint profile, table, configuration or shape mismatch")?;
-        device.write(&runtime.state, &snapshot.words);
+        device.write(
+            &runtime.live.words,
+            &runtime.layout.consumption().stored(&snapshot.words),
+        );
         runtime.control.clear(device);
-        runtime.visit(&economy.hosted(runtime.control.tensor(), 0), audit_research);
-        runtime.control.check(device)?;
-        (runtime.summary(economy)? == snapshot.summary)
+        let host = economy
+            .hosted(runtime.control.tensor(), 0)
+            .adopting(runtime.live.tables.to_vec());
+        host.run(audit_labs);
+        host.run(audit_projects);
+        host.run(audit_machines);
+        host.run(audit_stocks);
+        host.run(audit_strikes);
+        host.core().check()?;
+        (runtime.summary(economy, &runtime.live)? == snapshot.summary)
             .then_some(())
             .context("research checkpoint summary mismatch")?;
         runtime.save_audited(device);
         Ok(runtime)
     }
 
-    fn store(&self, state: &CubeTensor) -> ResearchStoreLaunch {
-        ResearchStoreLaunch {
-            parameters: self.header.launch(self.mills),
-            records: ResearchWords::launch(&self.configuration),
-            state: ResearchWords::launch(state),
-        }
+    fn samples(&self, device: &Device, day: u32, stream: Stream) -> Result<CubeTensor> {
+        random::samples(device, self.seed, u64::from(day), stream, [self.draws])
     }
 
-    fn tiling(&self, device: &Device) -> Tiling {
-        Tiling::over(WORK, self.work_items, device.workgroup())
-    }
-
-    fn visit<S: System>(&self, host: &EconomyHost<'_>, system: S) {
-        host.dispatch::<_, ResearchStore>(system, self.tiling(host.device()), |_| {
-            self.store(&self.state)
-        });
-    }
-
-    fn experiment<S: System>(
-        &self,
-        host: &EconomyHost<'_>,
-        system: S,
-        stream: Stream,
-    ) -> Result<()> {
-        let samples = bad_econ_compute::gpu::random::samples(
-            host.device(),
-            u64::from(self.header.seed),
-            u64::from(host.core().moment.day),
-            stream,
-            [self.work_items],
-        )?;
-        host.dispatch::<_, TrialInput>(system, self.tiling(host.device()), |_| TrialInputLaunch {
-            store: self.store(&self.state),
-            table: self.table.buffer_arg(),
-            samples: samples.buffer_arg(),
-        });
-        Ok(())
-    }
-
-    fn reduce_shards(&self, device: &Device, control: &CubeTensor) -> Result<()> {
-        let ticks = u64::elem_type_native();
-        let summaries = |tensor: &CubeTensor| {
-            let rows = word_count(tensor) / SummaryLayout::WORDS;
-            TensorHandle::new_contiguous(
-                [rows, SummaryLayout::WORDS / TICK_WORDS],
-                tensor.handle.clone(),
-                ticks,
-            )
-        };
-        let totals = sum_ticks(device, &summaries(&self.summary_shards), 0, control)?;
-        cubecl::std::tensor::copy_into(
-            &device.client,
-            totals.binding(),
-            summaries(&self.summary).binding(),
-            ticks,
-        );
-        Ok(())
-    }
-
-    pub fn with_actors(&self, actors: &bad_econ_domain::ActorRows) -> Result<Self> {
+    pub fn with_actors(&self, actors: &ActorRows) -> Result<Self> {
         self.capacity_limits
             .iter()
             .find(|limit| actors.at(limit.actor).capacity != limit.maximum)
-            .map_or(Ok(()), |limit| {
+            .map_or(Ok(self.clone()), |limit| {
                 Err(anyhow!(
                     "research capacity limit of actor row {} is {}, but its capacity changed to {}",
                     limit.actor,
                     limit.maximum,
                     actors.at(limit.actor).capacity
                 ))
-            })?;
-        Ok(Self {
-            header: Header {
-                actors: u32::try_from(actors.len())?,
-                ..self.header
-            },
-            ..self.clone()
+            })
+    }
+
+    fn summarize(&self, host: EconomyHost<'_>, ledger: &StateTables) -> Result<ResearchSummary> {
+        let host = host.adopting(ledger.tables.to_vec());
+        host.run(report_maintenance);
+        let sums = host.core().sum_columns(&[
+            lab::consumed::ID,
+            machine_report::consumed::ID,
+            project::attempts::ID,
+            project::discoveries::ID,
+            machine::remaining::ID,
+            stock::stock::ID,
+            strike::participation::ID,
+        ])?;
+        host.core().check()?;
+        let consumed = sums
+            .keys::<lab::consumed>()
+            .iter()
+            .zip(sums.keys::<machine_report::consumed>())
+            .map(|(&researched, &maintained)| {
+                researched
+                    .checked_add(maintained)
+                    .context("research consumption overflow")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ResearchSummary {
+            consumed: <[u64; Good::COUNT]>::try_from(consumed)
+                .map_err(|_| anyhow!("research consumption does not cover every good"))?
+                .into(),
+            attempts: sums.total::<project::attempts>()?,
+            discoveries: sums.total::<project::discoveries>()?,
+            remaining_service: sums.total::<machine::remaining>()?,
+            natural_stock: sums.total::<stock::stock>()?,
+            striking: sums.total::<strike::participation>()?,
         })
     }
 
-    pub fn schedule<C: Hosts<Option<Self>>>(schedule: &mut Schedule<C>) {
-        schedule
-            .stage(
-                "open_research",
-                research_stage(|research, host| {
-                    research.visit(host, open_research);
-                    Ok(())
-                }),
-            )
-            .within(Phase::Opening, Slot::Close);
-        schedule
-            .stage(
-                "call_strikes",
-                research_stage(|research, host| {
-                    research.experiment(host, call_strikes, Stream::Strikes)
-                }),
-            )
-            .within(Phase::Observation, Slot::Close);
-        schedule
-            .stage(
-                "cap_plans",
-                research_stage(|research, host| {
-                    research.visit(host, require_mastered_methods);
-                    research.visit(host, cap_machine_plans);
-                    research.visit(host, cap_extraction_plans);
-                    Ok(())
-                }),
-            )
-            .within(Phase::Proposal, Slot::Close);
-        schedule
-            .stage(
-                "run_laboratories",
-                research_stage(|research, host| {
-                    research.visit(host, maintain_machines);
-                    research.experiment(host, attempt_discoveries, Stream::Research)
-                }),
-            )
-            .within(Phase::PhysicalClose, Slot::Open);
-        schedule
-            .stage(
-                "wear_equipment",
-                research_stage(|research, host| {
-                    research.visit(host, wear_machines);
-                    research.visit(host, regrow_stocks);
-                    Ok(())
-                }),
-            )
-            .within(Phase::PhysicalClose, Slot::Close);
-        schedule
-            .stage(
-                "audit_research",
-                research_stage(|research, host| {
-                    research.visit(host, audit_research);
-                    Ok(())
-                }),
-            )
-            .within(Phase::Audit, Slot::Main);
+    pub fn observe(&self, host: EconomyHost<'_>) -> Result<ResearchSummary> {
+        self.summarize(host, &self.live)
     }
 
-    fn summarize_state(
-        &self,
-        economy: DeviceEconomy<'_>,
-        state: &CubeTensor,
-    ) -> Result<ResearchSummary> {
-        let device = economy.device;
-        let control = self.control.tensor();
-        self.control.clear(device);
-        self.summary_buffer(&economy.hosted(control, 0), state, control)?;
-        let [control, words] = device.read_ranges([
-            WordRange::prefix(control, CONTROL_WORDS),
-            WordRange::prefix(&self.summary, SummaryLayout::WORDS),
-        ])?;
-        ControlWords::from(control).faults()?;
-        Ok(Self::decode_summary(&words))
-    }
-
-    fn summary_buffer(
-        &self,
-        host: &EconomyHost<'_>,
-        state: &CubeTensor,
-        control: &CubeTensor,
-    ) -> Result<&CubeTensor> {
-        let device = host.device();
-        let words = word_count(&self.summary_shards);
-        host.dispatch::<_, SummaryInput>(
-            summarize_research,
-            Tiling::over(WORK, words / TICK_WORDS, device.workgroup()),
-            |_| SummaryInputLaunch {
-                store: self.store(state),
-                output: self.summary_shards.buffer_arg(),
-                shards: (words / SummaryLayout::WORDS) as u32,
-            },
-        );
-        self.reduce_shards(device, control)?;
-        Ok(&self.summary)
-    }
-
-    pub fn observation_buffer(
-        &self,
-        host: &EconomyHost<'_>,
-        control: &CubeTensor,
-    ) -> Result<&CubeTensor> {
-        self.summary_buffer(host, &self.state, control)
-    }
-
-    pub fn decode_summary(words: &[u32]) -> ResearchSummary {
-        let summary: SummaryLayout = bytemuck::pod_read_unaligned(bytemuck::cast_slice(words));
-        summary.research_summary()
-    }
-
-    pub fn summary(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSummary> {
-        self.summarize_state(economy, &self.state)
+    fn summary(&self, economy: DeviceEconomy<'_>, ledger: &StateTables) -> Result<ResearchSummary> {
+        self.control.clear(economy.device);
+        self.summarize(economy.hosted(self.control.tensor(), 0), ledger)
     }
 
     fn snapshot_of(
         &self,
         economy: DeviceEconomy<'_>,
-        state: &CubeTensor,
+        ledger: &StateTables,
     ) -> Result<ResearchSnapshot> {
         Ok(ResearchSnapshot {
             profile: RESEARCH_PROFILE.into(),
             table_hash: RESEARCH_TABLE_HASH.into(),
             configuration_hash: self.configuration_hash.clone(),
-            words: economy.device.read(state)?,
-            summary: self.summarize_state(economy, state)?,
+            words: self
+                .layout
+                .consumption()
+                .saved(&economy.device.read(&ledger.words)?),
+            summary: self.summary(economy, ledger)?,
         })
     }
 
     pub fn snapshot(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSnapshot> {
-        self.snapshot_of(economy, &self.state)
+        self.snapshot_of(economy, &self.live)
     }
 
     pub fn audited_snapshot(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSnapshot> {
         self.snapshot_of(economy, &self.audited)
     }
 
-    fn save_audited(&self, device: &Device) {
-        copy(device, &self.state, &self.audited);
+    pub fn save_audited(&self, device: &Device) {
+        tensor::copy(device, &self.live.words, &self.audited.words);
+    }
+
+    pub fn restore_audited(&self, device: &Device) {
+        tensor::copy(device, &self.audited.words, &self.live.words);
+        self.control.clear(device);
+    }
+
+    pub fn schedule<C: Hosts<Option<Self>>>(schedule: &mut Schedule<C>) {
+        schedule
+            .config::<MillRule>(|context: &mut C| {
+                Ok(MillRuleLaunch {
+                    mills: running(context)?.mills,
+                })
+            })
+            .resource::<HazardTable>(|context: &mut C| {
+                Ok(HazardTable::launch(&running(context)?.hazards))
+            })
+            .resource::<StrikeSamples>(|context: &mut C| {
+                drawn(context, Stream::Strikes).map(|samples| StrikeSamples::launch(&samples))
+            })
+            .resource::<DiscoverySamples>(|context: &mut C| {
+                drawn(context, Stream::Research).map(|samples| DiscoverySamples::launch(&samples))
+            })
+            .stage("apply_methods", apply_methods)
+            .within(Phase::Opening, Slot::Close)
+            .stage("open_machines", open_machines)
+            .within(Phase::Opening, Slot::Close)
+            .stage("open_stocks", open_stocks)
+            .within(Phase::Opening, Slot::Close)
+            .stage("open_projects", open_projects)
+            .within(Phase::Opening, Slot::Close)
+            .stage("call_strikes", call_strikes)
+            .within(Phase::Observation, Slot::Close)
+            .stage("require_mastered_methods", require_mastered_methods)
+            .within(Phase::Proposal, Slot::Close)
+            .stage("cap_machine_plans", cap_machine_plans)
+            .within(Phase::Proposal, Slot::Close)
+            .stage("cap_extraction_plans", cap_extraction_plans)
+            .within(Phase::Proposal, Slot::Close)
+            .stage("maintain_machines", maintain_machines)
+            .within(Phase::PhysicalClose, Slot::Open)
+            .stage("attempt_discoveries", attempt_discoveries)
+            .within(Phase::PhysicalClose, Slot::Open)
+            .stage("wear_machines", wear_machines)
+            .within(Phase::PhysicalClose, Slot::Close)
+            .stage("regrow_stocks", regrow_stocks)
+            .within(Phase::PhysicalClose, Slot::Close)
+            .stage("audit_labs", audit_labs)
+            .within(Phase::Audit, Slot::Main)
+            .stage("audit_projects", audit_projects)
+            .within(Phase::Audit, Slot::Main)
+            .stage("audit_machines", audit_machines)
+            .within(Phase::Audit, Slot::Main)
+            .stage("audit_stocks", audit_stocks)
+            .within(Phase::Audit, Slot::Main)
+            .stage("audit_strikes", audit_strikes)
+            .within(Phase::Audit, Slot::Main);
     }
 }
 
-fn research_stage<C: Hosts<Option<ResearchRuntime>>>(
-    run: fn(&ResearchRuntime, &EconomyHost<'_>) -> Result<()>,
-) -> HostStage<C> {
-    hosted_stage(move |turn: Turn<'_, Option<ResearchRuntime>>| {
-        turn.runtime
-            .iter()
-            .try_for_each(|research| run(research, &turn.world.hosted()?))
-    })
+fn running<C: Hosts<Option<ResearchRuntime>>>(context: &mut C) -> Result<&mut ResearchRuntime> {
+    context
+        .turn()
+        .runtime
+        .as_mut()
+        .context("the scenario runs no research")
+}
+
+fn drawn<C: Hosts<Option<ResearchRuntime>>>(context: &mut C, stream: Stream) -> Result<CubeTensor> {
+    let device = context.world().device.clone();
+    let day = context.world().clock.kernel_day()?;
+    running(context)?.samples(&device, day, stream)
 }
 
 impl Subsystem for ResearchRuntime {
+    fn tables(&self, _world: &World) -> Vec<TableStore> {
+        self.live.tables.to_vec()
+    }
+
     fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
         match direction {
             CopyDirection::Save => self.save_audited(&world.device),
-            CopyDirection::Restore => {
-                copy(&world.device, &self.audited, &self.state);
-                self.control.clear(&world.device);
-            }
+            CopyDirection::Restore => self.restore_audited(&world.device),
         }
         Ok(())
     }
@@ -575,7 +497,7 @@ impl Subsystem for ResearchRuntime {
 mod tests {
     use super::*;
     use bad_econ_compute::storage::layout::encode;
-    use bad_econ_domain::{Experiment, Good};
+    use bad_econ_domain::{Experiment, Identity};
     use bad_econ_world::{configuration::Configuration, layout::ActorMetadataRows};
 
     #[test]
@@ -632,7 +554,6 @@ mod tests {
         );
         actors.extend([addition]);
         let grown = runtime.with_actors(&actors)?;
-        assert_eq!(grown.header.actors as usize, actors.len());
         assert_eq!(device.readbacks.bytes(), readback);
         assert_eq!(grown.snapshot(economy)?, expected);
         assert_eq!(grown.audited_snapshot(economy)?, expected);
@@ -651,6 +572,75 @@ mod tests {
                 "{error}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn restored_labs_keep_what_each_one_consumed_of_every_good_on_gpu() -> Result<()> {
+        let scenario = Scenario::baseline(48, 42, Experiment::Baseline)?;
+        let initial = scenario.initial()?;
+        let households = initial
+            .actors
+            .iter()
+            .filter(|actor| actor.kind.is_household())
+            .map(|actor| actor.identity)
+            .collect::<Vec<_>>();
+        let labs = initial
+            .actors
+            .firm_indices()
+            .zip(households)
+            .take(3)
+            .map(|(firm, researcher)| ResearchLab {
+                methods: Vec::new(),
+                owner: initial.actors.at(firm).identity,
+                researcher,
+                discovered: 0,
+                mastered: 0,
+                permitted: 0,
+                adopted: 0,
+                consent: Consent::Granted,
+                production_requirements: 0,
+                adoption: AdoptionPolicy::Manual,
+                projects: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let config = ResearchConfig {
+            labs,
+            ..ResearchConfig::default()
+        };
+        let device = bad_econ_compute::testing::device(64)?;
+        let economy = DeviceEconomy {
+            device: &device,
+            state: &device.tensor(bytemuck::cast_slice(&encode(&initial.values))),
+            actors: &device
+                .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words()),
+            config: &Configuration::new(
+                &device,
+                &scenario,
+                &initial,
+                &bad_econ_routing::Transports,
+            ),
+        };
+        let mut saved =
+            ResearchRuntime::new(&device, &config, &scenario, &initial)?.snapshot(economy)?;
+        let consumed = |lab: usize, good: usize| (100 * lab + good + 1) as u32;
+        let first = LabState::CONSUMED * config.labs.len();
+        (0..config.labs.len()).for_each(|lab| {
+            (0..Good::COUNT).for_each(|good| {
+                saved.words[first + (lab * Good::COUNT + good) * 2] = consumed(lab, good);
+            });
+        });
+        saved.summary.consumed = std::array::from_fn(|good| {
+            (0..config.labs.len())
+                .map(|lab| u64::from(consumed(lab, good)))
+                .sum()
+        })
+        .into();
+        let restored = ResearchRuntime::restore(economy, &config, &scenario, &initial, &saved)?;
+        assert_eq!(restored.snapshot(economy)?, saved);
+        assert_eq!(restored.audited_snapshot(economy)?, saved);
+        let reader = SnapshotReader::new(&config, &saved);
+        assert_eq!(reader.lab(2)?.consumed[5], u64::from(consumed(2, 5)));
         Ok(())
     }
 }

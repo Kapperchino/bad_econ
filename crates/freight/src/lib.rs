@@ -11,3 +11,7 @@ pub use bad_econ_world::{
 };
 pub use prelude::*;
 pub use transport::railway::Railways;
+
+pub fn systems() -> bad_econ_compute::system::SystemSet {
+    bad_econ_compute::system::SystemSet::within(module_path!())
+}

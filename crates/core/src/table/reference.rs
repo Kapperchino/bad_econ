@@ -1,5 +1,8 @@
 use super::{Column, ColumnLoad, Domain, TableName};
-use bad_econ_compute::storage::{codes::Code, tiles::Words};
+use bad_econ_compute::{
+    storage::{codes::Code, tiles::Words},
+    system::Members,
+};
 use bad_econ_domain::codes::WordCode;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
@@ -23,6 +26,10 @@ impl<T: 'static> Ref<T> {
             row,
             table: comptime!(PhantomData),
         }
+    }
+
+    pub fn beside<U: 'static>(row: Ref<U>) -> Ref<T> {
+        Ref::<T>::new(row.row())
     }
 
     pub fn row(&self) -> u32 {
@@ -63,6 +70,57 @@ impl<T: 'static> Link<T> {
     pub fn target(&self) -> Ref<T> {
         Ref::<T>::new(max(self.stored, 1) - 1)
     }
+}
+
+#[derive(CubeType)]
+pub struct Unique<T: 'static> {
+    row: u32,
+    #[cube(comptime)]
+    table: PhantomData<T>,
+}
+
+super::phantom_copy!(Unique, UniqueExpand);
+
+#[cube]
+impl<T: 'static> Unique<T> {
+    pub fn assume(target: Ref<T>) -> Unique<T> {
+        Unique::<T> {
+            row: target.row(),
+            table: comptime!(PhantomData),
+        }
+    }
+
+    pub fn beside<U: 'static>(row: Unique<U>) -> Unique<T> {
+        Unique::<T>::assume(Ref::<T>::new(row.row()))
+    }
+
+    pub fn held_by(members: &Members) -> Unique<T> {
+        Unique::<T>::assume(Ref::<T>::new(members.item))
+    }
+
+    pub fn row(&self) -> u32 {
+        self.row
+    }
+
+    pub fn target(&self) -> Ref<T> {
+        Ref::<T>::new(self.row)
+    }
+}
+
+pub trait LinksTo {
+    type Target: 'static;
+}
+
+impl<T: 'static> LinksTo for Ref<T> {
+    type Target = T;
+}
+
+impl<T: 'static> LinksTo for Link<T> {
+    type Target = T;
+}
+
+impl<T: 'static> LinksTo for Unique<T> {
+    type Target = T;
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -115,6 +173,17 @@ impl<T: 'static> ColumnLoad for Link<T> {
 }
 
 #[cube]
+impl<T: 'static> ColumnLoad for Unique<T> {
+    fn load(words: &Words, at: u32) -> Unique<T> {
+        Unique::<T>::assume(Link::<T>::stored(words.get(at)).target())
+    }
+
+    fn store(words: &mut Words, at: u32, value: Unique<T>) {
+        words.set(at, value.row() + 1);
+    }
+}
+
+#[cube]
 impl ColumnLoad for Cell {
     fn load(words: &Words, at: u32) -> Cell {
         Cell::packed(words.get(at))
@@ -138,6 +207,7 @@ impl<E: WordCode> ColumnLoad for Code<E> {
 
 impl<T: TableName> Column for Ref<T> {
     const WORDS: usize = 1;
+    const LINK_BIAS: u32 = 0;
     type Host = u32;
 
     fn encode(host: u32, words: &mut Vec<u32>) {
@@ -163,6 +233,23 @@ impl<T: TableName> Column for Link<T> {
 
     fn decode(words: &[u32]) -> Option<u32> {
         words[0].checked_sub(1)
+    }
+
+    fn domain() -> Domain {
+        Domain::Links(T::NAME)
+    }
+}
+
+impl<T: TableName> Column for Unique<T> {
+    const WORDS: usize = 1;
+    type Host = u32;
+
+    fn encode(host: u32, words: &mut Vec<u32>) {
+        words.push(host + 1);
+    }
+
+    fn decode(words: &[u32]) -> u32 {
+        words[0].saturating_sub(1)
     }
 
     fn domain() -> Domain {

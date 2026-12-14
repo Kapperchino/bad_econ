@@ -1,6 +1,6 @@
 use anyhow::Result;
-use bad_econ_compute::{storage::flags::CONTROL_WORDS, testing as support};
-use bad_econ_domain::{Experiment, Identity, Scenario, finance::*, ledger::Coordinate};
+use bad_econ_compute::{Device, storage::flags::CONTROL_WORDS, system::System, testing as support};
+use bad_econ_domain::{Experiment, Identity, Scenario, finance::*};
 use bad_econ_finance::*;
 use bad_econ_world::{
     buffers::DeviceEconomy, configuration::Configuration, host::EconomyHost,
@@ -24,8 +24,20 @@ impl<'a> Economy<'a> {
             config: Configuration::new(device, &scenario, &initial, &bad_econ_routing::Transports),
             actors: device
                 .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words()),
-            control: device.empty(CONTROL_WORDS),
+            control: device.tensor(&[0; CONTROL_WORDS]),
         })
+    }
+
+    fn run<S: System>(
+        &self,
+        finance: &FinanceRuntime,
+        state: &CubeTensor,
+        day: u32,
+        system: S,
+    ) -> Result<()> {
+        let host = self.host(state, day).adopting(finance.tables(state));
+        host.run(system);
+        host.core().check()
     }
 
     fn host<'b>(&'b self, state: &'b CubeTensor, day: u32) -> EconomyHost<'b> {
@@ -43,7 +55,7 @@ fn actors(count: usize) -> Vec<FinancialActor> {
     (0..count)
         .map(|index| FinancialActor {
             identity: Identity(index as u64 + 1),
-            cash: Coordinate(index as u32),
+            row: index as u32,
             kind: FinancialActorKind::Household,
         })
         .collect()
@@ -111,7 +123,7 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
         .chain(config.initial_values())
         .collect::<Vec<_>>();
     let state = device.tensor(&words(&initial));
-    runtime.phase(&economy.host(&state, 0), FinanceStage::Lending)?;
+    economy.run(&runtime, &state, 0, issue_loans)?;
     let issued = ticks(device.read(&state)?);
     assert_eq!(issued[0], 60);
     assert_eq!(issued[layout.banks as usize], 60);
@@ -120,13 +132,13 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
         FinanceStateView::new(&config, layout, &issued, 0)?.cash + issued[0],
         120
     );
-    runtime.phase(&economy.host(&state, 1), FinanceStage::Opening)?;
-    let day_one = runtime.observe(&economy.host(&state, 1))?;
+    economy.run(&runtime, &state, 1, collect_loans)?;
+    let day_one = runtime.observe(economy.host(&state, 1))?;
     assert_eq!(day_one.principal, 40);
     assert_eq!(day_one.interest_due, 4);
-    runtime.phase(&economy.host(&state, 1), FinanceStage::Opening)?;
-    assert_eq!(runtime.observe(&economy.host(&state, 1))?, day_one);
-    runtime.phase(&economy.host(&state, 2), FinanceStage::Opening)?;
+    economy.run(&runtime, &state, 1, collect_loans)?;
+    assert_eq!(runtime.observe(economy.host(&state, 1))?, day_one);
+    economy.run(&runtime, &state, 2, collect_loans)?;
     let settled = ticks(device.read(&state)?);
     assert_eq!(settled[0], 12);
     assert_eq!(settled[layout.banks as usize], 108);
@@ -135,7 +147,7 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
         settled[layout.loan(LoanField::Status, 0)],
         LoanStatus::Repaid as u64
     );
-    assert_eq!(runtime.observe(&economy.host(&state, 2))?.principal, 0);
+    assert_eq!(runtime.observe(economy.host(&state, 2))?.principal, 0);
     assert_eq!(
         FinanceStateView::new(&config, layout, &settled, 2)?.cash + settled[0],
         120
@@ -172,7 +184,10 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
     let economy = Economy::new(&device)?;
     let runtime = FinanceRuntime::new(&device, &config, layout, &actors(4))?;
     let state = device.tensor(&words(&[0, 0, 0, 0, capacity]));
-    runtime.support(&economy.host(&state, 0))?;
+    let host = economy.host(&state, 0).adopting(runtime.tables(&state));
+    support_households().finish().run(host.core())?;
+    host.core().check()?;
+    assert_eq!(runtime.grants(&device)?, 3);
     let result = ticks(device.read(&state)?);
     let total = needs.iter().map(|&need| u128::from(need)).sum::<u128>();
     let mut prefix = 0_u128;

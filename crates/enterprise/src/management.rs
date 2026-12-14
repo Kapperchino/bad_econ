@@ -1,144 +1,112 @@
-use super::ITEM;
 use bad_econ_compute::{
     Device,
-    storage::{
-        rows::{RecordView, word_layout},
-        segments::Segmented,
-        tiles::Words,
-        words::*,
-    },
-    system::{AsBufferArg, Members, Tiling},
+    storage::{codes::code_word, layout::LOW_WORD, words::*},
 };
 use bad_econ_core::{
+    index::Partition,
     system,
-    system::{Clock, Config},
+    system::Clock,
+    table,
+    table::{Ref, Unique},
+    world::TableStore,
 };
-use bad_econ_domain::{Field, State, enterprise::EnterpriseState};
-use bad_econ_world::configuration::HomeProduction;
-use bad_econ_world::host::{Books, EconomyHost};
-use bad_econ_world::state::*;
-use bad_econ_world::tables::actor;
-use burn_wgpu::CubeTensor;
+use bad_econ_domain::{Row, State, enterprise::EnterpriseState};
+use bad_econ_world::tables::{Actor, Actors, actor};
 use cubecl::prelude::*;
-use std::collections::BTreeMap;
 
-word_layout!(
-    struct OwnerGroup {
-        owner: u32 => OWNER,
-        start: u32 => START,
-        end: u32 => END,
-    }
-);
-
-struct OwnerGroups {
-    groups: Vec<OwnerGroup>,
-    firms: Vec<u32>,
+#[table]
+pub struct Owner {
+    household: Unique<Actor>,
 }
 
-impl OwnerGroups {
-    fn new(state: &State) -> Self {
-        let owners = state.actors.firm_indices().fold(
-            BTreeMap::<u32, Vec<u32>>::new(),
-            |mut owners, index| {
-                owners
-                    .entry(state.actors.at(index).owner.word())
-                    .or_default()
-                    .push(index as u32);
-                owners
-            },
-        );
-        let headers = (owners.len() * OwnerGroup::WORDS) as u32;
-        let firms = Segmented::new(owners.values(), |firms| firms.iter().copied());
-        Self {
-            groups: owners
-                .keys()
-                .zip(&firms.segments)
-                .map(|(&owner, segment)| OwnerGroup {
-                    owner,
-                    start: headers + segment.first,
-                    end: headers + segment.end(),
-                })
-                .collect(),
-            firms: firms.entries,
-        }
-    }
-
-    fn words(&self) -> Vec<u32> {
-        bytemuck::cast_slice(&self.groups)
-            .iter()
-            .chain(&self.firms)
-            .copied()
-            .collect()
-    }
+#[table]
+pub struct OwnedFirm {
+    owner: Ref<Owner>,
+    firm: Ref<Actor>,
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct OwnerTable {
-    words: Words,
-    groups: u32,
+#[derive(Clone, Copy)]
+struct Holding {
+    owner: u32,
+    firm: u32,
 }
 
-#[cube]
-impl OwnerTable {
-    fn assign(&self, ledger: &mut Ledger<'_>, day: u32, group: u32) {
-        let config = ledger.config;
-        if group < self.groups && comptime!(config.home_production == HomeProduction::Available) {
-            let record = RecordView::at(&self.words, group as usize * OwnerGroup::WORDS);
-            let owner = record.number(OwnerGroup::OWNER);
-            let start = record.number(OwnerGroup::START);
-            let end = record.number(OwnerGroup::END);
-            let mut active = 0;
-            for offset in 0..end - start {
-                let firm = self.words.get(start + (offset + day) % (end - start));
-                let status = ledger.code::<EnterpriseState>(firm);
-                if status.is_not(EnterpriseState::Closed) && active == 0 {
-                    active = firm + 1;
-                }
-            }
-            let living = ledger.value(Field::LivingMembers, owner);
-            ledger.set(
-                Field::InvestmentFirm,
-                owner,
-                ticks(select(equal(living, zero()), 0, active), 0),
-            );
-        }
-    }
-}
-
+#[derive(Clone)]
 pub struct EnterpriseManagement {
-    groups: u32,
-    firms: CubeTensor,
-}
-
-#[system(threads)]
-#[access(
-    reads(Actor::enterprise_status, Actor::living_members),
-    writes(Actor::investment_firm)
-)]
-fn assign_owner_firms(books: Books, firms: Config<OwnerTable>, clock: Clock, members: Members) {
-    let mut ledger = Ledger::new(&books.words, &books.config);
-    firms.value.assign(&mut ledger, clock.day(), members.item);
+    owners: TableStore,
+    firms: TableStore,
 }
 
 impl EnterpriseManagement {
     pub fn new(device: &Device, state: &State) -> Self {
-        let table = OwnerGroups::new(state);
+        let holder = |firm: usize| {
+            let Row(owner) = state.actors.at(firm).owner;
+            owner as u32
+        };
+        let mut owners = state.actors.firm_indices().map(holder).collect::<Vec<_>>();
+        owners.sort_unstable();
+        owners.dedup();
+        let holdings = state
+            .actors
+            .firm_indices()
+            .map(|firm| Holding {
+                owner: owners.partition_point(|&owner| owner < holder(firm)) as u32,
+                firm: firm as u32,
+            })
+            .collect::<Vec<_>>();
         Self {
-            groups: table.groups.len() as u32,
-            firms: device.tensor(&table.words()),
+            owners: TableStore::filled::<Owner, OwnerMirror, _>(
+                device,
+                &owners,
+                |owners, row, &household| owners.set_household(row, household),
+            ),
+            firms: TableStore::filled::<OwnedFirm, OwnedFirmMirror, _>(
+                device,
+                &holdings,
+                |firms, row, holding| {
+                    firms.set_owner(row, holding.owner);
+                    firms.set_firm(row, holding.firm);
+                },
+            ),
         }
     }
 
-    pub fn assign(&self, host: &EconomyHost<'_>) {
-        if self.groups > 0 {
-            host.dispatch::<_, OwnerTable>(
-                assign_owner_firms,
-                Tiling::over(ITEM, self.groups as usize, host.device().workgroup()),
-                |_| OwnerTableLaunch {
-                    words: self.firms.buffer_arg(),
-                    groups: self.groups,
-                },
-            );
+    pub fn tables(&self) -> [TableStore; 2] {
+        [self.owners.clone(), self.firms.clone()]
+    }
+}
+
+#[system(over = Owner)]
+#[access(
+    reads(
+        household,
+        Actor::enterprise_status,
+        Actor::living_members,
+        OwnedFirm::firm
+    ),
+    writes(Actor::investment_firm),
+    index(Partition<owned_firm::owner>)
+)]
+pub fn assign_owner_firms(
+    row: OwnerRow,
+    firms: OwnedFirms,
+    actors: Actors,
+    held: Partition<owned_firm::owner>,
+    clock: Clock,
+) {
+    let owner = row.id().row();
+    let mut household = actors.claim(row.household());
+    let count = held.count(owner);
+    let mut active = 0;
+    for offset in 0..count {
+        let firm = firms
+            .at(held.nth(owner, (offset + clock.day()) % count))
+            .firm();
+        let status = actors.at(firm).enterprise_status().extract(LOW_WORD);
+        if status != code_word::<EnterpriseState>(EnterpriseState::Closed) && active == 0 {
+            active = firm.row() + 1;
         }
     }
+    let living = household.living_members();
+    household.set_investment_firm(ticks(select(equal(living, zero()), 0, active), 0));
 }

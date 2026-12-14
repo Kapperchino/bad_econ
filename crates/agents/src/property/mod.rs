@@ -8,7 +8,7 @@ use bad_econ_compute::storage::rows::RecordView;
 use bad_econ_core::{
     schedule::{Schedule, tiled},
     system,
-    system::{Config, RowId},
+    system::{Res, Resource, RowId},
 };
 use bad_econ_domain::{
     Economy, Scenario,
@@ -39,6 +39,10 @@ word_codes! {
 #[derive(CubeType, CubeLaunch)]
 struct LandIndex {
     spatial: Words,
+}
+
+impl Resource for LandIndex {
+    const NAME: &'static str = "spatial_index";
 }
 
 #[system(over = Actor)]
@@ -124,16 +128,11 @@ pub fn build_property(id: RowId, books: Books, mut control: Control) {
         Actor::used
     )
 )]
-fn consolidate_farms(
-    books: Books,
-    mut control: Control,
-    land: Config<LandIndex>,
-    members: Members,
-) {
+fn consolidate_farms(books: Books, mut control: Control, land: Res<LandIndex>, members: Members) {
     let mut economy = EconomyView::of(&books);
     consolidate(
         &mut economy,
-        &land.value.spatial,
+        &land.get().spatial,
         &mut control.words,
         &members,
     );
@@ -170,7 +169,7 @@ pub fn schedule_consolidation<C: Hosted>(schedule: &mut Schedule<C>, scenario: &
         &config.household_production,
     ) {
         schedule
-            .config::<LandIndex>(|context: &mut C| {
+            .resource::<LandIndex>(|context: &mut C| {
                 Ok(LandIndexLaunch {
                     spatial: context.world().economy.spatial.buffer_arg(),
                 })

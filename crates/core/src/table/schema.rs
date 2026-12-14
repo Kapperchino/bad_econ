@@ -26,10 +26,11 @@ pub enum Removal {
     Drop,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LinkSchema {
     pub target: &'static str,
     pub removal: Removal,
+    pub bias: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +48,13 @@ pub struct ColumnSchema {
     pub link: Option<LinkSchema>,
     pub policies: Vec<PolicyEntry>,
     pub opening: Opening,
+    pub identity: Identity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Identity {
+    None,
+    Assigned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,12 +72,18 @@ impl ColumnSchema {
             link,
             policies: Vec::new(),
             opening: Opening::Derived,
+            identity: Identity::None,
         }
     }
 
     pub fn opening(mut self) -> Self {
         self.opening = Opening::Supplied;
         self
+    }
+
+    pub fn identity(mut self) -> Self {
+        self.identity = Identity::Assigned;
+        self.opening()
     }
 
     pub fn policy<P: Policy>(mut self) -> Self {

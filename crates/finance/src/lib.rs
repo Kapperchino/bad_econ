@@ -1,41 +1,33 @@
-use bad_econ_core::schedule::{HostStage, Schedule};
-use bad_econ_world::host::EconomyHost;
-use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem, Trace, Turn, hosted_stage};
 mod bank;
 mod credit;
-mod scan;
 mod support;
-mod systems;
+mod tables;
+
+pub use bank::{audit_banks, collect_loans, issue_loans};
+pub use support::{pay_support, request_support, support_households};
+pub use tables::{
+    Bank, BankReport, BankRule, Claimant, Loan, LoanDecision, LoanTerm, SupportGrant,
+    SupportRequest, Treasury,
+};
 
 use anyhow::{Context, Result};
-pub use bad_econ_compute::storage::rows::word_layout;
-pub use bad_econ_compute::{
-    Device,
-    storage::{
-        codes::code_word,
-        flags::FaultFlags,
-        layout::{TICK_WORDS, decode},
-        words::*,
-    },
-    system::{AsBufferArg, ITEM, Tiling},
+use bad_econ_compute::{Device, storage::layout::TICK_WORDS};
+use bad_econ_core::{
+    schedule::{HostStage, Schedule, StageAccess},
+    table::{ColumnId, ColumnMarker, Extents, Storage, Table, TableName},
+    world::{TableShape, TableStore},
 };
-use bad_econ_domain::{
-    Identity, Phase,
-    codes::word_codes,
-    enumerated,
-    finance::*,
-    ledger::{Coordinate, Decision, TickLayout},
-};
-use bank::{
-    BankAuditInput, BankAuditInputLaunch, CreditInput, CreditInputLaunch, PortfolioLaunch,
-    audit_banks, collect_loans, issue_loans,
+use bad_econ_domain::{Identity, Phase, finance::*, ledger::Decision};
+use bad_econ_world::{
+    host::EconomyHost,
+    subsystem::{Hosts, Placed, Slot, Subsystem, Trace, Turn, evidence},
+    tables::Actor,
+    world::World,
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
-use std::collections::BTreeMap;
-use support::{
-    SupportNeedInput, SupportNeedInputLaunch, SupportPlanInput, SupportPlanInputLaunch,
-    SupportPostInput, SupportPostInputLaunch, measure_support_needs, plan_support, post_support,
+use std::{collections::BTreeMap, sync::Arc};
+use tables::{
+    BankRuleMirror, ClaimantMirror, LoanTermMirror, bank_report, claimant, loan_term, treasury,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,82 +39,8 @@ pub enum FinancialActorKind {
 #[derive(Clone, Copy, Debug)]
 pub struct FinancialActor {
     pub identity: Identity,
-    pub cash: Coordinate,
+    pub row: u32,
     pub kind: FinancialActorKind,
-}
-
-enumerated! {
-    #[repr(u32)]
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub(crate) enum BankTotal {
-        Reserve,
-        Principal,
-        Interest,
-        Active,
-        Overdue,
-    }
-}
-
-word_layout!(BankMeta {
-    state: u32 => STATE,
-    first_loan: u32 => FIRST_LOAN,
-    loan_count: u32 => LOAN_COUNT,
-    minimum_capital: u32 => MINIMUM_CAPITAL,
-    risk_weight: u32 => RISK_WEIGHT,
-});
-
-word_layout!(LoanMeta {
-    state: u32 => STATE,
-    cash: u32 => CASH,
-    requested: TickLayout => REQUESTED,
-    target_cash: TickLayout => TARGET_CASH,
-    first_day: u32 => FIRST_DAY,
-    term: u32 => TERM,
-    daily_rate: u32 => DAILY_RATE,
-    surplus: TickLayout => SURPLUS,
-    debt_service: TickLayout => DEBT_SERVICE,
-    service_fraction: u32 => SERVICE_FRACTION,
-    advance: u32 => ADVANCE,
-    collateral: TickLayout => COLLATERAL,
-    secured: TickLayout => SECURED,
-    consent: u32 => CONSENT,
-});
-
-word_layout!(SupportMeta {
-    cash: u32 => CASH,
-    target: TickLayout => TARGET,
-    consent: u32 => CONSENT,
-});
-
-word_layout!(PhaseOutcome {
-    faults: u32 => FAULTS,
-    events: u32 => EVENTS,
-});
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FinanceStage {
-    Opening,
-    Lending,
-    Audit,
-}
-
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LoanDecision {
-    NoEvent = 0,
-    Accepted = 1,
-    Rejected = 2,
-}
-}
-
-impl LoanDecision {
-    fn event(self) -> Option<Decision> {
-        match self {
-            Self::NoEvent => None,
-            Self::Accepted => Some(Decision::Accepted),
-            Self::Rejected => Some(Decision::Rejected),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -134,6 +52,7 @@ pub struct FinanceObservation {
     pub active_loans: u64,
     pub overdue_loans: u64,
 }
+
 impl FinanceObservation {
     pub fn cash(&self) -> Result<u64> {
         self.bank_reserves
@@ -142,22 +61,35 @@ impl FinanceObservation {
     }
 }
 
-pub struct FinanceRuntime {
-    banks: CubeTensor,
-    loans: CubeTensor,
-    support: Option<SupportProgram>,
-    scanned: CubeTensor,
-    bank_scan: scan::Scan,
-    output: CubeTensor,
-    outcomes: CubeTensor,
-    decisions: CubeTensor,
-    layout: FinanceLayout,
+struct Balances {
+    bank: TableShape,
+    loan: TableShape,
+    treasury: TableShape,
 }
 
-struct SupportProgram {
-    recipients: CubeTensor,
-    scan: scan::Scan,
-    count: usize,
+pub struct FinanceRuntime {
+    layout: FinanceLayout,
+    balances: Balances,
+    rules: TableStore,
+    reports: TableStore,
+    terms: TableStore,
+    claimants: TableStore,
+    supported: Support,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Support {
+    Absent,
+    Offered,
+}
+
+impl Support {
+    fn rows(self) -> usize {
+        match self {
+            Self::Absent => 0,
+            Self::Offered => 1,
+        }
+    }
 }
 
 impl FinanceRuntime {
@@ -167,7 +99,7 @@ impl FinanceRuntime {
         layout: FinanceLayout,
         actors: &[FinancialActor],
     ) -> Result<Self> {
-        let ids = actors
+        let identities = actors
             .iter()
             .map(|actor| actor.identity)
             .collect::<Vec<_>>();
@@ -176,302 +108,222 @@ impl FinanceRuntime {
             .filter(|actor| actor.kind == FinancialActorKind::Household)
             .map(|actor| actor.identity)
             .collect::<Vec<_>>();
-        let admitted = FinanceConfig::new(config.clone(), &ids, &households)?;
-        let expected = admitted.layout(layout.banks as usize)?;
-        let coordinates = actors
+        let admitted = FinanceConfig::new(config.clone(), &identities, &households)?;
+        let rows = actors
             .iter()
-            .map(|actor| actor.cash.0)
-            .collect::<std::collections::BTreeSet<_>>();
-        (expected == layout
-            && coordinates.len() == actors.len()
-            && coordinates
-                .iter()
-                .all(|&coordinate| coordinate < layout.banks))
+            .map(|actor| (actor.identity, actor.row))
+            .collect::<BTreeMap<_, _>>();
+        (admitted.layout(layout.banks as usize)? == layout
+            && rows.values().all(|&row| row < layout.banks))
         .then_some(())
         .context("financial coordinate layout overlaps actor resources")?;
-        let actor_map = actors
-            .iter()
-            .map(|actor| (actor.identity, actor.cash.0))
-            .collect::<BTreeMap<_, _>>();
-        let banks = admitted
-            .banks
-            .iter()
-            .enumerate()
-            .map(|(index, bank)| {
-                let loans = admitted.loans_of(bank.identity);
-                BankMeta {
-                    state: layout.banks + index as u32,
-                    first_loan: loans.start as u32,
-                    loan_count: loans.len() as u32,
-                    minimum_capital: bank.minimum_capital,
-                    risk_weight: bank.risk_weight,
-                }
-            })
-            .collect::<Vec<_>>();
-        let loans = admitted
-            .loans
-            .iter()
-            .enumerate()
-            .map(|(index, loan)| LoanMeta {
-                state: layout.loans + index as u32,
-                cash: actor_map[&loan.borrower],
-                requested: loan.requested.into(),
-                target_cash: loan.target_cash.into(),
-                first_day: loan.first_day,
-                term: loan.term,
-                daily_rate: loan.daily_rate,
-                surplus: loan.surplus.into(),
-                debt_service: loan.debt_service.into(),
-                service_fraction: loan.service_fraction,
-                advance: loan.advance,
-                collateral: loan.collateral.into(),
-                secured: loan.secured.into(),
-                consent: loan.consent.into(),
-            })
-            .collect::<Vec<_>>();
-        let support = admitted.support.as_ref().map(|support| {
-            let recipients = support
-                .recipients
-                .iter()
-                .map(|recipient| SupportMeta {
-                    cash: actor_map[&recipient.household],
-                    target: recipient.target_cash.into(),
-                    consent: recipient.consent.into(),
-                })
-                .collect::<Vec<_>>();
-            SupportProgram {
-                recipients: device.record_tensor(&recipients),
-                scan: scan::Scan::new(device, recipients.len(), 1),
-                count: recipients.len(),
-            }
-        });
-        let recipients = support.as_ref().map_or(0, |program| program.count);
-        let channels = BankTotal::ALL.len();
-        let scratch = recipients.max(banks.len() * channels).max(1) * TICK_WORDS;
-        let bank_scan = scan::Scan::new(device, banks.len(), channels);
-        let support_words = support.as_ref().map_or(0, |program| program.scan.words());
+        let recipients = admitted
+            .support
+            .as_ref()
+            .map_or(&[][..], |support| &support.recipients);
+        let extents = Extents::default();
         Ok(Self {
-            banks: device.record_tensor(&banks),
-            loans: device.record_tensor(&loans),
-            scanned: device.empty(bank_scan.words().max(support_words)),
-            bank_scan,
-            output: device.empty(scratch + 4 * TICK_WORDS),
-            outcomes: device.empty(
-                banks
-                    .len()
-                    .max((recipients + 1).div_ceil(device.workgroup() as usize))
-                    * PhaseOutcome::WORDS,
-            ),
-            decisions: device.empty(loans.len().max(1)),
             layout,
-            support,
+            balances: Balances {
+                bank: TableShape::of::<Bank>(&extents),
+                loan: TableShape::of::<Loan>(&extents),
+                treasury: TableShape::of::<Treasury>(&extents),
+            },
+            rules: TableStore::filled::<BankRule, BankRuleMirror, _>(
+                device,
+                &admitted.banks,
+                |rules, row, bank| {
+                    rules.set_minimum_capital(row, bank.minimum_capital);
+                    rules.set_risk_weight(row, bank.risk_weight);
+                },
+            ),
+            reports: TableStore::new(
+                device,
+                Arc::new(BankReport::schema()),
+                &Extents::default(),
+                admitted.banks.len(),
+            ),
+            terms: TableStore::filled::<LoanTerm, LoanTermMirror, _>(
+                device,
+                &admitted.loans,
+                |terms, row, loan| {
+                    let bank = admitted
+                        .banks
+                        .partition_point(|bank| bank.identity < loan.bank);
+                    terms.set_bank(row, bank as u32);
+                    terms.set_borrower(row, rows[&loan.borrower]);
+                    terms.set_requested(row, loan.requested);
+                    terms.set_target_cash(row, loan.target_cash);
+                    terms.set_first_day(row, loan.first_day);
+                    terms.set_term(row, loan.term);
+                    terms.set_daily_rate(row, loan.daily_rate);
+                    terms.set_surplus(row, loan.surplus);
+                    terms.set_debt_service(row, loan.debt_service);
+                    terms.set_service_fraction(row, loan.service_fraction);
+                    terms.set_advance(row, loan.advance);
+                    terms.set_collateral(row, loan.collateral);
+                    terms.set_secured(row, loan.secured);
+                    terms.set_consent(row, loan.consent.into());
+                },
+            ),
+            claimants: TableStore::filled::<Claimant, ClaimantMirror, _>(
+                device,
+                recipients,
+                |claimants, row, recipient| {
+                    claimants.set_household(row, rows[&recipient.household]);
+                    claimants.set_target(row, recipient.target_cash);
+                    claimants.set_consent(row, recipient.consent.into());
+                },
+            ),
+            supported: match admitted.support {
+                Some(_) => Support::Offered,
+                None => Support::Absent,
+            },
         })
     }
 
-    fn check_state(&self, state: &CubeTensor) -> Result<()> {
-        (state.meta.shape()[0] >= self.layout.end as usize * TICK_WORDS)
-            .then_some(())
-            .context("financial state buffer is incomplete")
-    }
-
-    fn portfolio(&self) -> PortfolioLaunch {
-        PortfolioLaunch {
-            banks: self.banks.buffer_arg(),
-            loans: self.loans.buffer_arg(),
-            outcomes: self.outcomes.buffer_arg(),
-            count: self.layout.bank_count() as u32,
-            loan_count: self.layout.loan_count() as u32,
-        }
-    }
-
-    fn credit(&self) -> CreditInputLaunch {
-        CreditInputLaunch {
-            portfolio: self.portfolio(),
-            decisions: self.decisions.buffer_arg(),
-        }
-    }
-
-    pub fn phase(&self, host: &EconomyHost<'_>, stage: FinanceStage) -> Result<usize> {
-        self.check_state(host.economy().state)?;
-        let device = host.device();
-        let tiling = Tiling::over(ITEM, self.layout.bank_count(), device.workgroup());
-        match stage {
-            FinanceStage::Opening => {
-                host.dispatch::<_, CreditInput>(collect_loans, tiling, |_| self.credit())
-            }
-            FinanceStage::Lending => {
-                host.dispatch::<_, CreditInput>(issue_loans, tiling, |_| self.credit())
-            }
-            FinanceStage::Audit => {
-                host.dispatch::<_, BankAuditInput>(audit_banks, tiling, |_| BankAuditInputLaunch {
-                    portfolio: self.portfolio(),
-                    totals: self.scanned.buffer_arg(),
-                })
-            }
-        }
-        self.events(device, self.layout.bank_count())
-    }
-
-    fn events(&self, device: &Device, items: usize) -> Result<usize> {
-        let words = device.read_range(&self.outcomes, 0, items * PhaseOutcome::WORDS)?;
-        let outcomes = words.chunks_exact(PhaseOutcome::WORDS);
-        let faults = outcomes
-            .clone()
-            .fold(0, |faults, outcome| faults | outcome[PhaseOutcome::FAULTS]);
-        FaultFlags::new(faults)?.into_result()?;
-        Ok(outcomes
-            .map(|outcome| outcome[PhaseOutcome::EVENTS] as usize)
-            .sum())
-    }
-
-    pub fn support(&self, host: &EconomyHost<'_>) -> Result<usize> {
-        self.check_state(host.economy().state)?;
-        self.support
-            .as_ref()
-            .map_or(Ok(0), |program| self.distribute(host, program))
-    }
-
-    fn distribute(&self, host: &EconomyHost<'_>, program: &SupportProgram) -> Result<usize> {
-        let device = host.device();
-        let workgroup = device.workgroup();
-        let count = program.count;
-        let groups = (count + 1).div_ceil(workgroup as usize);
-        host.dispatch::<_, SupportNeedInput>(
-            measure_support_needs,
-            Tiling::over(ITEM, count, workgroup),
-            |_| SupportNeedInputLaunch {
-                recipients: program.recipients.buffer_arg(),
-                needs: self.scanned.buffer_arg(),
-                count: count as u32,
-            },
-        );
-        self.scan(host, &program.scan)?;
-        host.dispatch::<_, SupportPlanInput>(
-            plan_support,
-            Tiling::over(ITEM, groups * workgroup as usize, workgroup),
-            |_| SupportPlanInputLaunch {
-                recipients: program.recipients.buffer_arg(),
-                scanned: self.scanned.buffer_arg(),
-                output: self.output.buffer_arg(),
-                outcomes: self.outcomes.buffer_arg(),
-                count: count as u32,
-                treasury: self.layout.treasury,
-            },
-        );
-        let events = self.events(device, groups)?;
-        host.dispatch::<_, SupportPostInput>(
-            post_support,
-            Tiling::over(ITEM, count + 1, workgroup),
-            |_| SupportPostInputLaunch {
-                recipients: program.recipients.buffer_arg(),
-                output: self.output.buffer_arg(),
-                count: count as u32,
-                treasury: self.layout.treasury,
-            },
-        );
-        Ok(events)
-    }
-
-    fn scan(&self, host: &EconomyHost<'_>, plan: &scan::Scan) -> Result<&CubeTensor> {
-        plan.run(host, &self.scanned)?.into_result()?;
-        Ok(&self.scanned)
-    }
-
-    pub fn observe(&self, host: &EconomyHost<'_>) -> Result<FinanceObservation> {
-        self.phase(host, FinanceStage::Audit)?;
-        let device = host.device();
-        let state = host.economy().state;
-        let totals = self.scan(host, &self.bank_scan)?;
-        let total = |channel: BankTotal| match self.layout.bank_count() {
-            0 => Ok(0),
-            count => read_tick(device, totals, channel as usize * count + count - 1),
+    pub fn tables(&self, state: &CubeTensor) -> Vec<TableStore> {
+        let held = |shape: &TableShape, first: u32, rows: usize| {
+            TableStore::within(
+                shape,
+                state.clone(),
+                Storage { owner: Actor::NAME },
+                first as usize * TICK_WORDS,
+                rows,
+            )
         };
-        let bank_reserves = total(BankTotal::Reserve)?;
-        let principal = total(BankTotal::Principal)?;
-        let interest_due = total(BankTotal::Interest)?;
-        let active_loans = total(BankTotal::Active)?;
-        let overdue_loans = total(BankTotal::Overdue)?;
-        let support_treasury = self
-            .support
-            .as_ref()
-            .map(|_| read_tick(device, state, self.layout.treasury as usize))
-            .transpose()?
-            .unwrap_or(0);
+        vec![
+            held(
+                &self.balances.bank,
+                self.layout.banks,
+                self.layout.bank_count(),
+            ),
+            held(
+                &self.balances.loan,
+                self.layout.loans,
+                self.layout.loan_count(),
+            ),
+            held(
+                &self.balances.treasury,
+                self.layout.treasury,
+                self.supported.rows(),
+            ),
+            self.rules.clone(),
+            self.reports.clone(),
+            self.terms.clone(),
+            self.claimants.clone(),
+        ]
+    }
+
+    pub fn observe(&self, host: EconomyHost<'_>) -> Result<FinanceObservation> {
+        let tables = self.tables(host.economy().state);
+        let host = host.adopting(tables);
+        host.run(audit_banks);
+        let totals = host.core().sum_columns(&[
+            bank_report::reserve::ID,
+            bank_report::principal::ID,
+            bank_report::interest::ID,
+            bank_report::active::ID,
+            bank_report::overdue::ID,
+            treasury::balance::ID,
+        ])?;
+        host.core().check()?;
         Ok(FinanceObservation {
-            bank_reserves,
-            support_treasury,
-            principal,
-            interest_due,
-            active_loans,
-            overdue_loans,
+            bank_reserves: totals.total::<bank_report::reserve>()?,
+            support_treasury: totals.total::<treasury::balance>()?,
+            principal: totals.total::<bank_report::principal>()?,
+            interest_due: totals.total::<bank_report::interest>()?,
+            active_loans: totals.total::<bank_report::active>()?,
+            overdue_loans: totals.total::<bank_report::overdue>()?,
         })
     }
 
     pub fn decisions(&self, device: &Device) -> Result<Vec<Decision>> {
-        match self.layout.loan_count() {
-            0 => Ok(Vec::new()),
-            count => device
-                .read_range(&self.decisions, 0, count)?
-                .into_iter()
-                .filter_map(|word| {
-                    LoanDecision::try_from(word)
-                        .map(LoanDecision::event)
-                        .transpose()
-                })
-                .collect(),
-        }
+        column::<loan_term::decision>(device, &self.terms)?
+            .into_iter()
+            .filter_map(|word| {
+                LoanDecision::try_from(word)
+                    .map(LoanDecision::event)
+                    .transpose()
+            })
+            .collect()
+    }
+
+    pub fn grants(&self, device: &Device) -> Result<usize> {
+        Ok(column::<claimant::granted>(device, &self.claimants)?
+            .chunks_exact(TICK_WORDS)
+            .filter(|amount| amount.iter().any(|&word| word > 0))
+            .count())
     }
 }
 
-fn read_tick(device: &Device, tensor: &CubeTensor, coordinate: usize) -> Result<u64> {
-    decode(&device.read_range(tensor, coordinate * TICK_WORDS, TICK_WORDS)?)
-        .into_iter()
-        .next()
-        .context("missing financial tick")
+fn column<C: ColumnMarker>(device: &Device, table: &TableStore) -> Result<Vec<u32>> {
+    let span = table.layout.span(C::ID);
+    match table.rows {
+        0 => Ok(Vec::new()),
+        rows => device.read_range(
+            &table.buffer,
+            span.start as usize * table.stride,
+            rows * span.words as usize,
+        ),
+    }
 }
 
-impl Subsystem for FinanceRuntime {}
+impl Subsystem for FinanceRuntime {
+    fn tables(&self, world: &World) -> Vec<TableStore> {
+        FinanceRuntime::tables(self, &world.economy.state)
+    }
+}
 
 type FinanceTurn<'a> = Turn<'a, Option<FinanceRuntime>>;
 
-impl FinanceRuntime {
-    pub fn schedule<C: Hosts<Option<Self>>>(schedule: &mut Schedule<C>) {
-        schedule
-            .stage("collect_loans", lending_stage(FinanceStage::Opening))
-            .within(Phase::Opening, Slot::Open);
-        schedule
-            .stage("issue_loans", lending_stage(FinanceStage::Lending))
-            .within(Phase::Proposal, Slot::Open);
-        schedule
-            .stage(
-                "support_households",
-                hosted_stage(|turn: FinanceTurn<'_>| {
-                    turn.runtime.iter().try_for_each(|finance| {
-                        let grants = finance.support(&turn.world.hosted()?)?;
-                        turn.evidence.events += grants;
-                        if let Trace::Record = turn.trace {
-                            turn.evidence
-                                .decisions
-                                .extend(std::iter::repeat_n(Decision::Accepted, grants));
-                        }
-                        Ok(())
-                    })
-                }),
-            )
-            .within(Phase::ProvisionPurchase, Slot::Open);
-    }
+fn reporting<C: Hosts<Option<FinanceRuntime>>>(
+    column: ColumnId,
+    decisions: fn(&FinanceRuntime, &Device) -> Result<Vec<Decision>>,
+) -> HostStage<C> {
+    HostStage::new(
+        StageAccess::reading([column]).touching([evidence()]),
+        move |context: &mut C| {
+            let turn: FinanceTurn<'_> = context.turn();
+            turn.runtime.iter().try_for_each(|finance| {
+                let made = decisions(finance, &turn.world.device)?;
+                turn.evidence.events += made.len();
+                if let Trace::Record = turn.trace {
+                    turn.evidence.decisions.extend(made);
+                }
+                Ok(())
+            })
+        },
+    )
 }
 
-fn lending_stage<C: Hosts<Option<FinanceRuntime>>>(stage: FinanceStage) -> HostStage<C> {
-    hosted_stage(move |turn: FinanceTurn<'_>| {
-        turn.runtime.iter().try_for_each(|finance| {
-            turn.evidence.events += finance.phase(&turn.world.hosted()?, stage)?;
-            if let Trace::Record = turn.trace {
-                turn.evidence
-                    .decisions
-                    .extend(finance.decisions(&turn.world.device)?);
-            }
-            Ok(())
-        })
-    })
+fn granted(finance: &FinanceRuntime, device: &Device) -> Result<Vec<Decision>> {
+    Ok(vec![Decision::Accepted; finance.grants(device)?])
+}
+
+impl FinanceRuntime {
+    pub fn schedule<C: Hosts<Option<Self>>>(schedule: &mut Schedule<C>, config: &FinanceConfig) {
+        schedule
+            .stage("collect_loans", collect_loans)
+            .within(Phase::Opening, Slot::Open)
+            .stage(
+                "report_collections",
+                reporting(loan_term::decision::ID, Self::decisions),
+            )
+            .within(Phase::Opening, Slot::Open)
+            .stage("issue_loans", issue_loans)
+            .within(Phase::Proposal, Slot::Open)
+            .stage(
+                "report_lending",
+                reporting(loan_term::decision::ID, Self::decisions),
+            )
+            .within(Phase::Proposal, Slot::Open);
+        config.support.iter().for_each(|_| {
+            schedule
+                .stage("support_households", support_households())
+                .within(Phase::ProvisionPurchase, Slot::Open)
+                .stage("report_support", reporting(claimant::granted::ID, granted))
+                .within(Phase::ProvisionPurchase, Slot::Open);
+        });
+    }
 }

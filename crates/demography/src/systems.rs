@@ -16,7 +16,7 @@ use bad_econ_compute::{
 };
 use bad_econ_core::{
     system,
-    system::{Clock, Config, RowId},
+    system::{Clock, Config, Res, ResMut, RowId},
 };
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
@@ -67,7 +67,7 @@ use cubecl::prelude::*;
 pub(super) fn observe_households(
     id: RowId,
     books: Books,
-    registry: Config<HouseholdRegistry>,
+    registry: ResMut<HouseholdRegistry>,
     clock: Clock,
 ) {
     HouseholdDay::new(&books, &registry.value, clock.day(), id.row)
@@ -97,7 +97,7 @@ pub(super) fn observe_households(
 pub(super) fn plan_household_diets(
     id: RowId,
     books: Books,
-    registry: Config<HouseholdRegistry>,
+    registry: ResMut<HouseholdRegistry>,
     clock: Clock,
 ) {
     HouseholdDay::new(&books, &registry.value, clock.day(), id.row)
@@ -130,17 +130,11 @@ pub(super) fn plan_household_diets(
 pub(super) fn assess_food_requirements(
     id: RowId,
     books: Books,
-    registry: Config<HouseholdRegistry>,
+    registry: ResMut<HouseholdRegistry>,
     clock: Clock,
 ) {
     HouseholdDay::new(&books, &registry.value, clock.day(), id.row)
         .require_food(comptime!(registry.value.model));
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct MortalityInput {
-    pub registry: HouseholdRegistry,
-    pub samples: Samples,
 }
 
 #[system(over = Actor)]
@@ -177,13 +171,14 @@ pub(super) fn age_people(
     id: RowId,
     books: Books,
     mut control: Control,
-    input: Config<MortalityInput>,
+    registry: ResMut<HouseholdRegistry>,
+    samples: Res<Samples>,
     clock: Clock,
 ) {
-    HouseholdDay::new(&books, &input.value.registry, clock.day(), id.row).age_people(
+    HouseholdDay::new(&books, &registry.value, clock.day(), id.row).age_people(
         &mut control.words,
         &books.actors,
-        &input.value.samples,
+        samples.get(),
     );
 }
 
@@ -242,13 +237,14 @@ pub(super) fn age_cohorts(
     id: RowId,
     books: Books,
     mut control: Control,
-    input: Config<MortalityInput>,
+    registry: ResMut<HouseholdRegistry>,
+    samples: Res<Samples>,
 ) {
     cohorts::advance(
         &mut Ledger::new(&books.words, &books.config),
         &books.actors,
-        &input.value.registry.policy,
-        &input.value.samples,
+        &registry.value.policy,
+        samples.get(),
         &mut control.words,
         id.row,
     );

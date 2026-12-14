@@ -16,6 +16,7 @@ use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
 };
+use bad_econ_core::system::Resource;
 use bad_econ_domain::{
     Economy, Field, Good, HousingState,
     codes::word_codes,
@@ -335,6 +336,11 @@ pub(super) struct HouseholdRegistry {
     pub births: Words,
     #[cube(comptime)]
     pub model: PopulationModel,
+}
+
+impl Resource for HouseholdRegistry {
+    const NAME: &'static str = "household_registry";
+    const BINDINGS: usize = 8;
 }
 
 #[derive(CubeType)]

@@ -27,7 +27,7 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::codes::{KernelActorKind, code_word};
 use bad_econ_compute::{
     storage::words::*,
-    system::{AsBufferArg, Binder, ITEM, ITEMS, Members, RECORD_WORD, Tiling, word_count},
+    system::{AsBufferArg, Binder, ITEMS, Members, Tiling, word_count},
 };
 use bad_econ_domain::{
     ActorKind, Field, Good, MOVING_FARE,
