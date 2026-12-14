@@ -150,26 +150,19 @@ impl<'a> Settlement<'a> {
     }
 
     pub fn inherit(&self, state: &mut State, actor: usize) -> Result<()> {
-        let identity = state.actors.at(actor).identity;
-        let heir = self.successors.get(&actor).copied();
         match (
             state.get(Field::LivingMembers, actor),
             state.get(Field::EstateSettled, actor),
         ) {
             (0, status) if status != u64::from(EstateStatus::Transferred) => {
-                self.settle_estate(state, actor, identity, heir)
+                self.settle_estate(state, actor)
             }
             _ => Ok(()),
         }
     }
 
-    fn settle_estate(
-        &self,
-        state: &mut State,
-        actor: usize,
-        identity: Identity,
-        heir: Option<usize>,
-    ) -> Result<()> {
+    fn settle_estate(&self, state: &mut State, actor: usize) -> Result<()> {
+        let heir = self.successors.get(&actor).copied();
         let status = match heir {
             Some(_) => EstateStatus::AwaitingSettlement,
             None => EstateStatus::Unclaimed,
@@ -184,6 +177,7 @@ impl<'a> Settlement<'a> {
                     u64::from(EstateStatus::Transferred),
                 );
                 state.set(Field::InvestmentFirm, actor, 0);
+                let identity = state.actors.at(actor).identity;
                 let successor = state.actors.at(receiver).identity;
                 state
                     .ownership
@@ -336,12 +330,16 @@ impl Freight {
                 })
             })
     }
-}
 
-#[derive(Clone, Copy)]
-enum FreightParty {
-    Liquidating,
-    Receiving,
+    fn post(&self, state: &mut State, actor: usize) {
+        state.set(Field::Transit, actor, self.total);
+        state.set(Field::RoadFreight, actor, self.awaiting);
+        state.set(
+            Field::CartagePayable,
+            actor,
+            self.payable - state.get(Field::DeliveryEscrow, actor),
+        );
+    }
 }
 
 fn settle_freight(
@@ -349,33 +347,18 @@ fn settle_freight(
     scenario: &Scenario,
     firm: usize,
     receiver: usize,
-    actor: usize,
 ) -> Result<()> {
-    let party = match actor == firm {
-        true => FreightParty::Liquidating,
-        false => FreightParty::Receiving,
-    };
-    let freight = Freight::recount(state, scenario, actor)?;
-    state.set(Field::Transit, actor, freight.total);
-    state.set(Field::RoadFreight, actor, freight.awaiting);
-    match party {
-        FreightParty::Liquidating => {
-            let deposit = state.get(Field::DeliveryEscrow, firm);
-            let transferred = deposit.saturating_sub(freight.payable);
-            state.set(Field::DeliveryEscrow, firm, deposit - transferred);
-            state.set(
-                Field::DeliveryEscrow,
-                receiver,
-                add(state.get(Field::DeliveryEscrow, receiver), transferred)?,
-            );
-        }
-        FreightParty::Receiving => (),
-    }
+    let freight = Freight::recount(state, scenario, firm)?;
+    let deposit = state.get(Field::DeliveryEscrow, firm);
+    let transferred = deposit.saturating_sub(freight.payable);
+    state.set(Field::DeliveryEscrow, firm, deposit - transferred);
     state.set(
-        Field::CartagePayable,
-        actor,
-        freight.payable - state.get(Field::DeliveryEscrow, actor),
+        Field::DeliveryEscrow,
+        receiver,
+        add(state.get(Field::DeliveryEscrow, receiver), transferred)?,
     );
+    freight.post(state, firm);
+    Freight::recount(state, scenario, receiver)?.post(state, receiver);
     Ok(())
 }
 
@@ -404,9 +387,7 @@ fn liquidate(
                 state.set(column, receiver, add(state.get(column, receiver), amount)?);
                 anyhow::Ok(())
             })?;
-            [firm, receiver]
-                .into_iter()
-                .try_for_each(|actor| settle_freight(state, scenario, firm, receiver, actor))
+            settle_freight(state, scenario, firm, receiver)
         })
 }
 
@@ -461,7 +442,7 @@ fn invest(state: &mut State, index: &SettlementSites, investor: usize, firm: usi
             .context("investment shares are missing")? -= 1;
     }
     let ownership = Ownership::new(Ownership {
-        firm: state.actors.at(firm).identity,
+        firm: identity,
         shares: combined
             .into_iter()
             .filter(|(_, units)| *units > 0)

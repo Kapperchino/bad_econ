@@ -25,16 +25,8 @@ pub struct Group {
 
 #[cube]
 impl Group {
-    pub fn over(unit: u32, width: u32, item: u32, group: u32, #[comptime] mode: LaneMode) -> Group {
-        Group {
-            members: Members {
-                unit,
-                width,
-                item,
-                group,
-            },
-            mode,
-        }
+    pub fn over(members: Members, #[comptime] mode: LaneMode) -> Group {
+        Group { members, mode }
     }
 
     pub fn lane(&self) -> u32 {
@@ -81,22 +73,15 @@ impl Group {
         }
     }
 
-    pub fn broadcast(&self, value: u32) -> u32 {
-        self.sum(select(self.leader(), value, 0u32))
-    }
-
     pub fn min_by(&self, key: u32, id: u32) -> Winner {
-        let best = self.minimum(key);
-        let winner = self.minimum(select(key == best, id, u32::MAX));
-        Winner {
-            key: best,
-            id: winner,
-            own: key == best && id == winner,
-        }
+        self.winner(self.minimum(key), key, id)
     }
 
     pub fn max_by(&self, key: u32, id: u32) -> Winner {
-        let best = self.maximum(key);
+        self.winner(self.maximum(key), key, id)
+    }
+
+    fn winner(&self, best: u32, key: u32, id: u32) -> Winner {
         let winner = self.minimum(select(key == best, id, u32::MAX));
         Winner {
             key: best,
@@ -108,14 +93,6 @@ impl Group {
 
 impl SystemParam for Group {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        let place = unit.place();
-        Group::__expand_over(
-            unit.scope,
-            place.lane,
-            place.width,
-            place.thread,
-            place.item,
-            unit.lane_mode,
-        )
+        Group::__expand_over(unit.scope, Members::fetch(unit), unit.lane_mode)
     }
 }

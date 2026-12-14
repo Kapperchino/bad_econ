@@ -1,4 +1,3 @@
-mod allocation;
 mod audit;
 mod claims;
 mod clearing;

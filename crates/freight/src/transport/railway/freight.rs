@@ -10,26 +10,20 @@ use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_world::host::{Books, Control};
 
-pub const FREIGHT_RESOURCE_WORDS: usize = 11;
-pub const FREIGHT_ACCOUNT_WORDS: usize = 11;
-pub const FREIGHT_BOOKING_WORDS: usize = 12;
+pub const FREIGHT_BOOKING_WORDS: usize = BookingWords::WORDS;
 pub const FREIGHT_QUEUE_WORDS: usize = 2;
-pub const FREIGHT_CLAIM_WORDS: usize = 5;
+pub const FREIGHT_CLAIM_WORDS: usize = ClaimWords::WORDS;
 pub const FREIGHT_CLAIM_SORT_WORDS: usize = 2;
-pub const FREIGHT_DISPATCH_WORDS: usize = 24;
-pub const FREIGHT_PROGRESS_WORDS: usize = 5;
-pub const FREIGHT_FUSED_WORDS: usize = 9;
-pub(crate) const FREIGHT_SHARE_WORDS: usize = 7;
+pub const FREIGHT_PROGRESS_WORDS: usize = ProgressWords::WORDS;
 const FREIGHT_SHARE_BUDGET: usize = 1 << 22;
 const FREIGHT_SHARE_CHUNKS: usize = 64;
-pub const FREIGHT_TALLY_WORDS: usize = FREIGHT_SHARE_CHUNKS;
 
 pub(crate) fn freight_share_chunks(keys: usize) -> usize {
-    (FREIGHT_SHARE_BUDGET / (keys.max(1) * FREIGHT_SHARE_WORDS)).clamp(1, FREIGHT_SHARE_CHUNKS)
+    (FREIGHT_SHARE_BUDGET / (keys.max(1) * ShareWords::WORDS)).clamp(1, FREIGHT_SHARE_CHUNKS)
 }
 
 pub fn freight_share_words(keys: usize) -> usize {
-    freight_share_chunks(keys) * keys.max(1) * FREIGHT_SHARE_WORDS
+    freight_share_chunks(keys) * keys.max(1) * ShareWords::WORDS
 }
 
 word_layout!(pub struct ResourceWords {
@@ -89,7 +83,7 @@ pub const DISPATCH_WORDS: usize = DispatchSlot::ALL.len() * DispatchSlot::WORDS;
 word_layout!(pub(super) struct FreightProgress {
     counters: ProgressWords => COUNTERS,
     dispatches: [u32; DISPATCH_WORDS] => DISPATCHES,
-    tallies: [u32; FREIGHT_TALLY_WORDS] => TALLIES,
+    tallies: [u32; FREIGHT_SHARE_CHUNKS] => TALLIES,
 });
 
 pub const RESOURCE_WORDS: usize = ResourceWords::WORDS;
@@ -99,16 +93,9 @@ pub const CLAIM_COUNT: usize = ProgressWords::CLAIM_COUNT;
 pub const CLAIM_CURSOR: usize = ProgressWords::CLAIM_CURSOR;
 
 const _: () = assert!(
-    ResourceWords::WORDS == FREIGHT_RESOURCE_WORDS
-        && AccountWords::WORDS == FREIGHT_ACCOUNT_WORDS
-        && ClaimWords::WORDS == FREIGHT_CLAIM_WORDS
-        && BookingWords::WORDS == FREIGHT_BOOKING_WORDS
-        && ShareWords::WORDS == FREIGHT_SHARE_WORDS
-        && ShareWords::PRIMARY_OVERFLOW == ShareWords::PRIMARY + 2
+    ShareWords::PRIMARY_OVERFLOW == ShareWords::PRIMARY + 2
         && ShareWords::SECONDARY_OVERFLOW == ShareWords::SECONDARY + 2
-        && ProgressWords::WORDS == FREIGHT_PROGRESS_WORDS
         && FreightProgress::COUNTERS == 0
-        && DISPATCH_WORDS == FREIGHT_DISPATCH_WORDS + FREIGHT_FUSED_WORDS
 );
 
 enumerated! {
@@ -159,10 +146,10 @@ use dispatch::{
     AdmissionTerms, AdmissionTermsLaunch, FreightParticipants, admit_bookings, admit_claims,
     queue_bookings,
 };
-pub use dispatch::{FreightLaunch, ResourceSelection, launch_buffered};
+pub use dispatch::{FreightLaunch, launch_buffered};
 pub use storage::{
-    ClaimPreparation, ClaimStorage, ClaimWork, freight_buffers, prepare_market_claims,
-    reserve_active_market, reserve_claims_for_replay, reserve_market_claims, updated_buffers,
+    ClaimStorage, ClaimWork, freight_buffers, prepare_market_claims, reserve_active_market,
+    reserve_claims_for_replay, reserve_market_claims, updated_buffers,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use storage::{claim_tensors, prepare_claims};
@@ -182,6 +169,23 @@ pub enum Stage {
     Commit,
     Release,
     Accounts,
+}
+
+impl Stage {
+    fn kernels(self) -> &'static [KernelStage] {
+        match self {
+            Self::Snapshot => &[KernelStage::Snapshot],
+            Self::Initialize => &[KernelStage::Initialize, KernelStage::Queue],
+            Self::Propose => &[KernelStage::Propose, KernelStage::Fold(SharePhase::Claims)],
+            Self::CountClaims => &[KernelStage::CountClaims, KernelStage::ClaimTotal],
+            Self::EmitClaims => &[KernelStage::EmitClaims],
+            Self::Resolve => &[KernelStage::Resolve],
+            Self::Commit => &[KernelStage::Commit, KernelStage::Fold(SharePhase::Commit)],
+            Self::Release => &[KernelStage::Release],
+            Self::Accounts => &[KernelStage::Accounts],
+            Self::Queue | Self::AdmitClaims | Self::SortClaims => &[],
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -240,45 +244,6 @@ impl RetryRole {
         match (phase, execution.wave()) {
             (SharePhase::Commit, Wave::Initial) => Self::Scatter,
             _ => Self::Idle,
-        }
-    }
-}
-
-impl KernelStage {
-    fn followups(self) -> &'static [KernelStage] {
-        match self {
-            Self::Initialize => &[Self::Queue],
-            Self::Propose => &[Self::Fold(SharePhase::Claims)],
-            Self::Commit => &[Self::Fold(SharePhase::Commit)],
-            Self::CountClaims => &[Self::ClaimTotal],
-            _ => &[],
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum StageRoute {
-    Kernel(KernelStage),
-    Queue,
-    AdmitClaims,
-    SortClaims,
-}
-
-impl From<Stage> for StageRoute {
-    fn from(stage: Stage) -> Self {
-        match stage {
-            Stage::Snapshot => Self::Kernel(KernelStage::Snapshot),
-            Stage::Initialize => Self::Kernel(KernelStage::Initialize),
-            Stage::Queue => Self::Queue,
-            Stage::Propose => Self::Kernel(KernelStage::Propose),
-            Stage::CountClaims => Self::Kernel(KernelStage::CountClaims),
-            Stage::AdmitClaims => Self::AdmitClaims,
-            Stage::EmitClaims => Self::Kernel(KernelStage::EmitClaims),
-            Stage::SortClaims => Self::SortClaims,
-            Stage::Resolve => Self::Kernel(KernelStage::Resolve),
-            Stage::Commit => Self::Kernel(KernelStage::Commit),
-            Stage::Release => Self::Kernel(KernelStage::Release),
-            Stage::Accounts => Self::Kernel(KernelStage::Accounts),
         }
     }
 }
@@ -401,8 +366,6 @@ struct FreightMarket {
     parameters: FreightParameters,
     #[cube(comptime)]
     fusion: DispatchFusion,
-    #[cube(comptime)]
-    resource_selection: ResourceSelection,
     #[cube(comptime)]
     execution: Execution,
 }

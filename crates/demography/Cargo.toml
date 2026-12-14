@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 testing = ["bad_econ_agents/testing"]
 
@@ -19,7 +22,6 @@ burn-wgpu.workspace = true
 bytemuck.workspace = true
 cubecl.workspace = true
 cubek.workspace = true
-serde.workspace = true
 
 [dev-dependencies]
 bad_econ_compute = { workspace = true, features = ["testing"] }

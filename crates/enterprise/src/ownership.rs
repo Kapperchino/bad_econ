@@ -1,4 +1,4 @@
-use super::{ITEM, RECORD_WORD, firm_reserve, word_count};
+use super::{ITEM, RECORD_WORD, firm_reserve, shares::SHARE_UNITS, word_count};
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
@@ -106,34 +106,28 @@ impl OwnershipRuntime {
         let accounts = state
             .ownership
             .iter()
-            .try_fold(Vec::new(), |accounts, ownership| {
-                let firm = actors
-                    .actor(ownership.firm)
-                    .context("missing ownership firm")?;
-                ownership
-                    .shares
-                    .iter()
-                    .try_fold(accounts, |mut accounts, share| {
-                        accounts.push(ShareAccount {
-                            firm,
-                            household: actors
-                                .actor(share.household)
-                                .context("missing shareholder")?,
-                            units: share.units,
-                        });
-                        anyhow::Ok(accounts)
+            .flat_map(|ownership| {
+                ownership.shares.iter().map(|share| {
+                    Ok(ShareAccount {
+                        firm: actors
+                            .actor(ownership.firm)
+                            .context("missing ownership firm")?,
+                        household: actors
+                            .actor(share.household)
+                            .context("missing shareholder")?,
+                        units: share.units,
                     })
-            })?;
-        let index = share_index(&accounts, state.actors.len())?;
-        let shares = accounts
-            .iter()
-            .map(|account| {
-                Ok(DistributionShare {
-                    firm: u32::try_from(account.firm)?,
-                    units: account.units,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let index = share_index(&accounts, state.actors.len())?;
+        let shares = accounts
+            .iter()
+            .map(|account| DistributionShare {
+                firm: account.firm as u32,
+                units: account.units,
+            })
+            .collect::<Vec<_>>();
         Ok(Self {
             payments: device.empty(shares.len().max(1) * PaymentRecord::WORDS),
             shares: device.tensor(bytemuck::cast_slice(&shares)),
@@ -202,10 +196,6 @@ struct ShareAccounts {
 
 #[cube]
 impl ShareAccounts {
-    fn entry(&self, index: u32) -> u32 {
-        self.entries.get(index)
-    }
-
     fn firm(&self, entry: u32) -> u32 {
         self.shares.get(
             entry * comptime!(DistributionShare::WORDS as u32)
@@ -296,15 +286,14 @@ fn payment(
         minimum(profit, positive(cash, reserve)),
         config.distribution_rate,
         POLICY_SCALE,
-    );
-    amount.faults.record(control);
-    let payment = ratio(amount.value, units, 1_000_000);
-    payment.faults.record(control);
-    let estate = ledger.value(Field::EstateSettled, beneficiary);
+    )
+    .record(control);
+    let payment = ratio(amount, units, SHARE_UNITS).record(control);
     select(
-        estate.extract(0usize) == code_word::<EstateStatus>(EstateStatus::Unclaimed),
+        ledger.number(Field::EstateSettled, beneficiary)
+            == code_word::<EstateStatus>(EstateStatus::Unclaimed),
         zero(),
-        payment.value,
+        payment,
     )
 }
 
@@ -315,32 +304,14 @@ fn distribute(ledger: &mut Ledger<'_>, accounts: &ShareAccounts, actor: u32, con
     if actor < ledger.config.actors && start < end {
         let mut total = zero();
         for index in start..end {
-            let accrued = plus(total, accounts.payment(accounts.entry(index)));
-            accrued.faults.record(control);
-            total = accrued.value;
+            total = plus(total, accounts.payment(accounts.entries.get(index))).record(control);
         }
         let cash = ledger.value(Field::Cash, actor);
-        ledger.set(
-            Field::Cash,
-            actor,
-            account_balance(
-                cash,
-                total,
-                accounts.firm(accounts.entry(start)),
-                actor,
-                control,
-            ),
-        );
+        let balance = if accounts.firm(accounts.entries.get(start)) == actor {
+            minus(cash, total)
+        } else {
+            plus(cash, total).record(control)
+        };
+        ledger.set(Field::Cash, actor, balance);
     }
-}
-
-#[cube]
-fn account_balance(cash: Ticks, total: Ticks, firm: u32, actor: u32, control: &mut [u32]) -> Ticks {
-    let mut balance = minus(cash, total);
-    if firm != actor {
-        let credited = plus(cash, total);
-        credited.faults.record(control);
-        balance = credited.value;
-    }
-    balance
 }

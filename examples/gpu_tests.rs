@@ -303,9 +303,7 @@ fn main() -> Result<ExitCode> {
         .iter()
         .map(|executable| listed(executable))
         .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+        .concat();
     let timings = Timings::load(&arguments.times)?;
     let shards = balanced(cases.clone(), arguments.shards, &timings);
     let output = arguments.output.as_path();

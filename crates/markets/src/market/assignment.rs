@@ -1,10 +1,10 @@
 use super::{
     demand::FoodSearchResult,
-    indexing,
+    eligibility::{Stock, discoverable},
+    exchange::brokerage::Introductions,
     posting::Postings,
     proposals::MarketProposal,
-    search::exchange::brokerage::Introductions,
-    search::{BuyerDemand, SearchColumn, index::Supply as Stock, mark_order},
+    search::{BuyerDemand, SearchColumn, mark_order},
     work::MarketWork,
 };
 use crate::{configuration::Configuration, *};
@@ -764,7 +764,7 @@ fn list_shops(mut books: Books, mut input: Config<ShopInput>, members: Members) 
         let mut shown = false;
         let mut stocked = false;
         let economy = EconomyView::of(&books);
-        if indexing::discoverable(
+        if discoverable(
             &input.value.tables,
             &economy,
             &input.value.parameters,
@@ -931,9 +931,8 @@ fn load_wave(
             &mut input.value.proposals,
             &input.value.requests,
             &mut input.value.successes,
-            &mut control.words,
             &input.value.parameters,
-            &books.config,
+            books.config.actors,
             buyer,
             &order,
         );
@@ -945,25 +944,12 @@ fn place_order(
     proposals: &mut Words,
     requests: &Words,
     successes: &mut [u32],
-    control: &mut [u32],
     parameters: &EconomyParameters,
-    config: &EconomyConfig,
+    actors: u32,
     buyer: u32,
     order: &MarketProposal,
 ) {
-    let actors = config.actors;
     order.store(proposals, buyer);
-    if comptime!(market::search::exchange::brokered(parameters.market))
-        && order.peer != NO_ACTOR
-        && buyer >= config.first_firm
-        && routing::networked(config)
-        && routing::may_book(
-            config,
-            &routing::Delivery::new(buyer, order.peer, order.trip),
-        )
-    {
-        control[flags::NETWORK_BOOKING_WORD] = 1;
-    }
     mark_order(
         actors,
         requests,
@@ -1178,9 +1164,8 @@ fn name_sellers(
             &mut input.value.proposals,
             &input.value.requests,
             &mut input.value.successes,
-            &mut control.words,
             &input.value.parameters,
-            &books.config,
+            books.config.actors,
             buyer,
             &order,
         );

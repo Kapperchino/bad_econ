@@ -2,7 +2,8 @@ use crate::{
     EconomyConfig,
     shape::StoredColumn,
     tables::{
-        Actor, Firm, account_column, actor, field_column, firm, history_column, retail_column,
+        Actor, Firm, account_column, actor, field_column, field_columns, firm, history_column,
+        retail_column,
     },
 };
 use bad_econ_compute::storage::{
@@ -17,7 +18,6 @@ use bad_econ_domain::{
     BASE_FIELDS, CommercialAccount, Field, Good, GoodAccount, RetailAccount, RetailHistory,
 };
 use cubecl::prelude::*;
-use std::cmp::Ordering;
 
 const MEMBERS: usize = 8;
 
@@ -37,61 +37,17 @@ impl ColumnSet {
     }
 
     fn family(field: Field) -> Self {
-        let family: &[Field] = match field {
-            Field::FirstInput => &[Field::FirstInput, Field::SecondInput],
-            Field::FirstInputCost => &[Field::FirstInputCost, Field::SecondInputCost],
-            Field::BasicFirstInput => &[Field::BasicFirstInput, Field::BasicSecondInput],
-            Field::LaborMinutes => &[
-                Field::LaborMinutes,
-                Field::InputTicks,
-                Field::OutputTicks,
-                Field::FirstInput,
-                Field::SecondInput,
-            ],
-            Field::BasicLaborMinutes => &[
-                Field::BasicLaborMinutes,
-                Field::BasicInputTicks,
-                Field::BasicOutputTicks,
-                Field::BasicFirstInput,
-                Field::BasicSecondInput,
-            ],
-            Field::Infants => &[
-                Field::Infants,
-                Field::Children,
-                Field::YoungAdults,
-                Field::OlderAdults,
-                Field::Seniors,
-            ],
-            Field::FemaleInfants => &[
-                Field::FemaleInfants,
-                Field::FemaleChildren,
-                Field::FemaleYoungAdults,
-                Field::FemaleOlderAdults,
-                Field::FemaleSeniors,
-            ],
-            Field::CohortBirths => &[
-                Field::CohortBirths,
-                Field::BackgroundDeaths,
-                Field::OccupationalDeaths,
-                Field::FamineDeaths,
-                Field::ColdDeaths,
-                Field::CohortFamineExposure,
-                Field::CohortColdExposure,
-            ],
-            Field::BackgroundDeaths => &[
-                Field::BackgroundDeaths,
-                Field::OccupationalDeaths,
-                Field::FamineDeaths,
-                Field::ColdDeaths,
-            ],
-            _ => std::slice::from_ref(&field),
+        let last = match field {
+            Field::FirstInput | Field::LaborMinutes => Field::SecondInput,
+            Field::FirstInputCost => Field::SecondInputCost,
+            Field::BasicFirstInput | Field::BasicLaborMinutes => Field::BasicSecondInput,
+            Field::Infants => Field::Seniors,
+            Field::FemaleInfants => Field::FemaleSeniors,
+            Field::CohortBirths => Field::CohortColdExposure,
+            Field::BackgroundDeaths => Field::ColdDeaths,
+            field => field,
         };
-        Self::new(
-            &family
-                .iter()
-                .map(|&field| field_column(field))
-                .collect::<Vec<_>>(),
-        )
+        Self::new(&field_columns()[field as usize..=last as usize])
     }
 
     fn columns(self) -> Vec<ColumnId> {
@@ -199,20 +155,21 @@ impl LedgerField {
     pub fn retail(config: &EconomyConfig, good: u32, #[comptime] account: RetailAccount) -> Self {
         let columns = comptime!(ColumnSet::new(&[retail_column(account)]));
         let goods = comptime!(Good::COUNT as u32);
-        match comptime!((account as u32).cmp(&(RetailAccount::SoldFinal as u32))) {
-            Ordering::Equal => Self::everyone(config, config.firm_tail + good - 1, columns),
-            Ordering::Less => Self::firms(
-                config
-                    .shape()
-                    .firms(config.brokerages() + comptime!(account as u32) * goods + good - 1),
-                columns,
-            ),
-            Ordering::Greater => Self::firms(
-                config
-                    .shape()
-                    .firms(config.brokerages() + comptime!(account as u32 - 1) * goods + good - 1),
-                columns,
-            ),
+        match comptime!(account) {
+            RetailAccount::SoldFinal => {
+                Self::everyone(config, config.firm_tail + good - 1, columns)
+            }
+            _ => {
+                let block = comptime!(
+                    account as u32 - u32::from(account as u32 > RetailAccount::SoldFinal as u32)
+                );
+                Self::firms(
+                    config
+                        .shape()
+                        .firms(config.brokerages() + block * goods + good - 1),
+                    columns,
+                )
+            }
         }
     }
 

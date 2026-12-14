@@ -2,10 +2,7 @@ use crate::road::{rate, waiting_field};
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::random::mix,
-    parallel::{
-        Reduction,
-        scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
-    },
+    parallel::scatter::{ScatterGroups, ScatterSlots},
     system::{AsBufferArg, ITEMS, Members, Tiling},
 };
 use bad_econ_core::{
@@ -127,10 +124,9 @@ struct Shifts {
 
 impl Shifts {
     fn idle(host: &EconomyHost<'_>) -> Self {
-        Self {
-            carters: zeroed(host, host.config().cartage_accounts.meta.num_elements()),
-            fleet: zeroed(host, 1),
-        }
+        let carters = host.config().cartage_accounts.meta.num_elements();
+        let [carters, fleet] = [carters, 1].map(|keys| ScatterGroups::none(host.device(), keys));
+        Self { carters, fleet }
     }
 
     fn worked(host: &EconomyHost<'_>, clients: usize, book: &TradeBook) -> Self {
@@ -162,8 +158,7 @@ impl Shifts {
                 hauled: hauled.buffer_arg(),
             },
         );
-        let shifts = groups(host, rows, carters);
-        let fleet = groups(host, rows, 1);
+        let [shifts, fleet] = [carters, 1].map(|keys| ScatterGroups::new(device, rows, keys));
         host.dispatch::<_, ShareInput>(
             share_fares,
             Tiling::whole(ITEMS, rows, device.workgroup()),
@@ -179,8 +174,8 @@ impl Shifts {
             },
         );
         Self {
-            carters: summed(host, &shifts, carters),
-            fleet: summed(host, &fleet, 1),
+            carters: shifts.sums(device),
+            fleet: fleet.sums(device),
         }
     }
 
@@ -203,11 +198,12 @@ impl Shifts {
 }
 
 fn needed(host: &EconomyHost<'_>, loads: &StreamStore) -> CubeTensor {
+    let device = host.device();
     let clients = loads.capacity;
-    let totals = groups(host, clients, 1);
+    let totals = ScatterGroups::new(device, clients, 1);
     host.dispatch::<_, NeedInput>(
         total_needs,
-        Tiling::whole(ITEMS, clients, host.device().workgroup()),
+        Tiling::whole(ITEMS, clients, device.workgroup()),
         |_| NeedInputLaunch {
             flags: loads.flags().buffer_arg(),
             records: loads.records().buffer_arg(),
@@ -215,39 +211,12 @@ fn needed(host: &EconomyHost<'_>, loads: &StreamStore) -> CubeTensor {
             totals: totals.buffer.buffer_arg(),
         },
     );
-    summed(host, &totals, 1)
+    totals.sums(device)
 }
 
-fn zeroed(host: &EconomyHost<'_>, keys: usize) -> CubeTensor {
-    let totals = host.device().empty(2 * keys);
-    host.device().clear(&totals);
-    totals
-}
-
-fn groups(host: &EconomyHost<'_>, rows: usize, keys: usize) -> ScatterGroups {
-    ScatterGroups::over(
-        host.device().empty(ScatterGroups::words(rows, keys)),
-        rows,
-        keys,
-    )
-}
-
-fn summed(host: &EconomyHost<'_>, groups: &ScatterGroups, keys: usize) -> CubeTensor {
-    let totals = zeroed(host, keys);
-    groups.reduce(
-        host.device(),
-        Folds {
-            first: Reduction::Sum,
-            second: Reduction::Sum,
-        },
-        ScatterSink::Pair,
-        &totals,
-        SinkOffsets {
-            primary: 0,
-            secondary: 0,
-        },
-    );
-    totals
+#[cube]
+fn turn(actor: u32, seed: u32, day: u32) -> u32 {
+    mix(actor ^ mix(seed ^ day)) >> comptime!(u32::BITS - TURN_BITS)
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -291,8 +260,7 @@ fn list_loads(
                     owner: client,
                     home: input.value.towns.get(input.value.grid.cell_at(x, y)),
                     node: 0u32,
-                    rank: mix(client ^ mix(input.value.seed ^ clock.day()))
-                        >> comptime!(u32::BITS - TURN_BITS),
+                    rank: turn(client, input.value.seed, clock.day()),
                     access: 1u32,
                     limit: comptime!(HIGHEST_FEE),
                     rate: 0u32,
@@ -398,8 +366,7 @@ fn list_carts(books: Books, mut input: Config<CartInput>, clock: Clock, members:
                     kind: 0u32,
                     home: input.value.towns.get(input.value.grid.cell_at(x, y)),
                     node: 0u32,
-                    rank: mix(driver ^ mix(input.value.seed ^ clock.day()))
-                        >> comptime!(u32::BITS - TURN_BITS),
+                    rank: turn(driver, input.value.seed, clock.day()),
                     price: 0u32,
                     x,
                     y,
@@ -555,7 +522,7 @@ fn carry(
                     minimum(divide(funds, rate), ticks(minutes / effort, 0)),
                 );
                 let fee = times(load, rate).record(control);
-                let slot = config.delivery_column(good - 1, (day + days) % config.ring);
+                let slot = LedgerField::shipment(config, good - 1, (day + days) % config.ring);
                 economy.ledger.increase_at(control, slot, client, load);
                 economy.ledger.set_at(field, client, minus(order, load));
                 waiting = minus(waiting, load);
@@ -634,7 +601,7 @@ fn share_fares(books: Books, mut input: Config<ShareInput>, members: Members) {
             books.actors.distance(driver, trade.claim),
             books.config.commute_speed,
         ) * comptime!(COMMUTE_LEGS);
-        let slots = ScatterSlots::new(0u32, input.value.trade_count);
+        let slots = ScatterSlots::new(input.value.trade_count);
         slots.store(
             &mut input.value.shifts,
             row,
@@ -670,7 +637,7 @@ fn total_needs(mut input: Config<NeedInput>, members: Members) {
                 .amount
                 .extract(LOW_WORD);
         }
-        ScatterSlots::new(0u32, input.value.clients).store(
+        ScatterSlots::new(input.value.clients).store(
             &mut input.value.totals,
             client,
             0u32,

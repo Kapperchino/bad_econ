@@ -1,5 +1,5 @@
 use super::layout::{HIGH_WORD, LOW_WORD};
-use super::words::{Ticks, ticks};
+use super::words::{Ticks, native, ticks};
 use cubecl::prelude::*;
 use cubecl::tile::procedural::MemoryValues;
 use cubecl::tile::{Dimension, Tile};
@@ -75,11 +75,7 @@ impl RowMut {
     }
 
     pub fn set_number(&mut self, #[comptime] field: usize, value: u32) {
-        let mut view = self.window.view_mut::<u32, Const<1>>();
-        view.write_checked(
-            coordinates(0u32, field as u32),
-            Vector::<u32, Const<1>>::cast_from(value),
-        );
+        put(&mut self.window, coordinates(0u32, field as u32), value);
     }
 
     pub fn set_amount(&mut self, #[comptime] field: usize, value: Ticks) {
@@ -100,8 +96,7 @@ impl CellMut {
     }
 
     pub fn set(&mut self, value: u32) {
-        let mut view = self.window.view_mut::<u32, Const<1>>();
-        view.write_checked(coordinate(0u32), Vector::<u32, Const<1>>::cast_from(value));
+        put(&mut self.window, coordinate(0u32), value);
     }
 }
 
@@ -128,12 +123,11 @@ impl TileWindow {
     }
 
     fn write(&mut self, at: u32, value: u32) {
-        let mut view = self.tile.view_mut::<u32, Const<1>>();
-        view.write_checked(coordinate(at), Vector::<u32, Const<1>>::cast_from(value));
+        put(&mut self.tile, coordinate(at), value);
     }
 }
 
-#[allow(dead_code, clippy::large_enum_variant)]
+#[allow(dead_code)]
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
 enum Backing {
@@ -191,7 +185,6 @@ impl Words {
         }
     }
 
-    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> u32 {
         self.len
     }
@@ -204,18 +197,13 @@ impl Words {
         }
     }
 
-    pub fn rebase(&mut self, start: u32, len: u32) {
-        self.base += start;
-        self.len = len;
-    }
-
     pub fn get(&self, index: u32) -> u32 {
         let value = self.backing.read(self.base + index);
         select(index < self.len, value, 0u32)
     }
 
     pub fn wide(&self, index: u32) -> u64 {
-        u64::cast_from(self.get(index)) | (u64::cast_from(self.get(index + 1)) << 32)
+        native(self.amount(index))
     }
 
     pub fn amount(&self, index: u32) -> Ticks {

@@ -7,6 +7,7 @@ use crate::{
         codes::Code,
         flags::{FaultFlags, KernelFaults},
         tiles::{Row, RowMut},
+        words::native,
     },
     system,
     system::{AsBufferArg, Config, Members, Partitioning, Tiling, dispatch},
@@ -24,54 +25,18 @@ use cubek::reduce::{
     kernels::{Reduce, ReduceElements, ReduceKernel, ReduceKernelHeuristic, ReduceOpStrategy},
 };
 
-enum ReductionPlanes {
-    Available,
-    Unavailable,
-}
-
-impl ReductionPlanes {
-    fn new(device: &Device, elements: ReduceElements) -> Self {
-        let supported_types = [elements.input, elements.accumulator, elements.out]
-            .iter()
-            .all(|dtype| {
-                matches!(
-                    dtype,
-                    ElemType::Float(FloatKind::F32) | ElemType::UInt(UIntKind::U32)
-                )
-            });
-        match supported_types && device.capabilities.plane_ops == PlaneOps::Supported {
-            true => Self::Available,
-            false => Self::Unavailable,
-        }
-    }
-
-    fn strategy(self) -> ReduceOpStrategy {
-        match self {
-            Self::Available => ReduceOpStrategy::Heuristic(ReduceKernelHeuristic::Tile),
-            Self::Unavailable => ReduceOpStrategy::Specific(ReduceKernel::Unit),
-        }
-    }
-}
-
-struct ReductionShape {
-    output: Vec<usize>,
-    length: usize,
-    elements: usize,
-}
-
-impl ReductionShape {
-    fn new(input: &TensorHandle, axis: usize) -> Result<Self> {
-        let mut output = input.shape().to_vec();
-        let length = *output
-            .get(axis)
-            .context("reduction axis exceeds tensor rank")?;
-        output[axis] = 1;
-        let elements = output.iter().product();
-        Ok(Self {
-            output,
-            length,
-            elements,
-        })
+fn reduction_strategy(device: &Device, elements: ReduceElements) -> ReduceOpStrategy {
+    let supported_types = [elements.input, elements.accumulator, elements.out]
+        .iter()
+        .all(|dtype| {
+            matches!(
+                dtype,
+                ElemType::Float(FloatKind::F32) | ElemType::UInt(UIntKind::U32)
+            )
+        });
+    match supported_types && device.capabilities.plane_ops == PlaneOps::Supported {
+        true => ReduceOpStrategy::Heuristic(ReduceKernelHeuristic::Tile),
+        false => ReduceOpStrategy::Specific(ReduceKernel::Unit),
     }
 }
 
@@ -112,30 +77,31 @@ pub fn reduce(
     operation: ReduceOperation,
     reduced: Reduced,
 ) -> Result<TensorHandle> {
-    let shape = ReductionShape::new(input, axis)?;
+    let mut shape = input.shape().to_vec();
+    let length = *shape
+        .get(axis)
+        .context("reduction axis exceeds tensor rank")?;
+    shape[axis] = 1;
+    let count = shape.iter().product::<usize>();
     let dtype = reduced.elem_type();
     let elements = ReduceElements {
         input: input.dtype,
         accumulator: dtype,
         out: dtype,
     };
-    let output = match (shape.length, shape.elements) {
+    let output = match (length, count) {
         (0, _) | (_, 0) => {
             let bytes = reduced.identity(operation).to_le_bytes();
-            let values = bytes[..dtype.size()].repeat(shape.elements.max(1));
-            TensorHandle::new_contiguous(
-                shape.output,
-                device.client.create_from_slice(&values),
-                dtype,
-            )
+            let values = bytes[..dtype.size()].repeat(count.max(1));
+            TensorHandle::new_contiguous(shape, device.client.create_from_slice(&values), dtype)
         }
         _ => {
             let output = TensorHandle::new_contiguous(
-                shape.output,
-                device.client.empty(shape.elements * dtype.size()),
+                shape,
+                device.client.empty(count * dtype.size()),
                 dtype,
             );
-            Reduce::new(ReductionPlanes::new(device, elements).strategy()).execute(
+            Reduce::new(reduction_strategy(device, elements)).execute(
                 &device.client,
                 input.clone().binding(),
                 output.clone().binding(),
@@ -282,11 +248,8 @@ fn total_wide_lanes(input: Config<SumInput>, space: &Partitioning) {
         for unit in &group {
             if (unit.origin(ELEMENT) as u32) < input.count {
                 let halves = Row::of(&sums.at(&unit), SUM_WORD);
-                let low = u64::cast_from(halves.number(0usize))
-                    | (u64::cast_from(halves.number(1usize)) << 32);
-                let carried = u64::cast_from(halves.number(2usize))
-                    | (u64::cast_from(halves.number(3usize)) << 32);
-                let high = carried + (low >> 32);
+                let low = native(halves.amount(0usize));
+                let high = native(halves.amount(2usize)) + (low >> 32);
                 let mut total = RowMut::of(output.at(&unit));
                 total.set_number(0usize, u32::cast_from(low));
                 total.set_number(1usize, u32::cast_from(high));

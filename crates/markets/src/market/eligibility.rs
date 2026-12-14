@@ -1,5 +1,8 @@
 use crate::*;
-use bad_econ_domain::enterprise::EnterpriseModel;
+use bad_econ_domain::{
+    RetailAccount,
+    enterprise::{EnterpriseModel, EnterpriseState},
+};
 pub use bad_econ_world::columns::{TradeFields, trade_stock_field};
 
 #[cube]
@@ -22,7 +25,7 @@ pub(crate) fn reserve(
         held = economy.ledger.value(Field::GrainReserve, actor);
     }
     if pricing::merchant(&economy.ledger, actor) {
-        let available = market::search::exchange::capacity(&economy.ledger, actor);
+        let available = market::exchange::capacity(&economy.ledger, actor);
         let stock = economy
             .ledger
             .good_value(GoodAccount::Inventory, good, actor);
@@ -49,6 +52,29 @@ pub(crate) fn supplier(economy: &EconomyView<'_>, actor: u32, good: u32) -> bool
     }
 }
 
+#[derive(CubeType, Clone, Copy)]
+pub(crate) struct Stock {
+    pub quote: u32,
+    pub available: Ticks,
+    pub offered: bool,
+}
+
+#[cube]
+impl Stock {
+    pub fn new(tables: &MarketTables, economy: &EconomyView<'_>, actor: u32, good: u32) -> Self {
+        let terms = TradeFields::new(&economy.actors, economy.ledger.config, actor, good);
+        let available = positive(
+            economy.ledger.value_at(terms.stock, actor),
+            reserve(tables, economy, actor, good),
+        );
+        Stock {
+            quote: economy.ledger.number_at(terms.price, actor),
+            available,
+            offered: supplier(economy, actor, good) && !equal(available, zero()),
+        }
+    }
+}
+
 #[cube]
 pub(crate) fn offers(
     tables: &MarketTables,
@@ -59,7 +85,9 @@ pub(crate) fn offers(
     supplier(economy, actor, good)
         && lt(
             reserve(tables, economy, actor, good),
-            economy.ledger.value_at(trade_stock_field(economy.ledger.config, good), actor),
+            economy
+                .ledger
+                .value_at(trade_stock_field(economy.ledger.config, good), actor),
         )
 }
 
@@ -120,5 +148,67 @@ pub(crate) fn household_purchase(
         MarketFlag::Consumer(_) | MarketFlag::Household => true,
         MarketFlag::Input(_) => actors.kind(buyer).is_household(),
         _ => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum Listing {
+    Shops,
+    Producers,
+    Suppliers,
+}
+
+impl Listing {
+    fn of(market: MarketFlag, stores: StoreNetwork) -> Self {
+        match (market, stores) {
+            (MarketFlag::Consumer(_) | MarketFlag::Household, StoreNetwork::Separate) => {
+                Self::Shops
+            }
+            (MarketFlag::Input(InputMarket::Construction), _) => Self::Producers,
+            _ => Self::Suppliers,
+        }
+    }
+}
+
+#[cube]
+pub(super) fn discoverable(
+    tables: &MarketTables,
+    economy: &EconomyView<'_>,
+    parameters: &EconomyParameters,
+    firm: u32,
+) -> bool {
+    let good = parameters.traded_good();
+    let distributor = pricing::merchant(&economy.ledger, firm);
+    let k = economy.actors.kind(firm);
+    let trading = economy
+        .ledger
+        .code::<EnterpriseState>(firm)
+        .before(EnterpriseState::Liquidating);
+    let producer = !k.is_household() && k.bits() == good && trading;
+    match comptime!(Listing::of(
+        parameters.market,
+        economy.ledger.config.store_network
+    )) {
+        Listing::Shops => pricing::shop(&economy.ledger, firm) && trading,
+        Listing::Producers => producer && !distributor,
+        Listing::Suppliers => {
+            producer
+                || offers(tables, economy, firm, good)
+                || (distributor
+                    && ((firm + parameters.day + good)
+                        .is_multiple_of(economy.ledger.config.retail_rotation)
+                        || !equal(
+                            economy.ledger.value_at(
+                                LedgerField::retail(
+                                    economy.ledger.config,
+                                    good,
+                                    comptime!(RetailAccount::Demand),
+                                ),
+                                firm,
+                            ),
+                            zero(),
+                        ))
+                    && trading)
+        }
     }
 }

@@ -1,6 +1,6 @@
 use super::layout::NO_ACTOR;
 use bad_econ_domain::codes::WordCode;
-use bad_econ_domain::{ActorKind, Field, Good, GoodAccount, enterprise::EnterpriseState};
+use bad_econ_domain::{ActorKind, Good, enterprise::EnterpriseState};
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
@@ -32,14 +32,6 @@ pub fn max_word() -> u32 {
 #[cube]
 pub fn assigned_row(assignment: u32) -> u32 {
     max(assignment, 1) - 1
-}
-
-#[cube]
-pub fn good_column(#[comptime] account: GoodAccount, good: u32) -> u32 {
-    match comptime!(account) {
-        GoodAccount::Inventory => good,
-        _ => comptime!(account.first_column() as u32) + good - 1,
-    }
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -124,9 +116,4 @@ impl Code<ActorKind> {
     pub fn produces_staple(&self) -> bool {
         self.produces(Good::Grain) || self.produces(Good::Flour) || self.produces(Good::Bread)
     }
-}
-
-#[cube]
-pub fn field_word(#[comptime] field: Field) -> u32 {
-    comptime!(field as u32)
 }

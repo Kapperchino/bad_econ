@@ -1,14 +1,14 @@
 use super::{
     ScanMode,
-    bits::next_power_of_two,
+    bits::{next_power_of_two, pack_pair, pair_high, pair_low},
     scan_prefix,
     search::{SortedProbe, SortedProbeExpand, partition_point},
     sort::sort_pairs,
-    workgroup::{Reduction, TreeStorage, TreeStorageExpand, WorkgroupTree, combine},
+    workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree},
 };
 use crate::{
     Device,
-    storage::{tiles::Words, words::ceildiv},
+    storage::tiles::Words,
     system,
     system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
@@ -25,65 +25,21 @@ const CHUNK_ENTRIES: u32 = 1024;
 const CELLS: u32 = STEP_TILES * BUCKET;
 const MIN_SORT: u32 = 32;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub struct Folds {
-    pub first: Reduction,
-    pub second: Reduction,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum ScatterSink {
-    Complement,
-    Pair,
-    Counts,
-    CountsAndKept,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SinkOffsets {
-    pub primary: u32,
-    pub secondary: u32,
-}
-
-#[cube]
-fn initial(#[comptime] fold: Reduction) -> u32 {
-    match comptime!(fold) {
-        Reduction::Sum => 0u32.runtime(),
-        Reduction::Minimum => u32::MAX.runtime(),
-        Reduction::Maximum => 0u32.runtime(),
-    }
-}
-
 #[derive(CubeType, Clone, Copy)]
 pub struct ScatterSlots {
-    base: u32,
     items: u32,
 }
 
 #[cube]
 impl ScatterSlots {
-    pub fn new(base: u32, items: u32) -> ScatterSlots {
-        ScatterSlots { base, items }
+    pub fn new(items: u32) -> ScatterSlots {
+        ScatterSlots { items }
     }
 
     pub fn store(&self, words: &mut Words, item: u32, key: u32, first: u32, second: u32) {
-        words.set(self.base + item, key + 1);
-        words.set(self.base + self.items + item, first);
-        words.set(self.base + 2 * self.items + item, second);
-    }
-
-    pub fn clear(&self, words: &mut Words, item: u32) {
-        words.set(self.base + item, 0u32);
-    }
-
-    pub fn publish(&self, words: &mut [u32], item: u32, key: u32, first: u32, second: u32) {
-        words[(self.base + item) as usize] = key + 1;
-        words[(self.base + self.items + item) as usize] = first;
-        words[(self.base + 2 * self.items + item) as usize] = second;
-    }
-
-    pub fn withdraw(&self, words: &mut [u32], item: u32) {
-        words[(self.base + item) as usize] = 0u32;
+        words.set(item, key + 1);
+        words.set(self.items + item, first);
+        words.set(2 * self.items + item, second);
     }
 }
 
@@ -125,13 +81,6 @@ impl ScatterLayout {
     }
 }
 
-#[cube]
-pub fn scatter_words(items: u32, keys: u32) -> u32 {
-    let tiles = ceildiv(max(items, 1), comptime!(TILE));
-    let buckets = ceildiv(max(keys, 1), comptime!(BUCKET));
-    3 * max(items, 1) + 3 * tiles * comptime!(TILE) + tiles + (buckets + 1) * tiles
-}
-
 pub struct ScatterGroups {
     pub buffer: CubeTensor,
     items: usize,
@@ -147,27 +96,27 @@ impl ScatterGroups {
         keys.max(1).div_ceil(BUCKET as usize)
     }
 
-    pub fn words(items: usize, keys: usize) -> usize {
+    fn words(items: usize, keys: usize) -> usize {
         let tiles = Self::tiles(items);
         3 * items.max(1) + 3 * tiles * TILE as usize + tiles + (Self::buckets(keys) + 1) * tiles
     }
 
-    pub fn over(buffer: CubeTensor, items: usize, keys: usize) -> Self {
+    pub fn new(device: &Device, items: usize, keys: usize) -> Self {
         Self {
-            buffer,
+            buffer: device.empty(Self::words(items, keys)),
             items: items.max(1),
             keys: keys.max(1),
         }
     }
 
-    pub fn reduce(
-        &self,
-        device: &Device,
-        folds: Folds,
-        sink: ScatterSink,
-        output: &CubeTensor,
-        offsets: SinkOffsets,
-    ) {
+    pub fn none(device: &Device, keys: usize) -> CubeTensor {
+        let sums = device.empty(2 * keys.max(1));
+        device.clear(&sums);
+        sums
+    }
+
+    pub fn sums(&self, device: &Device) -> CubeTensor {
+        let sums = device.empty(2 * self.keys);
         let tiles = Self::tiles(self.items);
         let buckets = Self::buckets(self.keys);
         dispatch::<_, ScatterInput>(
@@ -179,7 +128,6 @@ impl ScatterGroups {
                 items: self.items as u32,
                 tiles: tiles as u32,
                 buckets: buckets as u32,
-                folds,
                 mode: ScanMode::new(device),
             },
         );
@@ -189,17 +137,14 @@ impl ScatterGroups {
             Tiling::whole(ITEMS, buckets * LANES as usize, LANES),
             |_| CombineInputLaunch {
                 words: self.buffer.buffer_arg(),
-                output: output.buffer_arg(),
+                sums: sums.buffer_arg(),
                 items: self.items as u32,
                 tiles: tiles as u32,
                 keys: self.keys as u32,
-                primary: offsets.primary,
-                secondary: offsets.secondary,
-                folds,
-                sink,
                 mode: ScanMode::new(device),
             },
         );
+        sums
     }
 }
 
@@ -209,8 +154,6 @@ struct ScatterInput {
     items: u32,
     tiles: u32,
     buckets: u32,
-    #[cube(comptime)]
-    folds: Folds,
     #[cube(comptime)]
     mode: ScanMode,
 }
@@ -243,33 +186,14 @@ struct RunTree {
     seconds: Shared<[u32]>,
     flags: Shared<[u32]>,
     ranks: Shared<[u32]>,
-    #[cube(comptime)]
-    folds: Folds,
 }
 
 #[cube]
 impl TreeStorage for RunTree {
     fn merge(&mut self, destination: usize, source: usize) {
-        let folds = comptime!(self.folds);
         let open = self.flags[destination] == 0;
-        self.firsts[destination] = select(
-            open,
-            combine::<u32>(
-                self.firsts[source],
-                self.firsts[destination],
-                comptime!(folds.first),
-            ),
-            self.firsts[destination],
-        );
-        self.seconds[destination] = select(
-            open,
-            combine::<u32>(
-                self.seconds[source],
-                self.seconds[destination],
-                comptime!(folds.second),
-            ),
-            self.seconds[destination],
-        );
+        self.firsts[destination] += select(open, self.firsts[source], 0u32);
+        self.seconds[destination] += select(open, self.seconds[source], 0u32);
         self.flags[destination] |= self.flags[source];
         self.ranks[destination] += self.ranks[source];
     }
@@ -280,7 +204,6 @@ fn sort_scatter_tiles(input: Config<ScatterInput>, members: Members) {
     let input = input.value;
     let mut words = input.words;
     let layout = ScatterLayout::new(input.items, input.tiles);
-    let folds = comptime!(input.folds);
     let tile = members.group;
     let mut pairs = Shared::<[u64]>::new_slice(comptime!(TILE as usize));
     let mut stored = Array::<u32>::new(comptime!(ITEMS_PER_LANE as usize));
@@ -304,7 +227,7 @@ fn sort_scatter_tiles(input: Config<ScatterInput>, members: Members) {
         let key = stored[item as usize];
         let local = item * comptime!(LANES) + members.unit;
         if key != 0 {
-            pairs[rank as usize] = (u64::cast_from(key - 1) << 32) | u64::cast_from(local);
+            pairs[rank as usize] = pack_pair(key - 1, local);
             rank += 1;
         }
     }
@@ -317,37 +240,29 @@ fn sort_scatter_tiles(input: Config<ScatterInput>, members: Members) {
     sort_pairs(&mut pairs, length, &members);
     sync_cube();
     let mut runs = ScatterRuns::new();
-    let mut first = initial(comptime!(folds.first));
-    let mut second = initial(comptime!(folds.second));
+    let mut first = 0u32;
+    let mut second = 0u32;
     let mut opened = 0u32;
     let mut tails = 0u32;
     #[unroll]
     for item in 0..comptime!(ITEMS_PER_LANE) {
         let position = members.unit * comptime!(ITEMS_PER_LANE) + item;
         let entry = pairs[position as usize];
-        let key = (entry >> 32) as u32;
-        let previous = (pairs[(max(position, 1) - 1) as usize] >> 32) as u32;
-        let next = (pairs[min(position + 1, comptime!(TILE) - 1) as usize] >> 32) as u32;
+        let key = pair_high(entry);
+        let previous = pair_high(pairs[(max(position, 1) - 1) as usize]);
+        let next = pair_high(pairs[min(position + 1, comptime!(TILE) - 1) as usize]);
         let valid = position < total;
         let head = valid && (position == 0 || previous != key);
         let tail = valid && (position + 1 == total || next != key);
-        let mut value_first = initial(comptime!(folds.first));
-        let mut value_second = initial(comptime!(folds.second));
+        let mut value_first = 0u32;
+        let mut value_second = 0u32;
         if valid {
-            let index = tile * comptime!(TILE) + entry as u32;
+            let index = tile * comptime!(TILE) + pair_low(entry);
             value_first = words.get(input.items + index);
             value_second = words.get(2 * input.items + index);
         }
-        first = select(
-            head,
-            value_first,
-            combine::<u32>(first, value_first, comptime!(folds.first)),
-        );
-        second = select(
-            head,
-            value_second,
-            combine::<u32>(second, value_second, comptime!(folds.second)),
-        );
+        first = value_first + select(head, 0u32, first);
+        second = value_second + select(head, 0u32, second);
         opened |= u32::cast_from(head);
         runs.keys[item as usize] = key;
         runs.firsts[item as usize] = first;
@@ -361,21 +276,12 @@ fn sort_scatter_tiles(input: Config<ScatterInput>, members: Members) {
         seconds: WorkgroupTree::lanes::<u32>(second, &members),
         flags: WorkgroupTree::lanes::<u32>(opened, &members),
         ranks: WorkgroupTree::lanes::<u32>(tails, &members),
-        folds,
     };
     WorkgroupTree::inclusive_scan::<RunTree>(&mut tree, &members);
     let before = (max(members.unit, 1) - 1) as usize;
     let leading = members.unit == 0;
-    let carry_first = select(
-        leading,
-        initial(comptime!(folds.first)),
-        tree.firsts[before],
-    );
-    let carry_second = select(
-        leading,
-        initial(comptime!(folds.second)),
-        tree.seconds[before],
-    );
+    let carry_first = select(leading, 0u32, tree.firsts[before]);
+    let carry_second = select(leading, 0u32, tree.seconds[before]);
     let count = tree.ranks[(members.width - 1) as usize];
     let mut rank = tree.ranks[members.unit as usize] - tails;
     sync_cube();
@@ -387,27 +293,11 @@ fn sort_scatter_tiles(input: Config<ScatterInput>, members: Members) {
             words.set(layout.key(slot), runs.keys[item as usize]);
             words.set(
                 layout.first(slot),
-                select(
-                    carried,
-                    combine::<u32>(
-                        carry_first,
-                        runs.firsts[item as usize],
-                        comptime!(folds.first),
-                    ),
-                    runs.firsts[item as usize],
-                ),
+                runs.firsts[item as usize] + select(carried, carry_first, 0u32),
             );
             words.set(
                 layout.second(slot),
-                select(
-                    carried,
-                    combine::<u32>(
-                        carry_second,
-                        runs.seconds[item as usize],
-                        comptime!(folds.second),
-                    ),
-                    runs.seconds[item as usize],
-                ),
+                runs.seconds[item as usize] + select(carried, carry_second, 0u32),
             );
             pairs[rank as usize] = u64::cast_from(runs.keys[item as usize]);
             rank += 1;
@@ -430,16 +320,10 @@ fn sort_scatter_tiles(input: Config<ScatterInput>, members: Members) {
 #[derive(CubeType, CubeLaunch)]
 struct CombineInput {
     words: Words,
-    output: Words,
+    sums: Words,
     items: u32,
     tiles: u32,
     keys: u32,
-    primary: u32,
-    secondary: u32,
-    #[cube(comptime)]
-    folds: Folds,
-    #[cube(comptime)]
-    sink: ScatterSink,
     #[cube(comptime)]
     mode: ScanMode,
 }
@@ -448,31 +332,26 @@ struct CombineInput {
 struct KeyTotals {
     firsts: Array<u32>,
     seconds: Array<u32>,
-    present: Array<u32>,
 }
 
 #[cube]
 impl KeyTotals {
-    fn new(#[comptime] folds: Folds) -> KeyTotals {
+    fn new() -> KeyTotals {
         let mut totals = KeyTotals {
             firsts: Array::<u32>::new(comptime!(KEYS_PER_LANE as usize)),
             seconds: Array::<u32>::new(comptime!(KEYS_PER_LANE as usize)),
-            present: Array::<u32>::new(comptime!(KEYS_PER_LANE as usize)),
         };
         #[unroll]
         for key in 0..comptime!(KEYS_PER_LANE) {
-            totals.firsts[key as usize] = initial(comptime!(folds.first));
-            totals.seconds[key as usize] = initial(comptime!(folds.second));
-            totals.present[key as usize] = 0u32;
+            totals.firsts[key as usize] = 0u32;
+            totals.seconds[key as usize] = 0u32;
         }
         totals
     }
 
-    fn add(&mut self, key: u32, first: u32, second: u32, #[comptime] folds: Folds) {
-        let at = key as usize;
-        self.firsts[at] = combine::<u32>(self.firsts[at], first, comptime!(folds.first));
-        self.seconds[at] = combine::<u32>(self.seconds[at], second, comptime!(folds.second));
-        self.present[at] = 1u32;
+    fn add(&mut self, key: u32, first: u32, second: u32) {
+        self.firsts[key as usize] += first;
+        self.seconds[key as usize] += second;
     }
 }
 
@@ -536,16 +415,15 @@ fn tile_of<'a>(starts: &'a Shared<[u32]>, tiles: u32, entry: u32) -> u32 {
 fn combine_scatter_buckets(input: Config<CombineInput>, members: Members) {
     let input = input.value;
     let words = input.words;
-    let mut output = input.output;
+    let mut sums = input.sums;
     let layout = ScatterLayout::new(input.items, input.tiles);
-    let folds = comptime!(input.folds);
     let bucket = members.group;
     let base = bucket * comptime!(BUCKET);
     let mut cells = Shared::<[u32]>::new_slice(comptime!(CELLS as usize));
     let mut starts = Shared::<[u32]>::new_slice(comptime!(LANES as usize + 1));
     let mut lows = Shared::<[u32]>::new_slice(comptime!(LANES as usize));
     let mut entries = BucketEntries::new();
-    let mut totals = KeyTotals::new(folds);
+    let mut totals = KeyTotals::new();
     let mut block = 0u32;
     while block * comptime!(LANES) < input.tiles {
         let first_tile = block * comptime!(LANES);
@@ -609,7 +487,6 @@ fn combine_scatter_buckets(input: Config<CombineInput>, members: Members) {
                                 key,
                                 entries.firsts[(stored - 1) as usize],
                                 entries.seconds[(stored - 1) as usize],
-                                folds,
                             );
                             cells[cell as usize] = 0u32;
                         }
@@ -626,34 +503,9 @@ fn combine_scatter_buckets(input: Config<CombineInput>, members: Members) {
     #[unroll]
     for at in 0..comptime!(KEYS_PER_LANE) {
         let key = base + at * comptime!(LANES) + members.unit;
-        let first = totals.firsts[at as usize];
-        let second = totals.seconds[at as usize];
-        let present = key < input.keys && totals.present[at as usize] != 0;
-        match comptime!(input.sink) {
-            ScatterSink::Complement => {
-                if present {
-                    output.set(input.primary + key, u32::MAX - first);
-                }
-            }
-            ScatterSink::Pair => {
-                if present {
-                    output.set(input.primary + 2 * key, first);
-                    output.set(input.primary + 2 * key + 1, second);
-                }
-            }
-            ScatterSink::Counts => {
-                if key < input.keys {
-                    output.set(input.primary + key, first);
-                }
-            }
-            ScatterSink::CountsAndKept => {
-                if key < input.keys {
-                    output.set(input.primary + key, first);
-                }
-                if present && second > 0 {
-                    output.set(input.secondary + 2 * key + 1, second);
-                }
-            }
+        if key < input.keys {
+            sums.set(2 * key, totals.firsts[at as usize]);
+            sums.set(2 * key + 1, totals.seconds[at as usize]);
         }
     }
 }
@@ -663,109 +515,46 @@ mod tests {
     use super::*;
     use anyhow::Result;
 
-    #[derive(Clone, Copy, Debug)]
-    enum Case {
-        Minimum,
-        Totals,
-        Counts,
-    }
-
     #[test]
-    fn scatter_groups_fold_each_key_once_on_gpu() -> Result<()> {
+    fn scatter_groups_sum_each_key_on_gpu() -> Result<()> {
         let device = crate::testing::device(64)?;
-        for case in [Case::Minimum, Case::Totals, Case::Counts] {
-            for (items, keys) in [
-                (1usize, 1u32),
-                (33, 5),
-                (1500, 40),
-                (5000, 3),
-                (70_000, 900),
-                (9000, 5000),
-            ] {
-                let present = (0..items)
-                    .map(|item| match (item * 7919) % 5 {
-                        0 => None,
-                        _ => Some(((item as u64 * 2_654_435_761) % keys as u64) as u32),
-                    })
-                    .collect::<Vec<_>>();
-                let firsts = (0..items)
-                    .map(|item| ((item as u64 * 40_503) % 1_000) as u32 + 1)
-                    .collect::<Vec<_>>();
-                let seconds = (0..items)
-                    .map(|item| ((item as u64 * 69_069) % 977) as u32)
-                    .collect::<Vec<_>>();
-                let mut words = vec![0u32; ScatterGroups::words(items, keys as usize)];
-                (0..items).for_each(|item| {
-                    words[item] = present[item].map_or(0, |key| key + 1);
-                    words[items + item] = firsts[item];
-                    words[2 * items + item] = seconds[item];
-                });
-                let sentinel = 0xdead_beef;
-                let width = 3 * keys as usize + 3;
-                let output = device.tensor(&vec![sentinel; width]);
-                let (folds, sink) = match case {
-                    Case::Minimum => (
-                        Folds {
-                            first: Reduction::Minimum,
-                            second: Reduction::Minimum,
-                        },
-                        ScatterSink::Complement,
-                    ),
-                    Case::Totals => (
-                        Folds {
-                            first: Reduction::Sum,
-                            second: Reduction::Maximum,
-                        },
-                        ScatterSink::Pair,
-                    ),
-                    Case::Counts => (
-                        Folds {
-                            first: Reduction::Sum,
-                            second: Reduction::Sum,
-                        },
-                        ScatterSink::CountsAndKept,
-                    ),
-                };
-                ScatterGroups::over(device.tensor(&words), items, keys as usize).reduce(
-                    &device,
-                    folds,
-                    sink,
-                    &output,
-                    SinkOffsets {
-                        primary: 3,
-                        secondary: 3 + keys,
-                    },
-                );
-                let actual = device.read(&output)?;
-                let mut expected = vec![sentinel; width];
-                (0..keys).for_each(|key| {
-                    let members = (0..items)
-                        .filter(|&item| present[item] == Some(key))
-                        .collect::<Vec<_>>();
-                    let kept = members.iter().map(|&item| seconds[item]).sum::<u32>();
-                    match (case, members.is_empty()) {
-                        (Case::Counts, _) => {
-                            expected[3 + key as usize] =
-                                members.iter().map(|&item| firsts[item]).sum::<u32>();
-                            if kept > 0 {
-                                expected[4 + keys as usize + 2 * key as usize] = kept;
-                            }
-                        }
-                        (_, true) => (),
-                        (Case::Minimum, false) => {
-                            expected[3 + key as usize] =
-                                u32::MAX - members.iter().map(|&item| firsts[item]).min().unwrap();
-                        }
-                        (Case::Totals, false) => {
-                            expected[3 + 2 * key as usize] =
-                                members.iter().map(|&item| firsts[item]).sum::<u32>();
-                            expected[4 + 2 * key as usize] =
-                                members.iter().map(|&item| seconds[item]).max().unwrap();
-                        }
-                    }
-                });
-                assert_eq!(actual, expected, "{case:?}, items {items}, keys {keys}");
+        for (items, keys) in [
+            (1usize, 1usize),
+            (33, 5),
+            (1500, 40),
+            (5000, 3),
+            (70_000, 900),
+            (9000, 5000),
+        ] {
+            let rows = (0..items)
+                .map(|item| {
+                    let key = (item as u64 * 2_654_435_761) % keys as u64;
+                    let first = (item as u64 * 40_503) % 1_000 + 1;
+                    let second = (item as u64 * 69_069) % 977;
+                    (
+                        (item * 7919 % 5 != 0).then_some(key as usize),
+                        [first as u32, second as u32],
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut words = vec![0u32; ScatterGroups::words(items, keys)];
+            let mut expected = vec![0u32; 2 * keys];
+            for (item, (key, [first, second])) in rows.into_iter().enumerate() {
+                words[item] = key.map_or(0, |key| key as u32 + 1);
+                words[items + item] = first;
+                words[2 * items + item] = second;
+                if let Some(key) = key {
+                    expected[2 * key] += first;
+                    expected[2 * key + 1] += second;
+                }
             }
+            let groups = ScatterGroups::new(&device, items, keys);
+            device.write(&groups.buffer, &words);
+            assert_eq!(
+                device.read(&groups.sums(&device))?,
+                expected,
+                "items {items}, keys {keys}"
+            );
         }
         Ok(())
     }

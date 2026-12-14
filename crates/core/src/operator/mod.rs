@@ -5,6 +5,7 @@ mod ladder;
 mod order;
 mod prefix;
 mod rationing;
+mod rows;
 mod scatter;
 mod segments;
 mod trades;
@@ -12,7 +13,8 @@ mod trades;
 pub use admission::{Admission, PriceOrder, Trip};
 pub use allocate::{Allocation, FillMode};
 pub use clearing::{
-    Clearing, Fare, Leftovers, Purse, Side, Site, Sorted, Terms, Trade, TradeHost, Welcome, trade,
+    Clearing, Delivery, Fare, Leftovers, Purse, Side, Site, Sorted, Terms, Trade, TradeHost,
+    Welcome, trade,
 };
 pub use ladder::{
     Choice, Cleared, LOT_BITS, Ladder, Level, Places, Rung, Supply, SupplyHost, Turn, Want,
@@ -25,11 +27,35 @@ pub use scatter::{Posting, Scatter};
 pub use trades::{TradeBook, TradeRows};
 
 #[cfg(test)]
+mod testing {
+    use crate::stream::{Record, StreamStore};
+    use bad_econ_compute::Device;
+
+    pub fn mixed(value: usize, span: usize) -> usize {
+        (value.wrapping_mul(2_654_435_761) ^ (value >> 5)) % span
+    }
+
+    pub fn raw_stream<R: Record>(
+        device: &Device,
+        hosts: &[R::Host],
+        emits: impl Fn(usize) -> bool,
+        slot: usize,
+    ) -> StreamStore {
+        let capacity = hosts.len();
+        let words = (0..capacity.next_multiple_of(64))
+            .map(|row| u32::from(row < capacity && emits(row)))
+            .chain(R::encode(hosts, capacity))
+            .collect::<Vec<_>>();
+        StreamStore::over(device.tensor(&words), "raw", R::WORDS, capacity, slot)
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{testing::raw_stream, *};
     use crate::{
         Ticks, record,
-        stream::{Counts, FieldSpan, Granted, Record, StreamStore},
+        stream::{Counts, FieldSpan, Granted, StreamStore},
         table,
         table::{ColumnMarker, Ref},
         world::{World, WorldBuilder},
@@ -85,18 +111,8 @@ mod tests {
                 referrer: (buyer % 3 == 0).then_some(buyer as u32 / 3),
             })
             .collect::<Vec<_>>();
-        let flags = (0..CAPACITY.next_multiple_of(64) as u32)
-            .map(|buyer| u32::from((buyer as usize) < CAPACITY && buyer % 5 != 0));
-        let words = flags
-            .chain(Proposal::encode(&proposals, CAPACITY))
-            .collect::<Vec<_>>();
-        let raw = StreamStore::over(
-            world.device.tensor(&words),
-            "raw",
-            Proposal::WORDS,
-            CAPACITY,
-            0,
-        );
+        let raw =
+            raw_stream::<Proposal>(&world.device, &proposals, |buyer| proposed(buyer as u32), 0);
         let stores = std::iter::once(raw)
             .chain((1..4).map(|slot| {
                 StreamStore::new::<Proposal>(&world.device, &format!("s{slot}"), CAPACITY, slot)
@@ -179,10 +195,7 @@ mod tests {
             .for_each(|(column, posting)| {
                 Scatter {
                     target: FieldSpan::of::<proposal::seller>(),
-                    value: FieldSpan {
-                        start: Proposal::WORDS as u32,
-                        words: 2,
-                    },
+                    value: Granted::<Proposal>::GRANT,
                     column,
                     posting,
                 }

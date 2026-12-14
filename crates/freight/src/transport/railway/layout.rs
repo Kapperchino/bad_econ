@@ -2,7 +2,6 @@ use super::*;
 use bad_econ_compute::storage::rows::word_layout;
 use bad_econ_domain::codes::word_codes;
 
-pub const RAIL_ROUTE_WORDS: usize = 6;
 pub const ROAD: u32 = u32::MAX;
 pub(super) const MAX_TRACK_LEVEL: u32 = 1000;
 
@@ -52,8 +51,6 @@ impl RouteCell {
         foreign: UNREACHABLE,
     };
 }
-
-const _: () = assert!(RouteCell::WORDS == RAIL_ROUTE_WORDS);
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,7 +105,6 @@ impl TableSpan {
 #[derive(CubeType, Clone, Copy)]
 pub(super) struct QuoteTable {
     cells: u32,
-    nodes: u32,
 }
 
 #[cube]
@@ -116,23 +112,18 @@ impl QuoteTable {
     pub(super) fn new(nodes: u32, ring: u32) -> QuoteTable {
         QuoteTable {
             cells: nodes * nodes * ring,
-            nodes,
         }
     }
 
     pub(super) fn days(&self, index: u32) -> u32 {
-        self.cells + self.nodes + index
+        self.cells + index
     }
 
     pub(super) fn fee(&self, index: u32) -> u32 {
-        self.cells + self.nodes + self.cells + index
+        2 * self.cells + index
     }
 
     pub(super) fn foreign(&self, index: u32) -> u32 {
-        self.cells + self.nodes + 2 * self.cells + index
-    }
-
-    pub(super) fn inbound(&self, node: u32) -> u32 {
-        self.cells + node
+        3 * self.cells + index
     }
 }

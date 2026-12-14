@@ -1,8 +1,5 @@
 use super::policy::policy_document;
-use super::{
-    Good, MillModel, ProductionMethod, ScenarioConfig, Technique, enterprise::LandAccess,
-    industry::Recipe,
-};
+use super::{Good, MillModel, ProductionMethod, ScenarioConfig, Technique, industry::Recipe};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -226,38 +223,6 @@ impl FoodPolicy {
             WheatHusbandry::NorfolkFourCourse => (annual_output
                 * u64::from(WheatHusbandry::ROTATION_FIELDS * WheatHusbandry::GROSS_PARTS))
             .div_ceil(yield_kg * u64::from(WheatHusbandry::MARKETABLE_PARTS)),
-        }
-    }
-}
-
-pub(super) enum FarmLand {
-    Generated,
-    Limited { remaining: u64 },
-}
-
-impl FarmLand {
-    pub fn new(land: Option<&LandAccess>) -> Self {
-        match land {
-            None => Self::Generated,
-            Some(land) => Self::Limited {
-                remaining: u64::from(land.total_plots)
-                    - land
-                        .allocations
-                        .iter()
-                        .map(|grant| u64::from(grant.plots))
-                        .sum::<u64>(),
-            },
-        }
-    }
-
-    pub fn allocate(&mut self, requested: u64) -> u64 {
-        match self {
-            Self::Generated => requested,
-            Self::Limited { remaining } => {
-                let allocated = requested.min(*remaining);
-                *remaining -= allocated;
-                allocated
-            }
         }
     }
 }

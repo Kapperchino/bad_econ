@@ -325,21 +325,18 @@ mod tests {
         let mut plan = Scan::new(device, count, channels);
         plan.mode = mode;
         let mut words = vec![u32::MAX; plan.words() + 16];
-        for (value, words) in input.iter().zip(words.chunks_exact_mut(TICK_WORDS)) {
-            words.copy_from_slice(&[*value as u32, (value >> 32) as u32]);
-        }
+        words[..input.len() * TICK_WORDS].copy_from_slice(bytemuck::cast_slice(&encode(input)));
         let buffer = device.tensor(&words);
         let faults = plan.run(&economy.host(), &buffer)?;
         let actual = device.read(&buffer)?;
+        let prefixes = decode(&actual[..input.len() * TICK_WORDS]);
         let mut expected_faults = FaultFlags::empty();
         for (channel, values) in input.chunks(count.max(1)).enumerate() {
             let mut sum = 0u128;
             for (index, value) in values.iter().enumerate() {
                 sum += u128::from(*value);
-                let word = (channel * count + index) * TICK_WORDS;
-                let prefix = u64::from(actual[word]) | (u64::from(actual[word + 1]) << 32);
                 assert_eq!(
-                    prefix,
+                    prefixes[channel * count + index],
                     sum as u64,
                     "workgroup {}, count {count}, channel {channel}, index {index}",
                     device.workgroup(),

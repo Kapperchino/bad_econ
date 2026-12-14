@@ -1,8 +1,9 @@
 use super::*;
-use bad_econ_compute::system;
+use bad_econ_compute::{system, system::Tiling};
 use bad_econ_economy::market::search::quotes::{
-    FirmQuotes, QUOTE_MASK_WORDS, QuotePair, QuoteSamples, index_offer_prices, index_quote_masks,
+    FirmQuotes, QUOTE_BLOCK, QUOTE_MASK_WORDS, QuotePair, QuoteSamples,
 };
+use bad_econ_economy::spatial::{SpatialIndexLayout, SpatialSegment};
 use bad_econ_world::tables::{actor, firm};
 
 const FUEL_ROTATION_WIDTH: usize = HOUSEHOLD_SEARCH_SAMPLES as usize;
@@ -103,7 +104,7 @@ fn fuel_sample_rotation_preserves_non_power_supplier_counts_and_wrapping_on_gpu(
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct CompareFirmQuotesInput {
+struct FirmOffersInput {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -137,16 +138,9 @@ struct CompareFirmQuotesInput {
     Firm::retail_demand,
     Firm::retail_quote
 ))]
-fn compare_firm_quotes(input: Config<CompareFirmQuotesInput>, members: Members) {
+fn firm_offers(input: Config<FirmOffersInput>, members: Members) {
     let mut input = input.value;
     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
-    index_offer_prices(
-        &input.tables,
-        &economy,
-        &mut input.spatial,
-        &input.parameters,
-        &members,
-    );
     let firms = SpatialView::new(&input.spatial, &input.config);
     let member = members.item;
     if member < firms.firm_count() {
@@ -185,7 +179,6 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     let firms = state.actors.firm_indices().collect::<Vec<_>>();
     assert!(state.actors.len() >= 3 * firms.len());
     let reference = device.empty(2 * firms.len());
-    let cells = SpatialGrid::market(simulation.world.scenario.config()).cells() as usize;
     for good in [Good::Coal, Good::LuxuryClothes] {
         let parameters = simulation.markets_ref().context().first_round_parameters(
             Phase::ProvisionPurchase,
@@ -202,11 +195,31 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                 state.set(Field::Sales, firm, 0);
             }
             simulation.world.write_state(&state.values);
-            dispatch::<_, CompareFirmQuotesInput>(
+            let index = SearchLaunch::new(&simulation).input(
+                SearchStage::IndexQuotes,
+                parameters,
+                StatusReset::Active,
+            );
+            SearchInputLaunch {
+                program: SearchProgram {
+                    quotes: QuoteSource::Indexed,
+                    ..index.program
+                },
+                ..index
+            }
+            .launch(
+                &simulation.world.hosted()?,
+                Tiling::whole(
+                    ITEMS,
+                    firms.len().div_ceil(QUOTE_BLOCK as usize) * device.workgroup() as usize,
+                    device.workgroup(),
+                ),
+            );
+            dispatch::<_, FirmOffersInput>(
                 &device,
-                compare_firm_quotes,
+                firm_offers,
                 Tiling::whole(ITEMS, firms.len(), device.workgroup()),
-                |_| CompareFirmQuotesInputLaunch {
+                |_| FirmOffersInputLaunch {
                     state: simulation.world.economy.state.buffer_arg(),
                     actors: simulation.world.economy.actors.buffer_arg(),
                     config: simulation.world.economy.config.launch(),
@@ -216,11 +229,8 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                     parameters: parameters.launch(),
                 },
             );
-            let indexed = device.read_range(
-                &simulation.world.economy.spatial,
-                cells + 1 + firms.len(),
-                2 * firms.len(),
-            )?;
+            let indexed =
+                device.read_range(&simulation.world.economy.spatial, 0, 2 * firms.len())?;
             let direct = device.read(&reference)?;
             let fields = match good {
                 Good::Coal => 2,
@@ -238,25 +248,6 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct BuildTestMasksInput {
-    spatial: Words,
-    firms: u32,
-    #[cube(comptime)]
-    market: MarketFlag,
-}
-
-#[system(threads)]
-fn build_test_masks(input: Config<BuildTestMasksInput>, members: Members) {
-    let mut input = input.value;
-    index_quote_masks(
-        &mut input.spatial,
-        input.firms,
-        comptime!(input.market),
-        &members,
-    );
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -281,7 +272,7 @@ fn sampled_offers(input: Config<SampledOffersInput>, members: Members) {
         let mut next = rotation.next(&input.spatial, start, comptime!(input.source));
         let mut found = samples;
         while next < samples && found == samples {
-            let slot = FirmQuotes::new(1, input.firms).offer(rotation.member(next));
+            let slot = FirmQuotes::new(input.firms).offer(rotation.member(next));
             let mut price = input.spatial.get(offset_word(slot, QuotePair::PRIMARY));
             if comptime!(input.market == MarketFlag::Consumer(ConsumerMarket::Fuel)) {
                 price |= input.spatial.get(offset_word(slot, QuotePair::SECONDARY));
@@ -298,6 +289,14 @@ fn sampled_offers(input: Config<SampledOffersInput>, members: Members) {
 #[test]
 fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<()> {
     let device = device(64)?;
+    let mut config = Scenario::industrial(3000, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.search_radius = config.map_size;
+    let simulation = Simulation::new(Scenario::new(config)?, device.clone())?;
+    let count = simulation.world.metadata.actors.len();
+    let layout = SpatialIndexLayout::new(simulation.world.scenario.config(), count);
+    assert_eq!(layout.cells(), 1);
     let width = HOUSEHOLD_SEARCH_SAMPLES as usize;
     let masked = device.empty(width);
     let scanned = device.empty(width);
@@ -312,24 +311,37 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
         (129, 19),
         (193, 19),
     ] {
-        let quotes = 2 + firms;
-        let mut words = vec![0; quotes + (2 + QUOTE_MASK_WORDS as usize) * firms];
-        for market in [ConsumerMarket::Fuel, ConsumerMarket::Luxury] {
-            let market = MarketFlag::Consumer(market);
+        let mut words = vec![0; layout.words()];
+        words[layout.segment(SpatialSegment::Firms) + layout.cells()] = firms as u32;
+        assert!((QuotePair::WORDS + QUOTE_MASK_WORDS as usize) * firms <= layout.segment_words());
+        for good in [Good::Coal, Good::LuxuryClothes] {
+            let parameters = simulation.markets_ref().context().first_round_parameters(
+                Phase::ProvisionPurchase,
+                Market::Consumer(good),
+                count,
+            )?;
+            let market = parameters.market;
             for member in 0..firms {
-                words[quotes + member * 2] = u32::from((member + 1) % stride == 0);
-                words[quotes + member * 2 + 1] = u32::from((member + 2) % stride == 0);
+                words[member * 2] = u32::from((member + 1) % stride == 0);
+                words[member * 2 + 1] = u32::from((member + 2) % stride == 0);
             }
             let spatial = device.tensor(&words);
-            dispatch::<_, BuildTestMasksInput>(
-                &device,
-                build_test_masks,
-                Tiling::whole(ITEMS, firms.max(1), device.workgroup()),
-                |_| BuildTestMasksInputLaunch {
-                    spatial: spatial.buffer_arg(),
-                    firms: firms as u32,
-                    market,
+            let masks = SearchLaunch::new(&simulation).input(
+                SearchStage::MaskQuotes,
+                parameters,
+                StatusReset::Active,
+            );
+            SearchInputLaunch {
+                spatial: spatial.buffer_arg(),
+                program: SearchProgram {
+                    quotes: QuoteSource::Masked,
+                    ..masks.program
                 },
+                ..masks
+            }
+            .launch(
+                &simulation.world.hosted()?,
+                Tiling::whole(ITEMS, firms.max(1), device.workgroup()),
             );
             for origin in [0, firms.saturating_sub(1) as u32, u32::MAX] {
                 for (source, output) in [
@@ -354,100 +366,6 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
                     device.read(&masked)?,
                     device.read(&scanned)?,
                     "{firms} firms, {market:?}, stride {stride}, origin {origin}"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn deferred_consumer_quantity_preserves_wide_budgets_and_empty_requests_on_gpu() -> Result<()> {
-    for good in [Good::Coal, Good::Wood] {
-        for case in [SupplyCase::HighCash, SupplyCase::Empty] {
-            let mut probe = SearchProbe::new(case, 128, Market::Consumer(good))?;
-            probe.state.set(Field::Cash, 0, u64::MAX / 1000);
-            probe.state.set(Field::HeatingNeed, 0, u64::from(u32::MAX));
-            for firm in 1..probe.state.actors.len() {
-                let stock = match case {
-                    SupplyCase::Empty => 0,
-                    _ => u64::MAX / 1000,
-                };
-                probe.state.set(Field::inventory(good), firm, stock);
-            }
-            let outcome = probe.outcome(SearchExecution::SpatialRetail)?;
-            assert_ne!(
-                outcome.proposal[ProposalLayout::ACTOR],
-                NO_ACTOR,
-                "{good:?}, {case:?}"
-            );
-            assert!(
-                outcome.proposal[ProposalLayout::QUANTITY_HIGH] > 0,
-                "{good:?}, {case:?}"
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn spatial_fuel_search_preserves_dispatch_buffers_across_workgroups_on_gpu() -> Result<()> {
-    for good in [Good::Coal, Good::Wood] {
-        for case in [
-            SupplyCase::Capped,
-            SupplyCase::Sparse,
-            SupplyCase::Empty,
-            SupplyCase::Unaffordable,
-        ] {
-            let mut probe = SearchProbe::new(case, 128, Market::Consumer(good))?;
-            let expected = probe.outcome(SearchExecution::SpatialRetail)?;
-            let expected_proposals = probe
-                .simulation
-                .world
-                .device
-                .read(&probe.simulation.subsystems.economy.market.work.proposals)?;
-            let expected_successes = probe.simulation.world.device.read(
-                &probe
-                    .simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .searches
-                    .successes,
-            )?;
-            for workgroup in [32, 64, 128, 256] {
-                probe.simulation.world.device.set_workgroup(workgroup)?;
-                assert_eq!(
-                    probe.actor_outcome(
-                        SearchExecution::SpatialRetail,
-                        workgroup,
-                        CacheRefresh::Reset,
-                        0
-                    )?,
-                    expected,
-                    "{good:?}, {case:?}, workgroup {workgroup}",
-                );
-                assert_eq!(
-                    probe
-                        .simulation
-                        .world
-                        .device
-                        .read(&probe.simulation.subsystems.economy.market.work.proposals)?,
-                    expected_proposals,
-                    "{good:?}, {case:?}, workgroup {workgroup}, proposals",
-                );
-                assert_eq!(
-                    probe.simulation.world.device.read(
-                        &probe
-                            .simulation
-                            .subsystems
-                            .economy
-                            .market
-                            .searches
-                            .successes
-                    )?,
-                    expected_successes,
-                    "{good:?}, {case:?}, workgroup {workgroup}, successes",
                 );
             }
         }

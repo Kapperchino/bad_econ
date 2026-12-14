@@ -18,6 +18,13 @@ pub struct GrantedHost<H> {
     pub granted: u64,
 }
 
+impl<R: Record> Granted<R> {
+    pub const GRANT: FieldSpan = FieldSpan {
+        start: R::WORDS as u32,
+        words: Ticks::WORDS as u32,
+    };
+}
+
 #[cube]
 impl<R: Record> RecordLoad for Granted<R> {
     fn load(words: &Words, capacity: u32, row: u32) -> Granted<R> {
@@ -44,13 +51,7 @@ impl<R: Record> Record for Granted<R> {
     type Host = GrantedHost<R::Host>;
 
     fn fields() -> Vec<FieldSpan> {
-        R::fields()
-            .into_iter()
-            .chain([FieldSpan {
-                start: R::WORDS as u32,
-                words: Ticks::WORDS as u32,
-            }])
-            .collect()
+        R::fields().into_iter().chain([Self::GRANT]).collect()
     }
 
     fn decode(words: &[u32], capacity: usize, row: usize) -> Self::Host {

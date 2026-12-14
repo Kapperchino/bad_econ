@@ -240,18 +240,15 @@ const LABOR_ROUNDS: [usize; 4] = [policy::RETAINED_LABOR_ROUND, 0, 1, MATCHING_R
 fn clear_labor_market(turn: EconomyTurn<'_>) -> Result<()> {
     let mut markets = Markets::new(turn.world, turn.runtime);
     LABOR_ROUNDS.into_iter().try_for_each(|round| {
-        markets
-            .clearing()
-            .run_market(
-                MarketTurn::standard(
-                    Market::Labor,
-                    Phase::Commitment,
-                    turn.trace,
-                    MatchingRound::new(round),
-                ),
-                turn.evidence,
-            )
-            .map(|_| ())
+        markets.clearing().clear_employment(
+            MarketTurn::standard(
+                Market::Labor,
+                Phase::Commitment,
+                turn.trace,
+                MatchingRound::new(round),
+            ),
+            turn.evidence,
+        )
     })?;
     markets.clearing().market_result(turn.evidence)
 }
@@ -259,7 +256,7 @@ fn clear_labor_market(turn: EconomyTurn<'_>) -> Result<()> {
 fn pay_wages(turn: EconomyTurn<'_>) -> Result<()> {
     Markets::new(turn.world, turn.runtime)
         .clearing()
-        .run_market(
+        .clear_employment(
             MarketTurn::standard(
                 Market::Payroll,
                 Phase::WorkPayment,
@@ -268,7 +265,6 @@ fn pay_wages(turn: EconomyTurn<'_>) -> Result<()> {
             ),
             turn.evidence,
         )
-        .map(|_| ())
 }
 
 fn report_market(turn: EconomyTurn<'_>) -> Result<()> {
@@ -294,10 +290,7 @@ impl Subsystem for EconomyRuntime {
         ) {
             match direction {
                 CopyDirection::Save => tensor::copy_contiguous(&world.device, &live, &audited),
-                CopyDirection::Restore => {
-                    tensor::copy_contiguous(&world.device, &audited, &live);
-                    super::market::search::exchange::restore_topology(&world.hosted()?);
-                }
+                CopyDirection::Restore => tensor::copy_contiguous(&world.device, &audited, &live),
             }
         }
         Ok(())

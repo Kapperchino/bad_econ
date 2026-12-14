@@ -52,9 +52,7 @@ impl CapabilityInputs {
                 .collect(),
             CapabilityDependencies::Declared(edges) => edges.clone(),
         };
-        CapabilityGraph::new(goods.rows(), edges)?
-            .closure(device, &self.labels)?
-            .download(device)
+        CapabilityGraph::new(goods.rows(), edges)?.closure(device, &self.labels)
     }
 }
 
@@ -80,7 +78,7 @@ impl ValuationRequest {
         self.activities
             .iter()
             .map(|&activity| {
-                let solution = account.goods_requirements(
+                let solution = account.goods.solve(
                     device,
                     &DeviceVector::basis(
                         device,
@@ -92,9 +90,7 @@ impl ValuationRequest {
                     analysis.budget,
                 )?;
                 let occupational_hours = solution.values(device)?.try_map(|requirements| {
-                    account
-                        .occupational_hours(device, requirements)?
-                        .read(device)
+                    account.labor.apply(device, requirements)?.read(device)
                 })?;
                 Ok(ValuationRecord {
                     context: analysis.context,

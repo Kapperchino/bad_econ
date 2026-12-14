@@ -25,7 +25,7 @@ use bevy::{
 };
 use crossbeam_channel::{Sender, unbounded};
 use feedback::Cue;
-use model::{Chart, ComparisonRun, DisplayState, Period, RunTarget, SeriesSelection};
+use model::{Chart, ComparisonRun, DisplayState, Menu, Period, RunTarget, SeriesSelection};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard},
@@ -129,8 +129,8 @@ struct Revisions {
 struct SharedDisplay(Arc<Mutex<Display>>);
 
 impl SharedDisplay {
-    fn new(display: Display) -> Self {
-        Self(Arc::new(Mutex::new(display)))
+    fn new(scenario: &Scenario) -> Self {
+        Self(Arc::new(Mutex::new(Display::new(scenario))))
     }
 
     fn lock(&self) -> MutexGuard<'_, Display> {
@@ -156,6 +156,13 @@ impl<T: PartialEq> Watch<T> {
 fn reveal(node: Mut<Node>, display: bevy::ui::Display) {
     node.map_unchanged(|node| &mut node.display)
         .set_if_neq(display);
+}
+
+fn place(mut node: Mut<Node>, left: Val, top: Val) {
+    if (node.left, node.top) != (left, top) {
+        node.left = left;
+        node.top = top;
+    }
 }
 
 enum Control {
@@ -243,17 +250,14 @@ pub fn run(scenario: Scenario, workgroup: u32, mode: ViewMode) -> Result<()> {
 
 fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopProxyWrapper>) {
     commands.spawn((Camera2d, IsDefaultUiCamera));
-    let data = SharedDisplay::new(Display::new(&launch.scenario));
+    let data = SharedDisplay::new(&launch.scenario);
     let (sender, receiver) = unbounded();
-    commands.insert_resource(Dashboard {
+    commands.insert_resource(Dashboard::new(
         sender,
-        data: data.clone(),
-        selected: launch.scenario.identity(Row(0)).expect("first household"),
-        chart: Chart::Employment,
-        page: DashboardPage::Metrics,
-        period: Period::default(),
-        series: SeriesSelection::All,
-    });
+        data.clone(),
+        launch.scenario.identity(Row(0)).expect("first household"),
+        Chart::Employment,
+    ));
     let scenario = launch.scenario.clone();
     let workgroup = launch.workgroup;
     let wake = (**event_loop).clone();
@@ -266,15 +270,12 @@ fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopP
                     let _ = worker_wake.send_event(WinitUserEvent::WakeUp);
                 })
             });
-        match result {
-            Ok(()) => (),
-            Err(error) => {
-                data.publish(|display| {
-                    display.status = DisplayState::Unavailable(error.to_string());
-                    display.cues.push_back(Cue::Error);
-                });
-                let _ = wake.send_event(WinitUserEvent::WakeUp);
-            }
+        if let Err(error) = result {
+            data.publish(|display| {
+                display.status = DisplayState::Unavailable(error.to_string());
+                display.cues.push_back(Cue::Error);
+            });
+            let _ = wake.send_event(WinitUserEvent::WakeUp);
         }
     });
 }
@@ -284,7 +285,7 @@ fn controls(
     focus: Option<Res<InputFocus>>,
     theme_switch: Query<(), With<ui::ThemeSwitch>>,
     launch: Res<Launch>,
-    dashboard: Option<ResMut<Dashboard>>,
+    mut dashboard: ResMut<Dashboard>,
     mut actions: MessageReader<UiAction>,
 ) {
     let space = match focus
@@ -294,20 +295,15 @@ fn controls(
         true => SpaceKey::ThemeSwitch,
         false => SpaceKey::Run,
     };
-    let pending = actions
+    let sender = dashboard.sender.clone();
+    actions
         .read()
         .copied()
         .chain(shortcuts(&keys, space))
-        .collect::<Vec<_>>();
-    if let Some(mut dashboard) = dashboard {
-        let sender = dashboard.sender.clone();
-        pending
-            .into_iter()
-            .filter_map(|action| dashboard.apply(action, &launch.scenario))
-            .for_each(|control| {
-                let _ = sender.send(control);
-            });
-    }
+        .filter_map(|action| dashboard.apply(action, &launch.scenario))
+        .for_each(|control| {
+            let _ = sender.send(control);
+        });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -342,6 +338,22 @@ fn shortcuts(keys: &ButtonInput<KeyCode>, space: SpaceKey) -> Vec<UiAction> {
 }
 
 impl Dashboard {
+    fn new(sender: Sender<Control>, data: SharedDisplay, selected: Identity, chart: Chart) -> Self {
+        Self {
+            sender,
+            data,
+            selected,
+            chart,
+            page: DashboardPage::default(),
+            period: Period::default(),
+            series: SeriesSelection::default(),
+        }
+    }
+
+    fn menu(&self) -> Menu {
+        self.chart.spec().menu
+    }
+
     fn apply(&mut self, action: UiAction, scenario: &Scenario) -> Option<Control> {
         match action {
             UiAction::Companies => {

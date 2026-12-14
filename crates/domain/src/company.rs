@@ -1,4 +1,5 @@
 use super::{ActorKind, Good, Identity, State, enterprise::EnterpriseModel};
+use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,15 +100,7 @@ pub struct OwnerStubbornness(u64);
 
 impl OwnerStubbornness {
     pub fn from_seed(seed: u64, household: Identity) -> Self {
-        Self(
-            crate::arithmetic::DrawKey::opening(
-                seed,
-                household,
-                crate::arithmetic::DrawPurpose::OwnerStubbornness,
-            )
-            .draw()
-                % 1000,
-        )
+        Self(DrawKey::opening(seed, household, DrawPurpose::OwnerStubbornness).draw() % 1000)
     }
 
     pub fn per_mille(self) -> u64 {
@@ -115,12 +108,10 @@ impl OwnerStubbornness {
     }
 }
 
-pub struct CompanyRegistry<'a> {
-    pub companies: &'a [Company],
-}
+pub struct CompanyRegistry;
 
-impl<'a> CompanyRegistry<'a> {
-    pub fn new(state: &'a State) -> Result<Self> {
+impl CompanyRegistry {
+    pub fn new(state: &State) -> Result<Self> {
         if !state.companies.is_empty() {
             let sites = state
                 .companies
@@ -168,8 +159,6 @@ impl<'a> CompanyRegistry<'a> {
                 }
             }
         }
-        Ok(Self {
-            companies: &state.companies,
-        })
+        Ok(Self)
     }
 }

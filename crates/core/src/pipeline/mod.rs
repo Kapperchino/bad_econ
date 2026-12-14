@@ -4,8 +4,11 @@ pub use plan::{CompiledPipeline, StreamDeclaration};
 
 use crate::{
     operator::{Allocation, FillMode, Posting, Scatter, compact, sort},
+    schedule::StageAccess,
     stream::{Counts, FieldMarker, FieldSpan, Granted, Record, StreamStore},
-    system::{Extent, StreamBinding, StreamBindings, System, SystemInstance, SystemSpec, Touch},
+    system::{
+        Extent, Reach, StreamBinding, StreamBindings, System, SystemInstance, SystemSpec, Touch,
+    },
     table::{ColumnId, ColumnMarker, KeyCount, TableName},
     world::{TableStore, World},
 };
@@ -15,7 +18,11 @@ use std::marker::PhantomData;
 type Compact = fn(&Device, &Counts, &StreamStore, &StreamStore);
 type Sort = fn(&Device, &Counts, &StreamStore, &StreamStore, FieldSpan, u32);
 type Allocate = fn(&Allocation, &Device, &Counts, &TableStore, &StreamStore, &StreamStore);
-type Instantiate = Box<dyn Fn(&World, StreamBindings) -> SystemInstance + Send + Sync>;
+pub(crate) type Instantiate = Box<dyn Fn(&World, StreamBindings) -> SystemInstance + Send + Sync>;
+
+pub(crate) fn instantiate(system: impl System) -> Instantiate {
+    Box::new(move |world, streams| world.instance_over(system.clone(), streams))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamIndex(pub usize);
@@ -194,9 +201,7 @@ impl<R: Record> Pipeline<R> {
         let dense = self.declare::<Q>(StreamCapacity::Like(raw));
         self.steps.push(PipelineStep::System(SystemStep {
             spec,
-            instantiate: Box::new(move |world, streams| {
-                world.instance_over(system.clone(), streams)
-            }),
+            instantiate: instantiate(system),
             input,
             emission: Some(Emission {
                 raw,
@@ -229,9 +234,7 @@ impl<R: Record> Pipeline<R> {
         assert!(spec.emits.is_empty(), "{} emits records", spec.name);
         self.steps.push(PipelineStep::System(SystemStep {
             spec,
-            instantiate: Box::new(move |world, streams| {
-                world.instance_over(system.clone(), streams)
-            }),
+            instantiate: instantiate(system),
             input: Some(self.current),
             emission: None,
         }));
@@ -278,10 +281,7 @@ impl<R: Record> Pipeline<R> {
             input: output,
             scatter: Scatter {
                 target: terms.target,
-                value: FieldSpan {
-                    start: R::WORDS as u32,
-                    words: <crate::Ticks as crate::table::Column>::WORDS as u32,
-                },
+                value: Granted::<R>::GRANT,
                 column: terms.capacity,
                 posting: Posting::Debit,
             },
@@ -329,11 +329,11 @@ impl<R: Record> Pipeline<R> {
         repeated
     }
 
-    pub fn touches(&self) -> PipelineAccess {
-        let mut access = PipelineAccess {
-            reads: Vec::new(),
-            writes: self.touched.clone(),
-        };
+    pub(crate) fn access(&self) -> StageAccess {
+        let mut access = StageAccess::default();
+        access
+            .writes
+            .extend(self.touched.iter().copied().map(anywhere));
         gather(&self.steps, &mut access);
         access
     }
@@ -343,18 +343,24 @@ impl<R: Record> Pipeline<R> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct PipelineAccess {
-    pub reads: Vec<ColumnId>,
-    pub writes: Vec<ColumnId>,
+fn anywhere(column: ColumnId) -> Touch {
+    Touch {
+        column,
+        reach: Reach::Any,
+    }
 }
 
-fn gather(steps: &[PipelineStep], access: &mut PipelineAccess) {
-    let columns = |touches: &[Touch]| touches.iter().map(|touch| touch.column).collect::<Vec<_>>();
+fn gather(steps: &[PipelineStep], access: &mut StageAccess) {
     steps.iter().for_each(|step| match step {
         PipelineStep::System(system) => {
-            access.reads.extend(columns(&system.spec.observed()));
-            access.writes.extend(columns(&system.spec.writes));
+            let reads = system.spec.observed();
+            let writes = &system.spec.writes;
+            access
+                .reads
+                .extend(reads.iter().map(|touch| anywhere(touch.column)));
+            access
+                .writes
+                .extend(writes.iter().map(|touch| anywhere(touch.column)));
         }
         PipelineStep::Repeat { body, .. } => gather(body, access),
         PipelineStep::Sort { .. }

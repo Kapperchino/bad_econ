@@ -5,19 +5,16 @@ mod markets;
 mod preparation;
 pub mod provision;
 pub mod round;
-mod sellers;
 mod settlement;
-pub mod submission;
 
 pub use crate::market::work::MarketWork;
 pub use crate::{
     buffers::PhaseBuffers,
     flags,
-    market::{demand::ConsumerReserves, orders, search},
+    market::{demand::ConsumerReserves, orders},
     parameters::{EconomyParameters, MarketClock},
     policy::MATCHING_ROUNDS,
     subsystem::Trace,
-    transport::{BookingProgress, RouteAvailability},
 };
 pub use bad_econ_domain::{ActorRows, Good, Market, Phase, StoreNetwork, food::FoodIncome};
 
@@ -55,21 +52,6 @@ impl MarketReplay {
     }
 }
 
-pub enum MatchingState {
-    Searching,
-    DeviceInput { capacity: usize },
-    Exhausted,
-}
-
-impl From<BookingProgress> for MatchingState {
-    fn from(progress: BookingProgress) -> Self {
-        match progress {
-            BookingProgress::Searching => Self::Searching,
-            BookingProgress::Exhausted => Self::Exhausted,
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Provisioning {
     Standard,
@@ -81,37 +63,27 @@ pub enum Provisioning {
 impl Provisioning {
     fn passes(self, market: Market) -> &'static [MatchingRound] {
         match (self, market) {
-            (
-                Self::Standard,
-                Market::Household | Market::Consumer(Good::Coal | Good::Wood),
-            ) => &[MatchingRound::FIRST, MatchingRound::LAST],
+            (Self::Standard, Market::Household | Market::Consumer(Good::Coal | Good::Wood)) => {
+                &[MatchingRound::FIRST, MatchingRound::LAST]
+            }
             _ => &[MatchingRound::FIRST],
         }
     }
-
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MarketScale {
     Small,
-    Large(LargeTier),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LargeTier {
-    Batchable,
-    Regional,
+    Large,
 }
 
 impl MarketScale {
     const LARGE: usize = 4096;
-    pub const REGIONAL: usize = search::road::CANDIDATE_BUYERS;
 
     pub fn of(actors: usize) -> Self {
         match actors {
             ..Self::LARGE => Self::Small,
-            Self::LARGE..Self::REGIONAL => Self::Large(LargeTier::Batchable),
-            _ => Self::Large(LargeTier::Regional),
+            _ => Self::Large,
         }
     }
 }
@@ -129,14 +101,6 @@ impl MatchingRound {
 
     const fn index(self) -> usize {
         self.0
-    }
-
-    const fn next(self) -> Self {
-        self.after(1)
-    }
-
-    const fn after(self, rounds: usize) -> Self {
-        Self(self.0 + rounds)
     }
 
     fn parameter(self, provisioning: Provisioning) -> u32 {
@@ -182,10 +146,4 @@ impl MarketTurn {
             provisioning,
         }
     }
-}
-
-#[derive(Clone, Copy)]
-struct InputOrders {
-    count: usize,
-    routing: RouteAvailability,
 }

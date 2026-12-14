@@ -11,8 +11,9 @@ pub fn distributor(ledger: &Ledger<'_>, firm: u32) -> bool {
 
 #[cube]
 pub fn merchant(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger.code::<EnterpriseModel>(firm).bits()
-        != code_word::<EnterpriseModel>(EnterpriseModel::Producer)
+    ledger
+        .code::<EnterpriseModel>(firm)
+        .is_not(EnterpriseModel::Producer)
 }
 
 #[cube]
@@ -34,7 +35,7 @@ impl ShiftBudget {
         let config = ledger.config;
         let cash = positive(
             ledger.value(Field::BusinessOpeningCash, firm),
-            crate::firms::obligation(ledger, control, firm),
+            obligation(ledger, control, firm),
         );
         let wage = match comptime!(config.bargaining.wages) {
             WageSetting::Bargained => legal_grid_rate(config),
@@ -102,6 +103,14 @@ pub fn household_seller(ledger: &Ledger<'_>, firm: u32) -> bool {
     comptime!(ledger.config.store_network == StoreNetwork::Combined) || shop(ledger, firm)
 }
 
+#[cube]
+fn rounded_price(precise: Ticks, control: &mut [u32]) -> Ticks {
+    divide(
+        plus(precise, ticks(PRICE_SCALE / 2, 0)).record(control),
+        PRICE_SCALE,
+    )
+}
+
 #[derive(CubeType)]
 pub struct PriceQuote {
     actor: u32,
@@ -129,10 +138,7 @@ impl PriceQuote {
         let config = ledger.config;
         let price = self.price;
         let previous = self.precise;
-        let rounded = divide(
-            plus(previous, ticks(PRICE_SCALE / 2, 0)).record(control),
-            PRICE_SCALE,
-        );
+        let rounded = rounded_price(previous, control);
         let quote = select(
             equal(rounded, price),
             previous,
@@ -144,14 +150,7 @@ impl PriceQuote {
             times32(config.maximum_price, PRICE_SCALE),
         );
         ledger.set(Field::PriceQuote, actor, next);
-        ledger.set(
-            Field::Price,
-            actor,
-            divide(
-                plus(next, ticks(PRICE_SCALE / 2, 0)).record(control),
-                PRICE_SCALE,
-            ),
-        );
+        ledger.set(Field::Price, actor, rounded_price(next, control));
     }
 }
 

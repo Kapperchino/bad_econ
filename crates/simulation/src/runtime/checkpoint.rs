@@ -5,30 +5,25 @@ use bad_econ_domain::{Checkpoint, State};
 use bad_econ_economy::recovery::CopyDirection;
 
 pub(crate) struct StateTransfer<'a> {
-    simulation: &'a mut Simulation,
+    simulation: &'a Simulation,
 }
 
 impl<'a> StateTransfer<'a> {
-    pub(crate) fn new(simulation: &'a mut Simulation) -> Self {
+    pub(crate) fn new(simulation: &'a Simulation) -> Self {
         Self { simulation }
     }
 
-    fn read_state(&mut self, direction: CopyDirection) -> Result<Vec<u64>> {
+    fn read_state(&self, direction: CopyDirection) -> Result<Vec<u64>> {
+        let world = &self.simulation.world;
+        let live = &world.economy.state;
         let cells = match direction {
             CopyDirection::Save => {
                 let mut ticks = Vec::new();
-                self.simulation
-                    .world
-                    .device
-                    .read_ticks_into(&self.simulation.world.economy.state, &mut ticks)?;
+                world.device.read_ticks_into(live, &mut ticks)?;
                 ticks
             }
-            CopyDirection::Restore => self.simulation.world.recovery.audited.read_ticks(
-                &self.simulation.world.device,
-                &self.simulation.world.economy.state,
-            )?,
+            CopyDirection::Restore => world.recovery.audited.read_ticks(&world.device, live)?,
         };
-        let world = &self.simulation.world;
         Ok(world
             .economy
             .config
@@ -36,58 +31,57 @@ impl<'a> StateTransfer<'a> {
             .load(&cells, world.metadata.actors.len()))
     }
 
-    pub(crate) fn state_snapshot(&mut self, direction: CopyDirection) -> Result<State> {
-        let values = self.read_state(direction)?;
-        let world = &self.simulation.world;
+    fn state_snapshot(&self, direction: CopyDirection) -> Result<State> {
+        let Simulation {
+            world, subsystems, ..
+        } = self.simulation;
         let mut state = State {
             day: match direction {
                 CopyDirection::Save => world.clock.day,
                 CopyDirection::Restore => world.clock.audited_day,
             },
-            values,
+            values: self.read_state(direction)?,
             ..world.metadata.clone()
         };
-        self.simulation
-            .subsystems
+        subsystems
             .all()
             .into_iter()
             .try_for_each(|subsystem| subsystem.record(world, direction, &mut state))?;
         Ok(state)
     }
 
-    pub(crate) fn download(&mut self) -> Result<State> {
+    pub(crate) fn download(&self) -> Result<State> {
         self.state_snapshot(CopyDirection::Save)
     }
 
-    pub(crate) fn copy_audited(&mut self, direction: CopyDirection) -> Result<()> {
+    pub(crate) fn copy_audited(&self, direction: CopyDirection) -> Result<()> {
+        let Simulation {
+            world, subsystems, ..
+        } = self.simulation;
+        let recovery = &world.recovery;
+        let live = &world.economy.state;
         match direction {
-            CopyDirection::Save => self.simulation.world.recovery.snapshot_copy.save_state(
-                &self.simulation.world.device,
-                &self.simulation.world.economy.state,
-                &self.simulation.world.recovery.audited,
-                self.simulation.world.economy.config.shape().ring_words(),
+            CopyDirection::Save => recovery.snapshot_copy.save_state(
+                &world.device,
+                live,
+                &recovery.audited,
+                world.economy.config.shape().ring_words(),
             ),
             CopyDirection::Restore => {
-                self.simulation.world.recovery.audited.restore(
-                    &self.simulation.world.device,
-                    &self.simulation.world.economy.state,
-                );
-                if let Some(mask) = self.simulation.world.recovery.snapshot_copy.ring_mask() {
-                    reset_ring_mask(&self.simulation.world.device, mask, RingMaskState::Unknown);
+                recovery.audited.restore(&world.device, live);
+                if let Some(mask) = recovery.snapshot_copy.ring_mask() {
+                    reset_ring_mask(&world.device, mask, RingMaskState::Unknown);
                 }
             }
         }
-        let world = &self.simulation.world;
-        self.simulation
-            .subsystems
+        subsystems
             .all()
             .into_iter()
             .try_for_each(|subsystem| subsystem.preserve(world, direction))?;
-        self.simulation.world.device.sync()?;
-        Ok(())
+        world.device.sync()
     }
 
-    pub(crate) fn checkpoint(&mut self) -> Result<Checkpoint> {
+    pub(crate) fn checkpoint(&self) -> Result<Checkpoint> {
         let state = self.state_snapshot(CopyDirection::Restore)?;
         Checkpoint::new(&self.simulation.world.scenario, &state)
     }

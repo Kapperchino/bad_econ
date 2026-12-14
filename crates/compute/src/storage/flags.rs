@@ -90,9 +90,6 @@ impl KernelFaults {
     pub fn insert(&mut self, other: KernelFaults) {
         self.bits |= other.bits;
     }
-    pub fn of_bits(bits: u32) -> KernelFaults {
-        KernelFaults { bits }
-    }
     pub fn when(condition: bool, faults: KernelFaults) -> KernelFaults {
         KernelFaults {
             bits: select(condition, faults.bits, 0u32),
@@ -106,14 +103,11 @@ impl KernelFaults {
     }
     pub fn record(&self, control: &mut [u32]) {
         if !self.is_empty() {
-            self.store_kinds(control);
-        }
-    }
-    fn store_kinds(&self, control: &mut [u32]) {
-        for kind in 0..FAULT_KINDS as u32 {
-            let bit = self.bits & (1u32 << kind);
-            if bit != 0 {
-                control[(FAULT_WORD as u32 + kind) as usize] = bit;
+            for kind in 0..FAULT_KINDS as u32 {
+                let bit = self.bits & (1u32 << kind);
+                if bit != 0 {
+                    control[(FAULT_WORD as u32 + kind) as usize] = bit;
+                }
             }
         }
     }
@@ -138,7 +132,6 @@ mod tests {
     use super::*;
     use crate::system::{FLAG, Members};
     use crate::{
-        Device,
         gpu::{control::ControlBuffer, device::TEST_WORKGROUP},
         system,
         system::{AsBufferArg, Config, Tiling, dispatch},
@@ -161,7 +154,9 @@ mod tests {
         faults.record(control);
     }
 
-    fn check_atomic_flags(device: Device) -> Result<()> {
+    #[test]
+    fn concurrent_flag_sets_survive_gpu_readback() -> Result<()> {
+        let device = crate::testing::device(TEST_WORKGROUP)?;
         let control = ControlBuffer::new(&device);
         dispatch::<_, FlagInput>(
             &device,
@@ -176,10 +171,5 @@ mod tests {
         assert_eq!(result.progress, 0);
         assert_eq!(result.completed, 0);
         Ok(())
-    }
-
-    #[test]
-    fn concurrent_flag_sets_survive_gpu_readback() -> Result<()> {
-        check_atomic_flags(crate::testing::device(TEST_WORKGROUP)?)
     }
 }

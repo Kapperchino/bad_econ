@@ -6,6 +6,11 @@ use std::fmt;
 pub const DAYS_PER_YEAR: u32 = 365;
 pub const HARVEST_START: u32 = 270;
 pub const HARVEST_DAYS: u32 = 30;
+pub const GROWING_DAYS: u32 = 211;
+
+pub(super) fn growing_days(harvest_days: u32) -> u32 {
+    GROWING_DAYS.min(DAYS_PER_YEAR - harvest_days)
+}
 
 fn days_since_harvest_start(day: u32, start: u32) -> u32 {
     (day % DAYS_PER_YEAR + DAYS_PER_YEAR - start) % DAYS_PER_YEAR
@@ -73,20 +78,7 @@ impl Month {
 
 impl fmt::Display for Month {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::January => "Jan",
-            Self::February => "Feb",
-            Self::March => "Mar",
-            Self::April => "Apr",
-            Self::May => "May",
-            Self::June => "Jun",
-            Self::July => "Jul",
-            Self::August => "Aug",
-            Self::September => "Sep",
-            Self::October => "Oct",
-            Self::November => "Nov",
-            Self::December => "Dec",
-        })
+        write!(formatter, "{:.3}", format!("{self:?}"))
     }
 }
 
@@ -201,10 +193,9 @@ impl HarvestSeason {
 
     pub(super) fn in_window(date: CalendarDate, harvest_start: u32, harvest_days: u32) -> Self {
         let elapsed = days_since_harvest_start(date.day_of_year(), harvest_start);
-        let growing_days = 211.min(DAYS_PER_YEAR - harvest_days);
         match elapsed {
             phase if phase < harvest_days => Self::Harvesting,
-            phase if phase >= DAYS_PER_YEAR - growing_days => Self::Growing,
+            phase if phase >= DAYS_PER_YEAR - growing_days(harvest_days) => Self::Growing,
             _ => Self::Dormant,
         }
     }

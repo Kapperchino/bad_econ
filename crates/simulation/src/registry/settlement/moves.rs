@@ -1,5 +1,5 @@
 use super::super::{
-    PendingRecord, Relocation, move_actor,
+    PendingRecord, Relocation, bind_words, move_actor, over_words,
     request::{KernelRequest, Request},
     views::{ActorColumns, StateWords},
 };
@@ -120,19 +120,18 @@ impl IndependentMoves {
     ) {
         if let Some(accounts) = &self.accounts {
             let count = accounts.meta.num_elements() / MoveAccount::WORDS;
-            let state_words = gpu.state.meta.num_elements();
-            let actor_words = gpu.actors.meta.num_elements();
-            let request_words = requests.meta.num_elements();
             dispatch::<_, MoveInput>(
                 gpu.device,
                 post_moves,
-                Tiling::over(ITEM, count, gpu.device.workgroup())
-                    .axis(ITEM_WORD, MoveAccount::WORDS)
-                    .axis(WORD, state_words.max(actor_words).max(request_words)),
+                over_words(
+                    Tiling::over(ITEM, count, gpu.device.workgroup())
+                        .axis(ITEM_WORD, MoveAccount::WORDS),
+                    [gpu.state, gpu.actors, requests],
+                ),
                 |binder| MoveInputLaunch {
-                    state: binder.bind(gpu.state, &[WORD], &[state_words]),
-                    actors: binder.bind(gpu.actors, &[WORD], &[actor_words]),
-                    requests: binder.bind(requests, &[WORD], &[request_words]),
+                    state: bind_words(binder, gpu.state),
+                    actors: bind_words(binder, gpu.actors),
+                    requests: bind_words(binder, requests),
                     accounts: binder.bind(
                         accounts,
                         &[ITEM, ITEM_WORD],

@@ -1,7 +1,7 @@
 use super::Identity;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
 pub const FINANCE_SCALE: u32 = 1000;
 pub const BANK_FIELDS: usize = BankField::ALL.len();
@@ -126,21 +126,20 @@ impl FinanceConfig {
                 .map(|recipient| recipient.household)
                 .collect::<BTreeSet<_>>();
             identities.len() == support.recipients.len()
-                && identities
-                    .iter()
-                    .all(|identity| households.contains(identity))
+                && identities.len() <= 1_000_000
+                && identities.is_subset(&households)
         });
-        let dimensions = config.banks.len() <= 65_535
-            && config.loans.len() <= 1_000_000
-            && config
-                .support
-                .as_ref()
-                .is_none_or(|support| support.recipients.len() <= 1_000_000);
+        let dimensions = config.banks.len() <= 65_535 && config.loans.len() <= 1_000_000;
         (banks && loans && support && dimensions)
             .then_some(())
             .context("invalid finance identities, coefficients, recipients, or dimensions")?;
         config.initial_cash()?;
         Ok(config)
+    }
+
+    pub fn loans_of(&self, bank: BankIdentity) -> Range<usize> {
+        self.loans.partition_point(|loan| loan.bank < bank)
+            ..self.loans.partition_point(|loan| loan.bank <= bank)
     }
 
     pub fn initial_cash(&self) -> Result<u64> {
@@ -196,13 +195,12 @@ impl FinanceConfig {
         let end = offset
             .checked_add(self.state_len())
             .context("financial state length overflow")?;
-        let _ = u32::try_from(end).context("financial coordinates exceed u32")?;
+        let loans = offset + self.banks.len() * BANK_FIELDS;
         Ok(FinanceLayout {
             banks: offset as u32,
-            loans: (offset + self.banks.len() * BANK_FIELDS) as u32,
-            treasury: (offset + self.banks.len() * BANK_FIELDS + self.loans.len() * LOAN_FIELDS)
-                as u32,
-            end: end as u32,
+            loans: loans as u32,
+            treasury: (loans + self.loans.len() * LOAN_FIELDS) as u32,
+            end: u32::try_from(end).context("financial coordinates exceed u32")?,
         })
     }
 }
@@ -264,6 +262,7 @@ pub enum LoanStatus {
 }
 }
 
+#[derive(Default)]
 pub struct FinanceStateView {
     pub cash: u64,
     pub principal: u64,
@@ -282,35 +281,24 @@ impl FinanceStateView {
         (values.len() >= layout.end as usize)
             .then_some(())
             .context("incomplete financial state")?;
-        let mut view = Self {
-            cash: 0,
-            principal: 0,
-            interest_due: 0,
-            active_loans: 0,
-            overdue_loans: 0,
-        };
+        let mut view = Self::default();
         for (bank_index, bank) in config.banks.iter().enumerate() {
-            let reserve = values[layout.bank(BankField::Reserve, bank_index)];
-            let equity = values[layout.bank(BankField::Equity, bank_index)];
-            let risk_assets = values[layout.bank(BankField::RiskAssets, bank_index)];
+            let balance = |field| values[layout.bank(field, bank_index)];
+            let reserve = balance(BankField::Reserve);
+            let equity = balance(BankField::Equity);
+            let risk_assets = balance(BankField::RiskAssets);
             let mut principal_total = 0u128;
             let mut risk_total = 0u128;
-            let first = config
-                .loans
-                .partition_point(|loan| loan.bank < bank.identity);
-            let end = config
-                .loans
-                .partition_point(|loan| loan.bank <= bank.identity);
-            for (relative, loan) in config.loans[first..end].iter().enumerate() {
-                let loan_index = first + relative;
-                let principal = values[layout.loan(LoanField::Principal, loan_index)];
-                let interest = values[layout.loan(LoanField::Interest, loan_index)];
-                let remainder = values[layout.loan(LoanField::InterestRemainder, loan_index)];
-                let due = values[layout.loan(LoanField::Due, loan_index)];
-                let status =
-                    LoanStatus::try_from(values[layout.loan(LoanField::Status, loan_index)]).ok();
-                let risk = values[layout.loan(LoanField::RiskAssets, loan_index)];
-                let last = values[layout.loan(LoanField::LastAccrual, loan_index)];
+            for loan_index in config.loans_of(bank.identity) {
+                let loan = &config.loans[loan_index];
+                let value = |field| values[layout.loan(field, loan_index)];
+                let principal = value(LoanField::Principal);
+                let interest = value(LoanField::Interest);
+                let remainder = value(LoanField::InterestRemainder);
+                let due = value(LoanField::Due);
+                let status = LoanStatus::try_from(value(LoanField::Status)).ok();
+                let risk = value(LoanField::RiskAssets);
+                let last = value(LoanField::LastAccrual);
                 let lifecycle = match status {
                     Some(LoanStatus::Dormant) => [principal, interest, remainder, due, risk, last]
                         .into_iter()

@@ -5,7 +5,7 @@ use super::{
     research,
 };
 use crate::{
-    arithmetic::{add, hex, mul},
+    arithmetic::{accumulate, add, hex, mul},
     ledger::Coordinate,
 };
 use anyhow::Context;
@@ -66,22 +66,6 @@ impl CommercialAccount {
     pub const FIELDS: usize = Self::ALL.len();
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct TradingRelationship {
-    pub supplier: Identity,
-    pub buyer: Identity,
-    pub good: Good,
-    pub last_trade: u32,
-    pub trade_volume: u64,
-    pub reliability_per_mille: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct BrokerageAccount {
-    pub units: u64,
-    pub commission: u64,
-}
-
 pub const BASE_FIELDS: usize = PRODUCTION_FIELDS + Good::COUNT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -117,7 +101,6 @@ impl GoodAccount {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateColumn {
-    Field(Field),
     Inventory(Good),
     Used(Good),
     Transit(Good),
@@ -204,22 +187,14 @@ impl StateLayout {
 
 impl StateColumn {
     pub const fn index(self) -> usize {
-        match self {
-            Self::Field(field) => field as usize,
-            Self::Inventory(good) => GoodAccount::Inventory.first_column() + good.index(),
-            Self::Used(good) => GoodAccount::Used.first_column() + good.index(),
-            Self::Transit(good) => GoodAccount::Transit.first_column() + good.index(),
-            Self::Consumption(good) => GoodAccount::Consumption.first_column() + good.index(),
-            Self::HouseholdOutput(good) => {
-                GoodAccount::HouseholdOutput.first_column() + good.index()
-            }
-        }
-    }
-}
-
-impl From<Field> for StateColumn {
-    fn from(field: Field) -> Self {
-        Self::Field(field)
+        let (account, good) = match self {
+            Self::Inventory(good) => (GoodAccount::Inventory, good),
+            Self::Used(good) => (GoodAccount::Used, good),
+            Self::Transit(good) => (GoodAccount::Transit, good),
+            Self::Consumption(good) => (GoodAccount::Consumption, good),
+            Self::HouseholdOutput(good) => (GoodAccount::HouseholdOutput, good),
+        };
+        account.first_column() + good.index()
     }
 }
 
@@ -512,37 +487,37 @@ impl State {
                 let mut road = 0;
                 let mut payable = 0;
                 for slot in 0..layout.ring() {
-                    let delivery =
-                        self.shipment_coordinate(Good::Construction, slot, layout, actor);
-                    self.values[delivery.0 as usize] = 0;
-                    let cartage = self.cartage_coordinate(Good::Construction, slot, layout, actor);
-                    let waiting = std::mem::take(&mut self.values[cartage.0 as usize]);
-                    road = add(road, waiting)?;
-                    payable = add(payable, mul(waiting, slot as u64 * rate)?)?;
+                    let good = Good::Construction;
+                    let shipment = layout.column(LayoutColumn::Shipment { good, slot });
+                    let cartage = layout.column(LayoutColumn::Cartage { good, days: slot });
+                    let waiting = self.get(cartage, actor);
+                    self.set(shipment, actor, 0);
+                    self.set(cartage, actor, 0);
+                    accumulate(&mut road, waiting)?;
+                    accumulate(&mut payable, mul(waiting, slot as u64 * rate)?)?;
                 }
                 self.set(Field::Construction, actor, 0);
                 self.set(StateColumn::Transit(Good::Construction), actor, 0);
-                self.set(
-                    Field::Transit,
-                    actor,
-                    self.get(Field::Transit, actor)
-                        .checked_sub(transit)
-                        .context("legacy construction transit exceeds all transit")?,
-                );
-                self.set(
-                    Field::RoadFreight,
-                    actor,
-                    self.get(Field::RoadFreight, actor)
-                        .checked_sub(road)
-                        .context("legacy construction cartage exceeds all road freight")?,
-                );
-                self.set(
-                    Field::CartagePayable,
-                    actor,
-                    self.get(Field::CartagePayable, actor)
-                        .checked_sub(payable)
-                        .context("legacy construction cartage fees exceed total fees")?,
-                );
+                for (total, retired, shortfall) in [
+                    (
+                        Field::Transit,
+                        transit,
+                        "legacy construction transit exceeds all transit",
+                    ),
+                    (
+                        Field::RoadFreight,
+                        road,
+                        "legacy construction cartage exceeds all road freight",
+                    ),
+                    (
+                        Field::CartagePayable,
+                        payable,
+                        "legacy construction cartage fees exceed total fees",
+                    ),
+                ] {
+                    let remaining = self.get(total, actor).checked_sub(retired);
+                    self.set(total, actor, remaining.context(shortfall)?);
+                }
                 let expired = StateColumn::Consumption(Good::Construction);
                 self.set(
                     expired,
@@ -552,101 +527,6 @@ impl State {
             }
         }
         Ok(())
-    }
-
-    pub fn brokerage(&self, scenario: &super::Scenario, broker: usize) -> Option<BrokerageAccount> {
-        let layout = self.commercial_layout(scenario, broker)?;
-        let account = |account| self.get(layout.column(LayoutColumn::Commercial(account)), broker);
-        Some(BrokerageAccount {
-            units: account(CommercialAccount::BrokerageUnits),
-            commission: account(CommercialAccount::Commission),
-        })
-    }
-
-    pub fn trading_relationship(
-        &self,
-        scenario: &super::Scenario,
-        buyer: usize,
-        good: Good,
-    ) -> Option<TradingRelationship> {
-        self.trading_relationships(scenario, buyer, good)
-            .into_iter()
-            .max_by_key(|r| (r.trade_volume, r.last_trade, std::cmp::Reverse(r.supplier)))
-    }
-
-    pub fn trading_relationships(
-        &self,
-        scenario: &super::Scenario,
-        buyer: usize,
-        good: Good,
-    ) -> Vec<TradingRelationship> {
-        use super::commerce::*;
-        buyer
-            .checked_sub(scenario.population_rows())
-            .and_then(|firm| {
-                self.commercial_history
-                    .get(firm * PORTFOLIO_WORDS..(firm + 1) * PORTFOLIO_WORDS)
-            })
-            .into_iter()
-            .flat_map(|row| {
-                row[PORTFOLIO_HEADER..TURNOVER]
-                    .chunks_exact(RELATIONSHIP_WORDS)
-                    .map(move |slot| (row, slot))
-            })
-            .filter_map(|(row, slot)| {
-                let age = self.day.checked_sub(u64::from(slot[2]))?;
-                let days = u64::from(enterprise::CommercialNetworks::RELATIONSHIP_DAYS);
-                let supplier = slot[1] as usize;
-                let personal = match (row[FAILED_GOOD] == good as u32, row[FAILED_PEER] == slot[1])
-                {
-                    (true, true) => row[FAILED_DAY],
-                    _ => 0,
-                };
-                let published = supplier
-                    .checked_sub(scenario.population_rows())
-                    .and_then(|firm| {
-                        self.commercial_history
-                            .get(firm * PORTFOLIO_WORDS + SUPPLY_SHORTFALLS + good.index())
-                    })
-                    .copied()
-                    .unwrap_or(0);
-                let recovery = personal
-                    .max(published)
-                    .checked_sub(1)
-                    .and_then(|date| self.day.checked_sub(u64::from(date)))
-                    .unwrap_or(u64::from(RECOVERY_DAYS))
-                    .min(u64::from(RECOVERY_DAYS));
-                let volume = u64::from(slot[3]) | (u64::from(slot[4]) << 32);
-                (slot[0] == good as u32
-                    && supplier < self.actors.len()
-                    && supplier != buyer
-                    && age < days
-                    && volume > 0)
-                    .then(|| TradingRelationship {
-                        supplier: self.actors.at(supplier).identity,
-                        buyer: self.actors.at(buyer).identity,
-                        good,
-                        last_trade: slot[2],
-                        trade_volume: ((volume as u128 * u128::from(days - age)) / u128::from(days))
-                            as u64,
-                        reliability_per_mille: (1000 * (days - age) * recovery
-                            / (days * u64::from(RECOVERY_DAYS)))
-                            as u32,
-                    })
-            })
-            .collect()
-    }
-
-    fn commercial_layout(&self, scenario: &super::Scenario, actor: usize) -> Option<StateLayout> {
-        match (
-            scenario.config().commercial_networks,
-            actor < self.actors.len(),
-        ) {
-            (enterprise::CommercialNetworks::Enabled, true) if self.actors.is_firm(actor) => {
-                Some(scenario.layout())
-            }
-            _ => None,
-        }
     }
 
     pub fn retain_basic_recipe(&mut self, actor: usize) {
@@ -661,31 +541,9 @@ impl State {
         }
     }
     pub fn set_recipe(&mut self, actor: usize, recipe: industry::Recipe) {
-        self.set(
-            Field::LaborMinutes,
-            actor,
-            recipe.technique.labor_minutes.into(),
-        );
-        self.set(
-            Field::InputTicks,
-            actor,
-            recipe.technique.input_ticks.into(),
-        );
-        self.set(
-            Field::OutputTicks,
-            actor,
-            recipe.technique.output_ticks.into(),
-        );
-        self.set(
-            Field::FirstInput,
-            actor,
-            recipe.inputs[0].map_or(0, |good| good as u64),
-        );
-        self.set(
-            Field::SecondInput,
-            actor,
-            recipe.inputs[1].map_or(0, |good| good as u64),
-        );
+        for (field, value) in recipe.columns() {
+            self.set(field, actor, value);
+        }
     }
 
     pub fn shipment_coordinate(
@@ -730,6 +588,9 @@ impl State {
     }
     pub fn assigned(&self, field: Field, actor: usize) -> AssignedRow {
         AssignedRow::from(self.get(field, actor))
+    }
+    pub(super) fn assign(&mut self, field: Field, actor: usize, row: usize) {
+        self.set(field, actor, AssignedRow::from(Some(row)).word());
     }
     pub fn digest(&self) -> String {
         let mut hash = Sha256::new();
@@ -776,12 +637,14 @@ impl State {
             None => hash.update([0]),
             Some(research) => {
                 hash.update([1]);
-                hash.update((research.profile.len() as u64).to_le_bytes());
-                hash.update(research.profile.as_bytes());
-                hash.update((research.table_hash.len() as u64).to_le_bytes());
-                hash.update(research.table_hash.as_bytes());
-                hash.update((research.configuration_hash.len() as u64).to_le_bytes());
-                hash.update(research.configuration_hash.as_bytes());
+                for text in [
+                    &research.profile,
+                    &research.table_hash,
+                    &research.configuration_hash,
+                ] {
+                    hash.update((text.len() as u64).to_le_bytes());
+                    hash.update(text.as_bytes());
+                }
                 hash.update((research.words.len() as u64).to_le_bytes());
                 research
                     .words

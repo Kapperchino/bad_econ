@@ -1,8 +1,8 @@
 use super::*;
 use crate::flags::MarketFlag;
-use crate::{flags, scratch};
+use crate::scratch;
 use anyhow::Result;
-use bad_econ_compute::{gpu::control::ControlWords, storage::flags::FAULT_WORD};
+use bad_econ_compute::storage::flags::FAULT_WORD;
 use bad_econ_domain::Phase;
 
 struct SortBuffers {
@@ -303,81 +303,6 @@ fn sort_preserves_dynamic_counts_and_faults_on_gpu() -> Result<()> {
                 }
             }
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn input_tile_preserves_seller_ranges_and_rotated_buyer_priority_on_gpu() -> Result<()> {
-    let device = bad_econ_compute::testing::device(64)?;
-    let capacity = 2 * INPUT_TILE + 1;
-    let buffers = SortBuffers::new(&device, capacity);
-    let mut proposals = vec![0; capacity * ProposalLayout::WORDS];
-    for (buyer, proposal) in proposals
-        .chunks_exact_mut(ProposalLayout::WORDS)
-        .enumerate()
-    {
-        proposal[ProposalLayout::ACTOR] = (buyer % 13) as u32;
-    }
-    let proposals = device.tensor(&proposals);
-    for orders in [1, 127, 128, 129, INPUT_TILE - 1, INPUT_TILE] {
-        let case = SortCase {
-            capacity,
-            active: orders,
-            scan: parallel::ScanMode::new(&device),
-            fault: Fault::Clear,
-        };
-        let mut parameters = case.parameters();
-        parameters.settlement_rotation = 2079;
-        let mut jobs = vec![0; (InputColumn::InputBuyers as usize + 1) * capacity];
-        let buyers = &mut jobs[InputColumn::InputBuyers as usize * capacity..][..orders];
-        for (slot, buyer) in buyers.iter_mut().enumerate() {
-            *buyer = ((orders - slot) * 2) as u32;
-        }
-        let mut expected = buyers.to_vec();
-        expected.sort_by_key(|&buyer| {
-            (
-                buyer % 13,
-                (buyer + capacity as u32 - parameters.settlement_rotation) % capacity as u32,
-            )
-        });
-        buffers.reset(&device, &case);
-        let mut clock = vec![0; Good::COUNT + 2];
-        clock[Good::COUNT + 1] = parameters.settlement_rotation;
-        sort_input_tile(
-            &device,
-            &device.tensor(&jobs),
-            &proposals,
-            &buffers.scratch,
-            &buffers.control,
-            &device.tensor(&clock),
-            parameters.count,
-        );
-        let actual = device.read(&buffers.scratch)?;
-        for (slot, &buyer) in expected.iter().enumerate() {
-            assert_eq!(actual[slot], buyer % 13);
-            assert_eq!(actual[capacity + slot], buyer);
-            assert_eq!(
-                actual[ScratchRegion::Statuses.start(capacity) + buyer as usize],
-                EventStatus::Inactive as u32
-            );
-            let first = slot == 0 || expected[slot - 1] % 13 != buyer % 13;
-            assert_eq!(
-                actual[ScratchRegion::RangeStarts.start(capacity) + slot],
-                if first { slot as u32 } else { u32::MAX }
-            );
-            if first {
-                let length = expected[slot..].partition_point(|next| next % 13 == buyer % 13);
-                assert_eq!(
-                    actual[ScratchRegion::RangeLengths.start(capacity) + slot],
-                    length as u32
-                );
-            }
-        }
-        assert_eq!(
-            ControlWords::single(&device, &buffers.control, flags::RANGE_SLOTS_WORD)?,
-            orders as u32
-        );
     }
     Ok(())
 }

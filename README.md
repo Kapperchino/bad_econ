@@ -125,7 +125,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 **Trade and transport**
 
 - Households shop at stores. Stores buy from distributors or straight from producers. Grain dealers buy wheat from farms and sell it to mills.
-- Buyers search nearby sellers and compare delivered prices. Sellers move their prices with stock and orders. Stores and distributors chase profit with their margins: each week they copy a rival that earned more, or try a small change and keep going while profit holds.
+- Buyers compare nearby sellers by delivered price. Sellers move their prices with stock and orders. Stores and distributors chase profit with their margins: each week they copy a rival that earned more, or try a small change and keep going while profit holds.
 - Firms remember good suppliers. Brokers connect buyers with distant suppliers for a commission.
 - Goods travel by road cart. Railway companies run the carts, hiring more crews when freight is left waiting, and households with spare time carry what remains. Railways also lay track and carry freight when rail is faster and cheaper.
 
@@ -166,7 +166,7 @@ The workspace is split into layers. Each crate depends only on crates listed abo
 | `bad_econ_freight` | Rail transport: networks, routes, crews and capacity booking. |
 | `bad_econ_routing` | Combines road and rail and picks the best route for each delivery. |
 | `bad_econ_agents` | What households and firms do on their own: food, heating, production and property. |
-| `bad_econ_markets` | How they meet: search, orders, pricing, settlement, jobs, shopping and moving. |
+| `bad_econ_markets` | How they meet: assignment, orders, pricing, settlement, jobs, shopping and moving. |
 | `bad_econ_economy` | The economy subsystem: the daily phases and market rounds. |
 | `bad_econ_demography` | Births, aging and deaths. |
 | `bad_econ_enterprise` | Firm formation, ownership, dividends, inheritance and acquisitions. |

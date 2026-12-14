@@ -1,8 +1,8 @@
 use super::version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 use crate::{
     BehaviorPolicy, CohortSizes, Economy, Good, HouseholdLiquidity, HouseholdPolicy, PayrollPolicy,
-    PerMille, Population, RentPolicy, ResourceMap, bargaining, company, demography, enterprise,
-    finance, food, property, railway, research, supply,
+    PerMille, Population, Position, RentPolicy, ResourceMap, bargaining, company, demography,
+    enterprise, finance, food, property, railway, research, supply,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -163,6 +163,14 @@ impl ScenarioConfig {
             true => StoreNetwork::Separate,
             false => StoreNetwork::Combined,
         }
+    }
+
+    pub(crate) fn region(&self, position: Position) -> Result<property::RegionIndex> {
+        self.property
+            .as_ref()
+            .map_or(Ok(property::RegionIndex(0)), |property| {
+                property.region(position)
+            })
     }
 
     pub fn ring(&self) -> usize {

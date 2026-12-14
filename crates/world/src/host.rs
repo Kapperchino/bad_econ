@@ -5,6 +5,7 @@ use crate::{
     tables::{self, Actor, Firm},
 };
 use bad_econ_compute::Device;
+use bad_econ_compute::memo::Memo;
 use bad_econ_compute::storage::{flags::FAULT_WORD, layout::TICK_WORDS, tiles::Words};
 use bad_econ_compute::system::{AsBufferArg, Binder, BoundArgument, Tiling};
 use bad_econ_core::{
@@ -17,10 +18,7 @@ use bad_econ_core::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock, RwLock},
-};
+use std::sync::{Arc, OnceLock};
 
 macro_rules! faults {
     ($($fault:ident),+ $(,)?) => {
@@ -29,6 +27,16 @@ macro_rules! faults {
 
             impl Fault for $fault {}
         )+
+
+        fn fault_kinds() -> FaultKinds {
+            FaultKinds::mapped(
+                FAULT_WORD,
+                [
+                    FaultId::of::<ArithmeticOverflow>(),
+                    $(FaultId::of::<$fault>()),+
+                ],
+            )
+        }
     };
 }
 
@@ -44,25 +52,6 @@ faults!(
     ClaimCapacity,
     StapleObservationCapacity,
 );
-
-pub fn fault_kinds() -> FaultKinds {
-    FaultKinds::mapped(
-        FAULT_WORD,
-        [
-            FaultId::of::<ArithmeticOverflow>(),
-            FaultId::of::<InvalidCoordinate>(),
-            FaultId::of::<TransitUnderflow>(),
-            FaultId::of::<TransitMismatch>(),
-            FaultId::of::<UnsettledCommitments>(),
-            FaultId::of::<DemandOverflow>(),
-            FaultId::of::<PayrollMismatch>(),
-            FaultId::of::<ResearchMismatch>(),
-            FaultId::of::<PropertyCapacity>(),
-            FaultId::of::<ClaimCapacity>(),
-            FaultId::of::<StapleObservationCapacity>(),
-        ],
-    )
-}
 
 #[derive(CubeType)]
 pub struct Books {
@@ -153,21 +142,8 @@ impl HostedLedger {
     }
 
     fn shared(extents: ActorExtents) -> Arc<Self> {
-        static LEDGERS: RwLock<BTreeMap<ActorExtents, Arc<HostedLedger>>> =
-            RwLock::new(BTreeMap::new());
-        let known = LEDGERS
-            .read()
-            .expect("hosted ledgers")
-            .get(&extents)
-            .cloned();
-        known.unwrap_or_else(|| {
-            LEDGERS
-                .write()
-                .expect("hosted ledgers")
-                .entry(extents)
-                .or_insert_with(|| Arc::new(Self::new(extents)))
-                .clone()
-        })
+        static LEDGERS: Memo<ActorExtents, HostedLedger> = Memo::new();
+        LEDGERS.get(extents, || Self::new(extents))
     }
 }
 
@@ -232,6 +208,16 @@ impl<'a> DeviceEconomy<'a> {
             ring: self.config.ring,
             fields: self.config.fields,
         });
+        let actors = self.config.actors as usize;
+        let table = |hosted: &HostedTable, base, stride, rows| TableStore {
+            schema: hosted.schema.clone(),
+            layout: hosted.layout.clone(),
+            buffer: self.state.clone(),
+            storage: Storage { owner: Actor::NAME },
+            base,
+            stride,
+            rows,
+        };
         EconomyHost {
             economy: self,
             control,
@@ -243,24 +229,13 @@ impl<'a> DeviceEconomy<'a> {
                 },
                 shape: &ledger.shape,
                 tables: vec![
-                    TableStore {
-                        schema: ledger.actor.schema.clone(),
-                        layout: ledger.actor.layout.clone(),
-                        buffer: self.state.clone(),
-                        storage: Storage { owner: Actor::NAME },
-                        base: 0,
-                        stride: shape.stride,
-                        rows: self.config.actors as usize,
-                    },
-                    TableStore {
-                        schema: ledger.firm.schema.clone(),
-                        layout: ledger.firm.layout.clone(),
-                        buffer: self.state.clone(),
-                        storage: Storage { owner: Actor::NAME },
-                        base: shape.firm_cells() * TICK_WORDS,
-                        stride: shape.firm_rows(),
-                        rows: self.config.actors as usize - shape.first_firm,
-                    },
+                    table(&ledger.actor, 0, shape.stride, actors),
+                    table(
+                        &ledger.firm,
+                        shape.firm_cells() * TICK_WORDS,
+                        shape.firm_rows(),
+                        actors - shape.first_firm,
+                    ),
                 ],
                 faults: control.clone(),
             }),
@@ -290,12 +265,7 @@ impl EconomyHost<'_> {
     }
 
     pub fn run_tiled<S: System>(&self, system: S, tiling: Tiling) {
-        self.core.launch_with(
-            &[self.core.instance(system)],
-            &StreamSet::none(&self.core),
-            tiling,
-            |_| self.shared().collect(),
-        );
+        self.launch_tiled(system, tiling, |_| None);
     }
 
     pub fn supply<S: System, C: LaunchArg>(&self, system: S, tiling: Tiling, input: C::RuntimeArg)
@@ -313,15 +283,22 @@ impl EconomyHost<'_> {
     ) where
         C::RuntimeArg: 'static,
     {
+        self.launch_tiled(system, tiling, |binder| {
+            Some(ConfigId::argument::<C>(input(binder)))
+        });
+    }
+
+    fn launch_tiled<S: System>(
+        &self,
+        system: S,
+        tiling: Tiling,
+        config: impl FnOnce(&Binder<'_>) -> Option<BoundArgument>,
+    ) {
         self.core.launch_with(
             &[self.core.instance(system)],
             &StreamSet::none(&self.core),
             tiling,
-            |binder| {
-                self.shared()
-                    .chain([ConfigId::argument::<C>(input(binder))])
-                    .collect()
-            },
+            |binder| self.shared().chain(config(binder)).collect(),
         );
     }
 
@@ -357,7 +334,7 @@ impl EconomyHost<'_> {
             StageTiling::Extent => self.core.launch_bound(launch.systems, &streams, arguments),
             StageTiling::Stated(tiling) => {
                 self.core
-                    .launch_tiled(launch.systems, &streams, arguments, tiling)
+                    .launch_with(launch.systems, &streams, tiling, |_| arguments)
             }
         }
     }

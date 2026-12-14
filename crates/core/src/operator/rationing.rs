@@ -134,17 +134,8 @@ fn ration_rows(input: Config<RationInput>, members: Members) {
 
 impl Rationing {
     pub fn run(&self, device: &Device, side: Sorted<'_>, against: Sorted<'_>) {
-        let segments = |sorted: Sorted<'_>, side: Side| {
-            SegmentBuffers::new(
-                device,
-                sorted.counts,
-                sorted.rows,
-                side.group,
-                side.quantity,
-            )
-        };
-        let rationed = segments(side, self.side);
-        let limit = segments(against, self.against);
+        let rationed = SegmentBuffers::new(device, side, self.side);
+        let limit = SegmentBuffers::new(device, against, self.against);
         dispatch::<_, RationInput>(
             device,
             ration_rows,

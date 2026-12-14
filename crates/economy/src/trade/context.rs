@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::parallel;
-use bad_econ_domain::{Good, Market, Phase, food::FoodIncome};
+use bad_econ_domain::{Good, Market, Phase};
 use burn_wgpu::CubeTensor;
 
 pub struct MarketContext<'a> {
@@ -154,29 +154,6 @@ impl<'a> MarketContext<'a> {
                 sellers,
             )
         })
-    }
-
-    pub(super) fn matching_rounds(&self, market: Market) -> usize {
-        match market {
-            Market::Input(good) | Market::Consumer(good)
-                if self.markets.world.economy.config.food.income == FoodIncome::PurchasingPower
-                    && !matches!(
-                        good,
-                        Good::Grain
-                            | Good::Flour
-                            | Good::Bread
-                            | Good::Coal
-                            | Good::Wood
-                            | Good::Construction
-                    ) =>
-            {
-                match market {
-                    Market::Input(_) => 1,
-                    _ => 2,
-                }
-            }
-            _ => MATCHING_ROUNDS,
-        }
     }
 
     pub(super) fn market_booking(&self, market: Market) -> BookingPlan {

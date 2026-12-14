@@ -75,13 +75,7 @@ pub fn travel_days(distance: u32, speed: u32) -> u32 {
 pub trait TransportMode: Send + Sync + 'static {
     fn networked(config: &EconomyConfig) -> bool;
 
-    fn access(config: &EconomyConfig, actor: u32) -> u32;
-
-    fn bound_days(config: &EconomyConfig, access: u32) -> u32;
-
     fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route;
-
-    fn may_book(config: &EconomyConfig, delivery: &Delivery) -> bool;
 
     fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> Ticks;
 

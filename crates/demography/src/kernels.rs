@@ -4,6 +4,8 @@ use bad_econ_agents::{
     households::{
         DAY_MINUTES, NORMAL_WORK_MINUTES,
         food::{BreadDemand, HomeKitchen},
+        freezing_need,
+        home_production::wages_earned,
     },
     property::rent,
 };
@@ -100,11 +102,6 @@ pub(super) fn consumed_food(ledger: &Ledger<'_>, household: u32, control: &mut [
         consumed.extract(LOW_WORD),
         u32::MAX,
     )
-}
-
-#[cube]
-pub(super) fn freezing_need(config: &EconomyConfig, living: u32) -> u32 {
-    living * (max(config.heating_per_person, 2) - 2)
 }
 
 #[cube]
@@ -245,11 +242,20 @@ pub(super) fn famine_exposure(prior: u32, deficit: u32, recovery: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn famine_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> Ticks {
-    let severity = min(exposure, 90_000);
-    let base = ratio_fixed(times32(daily_ppm, 1_000_000), severity, 30_000u32).value;
-    let duration = ratio_fixed(base, severity, 30_000u32).value;
+fn prolonged_risk(
+    severity: u32,
+    daily_ppm: u32,
+    vulnerability: u32,
+    #[comptime] reference: u32,
+) -> Ticks {
+    let base = ratio_fixed(times32(daily_ppm, 1_000_000), severity, reference).value;
+    let duration = ratio_fixed(base, severity, reference).value;
     ratio_fixed(duration, vulnerability, POLICY_SCALE).value
+}
+
+#[cube]
+pub(super) fn famine_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> Ticks {
+    prolonged_risk(min(exposure, 90_000), daily_ppm, vulnerability, 30_000u32)
 }
 
 #[cube]
@@ -263,14 +269,7 @@ pub(super) fn cold_exposure(prior: u32, deficit: u32, recovery: u32) -> u32 {
 
 #[cube]
 pub(super) fn cold_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> Ticks {
-    let mut risk = zero();
-    if exposure > 0 {
-        let severity = min(exposure, 28_000);
-        let base = ratio_fixed(times32(daily_ppm, 1_000_000), severity, 7_000u32).value;
-        let duration = ratio_fixed(base, severity, 7_000u32).value;
-        risk = ratio_fixed(duration, vulnerability, POLICY_SCALE).value;
-    }
-    risk
+    prolonged_risk(min(exposure, 28_000), daily_ppm, vulnerability, 7_000u32)
 }
 
 #[derive(CubeType)]
@@ -349,12 +348,6 @@ pub(super) struct HouseholdDay<'a> {
     members: MemberSpan,
 }
 
-#[derive(CubeType)]
-struct HouseholdIncome {
-    gross: Ticks,
-    salary: Ticks,
-}
-
 #[cube]
 impl<'a> HouseholdDay<'a> {
     pub fn new(books: &'a Books, registry: &HouseholdRegistry, day: u32, household: u32) -> Self {
@@ -383,15 +376,6 @@ impl<'a> HouseholdDay<'a> {
 
     fn set(&mut self, #[comptime] field: Field, value: Ticks) {
         self.ledger.set(field, self.household, value);
-    }
-
-    fn income(&self) -> HouseholdIncome {
-        let gross = self.value(Field::GrossIncome);
-        let opening = self.value(Field::OpeningGrossIncome);
-        HouseholdIncome {
-            gross,
-            salary: positive(gross, opening),
-        }
     }
 
     fn profile(
@@ -480,31 +464,15 @@ impl<'a> HouseholdDay<'a> {
             Field::HomeTime,
             select(moving, 0, profile.household_time - available),
         );
-        let income = self.income();
-        self.set(Field::OpeningGrossIncome, income.gross);
-        self.plan_food(
-            income.salary,
-            profile.living,
-            profile.demand.div_ceil(WIDE_SCALE) as u32,
-        );
-        self.set_number(
-            Field::NutritionNeed,
-            config.food.rationed(
-                profile.living * config.household_need,
-                profile.demand.div_ceil(WIDE_SCALE) as u32,
-            ),
-        );
+        self.plan_nutrition(profile.living, profile.demand.div_ceil(WIDE_SCALE) as u32);
+        let gross = self.value(Field::GrossIncome);
+        self.set(Field::OpeningGrossIncome, gross);
     }
 
     pub fn plan_diet(&mut self, #[comptime] model: PopulationModel) {
         let config = self.ledger.config;
         let profile = self.profile(LaborRecords::Kept, model);
-        let income = self.income();
-        self.plan_food(
-            income.salary,
-            profile.living,
-            profile.living * config.household_need,
-        );
+        self.plan_food(profile.living, profile.living * config.household_need);
     }
 
     pub fn require_food(&mut self, #[comptime] model: PopulationModel) {
@@ -518,22 +486,25 @@ impl<'a> HouseholdDay<'a> {
             * u64::cast_from(config.household_need)
             / WORK_DAY;
         let total = profile.demand + additional + u64::cast_from(self.number(Field::FoodFraction));
-        let income = self.income();
-        self.plan_food(income.salary, profile.living, (total / WIDE_SCALE) as u32);
-        self.set_number(
-            Field::NutritionNeed,
-            config.food.rationed(
-                profile.living * config.household_need,
-                (total / WIDE_SCALE) as u32,
-            ),
-        );
+        self.plan_nutrition(profile.living, (total / WIDE_SCALE) as u32);
         self.set_number(Field::FoodFraction, (total % WIDE_SCALE) as u32);
     }
 
-    fn plan_food(&mut self, salary: Ticks, members: u32, minimum: u32) {
+    fn plan_nutrition(&mut self, members: u32, minimum: u32) {
+        let config = self.ledger.config;
+        self.plan_food(members, minimum);
+        self.set_number(
+            Field::NutritionNeed,
+            config
+                .food
+                .rationed(members * config.household_need, minimum),
+        );
+    }
+
+    fn plan_food(&mut self, members: u32, minimum: u32) {
         let ledger = &mut self.ledger;
         let target = BreadDemand {
-            gross_income: salary,
+            gross_income: wages_earned(&*ledger, self.household),
             daily_savings: divide(
                 ledger.value(Field::Cash, self.household),
                 HomeKitchen::budget_days(&*ledger, self.household, self.day),
@@ -547,10 +518,6 @@ impl<'a> HouseholdDay<'a> {
         ledger.set_number(Field::FoodNeed, self.household, target);
     }
 
-    #[allow(
-        clippy::manual_range_contains,
-        reason = "CubeCL lowers explicit runtime guards"
-    )]
     pub fn age_people(&mut self, control: &mut [u32], actors: &ActorTable, samples: &Samples) {
         let config = self.ledger.config;
         let mut living = self
@@ -631,18 +598,12 @@ impl<'a> HouseholdDay<'a> {
                 let background = rate(self.policy.background(group));
                 let mut occupational = zero();
                 if employer > 0 && work > 0 {
-                    let firm = employer - 1;
-                    let good = actors.kind(firm).bits();
-                    occupational = OccupationalExposure {
-                        minutes: work,
-                        condition: self.ledger.number(Field::EquipmentCondition, firm),
-                        safety: self.ledger.number(Field::SafetyProvision, firm),
-                        fatigue: person.number(P::FATIGUE),
-                        method: self.ledger.number(Field::ActiveMethod, firm),
-                    }
-                    .risk(
-                        self.policy.occupational(good - 1),
-                        self.policy.parameters.reference_minutes,
+                    occupational = self.policy.workplace_risk(
+                        &self.ledger,
+                        actors,
+                        employer - 1,
+                        work,
+                        person.number(P::FATIGUE),
                     );
                 }
                 if home_work > 0 {
@@ -745,6 +706,10 @@ mod tests {
         system::{Config, Partitioning, RECORD, RECORD_WORD},
     };
 
+    fn wide(words: &[u32]) -> u64 {
+        u64::from(words[0]) | (u64::from(words[1]) << 32)
+    }
+
     #[system(raw)]
     fn risk_probe(probe: Config<RecordTiles>, space: &Partitioning) {
         let mut probe = probe.value;
@@ -823,7 +788,7 @@ mod tests {
             [10, 0, 1000, u32::MAX],
         ];
         let rows = batch::records::<_, [u32; 4], [u32; 4]>(&device, famine_probe, &cases)?;
-        let risk = |index: usize| u64::from(rows[index][1]) | (u64::from(rows[index][2]) << 32);
+        let risk = |index: usize| wide(&rows[index][1..]);
         assert_eq!(
             rows.iter().map(|row| row[0]).collect::<Vec<_>>(),
             [0, 29_500, 30_250, 31_000, 61_000, 31_000, 365_000, 0]
@@ -862,10 +827,7 @@ mod tests {
             [u32::MAX, 480, 1000, 0, 0, 0, 9, 10],
         ];
         let rows = batch::records::<_, [u32; 6], [u32; 8]>(&device, risk_probe, &cases)?;
-        let risks = rows
-            .iter()
-            .map(|row| u64::from(row[0]) | (u64::from(row[1]) << 32))
-            .collect::<Vec<_>>();
+        let risks = rows.iter().map(|row| wide(row)).collect::<Vec<_>>();
         assert_eq!(risks[0], 0);
         assert_eq!(risks[1], 100 * 1_000_000 / 144_000);
         assert!(risks[1] > 0);
@@ -878,12 +840,10 @@ mod tests {
         for (case, row) in cases.iter().zip(&rows) {
             let random = (u64::from(case[6] >> 8) << 24) | u64::from(case[7] >> 8);
             let expected = (u128::from(random) * u128::from(PROBABILITY_SCALE)) >> 48;
-            let actual = u64::from(row[2]) | (u64::from(row[3]) << 32);
-            assert_eq!(u128::from(actual), expected);
+            assert_eq!(u128::from(wide(&row[2..])), expected);
             let expected_rate = u128::from(case[0]) * 1_000_000 / u128::from(DAYS_PER_YEAR);
-            let actual_rate = u64::from(row[4]) | (u64::from(row[5]) << 32);
             assert_eq!(
-                u128::from(actual_rate),
+                u128::from(wide(&row[4..])),
                 expected_rate,
                 "annual rate {}",
                 case[0]

@@ -54,7 +54,6 @@ pub fn sigmoid(score: i32, table: &Words) -> u32 {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::Device;
     use bad_econ_compute::{
         system,
         system::{Config, EXPOSURE, Partitioning, Tiling, WORD, dispatch},
@@ -89,7 +88,9 @@ mod tests {
         }
     }
 
-    fn check(device: Device) -> Result<()> {
+    #[test]
+    fn nonlinear_table_bounds_on_gpu() -> Result<()> {
+        let device = bad_econ_compute::testing::device(64)?;
         assert_eq!(
             hex(&Sha256::digest(bytemuck::cast_slice(&HAZARD_TABLE))),
             RESEARCH_TABLE_HASH
@@ -122,10 +123,5 @@ mod tests {
             assert!((value as f64 / 1_000_000.0 - exact).abs() <= 1.0 / 2048.0 + 0.000004);
         }
         Ok(())
-    }
-
-    #[test]
-    fn nonlinear_table_bounds_on_gpu() -> Result<()> {
-        check(bad_econ_compute::testing::device(64)?)
     }
 }

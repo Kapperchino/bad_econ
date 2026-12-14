@@ -8,7 +8,6 @@ use bad_econ_economy::prelude::*;
 use bad_econ_freight::transport::railway::CompanyRecord;
 use bad_econ_freight::transport::railway::freight::capacity::CapacityRequest;
 use bad_econ_freight::transport::railway::freight::claim_tensors;
-use bad_econ_freight::transport::railway::freight::dispatch::ResourceSelection;
 use bad_econ_freight::transport::railway::freight::dispatch::launch;
 use bad_econ_freight::transport::railway::freight::dispatch::launch_buffered;
 use bad_econ_freight::transport::railway::freight::storage::ClaimAllocation;
@@ -43,7 +42,7 @@ pub(crate) mod tests {
     use bad_econ_compute::storage::flags::{FAULT_KINDS, FAULT_WORD};
     use bad_econ_domain::{Identity, Row};
     use bad_econ_domain::{Market, Scenario};
-    use bad_econ_economy::{flags, scratch};
+    use bad_econ_economy::scratch::{self, ScratchRegion};
     use bad_econ_freight::transport::railway::routing::RouteWalk;
 
     const FAULT_WORDS: std::ops::Range<usize> = FAULT_WORD..FAULT_WORD + FAULT_KINDS;
@@ -1123,9 +1122,9 @@ pub(crate) mod tests {
                 proposals[buyer * ProposalLayout::WORDS + ProposalLayout::ACTOR] = sender as u32;
                 proposals[buyer * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 1;
                 proposals[buyer * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] = 0;
-                scratch[buyer] = sender as u32;
-                scratch[count + buyer] = buyer as u32;
-                scratch[4 * count + buyer] = match load.accepts(buyer) {
+                scratch[ScratchRegion::Peers.start(count) + buyer] = sender as u32;
+                scratch[ScratchRegion::Buyers.start(count) + buyer] = buyer as u32;
+                scratch[ScratchRegion::Statuses.start(count) + buyer] = match load.accepts(buyer) {
                     true => EventStatus::Accepted as u32,
                     false => EventStatus::Rejected as u32,
                 };
@@ -1192,7 +1191,6 @@ pub(crate) mod tests {
                 ),
                 stage,
                 execution,
-                ResourceSelection::AllFirms,
             );
         }
     }
@@ -1234,7 +1232,6 @@ pub(crate) mod tests {
                 ),
                 stage,
                 wave.get(),
-                ResourceSelection::AllFirms,
             );
         };
         advance(Stage::Snapshot);
@@ -1583,22 +1580,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn market_claim_preparation_reads_gpu_searches_and_propagates_prior_faults() -> Result<()> {
+    fn market_claim_preparation_reads_gpu_claims_and_propagates_prior_faults() -> Result<()> {
         let scenario = Scenario::new(serde_json::from_str(include_str!(
             "../../../../scenarios/railway.json"
         ))?)?;
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
         let mut control = vec![0; CONTROL_WORDS + 4];
-        control[flags::SEARCHES_WORD] = 17;
         device.write(&simulation.world.economy.control, &control);
-        let preparation = prepare_market_claims(
+        let claims = prepare_market_claims(
             &device,
             &mut simulation.world.economy.config,
             &simulation.world.economy.control,
         )?;
-        assert!(matches!(preparation.claims, ClaimWork::Empty));
-        assert_eq!(preparation.searches, 17);
+        assert!(matches!(claims, ClaimWork::Empty));
         device.write(
             &simulation
                 .world
@@ -1610,15 +1605,12 @@ pub(crate) mod tests {
                 .counters,
             &[0, 0, 1, 0, 0],
         );
-        control[flags::SEARCHES_WORD] = 0;
-        device.write(&simulation.world.economy.control, &control);
-        let preparation = prepare_market_claims(
+        let claims = prepare_market_claims(
             &device,
             &mut simulation.world.economy.config,
             &simulation.world.economy.control,
         )?;
-        assert!(matches!(preparation.claims, ClaimWork::Ready));
-        assert_eq!(preparation.searches, 0);
+        assert!(matches!(claims, ClaimWork::Ready));
         control[bad_econ_compute::storage::flags::FAULT_WORD] =
             FaultFlags::ARITHMETIC_OVERFLOW.bits();
         device.write(&simulation.world.economy.control, &control);
@@ -1714,7 +1706,6 @@ pub(crate) mod tests {
                 ),
                 Stage::AdmitClaims,
                 Execution::Buffered(Wave::Initial),
-                ResourceSelection::AllFirms,
             );
             let actual_control = device.read(&simulation.world.economy.control)?;
             let actual_progress = device.read(&buffers.counters)?;
@@ -1851,7 +1842,6 @@ pub(crate) mod tests {
                     ),
                     stage,
                     Execution::Buffered(Wave::Retry),
-                    ResourceSelection::AllFirms,
                 );
             }
             for (tensor, expected) in tensors.iter().zip(expected) {
@@ -1901,7 +1891,6 @@ pub(crate) mod tests {
             crate::economy_tests::freight::freight_launch(simulation.markets_ref(), &parameters),
             Stage::Queue,
             Execution::Buffered(Wave::Retry),
-            ResourceSelection::AllFirms,
         );
         let actual = device.read(&buffers.dispatches)?;
         assert_eq!(
@@ -1913,29 +1902,6 @@ pub(crate) mod tests {
             dispatches[..3],
         );
         assert_eq!(device.read(&buffers.counters)?, [7, 11, 0, 0, 0]);
-        let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
-        let routed = bad_econ_economy::flags::NETWORK_BOOKING_WORD;
-        for rail in [1, 0] {
-            control[routed] = rail;
-            device.write(&simulation.world.economy.control, &control);
-            device.write(&buffers.counters, &[7, 3]);
-            launch_buffered(
-                &simulation.world.hosted()?,
-                crate::economy_tests::freight::freight_launch(
-                    simulation.markets_ref(),
-                    &parameters,
-                ),
-                Stage::Snapshot,
-                Execution::Buffered(Wave::Initial),
-                ResourceSelection::RoutedInputs,
-            );
-            let dispatches = device.read(&buffers.dispatches)?;
-            assert_eq!(dispatches[DispatchSlot::Resource.word()] > 0, rail > 0);
-            assert_eq!(dispatches[DispatchSlot::Initialize.word()] > 0, rail > 0);
-            if rail == 0 {
-                assert_eq!(device.read_range(&buffers.counters, 0, 2)?, [0, 0]);
-            }
-        }
         Ok(())
     }
 

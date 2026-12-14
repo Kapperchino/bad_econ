@@ -1,8 +1,8 @@
 use super::*;
-use bad_econ_world::tables::firm;
 use bad_econ_compute::storage::codes::code_word;
 use bad_econ_compute::system::{Partitioning, active_walk};
 use bad_econ_domain::codes::word_codes;
+use bad_econ_world::tables::firm;
 use workgroup::{TreeStorage, TreeStorageExpand};
 
 word_codes! {

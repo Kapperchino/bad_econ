@@ -1,9 +1,9 @@
 use super::codes::WordCode;
 use super::{
-    Actor, ActorKind, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good, HiringTerm,
-    HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig, State,
-    StateColumn, Technique, company, demography, employment, enterprise, industry, landlords,
-    property, railway, research,
+    Actor, ActorKind, ColumnIndex, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good,
+    HiringTerm, HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig,
+    State, StateColumn, Technique, company, demography, employment, enterprise, food::FlourMill,
+    industry, landlords, property, railway, research,
 };
 use anyhow::{Context, Result, anyhow};
 
@@ -75,16 +75,14 @@ impl<'a> StateAudit<'a> {
                 && position
                 && owner
                 && actor.owner.0 < state.actors.len()
-                && actor.position.x < c.map_size
-                && actor.position.y < c.map_size;
+                && actor.position.on_map(c.map_size);
             (!admitted).then_some((actor, original, capacity, position, owner))
         });
-        match identities {
-            None => Ok(()),
-            Some((actor, original, capacity, position, owner)) => Err(anyhow!(
+        if let Some((actor, original, capacity, position, owner)) = identities {
+            Err(anyhow!(
                 "invalid actor registry: {actor:?}; identity={original}, capacity={capacity}, position={position}, ownership={owner}"
-            )),
-        }?;
+            ))?;
+        }
         (0..state.actors.len())
             .find_map(|index| ActorRow::new(scenario, state, index).violation())
             .map_or(Ok(()), Err)?;
@@ -169,109 +167,101 @@ impl<'s> ActorRow<'s> {
             })
     }
 
+    fn get(&self, column: impl Into<ColumnIndex>) -> u64 {
+        self.state.get(column, self.index)
+    }
+
+    fn all_zero<const N: usize>(&self, fields: [Field; N]) -> bool {
+        fields.into_iter().all(|field| self.get(field) == 0)
+    }
+
     fn job(&self) -> bool {
-        let Self {
-            state, index: i, ..
-        } = *self;
-        let remaining = state.get(Field::JobDaysRemaining, i);
-        match state.assigned(Field::Job, i).row() {
+        let actors = &self.state.actors;
+        let remaining = self.get(Field::JobDaysRemaining);
+        match self.state.assigned(Field::Job, self.index).row() {
             None => remaining == 0,
             Some(firm) => {
-                state.actors.kind(i).is_household()
-                    && state
-                        .actors
-                        .get(firm)
-                        .is_some_and(|actor| actor.kind.is_firm())
+                self.actor.kind.is_household()
+                    && actors.get(firm).is_some_and(|actor| actor.kind.is_firm())
                     && (remaining <= 31
-                        || HiringTerm::at_firm(state, firm, 0)
+                        || HiringTerm::at_firm(self.state, firm, 0)
                             .is_ok_and(|term| remaining <= term as u64))
             }
         }
     }
 
     fn limits(&self) -> bool {
-        let Self {
-            state,
-            config: c,
-            index: i,
-            ..
-        } = *self;
-        state.get(Field::HousingStatus, i) <= HousingState::Homeless as u64
-            && state.get(Field::Landlord, i) <= state.actors.len() as u64
-            && state.get(Field::RentPending, i) <= state.get(Field::RentTreasury, i)
-            && state.get(Field::HousingAvailable, i)
-                <= state
-                    .get(Field::LivingMembers, i)
-                    .max(u64::from(state.actors.at(i).capacity))
+        let actors = self.state.actors.len() as u64;
+        let food = self.config.food;
+        self.get(Field::HousingStatus) <= HousingState::Homeless as u64
+            && self.get(Field::Landlord) <= actors
+            && self.get(Field::RentPending) <= self.get(Field::RentTreasury)
+            && self.get(Field::HousingAvailable)
+                <= self
+                    .get(Field::LivingMembers)
+                    .max(u64::from(self.actor.capacity))
                     .max(1)
-            && state.get(Field::MaintenanceDays, i) <= u64::from(landlords::MAINTENANCE_DAYS)
-            && state.get(Field::Construction, i) == 0
-            && state.get(StateColumn::Transit(Good::Construction), i) == 0
-            && state.get(Field::RentOverdueDays, i) <= u64::from(FIRM_RENT_GRACE_DAYS)
-            && state.get(Field::EquipmentCondition, i) <= 1000
-            && state.get(Field::SafetyProvision, i) <= 900
-            && state.get(Field::EnterpriseStatus, i) <= enterprise::EnterpriseState::Closed as u64
-            && state.get(Field::EnterpriseModel, i) <= enterprise::EnterpriseModel::Store as u64
-            && state.get(Field::FoodAccess, i) <= enterprise::FoodAccess::MatchingFailure as u64
-            && state.get(Field::MillingRemainder, i) < c.food.map_or(1, |_| 5)
-            && state.get(Field::BakingRemainder, i) < c.food.map_or(1, |_| 25)
-            && state.get(Field::Fatigue, i) <= 1000
-            && state.get(Field::Time, i) <= state.get(Field::HouseholdBudget, i).max(1440)
-            && state.get(Field::Hours, i) <= state.get(Field::HouseholdBudget, i).max(1440)
-            && state.get(Field::ResearchMinutes, i) <= 1440
-            && state.get(Field::Employed, i) <= state.get(Field::EligibleWorkers, i).max(1)
-            && state.get(Field::Employer, i) <= state.actors.len() as u64
+            && self.get(Field::MaintenanceDays) <= u64::from(landlords::MAINTENANCE_DAYS)
+            && self.get(Field::Construction) == 0
+            && self.get(StateColumn::Transit(Good::Construction)) == 0
+            && self.get(Field::RentOverdueDays) <= u64::from(FIRM_RENT_GRACE_DAYS)
+            && self.get(Field::EquipmentCondition) <= 1000
+            && self.get(Field::SafetyProvision) <= 900
+            && self.get(Field::EnterpriseStatus) <= enterprise::EnterpriseState::Closed as u64
+            && self.get(Field::EnterpriseModel) <= enterprise::EnterpriseModel::Store as u64
+            && self.get(Field::FoodAccess) <= enterprise::FoodAccess::MatchingFailure as u64
+            && self.get(Field::MillingRemainder) < food.map_or(1, |_| 5)
+            && self.get(Field::BakingRemainder) < food.map_or(1, |_| 25)
+            && self.get(Field::Fatigue) <= 1000
+            && self.get(Field::Time) <= self.get(Field::HouseholdBudget).max(1440)
+            && self.get(Field::Hours) <= self.get(Field::HouseholdBudget).max(1440)
+            && self.get(Field::ResearchMinutes) <= 1440
+            && self.get(Field::Employed) <= self.get(Field::EligibleWorkers).max(1)
+            && self.get(Field::Employer) <= actors
     }
 
     fn settled(&self) -> bool {
-        let Self {
-            state, index: i, ..
-        } = *self;
-        [
+        self.all_zero([
             Field::Escrow,
             Field::Due,
             Field::Pipeline,
             Field::FreightEscrow,
-        ]
-        .into_iter()
-        .all(|field| state.get(field, i) == 0)
+        ])
     }
 
     fn labor(&self) -> bool {
         let Self {
-            scenario,
-            state,
-            config: c,
-            index: i,
-            ref actor,
-            ..
+            scenario, state, ..
         } = *self;
-        let daily_budget = u128::from(state.get(Field::HouseholdBudget, i));
+        let daily_budget = u128::from(self.get(Field::HouseholdBudget));
+        let hours = self.get(Field::Hours);
+        let other_minutes = [
+            Field::Time,
+            Field::CartageMinutes,
+            Field::HomeMinutes,
+            Field::ResearchMinutes,
+        ]
+        .into_iter()
+        .map(|field| u128::from(self.get(field)))
+        .sum::<u128>();
         match (
-            actor.kind,
-            state.get(Field::Employed, i),
-            state.get(Field::Employer, i),
+            self.actor.kind,
+            self.get(Field::Employed),
+            self.get(Field::Employer),
         ) {
-            (ActorKind::Household, 0, 0) => {
-                state.get(Field::Hours, i) == 0
-                    && u128::from(state.get(Field::Time, i))
-                        + u128::from(state.get(Field::CartageMinutes, i))
-                        + u128::from(state.get(Field::HomeMinutes, i))
-                        + u128::from(state.get(Field::ResearchMinutes, i))
-                        <= daily_budget
-            }
+            (ActorKind::Household, 0, 0) => hours == 0 && other_minutes <= daily_budget,
             (ActorKind::Household, workers, employer)
                 if workers > 0 && (1..=state.actors.len() as u64).contains(&employer) =>
             {
                 let employer = (employer - 1) as usize;
                 let employer_capacity = scenario.operating_capacity(state, employer);
                 let labor_minutes = state.get(Field::LaborMinutes, employer);
-                let commute = actor
+                let commute = self
+                    .actor
                     .position
                     .distance(state.actors.at(employer).position)
-                    .div_ceil(c.commute_speed)
+                    .div_ceil(self.config.commute_speed)
                     * 2;
-                let hours = state.get(Field::Hours, i);
                 let travel = match hours {
                     0 => 0,
                     _ => commute,
@@ -281,254 +271,176 @@ impl<'s> ActorRow<'s> {
                         || (employer_capacity > 0
                             && u128::from(hours)
                                 == u128::from(labor_minutes) * u128::from(workers)))
-                    && u128::from(hours)
-                        + u128::from(state.get(Field::Time, i))
-                        + u128::from(state.get(Field::CartageMinutes, i))
-                        + u128::from(state.get(Field::HomeMinutes, i))
-                        + u128::from(state.get(Field::ResearchMinutes, i))
-                        + u128::from(travel) * u128::from(workers)
+                    && u128::from(hours) + other_minutes + u128::from(travel) * u128::from(workers)
                         <= daily_budget
             }
-            (ActorKind::Firm(_), 0, 0) => {
-                state.get(Field::Hours, i) == 0 && state.get(Field::Time, i) == 0
-            }
+            (ActorKind::Firm(_), 0, 0) => hours == 0 && self.get(Field::Time) == 0,
             _ => false,
         }
     }
 
     fn planning(&self) -> bool {
-        let Self {
-            state,
-            index: i,
-            capacity,
-            ..
-        } = *self;
-        state.get(Field::Slots, i) <= state.get(Field::Plan, i)
-            && state.get(Field::Plan, i) <= u64::from(capacity)
+        self.get(Field::Slots) <= self.get(Field::Plan)
+            && self.get(Field::Plan) <= u64::from(self.capacity)
     }
 
     fn production(&self) -> bool {
-        let Self {
-            state,
-            index: i,
-            ref actor,
-            capacity,
-            ..
-        } = *self;
-        match (actor.kind, capacity) {
-            (ActorKind::Firm(Good::Housing | Good::Railway), _) => true,
-            (_, 0) => state.get(Field::Produced, i) == 0,
-            _ => true,
-        }
+        matches!(
+            self.actor.kind,
+            ActorKind::Firm(Good::Housing | Good::Railway)
+        ) || self.capacity > 0
+            || self.get(Field::Produced) == 0
     }
 
     fn role(&self) -> bool {
-        let Self {
-            state,
-            index: i,
-            ref actor,
-            ..
-        } = *self;
-        match actor.kind {
-            ActorKind::Household => [Field::Slots, Field::Plan, Field::Produced]
-                .into_iter()
-                .all(|field| state.get(field, i) == 0),
-            ActorKind::Firm(_) => [Field::Consumed, Field::Shortage]
-                .into_iter()
-                .all(|field| state.get(field, i) == 0),
+        match self.actor.kind {
+            ActorKind::Household => self.all_zero([Field::Slots, Field::Plan, Field::Produced]),
+            ActorKind::Firm(_) => self.all_zero([Field::Consumed, Field::Shortage]),
         }
     }
 
     fn delivery_window(&self) -> bool {
-        let Self {
-            scenario,
-            state,
-            index: i,
-            ..
-        } = *self;
-        let cleared_slot = ((state.day % scenario.ring() as u64 + scenario.ring() as u64 - 1)
-            % scenario.ring() as u64) as usize;
-        Good::ALL.into_iter().all(|good| {
-            let slot = scenario.layout().column(LayoutColumn::Shipment {
-                good,
-                slot: cleared_slot,
-            });
-            state.get(slot, i) == 0
-        })
+        let layout = self.scenario.layout();
+        let ring = layout.ring() as u64;
+        let slot = ((self.state.day % ring + ring - 1) % ring) as usize;
+        Good::ALL
+            .into_iter()
+            .all(|good| self.get(layout.column(LayoutColumn::Shipment { good, slot })) == 0)
     }
 
     fn quotes(&self) -> bool {
-        let Self {
-            state,
-            config: c,
-            index: i,
-            ref actor,
-            ..
-        } = *self;
-        match actor.kind {
-            ActorKind::Household => state.get(Field::GrainQuote, i) <= u64::from(c.maximum_price),
+        let maximum_price = u64::from(self.config.maximum_price);
+        match self.actor.kind {
+            ActorKind::Household => self.get(Field::GrainQuote) <= maximum_price,
             ActorKind::Firm(_) => {
-                (1..=10_000).contains(&state.get(Field::Wage, i))
-                    && (u64::from(c.minimum_price.get())..=u64::from(c.maximum_price))
-                        .contains(&state.get(Field::Price, i))
+                (1..=10_000).contains(&self.get(Field::Wage))
+                    && (u64::from(self.config.minimum_price.get())..=maximum_price)
+                        .contains(&self.get(Field::Price))
             }
         }
     }
 
     fn payroll(&self) -> bool {
-        let Self {
-            state,
-            config: c,
-            index: i,
-            ref actor,
-            ..
-        } = *self;
-        match (&c.payroll, actor.kind) {
-            (Some(_), ActorKind::Household) => state.get(Field::PayrollReserve, i) <= 2,
-            (None, ActorKind::Household) => [
+        match (&self.config.payroll, self.actor.kind) {
+            (Some(_), ActorKind::Household) => self.get(Field::PayrollReserve) <= 2,
+            (None, ActorKind::Household) => self.all_zero([
                 Field::PayrollReserve,
                 Field::TaxTreasury,
                 Field::ChargeTreasury,
-            ]
-            .into_iter()
-            .all(|field| state.get(field, i) == 0),
-            _ => [
+            ]),
+            _ => self.all_zero([
                 Field::GrossIncome,
                 Field::PayrollReserve,
                 Field::TaxTreasury,
                 Field::ChargeTreasury,
-            ]
-            .into_iter()
-            .all(|field| state.get(field, i) == 0),
+            ]),
         }
     }
 
     fn recipe(&self) -> bool {
         let Self {
             scenario,
-            state,
             config: c,
-            index: i,
+            index,
             ref actor,
             ..
         } = *self;
         match (
             actor.kind,
-            enterprise::EnterpriseModel::at(state, i).is_merchant(),
+            enterprise::EnterpriseModel::at(self.state, index).is_merchant(),
         ) {
             (_, true) => {
-                let minutes = state.get(Field::LaborMinutes, i);
+                let minutes = self.get(Field::LaborMinutes);
                 let workday = u64::from(c.work_cap.min(1440 - c.reserved_minutes));
-                let batch_minutes = state.get(Field::BasicLaborMinutes, i);
-                let batch_units = state.get(Field::BasicOutputTicks, i);
-                state.get(Field::FirstInput, i) == 0
-                    && state.get(Field::SecondInput, i) == 0
+                let batch_minutes = self.get(Field::BasicLaborMinutes);
+                let batch_units = self.get(Field::BasicOutputTicks);
+                self.all_zero([Field::FirstInput, Field::SecondInput])
                     && (1..=1440).contains(&batch_minutes)
                     && (1..=100).contains(&batch_units)
                     && (1..=workday.max(batch_minutes)).contains(&minutes)
                     && minutes.is_multiple_of(batch_minutes)
-                    && state.get(Field::OutputTicks, i) == minutes / batch_minutes * batch_units
+                    && self.get(Field::OutputTicks) == minutes / batch_minutes * batch_units
             }
             (ActorKind::Firm(Good::Railway), false) => {
-                (1..=1440).contains(&state.get(Field::LaborMinutes, i))
-                    && state.get(Field::FirstInput, i) == 0
-                    && state.get(Field::SecondInput, i) == 0
-                    && state.get(Field::InputTicks, i) == 0
-                    && state.get(Field::OutputTicks, i) == 1
+                (1..=1440).contains(&self.get(Field::LaborMinutes))
+                    && self.all_zero([Field::FirstInput, Field::SecondInput, Field::InputTicks])
+                    && self.get(Field::OutputTicks) == 1
             }
             (ActorKind::Firm(Good::Housing), false) => {
                 actor.capacity == 0
-                    && state.get(Field::LaborMinutes, i) == 0
-                    && state.get(Field::FirstInput, i) == Good::Construction as u64
-                    && state.get(Field::SecondInput, i) == 0
-                    && (1..=100).contains(&state.get(Field::OutputTicks, i))
-                    && (1..=100).contains(&state.get(Field::InputTicks, i))
+                    && self.all_zero([Field::LaborMinutes, Field::SecondInput])
+                    && self.get(Field::FirstInput) == Good::Construction as u64
+                    && (1..=100).contains(&self.get(Field::OutputTicks))
+                    && (1..=100).contains(&self.get(Field::InputTicks))
             }
-            (ActorKind::Household, false) => [
+            (ActorKind::Household, false) => self.all_zero([
                 Field::LaborMinutes,
                 Field::InputTicks,
                 Field::OutputTicks,
                 Field::FirstInput,
                 Field::SecondInput,
                 Field::ActiveMethod,
-            ]
-            .into_iter()
-            .all(|field| state.get(field, i) == 0),
+            ]),
             (ActorKind::Firm(Good::Flour), false) if c.mill_model() == MillModel::Historical => {
-                let method = state.get(Field::ActiveMethod, i);
-                let mill = match method {
-                    0 => Some(super::food::FlourMill::TraditionalWindmill),
+                let mill = match self.get(Field::ActiveMethod) {
+                    0 => Some(FlourMill::TraditionalWindmill),
                     value
                         if value == ProductionMethod::SteamMilling as u64
-                            && state.get(Field::MillSteamAccess, i) == 1
-                            && actor.capacity >= super::food::FlourMill::MEDIUM_CAPACITY =>
+                            && self.get(Field::MillSteamAccess) == 1
+                            && actor.capacity >= FlourMill::MEDIUM_CAPACITY =>
                     {
-                        Some(super::food::FlourMill::SteamMill)
+                        Some(FlourMill::SteamMill)
                     }
                     _ => None,
                 };
                 mill.is_some_and(|mill| {
                     let recipe = mill.recipe(c);
-                    let basic = super::food::FlourMill::TraditionalWindmill.recipe(c);
-                    state.get(Field::BasicOutputTicks, i) == u64::from(basic.technique.output_ticks)
-                        && state.get(Field::BasicInputTicks, i)
-                            == u64::from(basic.technique.input_ticks)
-                        && state.get(Field::BasicFirstInput, i) == Good::Grain as u64
-                        && state.get(Field::BasicSecondInput, i) == 0
-                        && state.get(Field::BasicLaborMinutes, i)
+                    let basic = FlourMill::TraditionalWindmill.recipe(c).technique;
+                    self.get(Field::BasicOutputTicks) == u64::from(basic.output_ticks)
+                        && self.get(Field::BasicInputTicks) == u64::from(basic.input_ticks)
+                        && self.get(Field::BasicFirstInput) == Good::Grain as u64
+                        && self.get(Field::BasicSecondInput) == 0
+                        && self.get(Field::BasicLaborMinutes)
                             == u64::from(recipe.technique.labor_minutes)
-                        && (1..=u64::from(c.work_cap)).contains(&state.get(Field::LaborMinutes, i))
-                        && state.get(Field::InputTicks, i)
-                            == u64::from(recipe.technique.input_ticks)
-                        && state.get(Field::OutputTicks, i)
-                            == u64::from(recipe.technique.output_ticks)
-                        && state.get(Field::FirstInput, i) == Good::Grain as u64
-                        && state.get(Field::SecondInput, i)
-                            == recipe.inputs[1].map_or(0, |good| good as u64)
+                        && (1..=u64::from(c.work_cap)).contains(&self.get(Field::LaborMinutes))
+                        && recipe.columns().into_iter().all(|(field, value)| {
+                            field == Field::LaborMinutes || self.get(field) == value
+                        })
                 })
             }
             (ActorKind::Firm(good), false) => {
-                ProductionMethod::optional(state.get(Field::ActiveMethod, i))
+                ProductionMethod::optional(self.get(Field::ActiveMethod))
                     .and_then(|method| {
-                        if i < scenario.actors() {
-                            scenario.production_recipe(i, method)
+                        if index < scenario.actors() {
+                            scenario.production_recipe(index, method)
                         } else {
                             Ok(industry::Recipe {
                                 technique: Technique::new(
-                                    state.get(Field::LaborMinutes, i) as u32,
-                                    state.get(Field::InputTicks, i) as u32,
-                                    state.get(Field::OutputTicks, i) as u32,
+                                    self.get(Field::LaborMinutes) as u32,
+                                    self.get(Field::InputTicks) as u32,
+                                    self.get(Field::OutputTicks) as u32,
                                 )?,
                                 inputs: good.inputs(),
                             })
                         }
                     })
                     .is_ok_and(|recipe| {
-                        state.get(Field::LaborMinutes, i)
-                            == u64::from(recipe.technique.labor_minutes)
-                            && state.get(Field::InputTicks, i)
-                                == u64::from(recipe.technique.input_ticks)
-                            && state.get(Field::OutputTicks, i)
-                                == u64::from(recipe.technique.output_ticks)
-                            && state.get(Field::FirstInput, i)
-                                == recipe.inputs[0].map_or(0, |good| good as u64)
-                            && state.get(Field::SecondInput, i)
-                                == recipe.inputs[1].map_or(0, |good| good as u64)
+                        recipe
+                            .columns()
+                            .into_iter()
+                            .all(|(field, value)| self.get(field) == value)
                     })
             }
         }
     }
 
     fn accounting(&self) -> bool {
-        let Self {
-            state, index: i, ..
-        } = *self;
         let used = Good::ALL
             .into_iter()
-            .map(|good| u128::from(state.get(StateColumn::Used(good), i)))
+            .map(|good| u128::from(self.get(StateColumn::Used(good))))
             .sum::<u128>();
-        used == u128::from(state.get(Field::Used, i))
-            && state.get(StateColumn::Consumption(Good::Bread), i) == state.get(Field::Consumed, i)
+        used == u128::from(self.get(Field::Used))
+            && self.get(StateColumn::Consumption(Good::Bread)) == self.get(Field::Consumed)
     }
 }
 

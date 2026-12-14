@@ -49,10 +49,9 @@ fn main() -> Result<()> {
 }
 
 fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json::Value> {
-    match rows {
-        0 | 1 => Err(anyhow!("benchmark dimensions must be at least two")),
-        _ => Ok(()),
-    }?;
+    (rows >= 2)
+        .then_some(())
+        .context("benchmark dimensions must be at least two")?;
     let entries = (0..rows)
         .flat_map(|row| {
             [row, (row + 1) % rows].map(|column| Coefficient {

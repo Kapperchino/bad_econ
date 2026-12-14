@@ -40,16 +40,14 @@ pub use inspection::{Inspection, InspectionRequest};
 pub use observation::{MarketObservation, ObservationSnapshot, QuoteDistribution};
 pub use phase::{Market, Phase, PhaseEvidence};
 pub use policy::PerMille;
-pub use scenario::DemographicRecords;
 pub use scenario::{
-    Experiment, MillModel, SCENARIO_VERSION, Scenario, ScenarioConfig, ScenarioFeature,
-    ScenarioVersion, StoreNetwork,
+    DemographicRecords, Experiment, MillModel, SCENARIO_VERSION, Scenario, ScenarioConfig,
+    ScenarioFeature, ScenarioVersion, StoreNetwork,
 };
 pub use state::{
-    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, ColumnIndex, CommercialAccount, Field,
-    GoodAccount, LayoutColumn, NextIdentity, OccupiedGround, PRODUCTION_FIELDS, RetailAccount, RetailHistory,
-    STATE_HASH_VERSION, State, StateColumn, StateLayout, TRANSIT_FIELDS, TradingRelationship,
-    USED_FIELDS,
+    BASE_FIELDS, CONSUMPTION_FIELDS, ColumnIndex, CommercialAccount, Field, GoodAccount,
+    LayoutColumn, NextIdentity, OccupiedGround, PRODUCTION_FIELDS, RetailAccount, RetailHistory,
+    STATE_HASH_VERSION, State, StateColumn, StateLayout, TRANSIT_FIELDS, USED_FIELDS,
 };
 
 pub mod bargaining;
@@ -67,10 +65,10 @@ pub mod finance;
 pub mod food;
 mod households;
 pub mod industry;
-pub mod network;
-pub mod position;
 pub mod landlords;
+pub mod network;
 mod payroll;
+pub mod position;
 mod prices;
 pub mod property;
 mod rent;

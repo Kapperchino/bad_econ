@@ -5,7 +5,7 @@ use bad_econ_domain::{arithmetic, property::PropertySnapshot, *};
 use bad_econ_simulation::{
     MemoryEstimate, Simulation, reporting::network::NetworkReport, runtime::PhaseTiming,
 };
-use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use cubecl::MemoryUsage;
 use mimalloc::MiMalloc;
 use serde::{Serialize, de::DeserializeOwned};
@@ -81,12 +81,6 @@ struct GenerationArgs {
     economy: Economy,
 }
 
-#[derive(Clone, Copy)]
-enum PopulationSpec {
-    People(u32),
-    Households(u32),
-}
-
 #[derive(Args)]
 struct ScenarioArgs {
     #[arg(long)]
@@ -115,8 +109,8 @@ struct RunArgs {
     workgroup: u32,
     #[arg(long)]
     checkpoint: Option<PathBuf>,
-    #[arg(long, default_value = "0", value_parser = clap::value_parser!(u32).map(CheckpointInterval::from))]
-    checkpoint_every: CheckpointInterval,
+    #[arg(long, default_value_t = 0)]
+    checkpoint_every: u32,
     #[arg(long)]
     trajectory: Option<PathBuf>,
     #[arg(long)]
@@ -176,9 +170,6 @@ struct AnalyzeArgs {
     output: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy)]
-struct CheckpointInterval(Option<NonZeroU32>);
-
 #[derive(Clone, Copy, ValueEnum)]
 enum Determinism {
     Assumed,
@@ -186,8 +177,8 @@ enum Determinism {
 }
 
 enum Start {
-    Scenario(Box<Scenario>),
-    Checkpoint(Box<Checkpoint>),
+    Scenario(Scenario),
+    Checkpoint(Checkpoint),
 }
 
 #[derive(Clone, Copy)]
@@ -311,21 +302,20 @@ impl CohortArgs {
 }
 
 impl GenerationArgs {
-    fn generate(&self, population: PopulationSpec) -> Result<Scenario> {
-        match (population, self.economy) {
-            (PopulationSpec::People(people), economy) => Scenario::for_people(
-                people,
-                self.cohorts.over(CohortSizes::default()),
-                economy,
-                self.seed,
-                self.experiment,
-            ),
-            (PopulationSpec::Households(households), Economy::Industrial) => {
-                Scenario::industrial(households, self.seed, self.experiment)
-            }
-            (PopulationSpec::Households(households), Economy::Agrarian) => {
-                Scenario::baseline(households, self.seed, self.experiment)
-            }
+    fn people(&self, people: u32) -> Result<Scenario> {
+        Scenario::for_people(
+            people,
+            self.cohorts.over(CohortSizes::default()),
+            self.economy,
+            self.seed,
+            self.experiment,
+        )
+    }
+
+    fn households(&self, households: u32) -> Result<Scenario> {
+        match self.economy {
+            Economy::Industrial => Scenario::industrial(households, self.seed, self.experiment),
+            Economy::Agrarian => Scenario::baseline(households, self.seed, self.experiment),
         }
     }
 
@@ -335,43 +325,24 @@ impl GenerationArgs {
 }
 
 impl ScenarioArgs {
-    fn population(&self) -> PopulationSpec {
-        self.households.map_or(
-            PopulationSpec::People(self.people),
-            PopulationSpec::Households,
-        )
-    }
-
     fn scenario(&self) -> Result<Scenario> {
-        match &self.scenario {
-            Some(path) => self.generation.load(path),
-            None => self.generation.generate(self.population()),
+        match (&self.scenario, self.households) {
+            (Some(path), _) => self.generation.load(path),
+            (None, Some(households)) => self.generation.households(households),
+            (None, None) => self.generation.people(self.people),
         }
-    }
-}
-
-impl From<u32> for CheckpointInterval {
-    fn from(days: u32) -> Self {
-        Self(NonZeroU32::new(days))
-    }
-}
-
-impl CheckpointInterval {
-    fn due(self, day: u64) -> bool {
-        self.0
-            .is_some_and(|days| day.is_multiple_of(u64::from(days.get())))
     }
 }
 
 impl Start {
     fn restore(path: &Path) -> Result<Self> {
-        Ok(Self::Checkpoint(read_json(path)?))
+        read_json(path).map(Self::Checkpoint)
     }
 
     fn simulation(self, device: Device) -> Result<Simulation> {
         match self {
-            Self::Scenario(scenario) => Simulation::new(*scenario, device),
-            Self::Checkpoint(checkpoint) => Simulation::from_checkpoint(*checkpoint, device),
+            Self::Scenario(scenario) => Simulation::new(scenario, device),
+            Self::Checkpoint(checkpoint) => Simulation::from_checkpoint(checkpoint, device),
         }
     }
 }
@@ -380,11 +351,8 @@ impl Workload<'_> {
     fn start(self, generation: &GenerationArgs) -> Result<Start> {
         match self {
             Self::Restore(path) => Start::restore(path),
-            Self::File(path) => generation.load(path).map(Box::new).map(Start::Scenario),
-            Self::People(people) => generation
-                .generate(PopulationSpec::People(people))
-                .map(Box::new)
-                .map(Start::Scenario),
+            Self::File(path) => generation.load(path).map(Start::Scenario),
+            Self::People(people) => generation.people(people).map(Start::Scenario),
         }
     }
 }
@@ -403,7 +371,7 @@ impl RunArgs {
     fn start(&self) -> Result<Start> {
         match &self.restore {
             Some(path) => Start::restore(path),
-            None => self.scenario.scenario().map(Box::new).map(Start::Scenario),
+            None => self.scenario.scenario().map(Start::Scenario),
         }
     }
 
@@ -412,24 +380,13 @@ impl RunArgs {
         let startup = Instant::now();
         let mut simulation = launch.simulation(Device::headless(self.workgroup)?)?;
         let startup_seconds = startup.elapsed().as_secs_f64();
-        let mut trajectory = self
-            .trajectory
-            .as_ref()
-            .map(File::create)
-            .transpose()?
-            .map(BufWriter::new);
-        let mut network = self
-            .network
-            .as_ref()
-            .map(File::create)
-            .transpose()?
-            .map(BufWriter::new)
-            .map(|writer| {
-                (
-                    writer,
-                    NetworkReport::new(&simulation, self.structure_every),
-                )
-            });
+        let mut trajectory = create(self.trajectory.as_deref())?;
+        let mut network = create(self.network.as_deref())?.map(|writer| {
+            (
+                writer,
+                NetworkReport::new(&simulation, self.structure_every),
+            )
+        });
         let start = Instant::now();
         (0..self.days).try_for_each(|_| -> Result<()> {
             simulation.advance()?;
@@ -444,23 +401,16 @@ impl RunArgs {
                 start.elapsed().as_secs_f64()
             );
             if let Some(trajectory) = &mut trajectory {
-                serde_json::to_writer(&mut *trajectory, &simulation.snapshot)?;
-                trajectory.write_all(b"\n")?;
-                trajectory.flush()?;
+                write_line(trajectory, &simulation.snapshot)?;
             }
             if let Some((writer, report)) = &mut network {
-                serde_json::to_writer(&mut *writer, &report.sample(&simulation)?)?;
-                writer.write_all(b"\n")?;
-                writer.flush()?;
+                write_line(writer, &report.sample(&simulation)?)?;
             }
-            if let Some(path) = self
-                .checkpoint
-                .as_ref()
-                .filter(|_| self.checkpoint_every.due(simulation.snapshot.day))
-            {
-                std::fs::write(path, serde_json::to_vec(&simulation.checkpoint()?)?)?;
+            let interval = u64::from(self.checkpoint_every);
+            match simulation.snapshot.day.checked_rem(interval) {
+                Some(0) => self.save_checkpoint(&mut simulation),
+                _ => Ok(()),
             }
-            Ok(())
         })?;
         let property = simulation.property_snapshot()?;
         write_output(
@@ -479,6 +429,10 @@ impl RunArgs {
                 memory_budget: &simulation.device().memory_budget,
             },
         )?;
+        self.save_checkpoint(&mut simulation)
+    }
+
+    fn save_checkpoint(&self, simulation: &mut Simulation) -> Result<()> {
         if let Some(path) = &self.checkpoint {
             std::fs::write(path, serde_json::to_vec(&simulation.checkpoint()?)?)?;
         }
@@ -651,6 +605,16 @@ fn warm_up(simulation: &mut Simulation, days: u32) -> Result<Option<f64>> {
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+
+fn create(path: Option<&Path>) -> Result<Option<BufWriter<File>>> {
+    Ok(path.map(File::create).transpose()?.map(BufWriter::new))
+}
+
+fn write_line(writer: &mut impl Write, value: &impl Serialize) -> Result<()> {
+    serde_json::to_writer(&mut *writer, value)?;
+    writer.write_all(b"\n")?;
+    Ok(writer.flush()?)
 }
 
 fn write_output(path: Option<&Path>, value: &impl Serialize) -> Result<()> {

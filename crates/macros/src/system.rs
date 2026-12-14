@@ -1,9 +1,11 @@
-use crate::{columns::is_named, table::snake};
+use crate::{
+    columns::{argument, path_name, type_name},
+    table::snake,
+};
 use proc_macro2::TokenStream;
-use quote::{ToTokens, format_ident, quote};
+use quote::{format_ident, quote};
 use syn::{
-    Expr, FnArg, GenericArgument, Ident, ItemFn, Pat, Path, PathArguments, Result, Token, Type,
-    parenthesized,
+    Expr, FnArg, Ident, ItemFn, Pat, Path, PathArguments, Result, Token, Type, parenthesized,
     parse::{Parse, ParseStream},
     parse_quote, parse2,
     punctuated::Punctuated,
@@ -29,27 +31,10 @@ struct SystemArguments {
     lanes: Option<Expr>,
 }
 
-fn stream_record(ty: &Type) -> Option<Type> {
-    match ty {
-        Type::Path(path) => path
-            .path
-            .segments
-            .last()
-            .filter(|segment| {
-                ["Stream", "Emit", "Config"]
-                    .iter()
-                    .any(|name| segment.ident == name)
-            })
-            .and_then(|segment| match &segment.arguments {
-                PathArguments::AngleBracketed(arguments) => {
-                    arguments.args.iter().find_map(|argument| match argument {
-                        GenericArgument::Type(ty) => Some(ty.clone()),
-                        _ => None,
-                    })
-                }
-                _ => None,
-            }),
-        _ => None,
+fn separator(input: ParseStream) -> Result<()> {
+    match input.is_empty() {
+        true => Ok(()),
+        false => input.parse::<Token![,]>().map(|_| ()),
     }
 }
 
@@ -73,8 +58,8 @@ impl Parse for SystemArguments {
                 "over" => {
                     input.parse::<Token![=]>()?;
                     let ty: Type = input.parse()?;
-                    over = Some(match (stream_record(&ty), &ty) {
-                        (Some(record), _) => Ok(Over::Stream(record)),
+                    over = Some(match (argument(&ty, "Stream"), &ty) {
+                        (Some(record), _) => Ok(Over::Stream(record.clone())),
                         (None, Type::Path(path)) => Ok(Over::Table(path.path.clone())),
                         _ => Err(syn::Error::new(
                             ty.span(),
@@ -98,10 +83,7 @@ impl Parse for SystemArguments {
                     "expected raw, threads, over, per or lanes",
                 )),
             }?;
-            match input.is_empty() {
-                true => Ok(()),
-                false => input.parse::<Token![,]>().map(|_| ()),
-            }?;
+            separator(input)?;
         }
         let over = match (over, &form) {
             (Some(over), _) => Ok(over),
@@ -149,10 +131,7 @@ impl Parse for AccessList {
                     "expected reads, every, writes, faults or index",
                 )),
             }?;
-            match input.is_empty() {
-                true => Ok(()),
-                false => input.parse::<Token![,]>().map(|_| ()),
-            }?;
+            separator(input)?;
         }
         Ok(access)
     }
@@ -198,29 +177,14 @@ impl Touched {
     }
 
     fn owner_name(&self) -> String {
-        self.owner
-            .segments
-            .last()
-            .map(|segment| segment.ident.to_string())
-            .unwrap_or_default()
+        path_name(&self.owner)
     }
 }
 
 struct Parameter {
     pattern: Pat,
-    ty: Type,
-}
-
-fn type_name(ty: &Type) -> String {
-    match ty {
-        Type::Path(path) => path
-            .path
-            .segments
-            .last()
-            .map(|segment| segment.ident.to_string())
-            .unwrap_or_default(),
-        _ => String::new(),
-    }
+    inner: Type,
+    outer: Type,
 }
 
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
@@ -259,12 +223,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .map(Touched::owner_name)
         .collect::<Vec<_>>();
     if let Over::Table(table) = &over {
-        owners.extend(
-            table
-                .segments
-                .last()
-                .map(|segment| segment.ident.to_string()),
-        );
+        owners.push(path_name(table));
     }
     let viewed = |ty: &Type| {
         let name = type_name(ty);
@@ -272,24 +231,26 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             .iter()
             .any(|owner| name == format!("{owner}Row") || name == format!("{owner}s"))
     };
+    let viewing = |ty: &Type, system: Type| {
+        let mut ty = ty.clone();
+        if viewed(&ty)
+            && let Type::Path(path) = &mut ty
+            && let Some(segment) = path.path.segments.last_mut()
+        {
+            segment.arguments = PathArguments::AngleBracketed(parse_quote!(<#system>));
+        }
+        ty
+    };
     let parameters = item
         .sig
         .inputs
         .iter()
         .map(|argument| match argument {
-            FnArg::Typed(argument) => {
-                let mut ty = (*argument.ty).clone();
-                if viewed(&ty)
-                    && let Type::Path(path) = &mut ty
-                    && let Some(segment) = path.path.segments.last_mut()
-                {
-                    segment.arguments = PathArguments::AngleBracketed(parse_quote!(<super::#name>));
-                }
-                Ok(Parameter {
-                    pattern: (*argument.pat).clone(),
-                    ty,
-                })
-            }
+            FnArg::Typed(argument) => Ok(Parameter {
+                pattern: (*argument.pat).clone(),
+                inner: viewing(&argument.ty, parse_quote!(super::#name)),
+                outer: viewing(&argument.ty, parse_quote!(Self)),
+            }),
             FnArg::Receiver(receiver) => Err(syn::Error::new(
                 receiver.span(),
                 "a system is a free function",
@@ -298,7 +259,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .collect::<Result<Vec<_>>>()?;
     let named = |suffix: &str, touched: &Touched| {
         parameters.iter().any(|parameter| {
-            type_name(&parameter.ty) == format!("{}{suffix}", touched.owner_name())
+            type_name(&parameter.inner) == format!("{}{suffix}", touched.owner_name())
         })
     };
     let reach = |touched: &Touched| match named("s", touched) || !named("Row", touched) {
@@ -308,30 +269,16 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let patterns = parameters.iter().map(|parameter| &parameter.pattern);
     let types = parameters
         .iter()
-        .map(|parameter| &parameter.ty)
+        .map(|parameter| &parameter.inner)
         .collect::<Vec<_>>();
     let fetches = types.iter().map(|ty| match ty {
         Type::Reference(_) => quote!(unit.space()),
         _ => quote!(<#ty as ::bad_econ_compute::system::SystemParam>::fetch(unit)),
     });
-    let owned = types
+    let owned = parameters
         .iter()
-        .filter(|ty| !matches!(ty, Type::Reference(_)))
-        .map(|ty| match ty {
-            Type::Path(path) => {
-                let mut path = path.clone();
-                path.path.segments.iter_mut().for_each(|segment| {
-                    if let PathArguments::AngleBracketed(arguments) = &segment.arguments
-                        && arguments.args.to_token_stream().to_string()
-                            == format!("super :: {name}")
-                    {
-                        segment.arguments = PathArguments::AngleBracketed(parse_quote!(<Self>));
-                    }
-                });
-                Type::Path(path)
-            }
-            ty => (*ty).clone(),
-        });
+        .map(|parameter| &parameter.outer)
+        .filter(|ty| !matches!(ty, Type::Reference(_)));
     let read_markers = reads.iter().map(|touched| &touched.marker);
     let write_markers = writes
         .iter()
@@ -343,19 +290,12 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .map(|touched| &touched.marker);
     let read_reach = reads.iter().map(reach);
     let write_reach = writes.iter().map(reach);
-    let read_ids = reads.iter().map(|touched| &touched.marker);
-    let write_ids = writes.iter().map(|touched| &touched.marker);
+
     let every = &access.every;
     let faults = &access.faults;
     let indexes = &access.indexes;
-    let emitted = types
-        .iter()
-        .filter(|ty| is_named(ty, "Emit"))
-        .filter_map(|ty| stream_record(ty));
-    let configs = types
-        .iter()
-        .filter(|ty| is_named(ty, "Config"))
-        .filter_map(|ty| stream_record(ty));
+    let emitted = types.iter().filter_map(|ty| argument(ty, "Emit"));
+    let configs = types.iter().filter_map(|ty| argument(ty, "Config"));
     let key_count = per.as_ref().map_or_else(
         || quote!(1u32.into()),
         |key| quote!(<#key as ::bad_econ_core::table::Key>::COUNT),
@@ -414,7 +354,6 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             const FORM: ::bad_econ_compute::system::Form = #form;
 
             fn spec(&self) -> ::bad_econ_compute::system::SystemSpec {
-                #(let _ = ::std::marker::PhantomData::<#read_markers>;)*
                 ::bad_econ_compute::system::SystemSpec {
                     name: #label,
                     form: Self::FORM,
@@ -422,14 +361,14 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     lanes: #lanes,
                     reads: [
                         vec![#(::bad_econ_compute::system::Touch {
-                            column: <#read_ids as ::bad_econ_core::table::ColumnMarker>::ID,
+                            column: <#read_markers as ::bad_econ_core::table::ColumnMarker>::ID,
                             reach: ::bad_econ_compute::system::Reach::#read_reach,
                         }),*],
                         #(<#every as ::bad_econ_core::table::Table>::schema().touches()),*
                     ]
                     .concat(),
                     writes: vec![#(::bad_econ_compute::system::Touch {
-                        column: <#write_ids as ::bad_econ_core::table::ColumnMarker>::ID,
+                        column: <#write_markers as ::bad_econ_core::table::ColumnMarker>::ID,
                         reach: ::bad_econ_compute::system::Reach::#write_reach,
                     }),*],
                     faults: vec![#(::bad_econ_core::fault::FaultId::of::<#faults>()),*],

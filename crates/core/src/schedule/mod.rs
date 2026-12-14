@@ -7,7 +7,7 @@ pub use graph::{AccessScope, ConflictRule, Edge, EdgeReason, StageAccess};
 use crate::{
     pipeline::{CompiledPipeline, Pipeline},
     stream::Record,
-    system::{ConfigId, Extent, Form, Lanes, Reach, System, SystemInstance, SystemSpec, Touch},
+    system::{ConfigId, Extent, Form, Lanes, System, SystemInstance, SystemSpec},
     world::{StreamSet, World},
 };
 use anyhow::Result;
@@ -68,7 +68,7 @@ impl Context for World {
         match launch.tiling {
             StageTiling::Extent => self.launch_bound(launch.systems, &streams, configs),
             StageTiling::Stated(tiling) => {
-                self.launch_tiled(launch.systems, &streams, configs, tiling)
+                self.launch_with(launch.systems, &streams, tiling, |_| configs)
             }
         }
         Ok(())
@@ -105,11 +105,7 @@ pub enum Node<C> {
 impl<C> Node<C> {
     fn access(&self) -> StageAccess {
         match self {
-            Self::System { spec, .. } => StageAccess {
-                reads: spec.observed(),
-                writes: spec.writes.clone(),
-                scope: AccessScope::Listed,
-            },
+            Self::System { spec, .. } => StageAccess::of([spec]),
             Self::Pipeline { access, .. } | Self::Host { access, .. } => access.clone(),
         }
     }
@@ -179,17 +175,8 @@ impl<C, S: System> IntoNode<C> for TiledSystem<C, S> {
 
 impl<C, R: Record> IntoNode<C> for Pipeline<R> {
     fn into_node(self) -> Node<C> {
-        let touches = self.touches();
-        let any = |column| Touch {
-            column,
-            reach: Reach::Any,
-        };
         Node::Pipeline {
-            access: StageAccess {
-                reads: touches.reads.into_iter().map(any).collect(),
-                writes: touches.writes.into_iter().map(any).collect(),
-                scope: AccessScope::Listed,
-            },
+            access: self.access(),
             plan: self.finish(),
         }
     }

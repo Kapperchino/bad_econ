@@ -1,8 +1,6 @@
 use super::InputGoods;
-use crate::configuration::{EconomyConfig, MarketTables};
+use crate::configuration::MarketTables;
 use crate::*;
-
-const CHECKOUT_STOCK_LIMIT: u32 = u32::MAX / 32;
 
 #[cube]
 pub fn actor_settlement(
@@ -71,20 +69,11 @@ pub fn buyer_settlement(
     let good = parameters.traded_good();
     let mut quantity = proposal_quantity(proposals, actor);
     if comptime!(posting == Posting::ApplyActor)
-        && market::search::exchange::commercial_input(
-            economy.ledger.config,
-            tables,
-            parameters,
-            actor,
-        )
+        && market::exchange::commercial_input(economy.ledger.config, parameters, actor)
     {
-        quantity = market::search::exchange::filled_quantity(
-            economy.ledger.config,
-            tables,
-            actor,
-            other,
-            quantity,
-        );
+        let missing =
+            market::exchange::SellerShortage::missing(economy.ledger.config, tables, actor, other);
+        quantity = positive(quantity, missing);
         set_proposal_quantity(proposals, actor, quantity);
     }
     let terms = eligibility::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
@@ -152,19 +141,7 @@ fn receive_shipment(
     ));
     let trip = economy.actors.distance(actor, other);
     let payment = cartage::FreightPayment::new(&*economy, actor, trip);
-    let commission = market::search::exchange::charge(
-        config,
-        tables,
-        actor,
-        other,
-        good,
-        comptime!(parameters.market),
-    );
-    let cost = plus(
-        payment.buyer_cost(quantity, price.extract(LOW_WORD), control),
-        commission,
-    )
-    .record(control);
+    let cost = payment.buyer_cost(quantity, price.extract(LOW_WORD), control);
     let slot = cartage::booking_field(config, good, parameters.day, route.days, trip);
     let cash = economy.ledger.value(Field::Cash, actor);
     let incoming = plus(economy.ledger.value_at(slot, actor), quantity);
@@ -209,81 +186,6 @@ fn receive_shipment(
         economy.ledger.set(Field::Purchased, actor, purchased.value);
     }
     status
-}
-
-#[cube]
-fn empty_seller_bulk(config: &EconomyConfig, parameters: &EconomyParameters) -> bool {
-    let good = parameters.traded_good();
-    comptime!(config.household_members == HouseholdMembers::Multiple)
-        || good == good_word(Good::Coal)
-        || good == good_word(Good::Wood)
-        || good == good_word(Good::LuxuryClothes)
-        || good == good_word(Good::LuxuryFurniture)
-}
-
-#[cube]
-fn empty_seller_quantity(
-    config: &EconomyConfig,
-    proposals: &Words,
-    parameters: &EconomyParameters,
-    actor: u32,
-) -> Ticks {
-    select(
-        empty_seller_bulk(config, parameters),
-        proposal_quantity(proposals, actor),
-        ticks(1, 0),
-    )
-}
-
-#[cube]
-pub(crate) fn empty_seller_safe(
-    economy: &EconomyView<'_>,
-    parameters: &EconomyParameters,
-    peer: u32,
-) -> bool {
-    let ledger = &economy.ledger;
-    let config = ledger.config;
-    let quantity = select(
-        empty_seller_bulk(config, parameters),
-        ticks(u32::MAX, 0),
-        ticks(1, 0),
-    );
-    let terms =
-        eligibility::TradeFields::new(&economy.actors, config, peer, parameters.traded_good());
-    let quote = ledger.number_at(terms.price, peer);
-    let cost = times(quantity, quote);
-    let cash = plus(ledger.value(Field::Cash, peer), cost.value);
-    let sales = plus(ledger.value(Field::Sales, peer), quantity);
-    cost.faults
-        .union(cash.faults)
-        .union(sales.faults)
-        .is_empty()
-}
-
-#[cube]
-pub fn empty_seller_settlement(
-    economy: &mut EconomyView<'_>,
-    proposals: &Words,
-    control: &mut [u32],
-    parameters: &EconomyParameters,
-    actor: u32,
-    peer: u32,
-    prior: &KernelEventStatus,
-) -> KernelEventStatus {
-    let config = economy.ledger.config;
-    let quantity = empty_seller_quantity(config, proposals, parameters, actor);
-    let terms = eligibility::TradeFields::new(
-        &economy.actors,
-        economy.ledger.config,
-        peer,
-        parameters.traded_good(),
-    );
-    let quote = economy.ledger.number_at(terms.price, peer);
-    let cost = times(quantity, quote).record(control);
-    let cash = plus(economy.ledger.value(Field::Cash, peer), cost);
-    let sales = plus(economy.ledger.value_at(terms.sales, peer), quantity);
-    let faults = cash.faults.union(sales.faults);
-    KernelEventStatus::decide_after(prior, false, faults, control)
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -390,23 +292,6 @@ impl PeerBalances {
         balances
     }
 
-    pub fn checkout_batch_fits(&self) -> bool {
-        let stock = self.available_stock();
-        let proceeds = times(stock, self.quote);
-        native(stock) <= u64::cast_from(CHECKOUT_STOCK_LIMIT)
-            && proceeds.faults.is_empty()
-            && plus(self.cash, proceeds.value).faults.is_empty()
-            && plus(self.sales, stock).faults.is_empty()
-    }
-
-    pub fn sell_bread(&mut self, quantity: u32) {
-        let sold = ticks(quantity, 0);
-        self.stock = minus(self.stock, sold);
-        self.sales = plus(self.sales, sold).value;
-        self.final_sales = plus(self.final_sales, sold).value;
-        self.cash = plus(self.cash, times32(quantity, self.quote)).value;
-    }
-
     pub fn offer(
         &mut self,
         tables: &mut MarketTables,
@@ -504,7 +389,7 @@ impl PeerBalances {
             MarketFlag::Payroll => (),
             _ => {
                 let available = self.available_stock();
-                if market::search::exchange::commercial_input(config, tables, parameters, actor)
+                if market::exchange::commercial_input(config, parameters, actor)
                     && valid
                     && lt(available, quantity)
                 {
@@ -516,13 +401,11 @@ impl PeerBalances {
                         available,
                         zero(),
                     );
-                    market::search::exchange::seller_shortfall(
-                        config,
-                        tables,
-                        actor,
-                        peer,
-                        minus(quantity, fill),
-                    );
+                    market::exchange::SellerShortage {
+                        seller: peer,
+                        missing: minus(quantity, fill),
+                    }
+                    .store(config, tables, actor);
                     quantity = fill;
                     valid = !equal(fill, zero());
                 }
@@ -591,9 +474,11 @@ impl PeerBalances {
             _ => {
                 let good = parameters.traded_good();
                 economy.ledger.set(Field::Cash, peer, self.cash);
-                economy
-                    .ledger
-                    .set_at(eligibility::trade_stock_field(economy.ledger.config, good), peer, self.stock);
+                economy.ledger.set_at(
+                    eligibility::trade_stock_field(economy.ledger.config, good),
+                    peer,
+                    self.stock,
+                );
                 economy.ledger.set_at(
                     eligibility::TradeFields::new(
                         &economy.actors,

@@ -81,20 +81,14 @@ impl Period {
         }
     }
     pub fn days(self, last: u64, history: &VecDeque<ObservationSnapshot>) -> RangeInclusive<u64> {
-        let first = history
-            .front()
-            .map_or(last, |point| point.day)
-            .max(self.first_day(last));
-        first..=last
-    }
-
-    pub fn first_day(self, day: u64) -> u64 {
-        match self {
-            Self::Month => day.saturating_sub(29),
-            Self::Year => day.saturating_sub(364),
-            Self::FiveYears => day.saturating_sub(1824),
-            Self::All => 0,
-        }
+        let span = match self {
+            Self::Month => 29,
+            Self::Year => 364,
+            Self::FiveYears => 1824,
+            Self::All => last,
+        };
+        let first = history.front().map_or(last, |point| point.day);
+        first.max(last.saturating_sub(span))..=last
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

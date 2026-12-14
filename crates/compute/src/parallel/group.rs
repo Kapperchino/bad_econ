@@ -120,9 +120,8 @@ pub struct KeyGroups {
     groups: usize,
 }
 
-#[cube]
-pub(crate) fn key_bits(limit: u32) -> u32 {
-    32 - limit.leading_zeros()
+pub fn key_bits(limit: usize) -> u32 {
+    usize::BITS - limit.leading_zeros()
 }
 
 impl KeyGroups {
@@ -156,11 +155,6 @@ impl KeyGroups {
         }
     }
 
-    #[cfg(test)]
-    pub fn clear_keys(&self, device: &Device) {
-        device.clear(&self.keys);
-    }
-
     pub fn sort(&self, device: &Device, key_bits: u32) -> GroupedOrder {
         let passes = key_bits.div_ceil(DIGIT_BITS).max(1);
         let mode = ScanMode::new(device);
@@ -173,9 +167,13 @@ impl KeyGroups {
         };
         (0..passes).for_each(|pass| {
             let bits = key_bits.saturating_sub(pass * DIGIT_BITS).min(DIGIT_BITS);
-            let digits = RadixDigits {
+            let bins = 1 << bits;
+            let input = || RadixInputLaunch {
+                buffer: self.buffer.buffer_arg(),
+                items: self.items as u32,
+                groups: self.groups as u32,
                 shift: pass * DIGIT_BITS,
-                bins: 1 << bits,
+                bins,
                 source: match pass {
                     0 => OrderSource::Keys,
                     _ => OrderSource::Sorted,
@@ -184,50 +182,20 @@ impl KeyGroups {
                 target: pass % 2,
                 mode,
             };
-            dispatch::<_, RadixInput>(device, rank_digits, tiling(), |_| RadixInputLaunch {
-                buffer: self.buffer.buffer_arg(),
-                items: self.items as u32,
-                groups: self.groups as u32,
-                shift: digits.shift,
-                bins: digits.bins,
-                source: digits.source,
-                origin: digits.origin,
-                target: digits.target,
-                mode: digits.mode,
-            });
+            dispatch::<_, RadixInput>(device, rank_digits, tiling(), |_| input());
             level_scan(
                 device,
                 &self.buffer,
                 4 * self.items + 1,
-                digits.bins as usize * self.groups,
+                bins as usize * self.groups,
             );
-            dispatch::<_, RadixInput>(device, scatter_digits, tiling(), |_| RadixInputLaunch {
-                buffer: self.buffer.buffer_arg(),
-                items: self.items as u32,
-                groups: self.groups as u32,
-                shift: digits.shift,
-                bins: digits.bins,
-                source: digits.source,
-                origin: digits.origin,
-                target: digits.target,
-                mode: digits.mode,
-            });
+            dispatch::<_, RadixInput>(device, scatter_digits, tiling(), |_| input());
         });
         GroupedOrder {
             items: self.items as u32,
             region: (passes - 1) % 2,
         }
     }
-}
-
-#[derive(Clone, Copy)]
-struct RadixDigits {
-    shift: u32,
-    bins: u32,
-    source: OrderSource,
-    origin: u32,
-    target: u32,
-    mode: ScanMode,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -387,7 +355,7 @@ mod tests {
                 (300_000, 20),
             ] {
                 let groups = KeyGroups::new(&device, items);
-                groups.clear_keys(&device);
+                device.clear(&groups.keys);
                 let keys = (0..items)
                     .map(|item| match (item * 7919) % 11 {
                         0 => 0,

@@ -137,11 +137,10 @@ impl Inspection {
                     available_units: value(Field::Railway),
                 }
             }),
-            business_account: actor.kind.is_firm().then(|| diagnostics::BusinessAccount {
-                opening_cash: value(Field::BusinessOpeningCash),
-                closing_cash: value(Field::BusinessClosingCash),
-                revenue: value(Field::BusinessRevenue),
-            }),
+            business_account: actor
+                .kind
+                .is_firm()
+                .then(|| diagnostics::BusinessAccount::read(&value)),
             production_method,
             flour_mill,
             labor_minutes: value(Field::LaborMinutes),
@@ -209,10 +208,7 @@ impl Inspection {
             workers_per_plot: value(Field::WorkersPerPlot),
             scale_bonus_per_mille: match (actor.kind, flour_mill) {
                 (ActorKind::Household, _) | (_, Some(_)) => 0,
-                _ => {
-                    industry::ProductionScale::for_plots(value(Field::OccupiedPlots))
-                        .bonus_per_mille
-                }
+                _ => industry::ProductionScale::bonus_per_mille(value(Field::OccupiedPlots)),
             },
             construction_minutes_remaining: value(Field::ConstructionRemaining),
             construction_days_remaining: value(Field::ConstructionDaysRemaining),

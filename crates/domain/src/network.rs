@@ -1,4 +1,4 @@
-use crate::actors::{ActorRows, Position};
+use crate::actors::{ActorRows, AssignedRow, Position};
 use crate::codes::WordCode;
 use crate::commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, RELATIONSHIP_WORDS, TURNOVER};
 use crate::enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState};
@@ -200,35 +200,31 @@ impl Observation {
         let shops = reader.column(Field::BreadShop.into(), households.clone())?;
         let members = reader.column(Field::LivingMembers.into(), households.clone())?;
         let grain_sales = reader.column(Field::GrainSales.into(), households.clone())?;
-        let grain_final =
-            reader.column(retail(RetailAccount::SoldFinal, Good::Grain), households.clone())?;
+        let grain_final = reader.column(
+            retail(RetailAccount::SoldFinal, Good::Grain),
+            households.clone(),
+        )?;
         let household_rows = households
             .clone()
             .map(|row| Household {
                 position: actors.at(row).position,
                 members: members[row],
-                shop: usize::try_from(shops[row]).ok().and_then(|shop| shop.checked_sub(1)),
+                shop: AssignedRow::from(shops[row]).row(),
                 grain_sales: grain_sales[row],
                 grain_final: grain_final[row],
             })
             .collect();
-        let household_stock = match depth {
-            Depth::Flows => None,
+        let (household_stock, links) = match depth {
+            Depth::Flows => (None, None),
             Depth::Structure => {
-                let totals = Good::ALL
-                    .into_iter()
-                    .map(|good| {
-                        reader
-                            .column(Field::inventory(good).into(), households.clone())
-                            .map(|stock| stock.iter().sum::<u64>())
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                Some(PerGood::from_fn(|good| totals[good.index()]))
+                let stock = PerGood::try_from_fn(|good| {
+                    reader
+                        .column(Field::inventory(good).into(), households.clone())
+                        .map(|stock| stock.iter().sum::<u64>())
+                })?;
+                let links = Link::decode(&reader.portfolios()?, geometry, day);
+                (Some(stock), Some(links))
             }
-        };
-        let links = match depth {
-            Depth::Flows => None,
-            Depth::Structure => Some(Link::decode(&reader.portfolios()?, geometry, day)),
         };
         Ok(Self {
             day,
@@ -251,30 +247,25 @@ impl FirmColumns {
         let state = field(Field::EnterpriseStatus)?;
         let price = field(Field::Price)?;
         let replacement = field(Field::ReplacementCost)?;
-        let shelves = Good::ALL
-            .into_iter()
-            .map(|good| {
-                let mut account = |account: RetailAccount| {
-                    reader.column(retail(account, good), rows.clone())
-                };
-                Ok(ShelfColumns {
-                    quote: account(RetailAccount::Quote)?,
-                    cost: account(RetailAccount::Cost)?,
-                    orders: account(RetailAccount::Orders)?,
-                    sold: account(RetailAccount::Sold)?,
-                    sold_final: account(RetailAccount::SoldFinal)?,
-                    position: account(RetailAccount::Position)?,
-                    stock: reader.column(Field::inventory(good).into(), rows.clone())?,
-                })
+        let shelves = PerGood::try_from_fn(|good| {
+            let mut account =
+                |account: RetailAccount| reader.column(retail(account, good), rows.clone());
+            anyhow::Ok(ShelfColumns {
+                quote: account(RetailAccount::Quote)?,
+                cost: account(RetailAccount::Cost)?,
+                orders: account(RetailAccount::Orders)?,
+                sold: account(RetailAccount::Sold)?,
+                sold_final: account(RetailAccount::SoldFinal)?,
+                position: account(RetailAccount::Position)?,
+                stock: reader.column(Field::inventory(good).into(), rows.clone())?,
             })
-            .collect::<Result<Vec<_>>>()?;
-        let mut shelves = shelves.into_iter();
+        })?;
         Ok(Self {
             model,
             state,
             price,
             replacement,
-            shelves: PerGood::from_fn(|_| shelves.next().expect("one shelf per good")),
+            shelves,
         })
     }
 
@@ -506,10 +497,16 @@ impl NetworkProbe {
     }
 
     fn flow(&self, observation: &Observation, good: Good) -> GoodFlow {
-        let by_role = |role: Role| observation.firms.iter().filter(move |firm| firm.role(good) == role);
-        let households = observation.households.iter();
+        let shelved = |role: Role, units: fn(&Shelf) -> u64| {
+            observation
+                .firms
+                .iter()
+                .filter(|firm| firm.role(good) == role)
+                .map(|firm| units(&firm.shelves[good]))
+                .sum::<u64>()
+        };
         let grain = |value: fn(&Household) -> u64| match good {
-            Good::Grain => households.clone().map(value).sum(),
+            Good::Grain => observation.households.iter().map(value).sum(),
             _ => 0,
         };
         let offers = observation
@@ -517,30 +514,27 @@ impl NetworkProbe {
             .iter()
             .filter_map(|firm| firm.offer(good).map(|ask| (firm, ask)))
             .collect::<Vec<_>>();
-        let offered = offers.iter().map(|(firm, _)| firm.shelves[good].stock).sum::<u64>();
+        let offered = offers
+            .iter()
+            .map(|(firm, _)| firm.shelves[good].stock)
+            .sum::<u64>();
         let weighted = offers
             .iter()
             .map(|(firm, ask)| u128::from(*ask) * u128::from(firm.shelves[good].stock))
             .sum::<u128>();
         GoodFlow {
-            produced: by_role(Role::Maker).map(|firm| firm.shelves[good].sold).sum::<u64>()
+            produced: shelved(Role::Maker, |shelf| shelf.sold)
                 + grain(|household| household.grain_sales),
-            resold: by_role(Role::Reseller).map(|firm| firm.shelves[good].sold).sum(),
-            final_made: by_role(Role::Maker)
-                .map(|firm| firm.shelves[good].sold_final)
-                .sum::<u64>()
+            resold: shelved(Role::Reseller, |shelf| shelf.sold),
+            final_made: shelved(Role::Maker, |shelf| shelf.sold_final)
                 + grain(|household| household.grain_final),
-            final_resold: by_role(Role::Reseller)
-                .map(|firm| firm.shelves[good].sold_final)
-                .sum(),
-            stock_makers: by_role(Role::Maker).map(|firm| firm.shelves[good].stock).sum(),
-            stock_resellers: by_role(Role::Reseller)
-                .map(|firm| firm.shelves[good].stock)
-                .sum(),
+            final_resold: shelved(Role::Reseller, |shelf| shelf.sold_final),
+            stock_makers: shelved(Role::Maker, |shelf| shelf.stock),
+            stock_resellers: shelved(Role::Reseller, |shelf| shelf.stock),
             stock_households: observation.household_stock.map(|stock| stock[good]),
-            unmet: by_role(Role::Reseller)
-                .map(|firm| firm.shelves[good].orders.saturating_sub(firm.shelves[good].sold))
-                .sum(),
+            unmet: shelved(Role::Reseller, |shelf| {
+                shelf.orders.saturating_sub(shelf.sold)
+            }),
             sellers: offers.len() as u32,
             mean_ask: (weighted / u128::from(offered.max(1))) as u64,
             gaps: self.gaps(&offers),
@@ -549,22 +543,30 @@ impl NetworkProbe {
     }
 
     fn gaps(&self, offers: &[(&Firm, u64)]) -> Option<PriceGaps> {
-        let asks = offers.iter().fold(BTreeMap::new(), |mut asks, (firm, ask)| {
-            asks.entry(self.geometry.region(firm.position))
-                .and_modify(|best: &mut u64| *best = (*best).min(*ask))
-                .or_insert(*ask);
-            asks
-        });
+        let asks = offers
+            .iter()
+            .fold(BTreeMap::new(), |mut asks, (firm, ask)| {
+                asks.entry(self.geometry.region(firm.position))
+                    .and_modify(|best: &mut u64| *best = (*best).min(*ask))
+                    .or_insert(*ask);
+                asks
+            });
         let regions = asks.iter().collect::<Vec<_>>();
         let pairs = regions
             .iter()
             .enumerate()
-            .flat_map(|(index, first)| regions[index + 1..].iter().map(move |second| (*first, *second)))
+            .flat_map(|(index, first)| {
+                regions[index + 1..]
+                    .iter()
+                    .map(move |second| (*first, *second))
+            })
             .filter_map(|((from, low), (to, high))| {
-                let distance = self.geometry.centre(*from).distance(self.geometry.centre(*to));
-                (distance <= self.geometry.search_radius).then(|| {
-                    (self.geometry.freight(distance).max(1), low.abs_diff(*high))
-                })
+                let distance = self
+                    .geometry
+                    .centre(*from)
+                    .distance(self.geometry.centre(*to));
+                (distance <= self.geometry.search_radius)
+                    .then(|| (self.geometry.freight(distance).max(1), low.abs_diff(*high)))
             })
             .collect::<Vec<_>>();
         (!pairs.is_empty()).then(|| {
@@ -576,14 +578,24 @@ impl NetworkProbe {
             excess.sort_unstable();
             let violations = pairs.iter().filter(|(freight, gap)| gap > freight).count() as u64;
             let mean = |values: &dyn Fn(&(u64, u64)) -> u64| {
-                pairs.iter().map(|pair| i128::from(values(pair))).sum::<i128>() / i128::from(count)
+                pairs
+                    .iter()
+                    .map(|pair| i128::from(values(pair)))
+                    .sum::<i128>()
+                    / i128::from(count)
             };
             let freight_mean = mean(&|(freight, _)| *freight);
             let gap_mean = mean(&|(_, gap)| *gap);
-            let (covariance, variance) = pairs.iter().fold((0i128, 0i128), |(cov, var), (freight, gap)| {
-                let spread = i128::from(*freight) - freight_mean;
-                (cov + spread * (i128::from(*gap) - gap_mean), var + spread * spread)
-            });
+            let (covariance, variance) =
+                pairs
+                    .iter()
+                    .fold((0i128, 0i128), |(cov, var), (freight, gap)| {
+                        let spread = i128::from(*freight) - freight_mean;
+                        (
+                            cov + spread * (i128::from(*gap) - gap_mean),
+                            var + spread * spread,
+                        )
+                    });
             PriceGaps {
                 regions: regions.len() as u32,
                 pairs: count,
@@ -606,7 +618,11 @@ impl NetworkProbe {
             .filter(|household| household.members > 0)
             .filter_map(|household| {
                 let shop = firms.get(&household.shop?)?;
-                Some((household.position.distance(shop.position), household.members, shop.reseller()))
+                Some((
+                    household.position.distance(shop.position),
+                    household.members,
+                    shop.reseller(),
+                ))
             })
             .collect::<Vec<_>>();
         trips.sort_unstable();
@@ -651,12 +667,16 @@ impl NetworkProbe {
             .map(|link| (link.buyer, link.supplier, link.good))
             .collect::<BTreeSet<_>>();
         let previous = self.active.replace(active.clone());
-        let churn_ppm = previous.as_ref().filter(|previous| !previous.is_empty()).map(|previous| {
-            PPM - active.intersection(previous).count() as u64 * PPM / previous.len() as u64
-        });
-        let new_ppm = previous.as_ref().filter(|_| !active.is_empty()).map(|previous| {
-            active.difference(previous).count() as u64 * PPM / active.len() as u64
-        });
+        let churn_ppm = previous
+            .as_ref()
+            .filter(|previous| !previous.is_empty())
+            .map(|previous| {
+                PPM - active.intersection(previous).count() as u64 * PPM / previous.len() as u64
+            });
+        let new_ppm = previous
+            .as_ref()
+            .filter(|_| !active.is_empty())
+            .map(|previous| active.difference(previous).count() as u64 * PPM / active.len() as u64);
         let hubs = Self::hubs(&window);
         let hub_overlap_ppm = self
             .hubs
@@ -724,8 +744,7 @@ impl NetworkProbe {
                         })
                         .count();
                     let shelf = firm.shelves[good];
-                    let margin = (i128::from(shelf.ask) - i128::from(shelf.cost))
-                        * i128::from(PPM)
+                    let margin = (i128::from(shelf.ask) - i128::from(shelf.cost)) * i128::from(PPM)
                         / i128::from(shelf.cost);
                     bins[margin_bin(rivals)].push(margin as i64);
                 });
@@ -763,10 +782,16 @@ fn degree_gini(links: &[Link]) -> u64 {
             .insert(link.buyer);
         buyers
     });
-    let mut degrees = buyers.values().map(|set| set.len() as u64).collect::<Vec<_>>();
+    let mut degrees = buyers
+        .values()
+        .map(|set| set.len() as u64)
+        .collect::<Vec<_>>();
     degrees.sort_unstable();
     let count = degrees.len() as u128;
-    let total = degrees.iter().map(|degree| u128::from(*degree)).sum::<u128>();
+    let total = degrees
+        .iter()
+        .map(|degree| u128::from(*degree))
+        .sum::<u128>();
     let ranked = degrees
         .iter()
         .enumerate()
@@ -800,16 +825,17 @@ fn tiers(
     good: Good,
     first_firm: usize,
 ) -> Tiers {
-    let suppliers = links
-        .iter()
-        .filter(|link| link.good == good)
-        .fold(BTreeMap::new(), |mut edges, link| {
-            edges
-                .entry(link.supplier)
-                .or_insert_with(Vec::new)
-                .push(link.buyer);
-            edges
-        });
+    let suppliers =
+        links
+            .iter()
+            .filter(|link| link.good == good)
+            .fold(BTreeMap::new(), |mut edges, link| {
+                edges
+                    .entry(link.supplier)
+                    .or_insert_with(Vec::new)
+                    .push(link.buyer);
+                edges
+            });
     let makers = observation
         .firms
         .iter()
@@ -817,7 +843,10 @@ fn tiers(
         .map(|firm| firm.row)
         .chain(suppliers.keys().copied().filter(|row| *row < first_firm))
         .collect::<BTreeSet<_>>();
-    let mut depth = makers.iter().map(|row| (*row, 0u32)).collect::<BTreeMap<_, _>>();
+    let mut depth = makers
+        .iter()
+        .map(|row| (*row, 0u32))
+        .collect::<BTreeMap<_, _>>();
     let mut frontier = makers.into_iter().collect::<VecDeque<_>>();
     while let Some(row) = frontier.pop_front() {
         let next = depth[&row] + 1;

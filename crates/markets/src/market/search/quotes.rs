@@ -1,5 +1,7 @@
-use crate::*;
+use super::*;
 use bad_econ_compute::storage::rows::word_layout;
+
+pub const QUOTE_BLOCK: u32 = 128;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum SearchLanes {
@@ -27,22 +29,19 @@ word_layout!(
 
 #[derive(CubeType)]
 pub struct FirmQuotes {
-    offers: u32,
     masks: u32,
 }
 
 #[cube]
 impl FirmQuotes {
-    pub fn new(cells: u32, firms: u32) -> Self {
-        let offers = cells + 1 + firms;
+    pub fn new(firms: u32) -> Self {
         FirmQuotes {
-            offers,
-            masks: offers + comptime!(QuotePair::WORDS as u32) * firms,
+            masks: comptime!(QuotePair::WORDS as u32) * firms,
         }
     }
 
     pub fn offer(&self, member: u32) -> u32 {
-        self.offers + comptime!(QuotePair::WORDS as u32) * member
+        comptime!(QuotePair::WORDS as u32) * member
     }
 
     fn mask(&self, rotation: u32, word: u32) -> u32 {
@@ -57,7 +56,7 @@ pub(crate) fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
 }
 
 #[cube]
-pub fn index_offer_prices(
+fn index_offer_prices(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &mut Words,
@@ -65,14 +64,14 @@ pub fn index_offer_prices(
     members: &Members,
 ) {
     let config = economy.ledger.config;
-    let cells = indexing::market_grid(config).cell_count();
+    let cells = SpatialGrid::trading(config).cell_count();
     let segment = firm_cells(config, cells);
     let firms = spatial.get(segment.total());
-    let first = members.group * DISCOVERY_BLOCK;
+    let first = members.group * QUOTE_BLOCK;
     let mut member = first + members.unit;
-    while member < min(first + DISCOVERY_BLOCK, firms) {
+    while member < min(first + QUOTE_BLOCK, firms) {
         let seller = spatial.get(segment.member(member));
-        let quote = FirmQuotes::new(cells, firms).offer(member);
+        let quote = FirmQuotes::new(firms).offer(member);
         match comptime!(parameters.market) {
             MarketFlag::Consumer(ConsumerMarket::Fuel) => {
                 spatial.set(
@@ -94,14 +93,14 @@ pub fn index_offer_prices(
 }
 
 #[cube]
-pub fn index_quote_masks(
+fn index_quote_masks(
     spatial: &mut Words,
     firms: u32,
     #[comptime] market: MarketFlag,
     members: &Members,
 ) {
     let rotation = members.item;
-    let quotes = FirmQuotes::new(1, firms);
+    let quotes = FirmQuotes::new(firms);
     if rotation < firms {
         let samples = min(firms, HOUSEHOLD_SEARCH_SAMPLES);
         for word in 0..QUOTE_MASK_WORDS {
@@ -166,7 +165,7 @@ impl QuoteSamples {
     pub fn next(&self, spatial: &Words, start: u32, #[comptime] source: QuoteSource) -> u32 {
         let mut next = start;
         if comptime!(source == QuoteSource::Masked) && self.offset_fits {
-            let quotes = FirmQuotes::new(1, self.length);
+            let quotes = FirmQuotes::new(self.length);
             let samples = self.count();
             let mut word = start / 32;
             let mut bits = 0u32;
@@ -180,5 +179,67 @@ impl QuoteSamples {
             next = select(bits == 0, samples, (word - 1) * 32 + bits.trailing_zeros());
         }
         next
+    }
+}
+
+#[system(threads)]
+#[access(reads(
+    Actor::basic_output_ticks,
+    Firm::brokerage,
+    Actor::enterprise_model,
+    Actor::enterprise_status,
+    Actor::food_need,
+    Actor::grain_quote,
+    Actor::grain_reserve,
+    Actor::grain_sales,
+    Actor::inventory,
+    Actor::labor_minutes,
+    Actor::living_members,
+    Actor::output_ticks,
+    Actor::pipeline,
+    Actor::price,
+    Actor::replacement_cost,
+    Firm::retail_cost,
+    Firm::retail_demand,
+    Actor::retail_open,
+    Firm::retail_quote,
+    Actor::sales,
+    Actor::stock_coverage,
+    Actor::wage
+))]
+pub(super) fn index_shop_quotes(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let mut search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        index_offer_prices(
+            &search.tables,
+            &EconomyView::new(&search.state, &search.actors, &search.config),
+            &mut search.spatial,
+            &search.parameters,
+            &members,
+        );
+    }
+}
+
+#[system(threads)]
+pub(super) fn mask_shop_quotes(
+    books: Books,
+    control: Control,
+    input: Config<SearchInput>,
+    members: Members,
+) {
+    let mut search = MarketSearch::open(books, control, input.value);
+    if search.running() {
+        let firms = SpatialView::single_cell(&search.spatial, &search.config).firm_count();
+        index_quote_masks(
+            &mut search.spatial,
+            firms,
+            comptime!(search.parameters.market),
+            &members,
+        );
     }
 }

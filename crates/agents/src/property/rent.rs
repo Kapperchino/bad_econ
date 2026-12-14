@@ -45,14 +45,14 @@ pub fn collect(
                 );
                 quote = household_quote(&economy.ledger, actor);
             }
-            let mut daily = match economy.actors.kind(actor).bits() {
-                ActorKind::HOUSEHOLD_WORD => select(
+            let mut daily = match tenants {
+                Tenants::Households => select(
                     economy.ledger.number(Field::LivingMembers, actor) > 0
                         && economy.ledger.number(Field::LandPlots, actor) == 0,
                     times32(quote, units),
                     zero(),
                 ),
-                _ => select(
+                Tenants::Firms => select(
                     economy
                         .ledger
                         .code::<EnterpriseState>(actor)
@@ -162,14 +162,14 @@ pub fn collect(
                         .set_code(actor, Code::<EnterpriseState>::load(next));
                 }
             }
-            let treasury =
-                plus(economy.ledger.value(Field::RentTreasury, actor), paid).record(control);
             economy
                 .ledger
                 .increase(control, Field::RentPending, actor, paid);
             economy.ledger.set(Field::Cash, actor, minus(cash, paid));
             economy.ledger.set(Field::RentArrears, actor, remaining);
-            economy.ledger.set(Field::RentTreasury, actor, treasury);
+            economy
+                .ledger
+                .increase(control, Field::RentTreasury, actor, paid);
         }
     }
 }
@@ -304,106 +304,80 @@ mod tests {
 
     #[test]
     fn rent_exemptions_partial_payments_and_arrears_settle_on_gpu() -> Result<()> {
+        const TENANT: TenantCase = TenantCase {
+            actor: 0,
+            living: 1,
+            land: 0,
+            status: EnterpriseState::Operating,
+            cash: 100,
+            arrears: 0,
+            paid: 0,
+            remaining: 0,
+        };
+        const FIRM: TenantCase = TenantCase {
+            living: 0,
+            ..TENANT
+        };
         let cases = [
             TenantCase {
                 actor: 0,
-                living: 1,
                 land: 1,
-                status: EnterpriseState::Operating,
-                cash: 100,
-                arrears: 0,
-                paid: 0,
-                remaining: 0,
+                ..TENANT
             },
             TenantCase {
                 actor: 1,
-                living: 1,
-                land: 0,
-                status: EnterpriseState::Operating,
-                cash: 100,
-                arrears: 0,
-                paid: 0,
                 remaining: 60,
+                ..TENANT
             },
             TenantCase {
                 actor: 2,
-                living: 1,
-                land: 0,
-                status: EnterpriseState::Operating,
                 cash: 25,
-                arrears: 0,
                 paid: 25,
                 remaining: 35,
+                ..TENANT
             },
             TenantCase {
                 actor: 3,
                 living: 0,
-                land: 0,
-                status: EnterpriseState::Operating,
-                cash: 100,
-                arrears: 0,
-                paid: 0,
-                remaining: 0,
+                ..TENANT
             },
             TenantCase {
                 actor: 4,
-                living: 1,
-                land: 0,
-                status: EnterpriseState::Operating,
-                cash: 100,
                 arrears: 75,
                 paid: 100,
                 remaining: 35,
+                ..TENANT
             },
             TenantCase {
                 actor: 5,
-                living: 1,
                 land: 1,
-                status: EnterpriseState::Operating,
-                cash: 100,
                 arrears: 40,
                 paid: 40,
-                remaining: 0,
+                ..TENANT
             },
             TenantCase {
                 actor: 6,
-                living: 0,
-                land: 0,
-                status: EnterpriseState::Operating,
-                cash: 100,
-                arrears: 0,
                 paid: 60,
-                remaining: 0,
+                ..FIRM
             },
             TenantCase {
                 actor: 7,
-                living: 0,
-                land: 0,
                 status: EnterpriseState::Dormant,
                 cash: 25,
-                arrears: 0,
                 paid: 25,
                 remaining: 35,
+                ..FIRM
             },
             TenantCase {
                 actor: 8,
-                living: 0,
-                land: 0,
                 status: EnterpriseState::Closed,
-                cash: 100,
-                arrears: 0,
-                paid: 0,
-                remaining: 0,
+                ..FIRM
             },
             TenantCase {
                 actor: 9,
-                living: 0,
-                land: 0,
                 status: EnterpriseState::Forming,
-                cash: 100,
-                arrears: 0,
                 paid: 60,
-                remaining: 0,
+                ..FIRM
             },
         ];
         let mut config = Scenario::baseline(6, 42, Experiment::Concentrated)?
@@ -483,152 +457,115 @@ mod tests {
             next_status: EnterpriseState,
             next_overdue: u64,
         }
+        const SETTLED: RentCase = RentCase {
+            housing: HousingState::Housed,
+            status: EnterpriseState::Operating,
+            overdue: 0,
+            cash: 0,
+            arrears: 0,
+            paid: 0,
+            remaining: 0,
+            next_housing: HousingState::Housed,
+            next_status: EnterpriseState::Operating,
+            next_overdue: 0,
+        };
         let households = [
             RentCase {
-                housing: HousingState::Housed,
-                status: EnterpriseState::Operating,
-                overdue: 0,
                 cash: 59,
-                arrears: 0,
                 paid: 59,
                 remaining: 1,
                 next_housing: HousingState::Homeless,
-                next_status: EnterpriseState::Operating,
-                next_overdue: 0,
+                ..SETTLED
             },
             RentCase {
-                housing: HousingState::Housed,
-                status: EnterpriseState::Operating,
-                overdue: 0,
                 cash: 60,
-                arrears: 0,
                 paid: 60,
-                remaining: 0,
-                next_housing: HousingState::Housed,
-                next_status: EnterpriseState::Operating,
-                next_overdue: 0,
+                ..SETTLED
             },
             RentCase {
                 housing: HousingState::Homeless,
-                status: EnterpriseState::Operating,
-                overdue: 0,
-                cash: 0,
                 arrears: 60,
-                paid: 0,
                 remaining: 60,
                 next_housing: HousingState::Homeless,
-                next_status: EnterpriseState::Operating,
-                next_overdue: 0,
+                ..SETTLED
             },
             RentCase {
                 housing: HousingState::Homeless,
-                status: EnterpriseState::Operating,
-                overdue: 0,
                 cash: 60,
                 arrears: 60,
                 paid: 60,
-                remaining: 0,
                 next_housing: HousingState::Homeless,
-                next_status: EnterpriseState::Operating,
-                next_overdue: 0,
+                ..SETTLED
             },
             RentCase {
                 housing: HousingState::Homeless,
-                status: EnterpriseState::Operating,
-                overdue: 0,
                 cash: 120,
                 arrears: 60,
                 paid: 120,
-                remaining: 0,
-                next_housing: HousingState::Housed,
-                next_status: EnterpriseState::Operating,
-                next_overdue: 0,
+                ..SETTLED
             },
             RentCase {
                 housing: HousingState::Homeless,
-                status: EnterpriseState::Operating,
-                overdue: 0,
                 cash: 119,
                 arrears: 60,
                 paid: 60,
-                remaining: 0,
                 next_housing: HousingState::Homeless,
-                next_status: EnterpriseState::Operating,
-                next_overdue: 0,
+                ..SETTLED
             },
         ];
         let firms = [
             RentCase {
-                housing: HousingState::Housed,
-                status: EnterpriseState::Operating,
                 overdue: 28,
-                cash: 0,
                 arrears: 1680,
-                paid: 0,
                 remaining: 1740,
-                next_housing: HousingState::Housed,
-                next_status: EnterpriseState::Operating,
                 next_overdue: 29,
+                ..SETTLED
             },
             RentCase {
-                housing: HousingState::Housed,
-                status: EnterpriseState::Operating,
                 overdue: 29,
-                cash: 0,
                 arrears: 1740,
-                paid: 0,
                 remaining: 1800,
-                next_housing: HousingState::Housed,
                 next_status: EnterpriseState::Liquidating,
                 next_overdue: 30,
+                ..SETTLED
             },
             RentCase {
-                housing: HousingState::Housed,
                 status: EnterpriseState::Dormant,
                 overdue: 29,
                 cash: 1800,
                 arrears: 1740,
                 paid: 1800,
-                remaining: 0,
-                next_housing: HousingState::Housed,
                 next_status: EnterpriseState::Dormant,
-                next_overdue: 0,
+                ..SETTLED
             },
             RentCase {
-                housing: HousingState::Housed,
                 status: EnterpriseState::Forming,
                 overdue: 29,
-                cash: 0,
                 arrears: 1740,
-                paid: 0,
                 remaining: 1800,
-                next_housing: HousingState::Housed,
                 next_status: EnterpriseState::Liquidating,
                 next_overdue: 30,
+                ..SETTLED
             },
             RentCase {
-                housing: HousingState::Housed,
                 status: EnterpriseState::Closed,
                 overdue: 30,
-                cash: 0,
                 arrears: 1800,
-                paid: 0,
                 remaining: 1800,
-                next_housing: HousingState::Housed,
                 next_status: EnterpriseState::Closed,
                 next_overdue: 30,
+                ..SETTLED
             },
             RentCase {
-                housing: HousingState::Housed,
                 status: EnterpriseState::Liquidating,
                 overdue: 30,
                 cash: 100,
                 arrears: 1800,
                 paid: 100,
                 remaining: 1700,
-                next_housing: HousingState::Housed,
                 next_status: EnterpriseState::Liquidating,
                 next_overdue: 30,
+                ..SETTLED
             },
         ];
         let cases = households.into_iter().chain(firms).collect::<Vec<_>>();

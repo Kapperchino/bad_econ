@@ -155,12 +155,7 @@ impl GraphCache {
             cursor = next;
         }
 
-        let count = cache
-            .blocks
-            .values()
-            .next()
-            .map_or(0, |block| block.series.len());
-        (0..count)
+        (0..chart.spec().series_count())
             .filter(|&series| selection.includes(series))
             .map(|series| {
                 let mut trace = Trace::default();

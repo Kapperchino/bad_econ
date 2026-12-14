@@ -7,6 +7,7 @@ pub mod tables;
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
+    parallel::reduction::{Reduced, reduce},
     storage::{
         layout::{TICK_WORDS, WORD_BYTES},
         rows::word_layout,
@@ -19,11 +20,15 @@ use bad_econ_domain::{
     ActorKind, ActorRows, Field, Identity, NextIdentity, Phase, Scenario, ScenarioConfig, State,
     codes::WordCode, demography::*,
 };
+use bad_econ_world::configuration::scalar_launch;
 use bad_econ_world::host::EconomyHost;
 use bad_econ_world::registry::records::PendingRecord;
+use burn::tensor::{DType, Shape};
 use burn_wgpu::CubeTensor;
 use bytemuck::Pod;
 use cubecl::prelude::*;
+use cubecl::std::tensor::TensorHandle;
+use cubek::reduce::ReduceOperation;
 pub use runtime::DemographyRuntime;
 use std::{
     collections::HashMap,
@@ -140,19 +145,13 @@ word_layout!(
     }
 );
 
-impl From<Segment> for HouseholdRange {
-    fn from(segment: Segment) -> Self {
-        Self {
-            start: segment.first,
-            count: segment.count,
-        }
-    }
-}
-
 impl HouseholdRange {
     fn contiguous(counts: &[u32]) -> Vec<Self> {
         Segment::consecutive(counts.iter().copied())
-            .map(Self::from)
+            .map(|segment| Self {
+                start: segment.first,
+                count: segment.count,
+            })
             .collect()
     }
 
@@ -196,6 +195,22 @@ fn read_record<T: Pod>(words: &[u32]) -> Result<T> {
     Ok(bytemuck::pod_read_unaligned(bytemuck::cast_slice(record)))
 }
 
+fn column_sums<E: Scalar>(
+    device: &Device,
+    partials: CubeTensor,
+    shape: [usize; 2],
+) -> Result<CubeTensor> {
+    let input = TensorHandle::new_contiguous(shape, partials.handle, E::elem_type_native());
+    let sums = reduce(device, &input, 0, ReduceOperation::Sum, Reduced::U64)?;
+    Ok(CubeTensor::new_contiguous(
+        device.client.clone(),
+        device.cube.clone(),
+        Shape::new([shape[1] * TICK_WORDS]),
+        sums.handle,
+        DType::U32,
+    ))
+}
+
 fn admit_people(device: &Device, people: usize, households: usize) -> Result<()> {
     let growth = people as u64 * ((PersonLayout::WORDS * 2 + PERSON_DRAWS) * WORD_BYTES) as u64
         + households as u64 * (HouseholdRange::WORDS * WORD_BYTES) as u64;
@@ -205,18 +220,20 @@ fn admit_people(device: &Device, people: usize, households: usize) -> Result<()>
         .context("person registry capacity exhausted: too many people")
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
-struct DemographyParameters {
-    minimum_age: u32,
-    retirement_age: u32,
-    births: u32,
-    spacing: u32,
-    work_food: u32,
-    reference_minutes: u32,
-    famine: u32,
-    recovery: u32,
-    cold: u32,
+scalar_launch! {
+    #[derive(CubeType, CubeLaunch, Clone, Copy)]
+    #[expand(derive(Clone))]
+    struct DemographyParameters => DemographyParametersLaunch {
+        minimum_age: u32,
+        retirement_age: u32,
+        births: u32,
+        spacing: u32,
+        work_food: u32,
+        reference_minutes: u32,
+        famine: u32,
+        recovery: u32,
+        cold: u32,
+    }
 }
 impl DemographyParameters {
     fn new(policy: &DemographicPolicy) -> Self {
@@ -233,24 +250,6 @@ impl DemographyParameters {
             cold: mortality.cold_daily_ppm_at_seven_days,
         }
     }
-
-    fn working_age(&self, age: u32) -> bool {
-        age >= self.minimum_age && age < self.retirement_age
-    }
-
-    fn launch(&self) -> DemographyParametersLaunch {
-        DemographyParametersLaunch {
-            minimum_age: self.minimum_age,
-            retirement_age: self.retirement_age,
-            births: self.births,
-            spacing: self.spacing,
-            work_food: self.work_food,
-            reference_minutes: self.reference_minutes,
-            famine: self.famine,
-            recovery: self.recovery,
-            cold: self.cold,
-        }
-    }
 }
 
 #[cube]
@@ -260,7 +259,7 @@ impl DemographyParameters {
     }
 
     pub(crate) fn is_dependent(&self, age: u32) -> bool {
-        age < self.minimum_age || age >= self.retirement_age
+        !self.is_working_age(age)
     }
 }
 #[derive(Clone)]
@@ -431,7 +430,7 @@ impl WorkerSelection {
         match self {
             Self::Identity(expected) => person.identity() == expected,
             Self::Eligible => {
-                chosen.is_none() && person.living() && parameters.working_age(person.age)
+                chosen.is_none() && person.living() && parameters.is_working_age(person.age)
             }
             Self::Inactive => false,
         }

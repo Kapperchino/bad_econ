@@ -1,11 +1,8 @@
-use super::{assignment::SellerRows, search::exchange};
+use super::{assignment::SellerRows, exchange};
 use crate::settlement::InputGoods;
 use crate::*;
 use bad_econ_compute::{
-    parallel::{
-        Reduction,
-        scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
-    },
+    parallel::scatter::{ScatterGroups, ScatterSlots},
     system::Tiling,
 };
 use bad_econ_core::operator::{TradeBook, TradeRows};
@@ -31,13 +28,8 @@ impl Postings<'_> {
         let trades = self.book.trades.capacity;
         let records = self.book.trades.records();
         let arrivals = self.claims * config.ring as usize;
-        let [deliveries, sales] = [arrivals, self.sellers.count].map(|keys| {
-            ScatterGroups::over(
-                device.empty(ScatterGroups::words(trades, keys)),
-                trades,
-                keys,
-            )
-        });
+        let [deliveries, sales] =
+            [arrivals, self.sellers.count].map(|keys| ScatterGroups::new(device, trades, keys));
         host.dispatch::<_, PricingInput>(
             price_trades,
             Tiling::whole(ITEMS, trades, device.workgroup()),
@@ -51,25 +43,7 @@ impl Postings<'_> {
                 parameters: parameters.launch(),
             },
         );
-        let [received, sold] =
-            [(&deliveries, arrivals), (&sales, self.sellers.count)].map(|(groups, keys)| {
-                let totals = device.empty(2 * keys);
-                device.clear(&totals);
-                groups.reduce(
-                    device,
-                    Folds {
-                        first: Reduction::Sum,
-                        second: Reduction::Sum,
-                    },
-                    ScatterSink::Pair,
-                    &totals,
-                    SinkOffsets {
-                        primary: 0,
-                        secondary: 0,
-                    },
-                );
-                totals
-            });
+        let [received, sold] = [&deliveries, &sales].map(|groups| groups.sums(device));
         host.dispatch::<_, ReceiptInput>(
             receive_trades,
             Tiling::whole(ITEMS, self.claims, device.workgroup()),
@@ -135,7 +109,7 @@ fn price_trades(mut books: Books, mut input: Config<PricingInput>, members: Memb
             economy.actors.distance(buyer, seller),
             config.shipment_speed,
         );
-        let slots = ScatterSlots::new(0u32, input.value.trade_count);
+        let slots = ScatterSlots::new(input.value.trade_count);
         slots.store(
             &mut input.value.deliveries,
             row,
@@ -234,6 +208,13 @@ fn sell(
 }
 
 #[derive(CubeType)]
+struct Arrival {
+    band: u32,
+    units: u32,
+    paid: u32,
+}
+
+#[derive(CubeType)]
 struct Receipt {
     units: Ticks,
     paid: Ticks,
@@ -258,11 +239,11 @@ impl Receipt {
         control: &mut [u32],
         parameters: &EconomyParameters,
         buyer: u32,
-        band: u32,
-        units: u32,
-        paid: u32,
+        arrival: &Arrival,
     ) {
         let config = economy.ledger.config;
+        let band = arrival.band;
+        let units = arrival.units;
         let quantity = ticks(units, 0);
         if units > 0 {
             let field = cartage::booking_field(
@@ -275,7 +256,7 @@ impl Receipt {
             economy.ledger.increase_at(control, field, buyer, quantity);
         }
         self.units = plus(self.units, quantity).record(control);
-        self.paid = plus(self.paid, ticks(paid, 0)).record(control);
+        self.paid = plus(self.paid, ticks(arrival.paid, 0)).record(control);
         self.escrow =
             plus(self.escrow, times32(units, cartage::rate(config, band))).record(control);
         self.road = plus(self.road, select(band > 0, quantity, zero())).record(control);
@@ -374,9 +355,11 @@ fn receive_trades(
                 &mut control.words,
                 parameters,
                 buyer,
-                band,
-                input.value.received.get(at),
-                input.value.received.get(at + 1),
+                &Arrival {
+                    band,
+                    units: input.value.received.get(at),
+                    paid: input.value.received.get(at + 1),
+                },
             );
         }
         if !equal(receipt.units, zero()) {
@@ -404,9 +387,9 @@ fn receive_trades(
                     exchange::remember_supplier(
                         config,
                         &mut input.value.tables,
-                        &exchange::SupplierTrade {
+                        &exchange::Trade {
                             buyer,
-                            seller,
+                            peer: seller,
                             quantity: trade.amount,
                             value: times(trade.amount, price).value,
                         },

@@ -56,12 +56,8 @@ pub(super) enum Register {
 impl Register {
     fn number(self) -> usize {
         match self {
-            Self::Section(Menu::Overview) => 0,
-            Self::Section(Menu::Market) => 1,
-            Self::Section(Menu::Industry) => 2,
-            Self::Section(Menu::Population) => 3,
-            Self::Section(Menu::Finance) => 4,
-            Self::Companies => 5,
+            Self::Section(menu) => menu as usize,
+            Self::Companies => Menu::ALL.len(),
         }
     }
 
@@ -80,19 +76,26 @@ impl Register {
     }
 
     pub fn seal(self, parent: &mut ChildSpawnerCommands) {
-        let n = self.number();
-        let min = Vec2::new((n % 3) as f32, (n / 3) as f32) * 160.0;
-        parent.spawn((
-            ImageNode::new(SEALS).with_rect(Rect::from_corners(min, min + Vec2::splat(160.0))),
-            Node {
-                width: px(44),
-                height: px(44),
-                flex_shrink: 0.0,
-                ..default()
-            },
-            Pickable::IGNORE,
-        ));
+        stamp(parent, print(SEALS, self.number()), 44.0);
     }
+}
+
+pub(super) fn print(sheet: Handle<Image>, index: usize) -> ImageNode {
+    let min = Vec2::new((index % 3) as f32, (index / 3) as f32) * 160.0;
+    ImageNode::new(sheet).with_rect(Rect::from_corners(min, min + Vec2::splat(160.0)))
+}
+
+pub(super) fn stamp(parent: &mut ChildSpawnerCommands, image: ImageNode, size: f32) {
+    parent.spawn((
+        image,
+        Node {
+            width: px(size),
+            height: px(size),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        Pickable::IGNORE,
+    ));
 }
 
 pub(super) fn bevel() -> BackgroundGradient {
@@ -183,7 +186,7 @@ pub(super) fn illustrate(
 ) {
     let register = match dashboard.page {
         DashboardPage::Companies(_) => Register::Companies,
-        _ => Register::Section(dashboard.chart.spec().menu),
+        _ => Register::Section(dashboard.menu()),
     };
     let mid = Vec2::new(384.0, (register.number() as f32 + 0.5) * 192.0);
     for (node, mut scene) in &mut scenes {

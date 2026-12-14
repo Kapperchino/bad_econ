@@ -1,8 +1,8 @@
 use super::*;
 use crate::subsystem::Trace;
 use crate::transport::{
-    BookingExecution, BookingPlan, BookingProgress, BookingStorage, NetworkActivity,
-    RouteAvailability, TradeBooking, TradeSession, TransportRuntime, TransportStage,
+    BookingExecution, BookingPlan, BookingStorage, NetworkActivity, RouteAvailability,
+    TradeBooking, TradeSession, TransportRuntime, TransportStage,
 };
 use anyhow::Result;
 use bad_econ_domain::Scenario;
@@ -16,20 +16,8 @@ impl TransportMode for Railways {
         rail_network::has_routes(&config.transport.rail)
     }
 
-    fn access(config: &EconomyConfig, actor: u32) -> u32 {
-        rail_network::station_access(&config.transport.rail, actor, StationAccess::DISTANCE)
-    }
-
-    fn bound_days(config: &EconomyConfig, access: u32) -> u32 {
-        ceildiv(access, config.shipment_speed) + 1
-    }
-
     fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route {
         FreightRequest::delivery(config, delivery).offer(config)
-    }
-
-    fn may_book(config: &EconomyConfig, delivery: &Delivery) -> bool {
-        FreightRequest::delivery(config, delivery).may_book(config, delivery.buyer)
     }
 
     fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> Ticks {
@@ -125,10 +113,10 @@ impl TransportRuntime for Railways {
         FreightTrade::new(trade).book(world)
     }
 
-    fn finish(world: &mut World, trade: &TradeBooking<'_>) -> Result<BookingProgress> {
+    fn finish(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
         match Self::booking(&world.scenario) {
             BookingPlan::Booked => FreightTrade::new(trade).finish(world),
-            BookingPlan::Skipped => Ok(BookingProgress::Exhausted),
+            BookingPlan::Skipped => Ok(()),
         }
     }
 
@@ -165,9 +153,9 @@ fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
             let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
             let freight_actors = (actors + growth).next_multiple_of(growth);
             (freight_actors + scenario.rail_geography().regions.len() as u64)
-                * (freight::FREIGHT_RESOURCE_WORDS + 2) as u64
+                * (freight::RESOURCE_WORDS + 2) as u64
                 + freight_actors
-                    * (freight::FREIGHT_ACCOUNT_WORDS
+                    * (freight::ACCOUNT_WORDS
                         + freight::FREIGHT_BOOKING_WORDS
                         + freight::FREIGHT_QUEUE_WORDS
                         + 4
@@ -176,12 +164,11 @@ fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
                 + match config.railway.route_storage(stations as usize) {
                     RouteStorage::Indexed => {
                         let rows = config.railway.route_origins();
-                        (rows as u64 + 1) * stations * RAIL_ROUTE_WORDS as u64
+                        (rows as u64 + 1) * stations * RouteCell::WORDS as u64
                             + companies * stations
                             + rows as u64
-                            + stations
                     }
-                    RouteStorage::Dense => companies * stations.pow(2) * RAIL_ROUTE_WORDS as u64,
+                    RouteStorage::Dense => companies * stations.pow(2) * RouteCell::WORDS as u64,
                 }
                 + freight::freight_share_words(
                     scenario.rail_geography().regions.len() + companies as usize,
@@ -193,10 +180,7 @@ fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
                 + stations
                 + 1
                 + 2 * config.railway.segments.len() as u64
-                + freight::FREIGHT_DISPATCH_WORDS as u64
-                + freight::FREIGHT_PROGRESS_WORDS as u64
-                + freight::FREIGHT_FUSED_WORDS as u64
-                + freight::FREIGHT_TALLY_WORDS as u64
+                + freight::FreightProgress::WORDS as u64
         }
     }
 }

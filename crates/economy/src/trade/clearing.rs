@@ -1,10 +1,11 @@
 use super::Markets;
-use super::feedback::FeedbackTiming;
-use super::settlement::SettlementOrders;
-use super::{MarketRound, MarketTurn, MatchingState};
+use super::{MarketRound, MarketTurn};
 use crate::{
     flags::EventStatus,
-    market::assignment::{Assignment, Buyers},
+    market::{
+        assignment::{Assignment, Buyers},
+        feedback::{FeedbackSource, StapleRequests},
+    },
     scratch::ScratchRegion,
     subsystem::Trace,
 };
@@ -14,7 +15,7 @@ use bad_econ_compute::{
     storage::flags::{ControlLayout, FaultFlags},
 };
 use bad_econ_core::operator::TradeBook;
-use bad_econ_domain::{Good, Market, PhaseEvidence};
+use bad_econ_domain::PhaseEvidence;
 
 pub struct MarketClearing<'a> {
     markets: Markets<'a>,
@@ -44,38 +45,14 @@ impl<'a> MarketClearing<'a> {
         Ok(())
     }
 
-    pub fn run_market(
+    pub(crate) fn clear_employment(
         &mut self,
         turn: MarketTurn,
         evidence: &mut PhaseEvidence,
-    ) -> Result<MatchingState> {
-        if let Market::Input(Good::Grain) = turn.market {
-            self.markets.context().collect_producer_bids(turn)?;
-        }
-        self.device_market(turn, evidence)
-    }
-
-    pub fn device_market(
-        &mut self,
-        turn: MarketTurn,
-        evidence: &mut PhaseEvidence,
-    ) -> Result<MatchingState> {
-        let mut round = MarketRound::open(self.markets.shared(), turn)?;
-        let submission = round.submission().submit(&mut self.markets)?;
-        round.parameters.sort_source = submission.sort_source;
-        let matching = round.complete_matching(&mut self.markets, submission.activity)?;
-        round.finish_commercial(self.markets.shared());
-        let feedback = match (turn.market, &matching) {
-            (Market::Household, MatchingState::Exhausted) => FeedbackTiming::Terminal,
-            (Market::Household, _) => FeedbackTiming::During,
-            _ => FeedbackTiming::Terminal,
-        };
-        round.record_feedback(&mut self.markets, feedback)?;
-        if let Trace::Record = turn.trace {
-            self.markets.world.faults().check()?;
-            self.record_market_decisions(round.count, evidence)?;
-        }
-        Ok(matching)
+    ) -> Result<()> {
+        let round = MarketRound::open(self.markets.shared(), turn)?;
+        round.preparation().propose_orders(self.markets.shared())?;
+        self.settle(round, evidence).map(|_| ())
     }
 
     pub(super) fn assign(&mut self, turn: MarketTurn) -> Result<Vec<Assignment>> {
@@ -160,8 +137,13 @@ impl<'a> MarketClearing<'a> {
             book,
             wave,
         );
-        self.settle(round, evidence)?
-            .record_feedback(&mut self.markets, FeedbackTiming::During)
+        let round = self.settle_orders(round, evidence)?;
+        match self.markets.feedback().staple_requests(turn.market) {
+            StapleRequests::Observed => {
+                round.record_feedback(&mut self.markets, FeedbackSource::ObserveStaples)
+            }
+            StapleRequests::Unobserved => Ok(()),
+        }
     }
 
     pub(super) fn settle_shortfalls(
@@ -181,8 +163,17 @@ impl<'a> MarketClearing<'a> {
                 &round.parameters,
             )
         })?;
-        self.settle(round, evidence)?
-            .record_feedback(&mut self.markets, FeedbackTiming::Terminal)
+        self.settle_orders(round, evidence)?
+            .record_feedback(&mut self.markets, FeedbackSource::Constructed)
+    }
+
+    fn settle_orders(
+        &mut self,
+        round: MarketRound,
+        evidence: &mut PhaseEvidence,
+    ) -> Result<MarketRound> {
+        round.preparation().submit_orders(self.markets.shared());
+        self.settle(round, evidence)
     }
 
     fn settle(
@@ -190,10 +181,7 @@ impl<'a> MarketClearing<'a> {
         mut round: MarketRound,
         evidence: &mut PhaseEvidence,
     ) -> Result<MarketRound> {
-        round.preparation().submit_orders(self.markets.shared());
-        round.parameters.sort_source = round
-            .settlement()
-            .settle_orders(&mut self.markets, SettlementOrders::FullMarket)?;
+        round.parameters.sort_source = round.settlement().settle_orders(&mut self.markets)?;
         round.finish_booking(&mut self.markets)?;
         round.finish_commercial(self.markets.shared());
         if let Trace::Record = round.trace {
@@ -201,16 +189,6 @@ impl<'a> MarketClearing<'a> {
             self.record_market_decisions(round.count, evidence)?;
         }
         Ok(round)
-    }
-
-    pub fn continue_input(&mut self, turn: MarketTurn, capacity: usize) -> Result<MatchingState> {
-        let mut round = MarketRound::reopen_input(self.markets.shared(), turn)?;
-        round.parameters.sort_source = round
-            .submission()
-            .submit_input_continuation(&mut self.markets, capacity)?;
-        round.finish_commercial(self.markets.shared());
-        round.record_feedback(&mut self.markets, FeedbackTiming::Terminal)?;
-        Ok(MatchingState::DeviceInput { capacity })
     }
 
     fn read_market_control(&mut self) -> Result<ControlLayout> {

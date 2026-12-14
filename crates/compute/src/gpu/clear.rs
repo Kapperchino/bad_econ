@@ -12,10 +12,6 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
-pub(super) fn clear_words(device: &Device, tensor: &CubeTensor, scope: ClearScope) {
-    fill_words(device, tensor, scope, 0);
-}
-
 pub(super) fn fill_words(device: &Device, tensor: &CubeTensor, scope: ClearScope, value: u32) {
     let words = tensor.meta.num_elements();
     dispatch::<_, ClearTiles>(

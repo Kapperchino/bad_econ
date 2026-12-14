@@ -1,18 +1,12 @@
 use super::orders;
 use crate::{
     configuration::HomeProduction,
-    flags::{self, EventStatus, KernelEventStatus},
-    layout::{ProposalLayout, proposal_word},
-    market::search::InputColumn,
     parameters::EconomyParameters,
-    scratch::{self, ScratchRegion, scratch_slot},
+    scratch::{self, ScratchRegion},
 };
-use bad_econ_compute::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
-use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
-use bad_econ_compute::parallel::sort::sort_pairs;
 use bad_econ_compute::{
     Device, parallel,
-    storage::{flags::CONSTRUCTED_EVENTS_WORD, rows::Columns, tiles::Words, words::ceildiv},
+    storage::{flags::CONSTRUCTED_EVENTS_WORD, tiles::Words, words::ceildiv},
     system::{AsBufferArg, ITEMS, Members, Partitioning, Tiling},
 };
 use bad_econ_core::{
@@ -119,260 +113,9 @@ impl SortPlan {
     }
 }
 
-pub const INPUT_TILE: usize = 2048;
-
 #[cube]
 pub fn preceding(slot: u32) -> usize {
     (max(slot, 1) - 1) as usize
-}
-
-pub fn sort_input_tile(
-    device: &Device,
-    searches: &CubeTensor,
-    proposals: &CubeTensor,
-    scratch: &CubeTensor,
-    control: &CubeTensor,
-    clock: &CubeTensor,
-    actors: u32,
-) {
-    dispatch::<_, InputTileInput>(
-        device,
-        tile_input_orders,
-        Tiling::whole(ITEMS, 128, 128),
-        |_| InputTileInputLaunch {
-            searches: searches.buffer_arg(),
-            proposals: proposals.buffer_arg(),
-            scratch: scratch.buffer_arg(),
-            control: control.buffer_arg(),
-            clock: clock.buffer_arg(),
-            count: actors,
-        },
-    );
-}
-
-#[cube]
-trait TileOrders {
-    fn key(&self, scratch: &mut Words, slot: u32) -> u64;
-    fn emit(&self, scratch: &mut Words, keys: &Shared<[u64]>, slot: u32, orders: u32);
-}
-
-#[cube]
-fn sort_tile<T: TileOrders>(
-    tile: &T,
-    scratch: &mut Words,
-    orders: u32,
-    #[comptime] capacity: usize,
-    members: &Members,
-) {
-    let length = next_power_of_two(orders);
-    let mut keys = Shared::<[u64]>::new_slice(capacity);
-    let mut slot = members.unit;
-    while slot < length {
-        let mut key = u64::cast_from(-1i64);
-        if slot < orders {
-            key = tile.key(scratch, slot);
-        }
-        keys[slot as usize] = key;
-        slot += members.width;
-    }
-    sync_cube();
-    sort_pairs(&mut keys, length, members);
-    let mut slot = members.unit;
-    while slot < orders {
-        tile.emit(scratch, &keys, slot, orders);
-        slot += members.width;
-    }
-}
-
-#[derive(CubeType)]
-struct InputTileOrders<'a> {
-    searches: &'a Words,
-    proposals: &'a Words,
-    rotation: u32,
-    count: u32,
-}
-
-#[cube]
-impl<'a> InputTileOrders<'a> {
-    fn new(searches: &'a Words, proposals: &'a Words, clock: &Words, count: u32) -> Self {
-        InputTileOrders::<'a> {
-            searches,
-            proposals,
-            rotation: clock.get(comptime!(crate::market::ROTATION_CLOCK_WORD as u32)),
-            count,
-        }
-    }
-}
-
-#[cube]
-impl<'a> TileOrders for InputTileOrders<'a> {
-    fn key(&self, scratch: &mut Words, slot: u32) -> u64 {
-        let count = self.count;
-        let rotation = self.rotation;
-        let actor =
-            Columns::<InputColumn>::new(self.searches, count).get(InputColumn::InputBuyers, slot);
-        let peer = self
-            .proposals
-            .get(proposal_word(actor, ProposalLayout::ACTOR));
-        KernelEventStatus::new(comptime!(EventStatus::Inactive))
-            .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
-        let priority = select(
-            actor >= rotation,
-            actor - rotation,
-            actor + count - rotation,
-        );
-        pack_pair(peer, priority)
-    }
-
-    fn emit(&self, scratch: &mut Words, keys: &Shared<[u64]>, slot: u32, orders: u32) {
-        let count = self.count;
-        let key = keys[slot as usize];
-        let peer = pair_high(key);
-        let rotated = pair_low(key) + self.rotation;
-        let previous = keys[preceding(slot)];
-        let first = slot == 0 || pair_high(previous) != peer;
-        scratch.set(scratch_slot(ScratchRegion::Peers, count, slot), peer);
-        scratch.set(
-            scratch_slot(ScratchRegion::Buyers, count, slot),
-            select(rotated < count, rotated, rotated - count),
-        );
-        scratch.set(
-            scratch_slot(ScratchRegion::RangeStarts, count, slot),
-            select(first, slot, u32::MAX),
-        );
-        if first {
-            scratch.set(
-                scratch_slot(ScratchRegion::RangeLengths, count, slot),
-                seller_range_length(keys, slot, orders, peer),
-            );
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct InputTileInput {
-    searches: Words,
-    proposals: Words,
-    scratch: Words,
-    control: Box<[u32]>,
-    clock: Words,
-    count: u32,
-}
-
-#[system(raw)]
-fn tile_input_orders(input: Config<InputTileInput>, space: &Partitioning) {
-    let mut input = input.value;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let orders = input.control[CONSTRUCTED_EVENTS_WORD];
-            let tile =
-                InputTileOrders::new(&input.searches, &input.proposals, &input.clock, input.count);
-            sort_tile::<InputTileOrders<'_>>(
-                &tile,
-                &mut input.scratch,
-                orders,
-                INPUT_TILE,
-                &members,
-            );
-            if members.unit == 0 {
-                input.control[flags::RANGE_SLOTS_WORD] = orders;
-            }
-        }
-    }
-}
-
-pub const CHECKOUT_TILE: usize = 4096;
-
-pub fn sort_checkout(device: &Device, scratch: &CubeTensor, control: &CubeTensor, count: u32) {
-    dispatch::<_, CheckoutTileInput>(
-        device,
-        tile_checkout_orders,
-        Tiling::whole(ITEMS, 256, 256),
-        |_| CheckoutTileInputLaunch {
-            scratch: scratch.buffer_arg(),
-            control: control.buffer_arg(),
-            count,
-        },
-    );
-}
-
-#[derive(CubeType)]
-struct CheckoutTileOrders {
-    count: u32,
-}
-
-#[cube]
-impl TileOrders for CheckoutTileOrders {
-    fn key(&self, scratch: &mut Words, slot: u32) -> u64 {
-        pack_pair(
-            scratch.get(scratch_slot(ScratchRegion::Peers, self.count, slot)),
-            slot,
-        )
-    }
-
-    fn emit(&self, scratch: &mut Words, keys: &Shared<[u64]>, slot: u32, _orders: u32) {
-        let count = self.count;
-        let key = keys[slot as usize];
-        scratch.set(
-            scratch_slot(ScratchRegion::AlternatePeers, count, slot),
-            pair_high(key),
-        );
-        scratch.set(
-            scratch_slot(ScratchRegion::AlternateBuyers, count, slot),
-            scratch.get(scratch_slot(ScratchRegion::Buyers, count, pair_low(key))),
-        );
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct CheckoutTileInput {
-    scratch: Words,
-    control: Box<[u32]>,
-    count: u32,
-}
-
-#[system(raw)]
-fn tile_checkout_orders(input: Config<CheckoutTileInput>, space: &Partitioning) {
-    let mut input = input.value;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let orders = input.control[CONSTRUCTED_EVENTS_WORD];
-            let tile = CheckoutTileOrders { count: input.count };
-            sort_tile::<CheckoutTileOrders>(
-                &tile,
-                &mut input.scratch,
-                orders,
-                CHECKOUT_TILE,
-                &members,
-            );
-        }
-    }
-}
-
-#[derive(CubeType)]
-struct SellerKeys<'a> {
-    keys: &'a Shared<[u64]>,
-    seller: u32,
-}
-
-#[cube]
-impl<'a> SortedProbe for SellerKeys<'a> {
-    fn precedes(&self, index: u32) -> bool {
-        pair_high(self.keys[index as usize]) == self.seller
-    }
-}
-
-#[cube]
-pub(crate) fn seller_range_length<'a>(
-    keys: &'a Shared<[u64]>,
-    start: u32,
-    orders: u32,
-    seller: u32,
-) -> u32 {
-    let probe = SellerKeys::<'a> { keys, seller };
-    partition_point::<SellerKeys<'a>>(&probe, start + 1, orders) - start
 }
 
 pub fn sort_keys(
@@ -450,7 +193,7 @@ pub fn sort_keys(
             Radix::Nibble => parallel::scan_active(
                 device,
                 scratch,
-                scratch::ScratchRegion::Totals.start(count),
+                ScratchRegion::Totals.start(count),
                 histogram_count,
                 control,
                 histogram_dispatch,
@@ -458,7 +201,7 @@ pub fn sort_keys(
             _ => parallel::scan_histogram(
                 device,
                 scratch,
-                scratch::ScratchRegion::Totals.start(count),
+                ScratchRegion::Totals.start(count),
                 histogram_count,
                 control,
                 histogram_dispatch,

@@ -1021,11 +1021,8 @@ fn inspector(parent: &mut ChildSpawnerCommands) {
         });
 }
 
-fn style_workspace(
-    dashboard: Option<Res<Dashboard>>,
-    mut nodes: Query<(&WorkspaceSection, &mut Node)>,
-) {
-    if let Some(dashboard) = dashboard.filter(|dashboard| dashboard.is_changed()) {
+fn style_workspace(dashboard: Res<Dashboard>, mut nodes: Query<(&WorkspaceSection, &mut Node)>) {
+    if dashboard.is_changed() {
         for (section, node) in &mut nodes {
             let display = match (dashboard.page, section) {
                 (DashboardPage::Companies(_), _) => bevy::ui::Display::None,
@@ -1033,7 +1030,7 @@ fn style_workspace(
                 | (DashboardPage::Chart, WorkspaceSection::Detail)
                 | (DashboardPage::Metrics, WorkspaceSection::Grid) => bevy::ui::Display::Flex,
                 (DashboardPage::Metrics, WorkspaceSection::Preview(chart))
-                    if chart.spec().menu == dashboard.chart.spec().menu =>
+                    if chart.spec().menu == dashboard.menu() =>
                 {
                     bevy::ui::Display::Flex
                 }
@@ -1057,44 +1054,38 @@ struct ButtonAppearance {
 }
 
 fn style_buttons(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     theme: Res<Theme>,
     layer: Res<atlas::Layer>,
     mut buttons: Query<ButtonAppearance>,
 ) {
-    if let Some(dashboard) = dashboard {
-        let speed = dashboard.data.lock().speed;
-        buttons.iter_mut().for_each(|mut button| {
-            let selected = match button.action {
-                UiAction::Atlas(selection) => *selection == *layer,
-                UiAction::Menu(menu) => {
-                    dashboard.page.company_page().is_none() && *menu == dashboard.chart.spec().menu
-                }
-                UiAction::Companies => dashboard.page.company_page().is_some(),
-                UiAction::Rank(order) => dashboard
-                    .page
-                    .company_page()
-                    .is_some_and(|page| page.ranking == *order),
-                UiAction::Chart(chart) => button.tab && *chart == dashboard.chart,
-                UiAction::Period(period) => *period == dashboard.period,
-                UiAction::AllSeries => dashboard.series == SeriesSelection::All,
-                UiAction::FocusSeries(index) => dashboard.series == SeriesSelection::Only(*index),
-                UiAction::Speed(choice) => *choice == speed,
-                _ => false,
-            };
-            let palette = button.role.palette(Interaction {
-                selected,
-                pressed: button.pressed,
-                hovered: button.hovered.get(),
-            });
-            button
-                .background
-                .set_if_neq(BackgroundColor(theme.color(palette.fill)));
-            button
-                .border
-                .set_if_neq(BorderColor::all(theme.color(palette.outline)));
+    let speed = dashboard.data.lock().speed;
+    let page = dashboard.page.company_page();
+    buttons.iter_mut().for_each(|mut button| {
+        let selected = match *button.action {
+            UiAction::Atlas(selection) => selection == *layer,
+            UiAction::Menu(menu) => page.is_none() && menu == dashboard.menu(),
+            UiAction::Companies => page.is_some(),
+            UiAction::Rank(order) => page.is_some_and(|page| page.ranking == order),
+            UiAction::Chart(chart) => button.tab && chart == dashboard.chart,
+            UiAction::Period(period) => period == dashboard.period,
+            UiAction::AllSeries => dashboard.series == SeriesSelection::All,
+            UiAction::FocusSeries(index) => dashboard.series == SeriesSelection::Only(index),
+            UiAction::Speed(choice) => choice == speed,
+            _ => false,
+        };
+        let palette = button.role.palette(Interaction {
+            selected,
+            pressed: button.pressed,
+            hovered: button.hovered.get(),
         });
-    }
+        button
+            .background
+            .set_if_neq(BackgroundColor(theme.color(palette.fill)));
+        button
+            .border
+            .set_if_neq(BorderColor::all(theme.color(palette.outline)));
+    });
 }
 
 fn scroll(
@@ -1140,15 +1131,15 @@ struct ReportPlace {
 }
 
 fn reset_report_scroll(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     mut panels: Query<&mut ScrollPosition, With<Report>>,
     mut previous: Local<Watch<Option<ReportPlace>>>,
 ) {
-    let current = dashboard.map(|dashboard| ReportPlace {
-        menu: dashboard.chart.spec().menu,
+    let current = ReportPlace {
+        menu: dashboard.menu(),
         page: dashboard.page,
-    });
-    if previous.changed(current) {
+    };
+    if previous.changed(Some(current)) {
         panels
             .iter_mut()
             .for_each(|mut position| position.0 = Vec2::ZERO);
@@ -1156,7 +1147,7 @@ fn reset_report_scroll(
 }
 
 fn style_markers(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     theme: Res<Theme>,
     mut markers: Query<(
         &FirmMarker,
@@ -1165,35 +1156,29 @@ fn style_markers(
         &mut BackgroundColor,
     )>,
 ) {
-    if let Some(dashboard) = dashboard {
-        markers
-            .iter_mut()
-            .for_each(|(marker, hovered, mut border, mut background)| {
-                let (rim, paper) = match (marker.identity == dashboard.selected, hovered.get()) {
-                    (true, _) | (_, true) => {
-                        (theme.color(Tone::Primary), theme.color(Tone::NavAccent))
-                    }
-                    _ => (Color::NONE, Color::NONE),
-                };
-                border.set_if_neq(BorderColor::all(rim));
-                background.set_if_neq(BackgroundColor(paper));
-            });
-    }
+    markers
+        .iter_mut()
+        .for_each(|(marker, hovered, mut border, mut background)| {
+            let (rim, paper) = match marker.identity == dashboard.selected || hovered.get() {
+                true => (theme.color(Tone::Primary), theme.color(Tone::NavAccent)),
+                false => (Color::NONE, Color::NONE),
+            };
+            border.set_if_neq(BorderColor::all(rim));
+            background.set_if_neq(BackgroundColor(paper));
+        });
 }
 
 fn reset_inspector_scroll(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     mut panels: Query<&mut ScrollPosition, With<InspectorDetails>>,
     mut previous: Local<Watch<Option<bad_econ_domain::Identity>>>,
 ) {
-    let current = dashboard.and_then(|dashboard| {
-        dashboard
-            .data
-            .lock()
-            .inspection
-            .as_ref()
-            .map(|inspection| inspection.actor.identity)
-    });
+    let current = dashboard
+        .data
+        .lock()
+        .inspection
+        .as_ref()
+        .map(|inspection| inspection.actor.identity);
     if previous.changed(current) {
         panels
             .iter_mut()

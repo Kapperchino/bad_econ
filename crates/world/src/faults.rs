@@ -1,7 +1,10 @@
 use super::flags::CLAIM_CAPACITY_LOW_WORD;
 use crate::world::World;
 use anyhow::{Context, Result};
-use bad_econ_compute::storage::flags::{self, FaultFlags};
+use bad_econ_compute::storage::{
+    flags::{self, FaultFlags},
+    layout::{TICK_WORDS, decode},
+};
 
 #[derive(Debug)]
 pub struct ClaimCapacityDemand {
@@ -54,20 +57,18 @@ impl<'a> FaultControl<'a> {
     }
 
     pub fn result(&self, faults: FaultFlags) -> Result<()> {
-        let mut faults = faults;
-        let capacity = faults.contains(FaultFlags::CLAIM_CAPACITY);
-        faults.remove(FaultFlags::CLAIM_CAPACITY);
-        faults.into_result()?;
-        match capacity {
+        faults
+            .difference(FaultFlags::CLAIM_CAPACITY)
+            .into_result()?;
+        match faults.contains(FaultFlags::CLAIM_CAPACITY) {
             true => {
                 let words = self.world.device.read_range(
                     &self.world.economy.control,
                     CLAIM_CAPACITY_LOW_WORD,
-                    2,
+                    TICK_WORDS,
                 )?;
-                let records =
-                    std::num::NonZeroU64::new(u64::from(words[0]) | (u64::from(words[1]) << 32))
-                        .context("freight capacity demand is empty")?;
+                let records = std::num::NonZeroU64::new(decode(&words)[0])
+                    .context("freight capacity demand is empty")?;
                 Err(ClaimCapacityDemand { records }.into())
             }
             false => Ok(()),

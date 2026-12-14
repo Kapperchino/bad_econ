@@ -6,7 +6,7 @@ use crate::{
 };
 use bad_econ_compute::{
     Device,
-    parallel::group::{Grouped, GroupedOrder, KeyGroups},
+    parallel::group::{Grouped, GroupedOrder, KeyGroups, key_bits},
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Config, ITEMS, Members, Tiling, dispatch},
 };
@@ -104,15 +104,13 @@ impl IndexStore {
         };
         let bits = match id.domain {
             Domain::Unbounded => u32::BITS,
-            Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => {
-                usize::BITS - domain.leading_zeros()
-            }
+            Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => key_bits(domain),
         };
         let items = table.rows.max(1);
         let groups = KeyGroups::new(device, items);
         let ranges = device.empty(2 * domain);
         device.clear(&ranges);
-        let launch = |pass, sorted: GroupedOrder| {
+        let launch = |pass, region| {
             dispatch::<_, RangeInput>(
                 device,
                 build_ranges,
@@ -125,7 +123,7 @@ impl IndexStore {
                     rows: table.rows as u32,
                     stride: table.stride as u32,
                     items: items as u32,
-                    region: sorted.region,
+                    region,
                     domain: domain as u32,
                     span: table.layout.span(id.column),
                     coding: id.domain,
@@ -133,18 +131,12 @@ impl IndexStore {
                 },
             );
         };
-        launch(
-            RangePass::Keys,
-            GroupedOrder {
-                items: items as u32,
-                region: 0,
-            },
-        );
+        launch(RangePass::Keys, 0);
         let sorted = groups.sort(device, bits);
         match id.domain {
             Domain::Unbounded => {}
             Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => {
-                launch(RangePass::Ranges, sorted)
+                launch(RangePass::Ranges, sorted.region)
             }
         }
         Self {

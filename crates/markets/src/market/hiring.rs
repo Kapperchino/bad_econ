@@ -1,9 +1,9 @@
 use super::{
     proposals::MarketProposal,
-    search::{OfferRequest, SearchColumn, mark_order},
+    search::{SearchColumn, mark_order},
     work::MarketWork,
 };
-use crate::households::employment::{LaborRound, LaborSearch, team};
+use crate::households::employment::{LaborOffer, seeks_work, team};
 use crate::*;
 use anyhow::Result;
 use bad_econ_compute::{
@@ -40,7 +40,6 @@ pub fn offer_jobs(
     let each_worker = || Tiling::whole(ITEMS, workers, device.workgroup());
     let seekers = StreamStore::new::<Want>(device, "seekers", workers, 0);
     host.dispatch::<_, SeekerInput>(list_seekers, each_worker(), |_| SeekerInputLaunch {
-        tables: config.tables(),
         towns: config.towns.towns.buffer_arg(),
         grid: config.towns.grid().launch(),
         flags: seekers.flags().buffer_arg(),
@@ -83,7 +82,6 @@ pub fn offer_jobs(
     ));
     hired.iter().for_each(|book| {
         host.dispatch::<_, JobInput>(apply_for_jobs, each_worker(), |_| JobInputLaunch {
-            tables: config.tables(),
             workers: workers as u32,
             trades: book.trades.records().buffer_arg(),
             trade_count: book.trades.capacity as u32,
@@ -98,7 +96,6 @@ pub fn offer_jobs(
 
 #[derive(CubeType, CubeLaunch)]
 struct SeekerInput {
-    tables: MarketTables,
     towns: Words,
     grid: SpatialGrid,
     flags: Words,
@@ -158,15 +155,12 @@ fn list_seekers(
     let worker = members.item;
     if worker < input.value.workers {
         let economy = EconomyView::of(&books);
-        let seeking = LaborSearch::new(
-            &input.value.tables,
+        let seeking = seeks_work(
             &economy,
             &mut control.words,
             &input.value.parameters,
             worker,
-            comptime!(LaborRound::Vacancies),
-        )
-        .vacancies;
+        );
         input.value.flags.set(worker, u32::cast_from(seeking));
         if seeking {
             let x = books.actors.x(worker);
@@ -260,7 +254,6 @@ fn list_vacancies(mut books: Books, mut input: Config<VacancyInput>, members: Me
 
 #[derive(CubeType, CubeLaunch)]
 struct JobInput {
-    tables: MarketTables,
     workers: u32,
     trades: Words,
     trade_count: u32,
@@ -326,24 +319,11 @@ fn apply_for_jobs(
             let newcomer = books.config.first_firm + trades.trade(row).offer;
             let employer = economy.ledger.number(Field::Job, worker);
             let firm = if employer > 0 && economy.ledger.number(Field::Slots, employer - 1) > 0 {
-                preferred(
-                    &input.value.tables,
-                    &economy,
-                    &mut control.words,
-                    &input.value.parameters,
-                    worker,
-                    employer - 1,
-                    newcomer,
-                )
+                preferred(&economy, &mut control.words, worker, employer - 1, newcomer)
             } else {
                 newcomer
             };
-            let offer = OfferRequest::labor(&economy, worker, firm).evaluate(
-                &input.value.tables,
-                &economy,
-                &mut control.words,
-                &input.value.parameters,
-            );
+            let offer = LaborOffer::new(&economy, &mut control.words, worker, firm);
             if offer.eligible {
                 application.peer = firm;
                 application.quantity = offer.quantity;
@@ -369,18 +349,14 @@ fn apply_for_jobs(
 
 #[cube]
 fn preferred(
-    tables: &MarketTables,
     economy: &EconomyView<'_>,
     control: &mut [u32],
-    parameters: &EconomyParameters,
     worker: u32,
     employer: u32,
     newcomer: u32,
 ) -> u32 {
-    let current = OfferRequest::labor(economy, worker, employer)
-        .evaluate(tables, economy, control, parameters);
-    let rival = OfferRequest::labor(economy, worker, newcomer)
-        .evaluate(tables, economy, control, parameters);
+    let current = LaborOffer::new(economy, control, worker, employer);
+    let rival = LaborOffer::new(economy, control, worker, newcomer);
     let stays = current.eligible && !(rival.eligible && lt(current.score, rival.score));
     select(stays, employer, newcomer)
 }

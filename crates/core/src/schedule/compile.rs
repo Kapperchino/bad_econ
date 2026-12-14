@@ -39,32 +39,15 @@ pub struct CompiledSchedule<C = World> {
     pub written: BTreeSet<ColumnId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Compatibility {
-    Fusable,
-    Separate,
-}
-
-fn crosses(writer: &StageAccess, other: &StageAccess) -> Compatibility {
-    let crossing = writer.writes.iter().any(|write| {
+fn crosses(writer: &StageAccess, other: &StageAccess) -> bool {
+    writer.writes.iter().any(|write| {
         other.reads(write.column).any(|touch| {
             matches!(
                 (write.reach, touch.reach),
                 (Reach::Any, _) | (_, Reach::Any)
             )
         })
-    });
-    match crossing {
-        true => Compatibility::Separate,
-        false => Compatibility::Fusable,
-    }
-}
-
-fn compatible(left: &StageAccess, right: &StageAccess) -> Compatibility {
-    match (crosses(left, right), crosses(right, left)) {
-        (Compatibility::Fusable, Compatibility::Fusable) => Compatibility::Fusable,
-        _ => Compatibility::Separate,
-    }
+    })
 }
 
 fn tables<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
@@ -82,14 +65,10 @@ fn tables<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
         .len()
 }
 
-fn depends(edges: &[Edge], from: &[usize], to: usize) -> Compatibility {
-    let blocked = edges
+fn depends(edges: &[Edge], from: &[usize], to: usize) -> bool {
+    edges
         .iter()
-        .any(|edge| edge.to == to && from.contains(&edge.from));
-    match blocked {
-        true => Compatibility::Separate,
-        false => Compatibility::Fusable,
-    }
+        .any(|edge| edge.to == to && from.contains(&edge.from))
 }
 
 fn joins<C>(
@@ -97,7 +76,7 @@ fn joins<C>(
     stage: usize,
     declarations: &[StageDeclaration<C>],
     graph: &Graph<'_, C>,
-) -> Compatibility {
+) -> bool {
     let first = &declarations[group[0]];
     let next = &declarations[stage];
     let same_extent = match (first.node.fusable(), next.node.fusable()) {
@@ -107,14 +86,13 @@ fn joins<C>(
     let same_gate = first.cadence == next.cadence
         && first.phase == next.phase
         && first.gate.map(|gate| gate as usize) == next.gate.map(|gate| gate as usize);
+    let access = graph.access(stage);
     let independent = group.iter().all(|&member| {
-        compatible(graph.access(member), graph.access(stage)) == Compatibility::Fusable
+        let other = graph.access(member);
+        !crosses(access, other) && !crosses(other, access)
     });
     let bindings = group.iter().copied().chain([stage]).collect::<Vec<_>>();
-    match same_extent && same_gate && independent && tables(&bindings, graph) <= STAGE_BINDINGS {
-        true => Compatibility::Fusable,
-        false => Compatibility::Separate,
-    }
+    same_extent && same_gate && independent && tables(&bindings, graph) <= STAGE_BINDINGS
 }
 
 fn fuse<C>(
@@ -128,12 +106,12 @@ fn fuse<C>(
             let movable = groups
                 .iter()
                 .rev()
-                .take_while(|group| depends(&graph.edges, group, stage) == Compatibility::Fusable)
+                .take_while(|group| !depends(&graph.edges, group, stage))
                 .count();
             let earliest = groups.len().saturating_sub(movable + 1);
-            let target = (earliest..groups.len()).rev().find(|&at| {
-                joins(&groups[at], stage, declarations, graph) == Compatibility::Fusable
-            });
+            let target = (earliest..groups.len())
+                .rev()
+                .find(|&at| joins(&groups[at], stage, declarations, graph));
             match target {
                 Some(at) => groups[at].push(stage),
                 None => groups.push(vec![stage]),
@@ -143,41 +121,18 @@ fn fuse<C>(
 }
 
 fn check_initialized<C>(order: &[usize], graph: &Graph<'_, C>, world: &World) -> Result<()> {
-    let positions = order
+    let mut written = world.opened.as_ref().clone();
+    order
         .iter()
         .enumerate()
-        .map(|(position, &stage)| (stage, position))
-        .collect::<BTreeMap<_, _>>();
-    let first_writes = positions
-        .iter()
-        .flat_map(|(&stage, &position)| {
-            graph
-                .access(stage)
-                .written()
-                .into_iter()
-                .map(move |column| (column, position))
-        })
-        .fold(BTreeMap::new(), |mut first, (column, position)| {
-            first
-                .entry(column)
-                .and_modify(|known: &mut usize| *known = position.min(*known))
-                .or_insert(position);
-            first
-        });
-    positions
-        .iter()
-        .flat_map(|(&stage, &position)| {
-            graph
-                .access(stage)
+        .find_map(|(position, &stage)| {
+            let access = graph.access(stage);
+            written.extend(access.written());
+            access
                 .read()
                 .into_iter()
-                .map(move |column| (column, position))
-        })
-        .find(|(column, position)| {
-            !world.opened.contains(column)
-                && first_writes
-                    .get(column)
-                    .is_none_or(|first| first > position)
+                .find(|column| !written.contains(column))
+                .map(|column| (column, position))
         })
         .map_or(Ok(()), |(column, position)| {
             Err(anyhow!(
@@ -262,7 +217,7 @@ impl<C> Schedule<C> {
                 })
             })
             .collect::<Result<_>>()?;
-        let edges = graph.edges.clone();
+        let edges = graph.edges;
         Ok(CompiledSchedule {
             stages: self.stages,
             steps,

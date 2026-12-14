@@ -154,6 +154,17 @@ impl<T> PerGood<T> {
         Self(std::array::from_fn(|index| value(Good::ALL[index])))
     }
 
+    pub(crate) fn try_from_fn<E>(value: impl FnMut(Good) -> Result<T, E>) -> Result<Self, E> {
+        let values = Good::ALL
+            .into_iter()
+            .map(value)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut values = values.into_iter();
+        Ok(Self::from_fn(|_| {
+            values.next().expect("one value per good")
+        }))
+    }
+
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (Good, &T)> + '_ {
         Good::ALL.into_iter().zip(&self.0)
     }
@@ -211,12 +222,6 @@ impl<T: Default> Default for PerGood<T> {
 impl<T> From<[T; Good::COUNT]> for PerGood<T> {
     fn from(values: [T; Good::COUNT]) -> Self {
         Self(values)
-    }
-}
-
-impl<T> From<PerGood<T>> for [T; Good::COUNT] {
-    fn from(values: PerGood<T>) -> Self {
-        values.0
     }
 }
 

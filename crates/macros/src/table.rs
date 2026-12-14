@@ -1,12 +1,21 @@
-use crate::columns::ColumnField;
+use crate::columns::{ColumnField, type_name};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Fields, Ident, ItemStruct, LitInt, Path, Result, Token, Type, Visibility,
+    Fields, Ident, ItemStruct, LitInt, Result, Token, Type, Visibility,
     parse::{Parse, ParseStream},
     parse_quote, parse2,
-    punctuated::Punctuated,
 };
+
+fn setting(input: ParseStream, expected: &str) -> Result<u32> {
+    let name: Ident = input.parse()?;
+    input.parse::<Token![=]>()?;
+    let value: LitInt = input.parse()?;
+    match name == expected {
+        true => value.base10_parse(),
+        false => Err(syn::Error::new(name.span(), format!("expected {expected}"))),
+    }
+}
 
 struct Growth {
     percent: u32,
@@ -14,20 +23,11 @@ struct Growth {
 
 impl Parse for Growth {
     fn parse(input: ParseStream) -> Result<Self> {
-        match input.is_empty() {
-            true => Ok(Self { percent: 0 }),
-            false => {
-                let name: Ident = input.parse()?;
-                input.parse::<Token![=]>()?;
-                let percent: LitInt = input.parse()?;
-                match name == "spare_percent" {
-                    true => Ok(Self {
-                        percent: percent.base10_parse()?,
-                    }),
-                    false => Err(syn::Error::new(name.span(), "expected spare_percent")),
-                }
-            }
-        }
+        let percent = match input.is_empty() {
+            true => 0,
+            false => setting(input, "spare_percent")?,
+        };
+        Ok(Self { percent })
     }
 }
 
@@ -46,13 +46,7 @@ impl Parse for Relation {
             true => None,
             false => {
                 input.parse::<Token![,]>()?;
-                let name: Ident = input.parse()?;
-                input.parse::<Token![=]>()?;
-                let slots: LitInt = input.parse()?;
-                match name == "max_per_source" {
-                    true => Ok(Some(slots.base10_parse()?)),
-                    false => Err(syn::Error::new(name.span(), "expected max_per_source")),
-                }?
+                Some(setting(input, "max_per_source")?)
             }
         };
         Ok(Self {
@@ -88,17 +82,16 @@ pub fn snake(name: &Ident) -> Ident {
     format_ident!("{words}")
 }
 
-fn views(
+fn row_view(
     visibility: &Visibility,
     name: &Ident,
-    module: &Ident,
+    table: &Type,
+    identity: TokenStream,
     columns: &[ColumnField],
 ) -> TokenStream {
+    let module = snake(name);
     let row = format_ident!("{name}Row");
-    let rows = format_ident!("{name}s");
-    let mirror = format_ident!("{name}Mirror");
-    let accessors = columns.iter().map(|column| column.accessors(module));
-    let mirrored = columns.iter().map(|column| column.mirror(module));
+    let accessors = columns.iter().map(|column| column.accessors(&module));
     quote! {
         #[derive(::cubecl::prelude::CubeType)]
         #visibility struct #row<A: 'static> {
@@ -121,13 +114,42 @@ fn views(
                     }
                 }
 
-                pub fn id(&self) -> ::bad_econ_core::table::Ref<#name> {
-                    ::bad_econ_core::table::Ref::<#name>::new(self.cells.row())
-                }
+                #identity
 
                 #(#accessors)*
             }
         };
+
+        impl<A: 'static> ::bad_econ_core::system::SystemParam for #row<A> {
+            const TABLES: &'static [&'static str] =
+                &[<#table as ::bad_econ_core::table::TableName>::NAME];
+
+            fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
+                #row::<A>::__expand_of(unit.scope, ::bad_econ_core::table::CellsExpand::own::<#table>(unit))
+            }
+        }
+    }
+}
+
+fn views(
+    visibility: &Visibility,
+    name: &Ident,
+    table: &Type,
+    columns: &[ColumnField],
+) -> TokenStream {
+    let module = snake(name);
+    let row = format_ident!("{name}Row");
+    let rows = format_ident!("{name}s");
+    let mirror = format_ident!("{name}Mirror");
+    let mirrored = columns.iter().map(|column| column.mirror(&module));
+    let identity = quote! {
+        pub fn id(&self) -> ::bad_econ_core::table::Ref<#name> {
+            ::bad_econ_core::table::Ref::<#name>::new(self.cells.row())
+        }
+    };
+    let row_view = row_view(visibility, name, table, identity, columns);
+    quote! {
+        #row_view
 
         #[derive(::cubecl::prelude::CubeType)]
         #visibility struct #rows<A: 'static> {
@@ -161,15 +183,6 @@ fn views(
                 }
             }
         };
-
-        impl<A: 'static> ::bad_econ_core::system::SystemParam for #row<A> {
-            const TABLES: &'static [&'static str] =
-                &[<#name as ::bad_econ_core::table::TableName>::NAME];
-
-            fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
-                #row::<A>::__expand_of(unit.scope, ::bad_econ_core::table::CellsExpand::own::<#name>(unit))
-            }
-        }
 
         impl<A: 'static> ::bad_econ_core::system::SystemParam for #rows<A> {
             const TABLES: &'static [&'static str] =
@@ -229,7 +242,7 @@ fn expand_table(item: &ItemStruct, growth: Growth, relation: TokenStream) -> Res
     let table: Type = parse_quote!(#name);
     let markers = markers(visibility, &module, &table, &label, &columns);
     let schemas = columns.iter().map(|column| column.schema(&module));
-    let views = views(visibility, name, &module, &columns);
+    let views = views(visibility, name, &table, &columns);
     Ok(quote! {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #visibility struct #name;
@@ -297,38 +310,17 @@ pub fn expand_relation(arguments: TokenStream, item: TokenStream) -> Result<Toke
     )
 }
 
-struct Extended {
-    table: Path,
-}
-
-impl Parse for Extended {
-    fn parse(input: ParseStream) -> Result<Self> {
-        let paths = Punctuated::<Path, Token![,]>::parse_terminated(input)?;
-        paths
-            .into_iter()
-            .next()
-            .map(|table| Self { table })
-            .ok_or_else(|| input.error("expected the table to extend"))
-    }
-}
-
 pub fn expand_extension(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
-    let Extended { table } = parse2(arguments)?;
+    let table: Type = parse2(arguments)?;
     let item: ItemStruct = parse2(item)?;
     let columns = columns(&item)?;
     let visibility = &item.vis;
     let name = &item.ident;
     let module = snake(name);
-    let label = table
-        .segments
-        .last()
-        .map(|segment| segment.ident.to_string())
-        .unwrap_or_default();
-    let target: Type = parse_quote!(#table);
-    let markers = markers(visibility, &module, &target, &label, &columns);
+    let label = type_name(&table);
+    let markers = markers(visibility, &module, &table, &label, &columns);
     let schemas = columns.iter().map(|column| column.schema(&module));
-    let row = format_ident!("{name}Row");
-    let accessors = columns.iter().map(|column| column.accessors(&module));
+    let row_view = row_view(visibility, name, &table, quote!(), &columns);
     Ok(quote! {
         #visibility struct #name;
 
@@ -342,38 +334,6 @@ pub fn expand_extension(arguments: TokenStream, item: TokenStream) -> Result<Tok
             }
         }
 
-        #[derive(::cubecl::prelude::CubeType)]
-        #visibility struct #row<A: 'static> {
-            cells: ::bad_econ_core::table::Cells,
-            #[cube(comptime)]
-            access: ::std::marker::PhantomData<A>,
-        }
-
-        const _: () = {
-            #[allow(unused_imports)]
-            use ::cubecl::prelude::*;
-
-            #[::cubecl::prelude::cube]
-            #[allow(dead_code)]
-            impl<A: 'static> #row<A> {
-                pub fn of(cells: ::bad_econ_core::table::Cells) -> #row<A> {
-                    #row::<A> {
-                        cells,
-                        access: comptime!(::std::marker::PhantomData),
-                    }
-                }
-
-                #(#accessors)*
-            }
-        };
-
-        impl<A: 'static> ::bad_econ_core::system::SystemParam for #row<A> {
-            const TABLES: &'static [&'static str] =
-                &[<#table as ::bad_econ_core::table::TableName>::NAME];
-
-            fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
-                #row::<A>::__expand_of(unit.scope, ::bad_econ_core::table::CellsExpand::own::<#table>(unit))
-            }
-        }
+        #row_view
     })
 }

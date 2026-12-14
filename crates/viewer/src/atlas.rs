@@ -38,24 +38,12 @@ impl Symbol {
     }
 
     pub fn image(self) -> ImageNode {
-        let index = self as usize;
-        let min = Vec2::new((index % 3) as f32, (index / 3) as f32) * 160.0;
-        ImageNode::new(cabinet::SYMBOLS)
-            .with_rect(Rect::from_corners(min, min + Vec2::splat(160.0)))
+        cabinet::print(cabinet::SYMBOLS, self as usize)
             .with_mode(bevy::ui::widget::NodeImageMode::Stretch)
     }
 
     pub fn stamp(self, parent: &mut ChildSpawnerCommands, size: f32) {
-        parent.spawn((
-            self.image(),
-            Node {
-                width: px(size),
-                height: px(size),
-                flex_shrink: 0.0,
-                ..default()
-            },
-            Pickable::IGNORE,
-        ));
+        cabinet::stamp(parent, self.image(), size);
     }
 }
 enumerated! {

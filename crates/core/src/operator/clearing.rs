@@ -1,5 +1,7 @@
-use super::prefix::{prefix_words, tick_prefix};
-use super::segments::{SegmentBuffers, Segments};
+use super::{
+    prefix::{prefix_words, tick_prefix},
+    segments::{SegmentBuffers, Segments},
+};
 use crate::{
     Ticks, record,
     stream::{Counts, FieldSpan, RecordLoad, StreamStore},
@@ -29,7 +31,7 @@ pub struct Trade {
     pub amount: Ticks,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Side {
     pub group: FieldSpan,
     pub quantity: FieldSpan,
@@ -38,18 +40,18 @@ pub struct Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Terms {
     Any,
-    WithinLimit {
-        limit: FieldSpan,
-        price: FieldSpan,
-    },
-    Delivered {
-        purse: Purse,
-        access: FieldSpan,
-        price: FieldSpan,
-        kind: FieldSpan,
-        claim: Site,
-        offer: Site,
-    },
+    WithinLimit { limit: FieldSpan, price: FieldSpan },
+    Delivered(Delivery),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Delivery {
+    pub purse: Purse,
+    pub access: FieldSpan,
+    pub price: FieldSpan,
+    pub kind: FieldSpan,
+    pub claim: Site,
+    pub offer: Site,
 }
 
 const EXEMPT_SHIFT: u32 = 16;
@@ -169,8 +171,28 @@ pub(super) fn gap(here: u32, there: u32) -> u32 {
 }
 
 #[cube]
-fn covers(side: &Segments, row: u32, group: u32) -> bool {
-    row < side.count() && side.target(min(row, max(side.count(), 1) - 1)) == group
+pub(super) fn distance(
+    claims: &Segments,
+    claim: u32,
+    offers: &Segments,
+    offer: u32,
+    #[comptime] delivery: Delivery,
+) -> u32 {
+    gap(
+        claims.word(claim, comptime!(delivery.claim.x)),
+        offers.word(offer, comptime!(delivery.offer.x)),
+    ) + gap(
+        claims.word(claim, comptime!(delivery.claim.y)),
+        offers.word(offer, comptime!(delivery.offer.y)),
+    )
+}
+
+#[cube]
+pub(super) fn welcome(claims: &Segments, claim: u32, #[comptime] delivery: Delivery) -> Welcome {
+    Welcome {
+        access: claims.word(claim, comptime!(delivery.access)),
+        limit: claims.word(claim, comptime!(delivery.purse.limit)),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -213,29 +235,14 @@ impl ClearingInput {
                     asked = self.offers.word(offer, price);
                 }
             }
-            Terms::Delivered {
-                purse,
-                access,
-                price,
-                kind,
-                claim: here,
-                offer: there,
-            } => {
-                let distance = gap(
-                    self.claims.word(claim, comptime!(here.x)),
-                    self.offers.word(offer, comptime!(there.x)),
-                ) + gap(
-                    self.claims.word(claim, comptime!(here.y)),
-                    self.offers.word(offer, comptime!(there.y)),
-                );
-                let delivered = self.offers.word(offer, price)
-                    + self.fare.trips(distance) * self.claims.word(claim, comptime!(purse.rate));
-                let welcome = Welcome {
-                    access: self.claims.word(claim, access),
-                    limit: self.claims.word(claim, comptime!(purse.limit)),
-                };
+            Terms::Delivered(delivery) => {
+                let distance = distance(&self.claims, claim, &self.offers, offer, delivery);
+                let delivered = self.offers.word(offer, comptime!(delivery.price))
+                    + self.fare.trips(distance)
+                        * self.claims.word(claim, comptime!(delivery.purse.rate));
+                let kind = self.offers.word(offer, comptime!(delivery.kind));
                 if distance <= self.fare.reach
-                    && welcome.accepts(self.offers.word(offer, kind), delivered)
+                    && welcome(&self.claims, claim, delivery).accepts(kind, delivered)
                 {
                     asked = delivered;
                 }
@@ -248,10 +255,10 @@ impl ClearingInput {
         let mut afforded = amount;
         match comptime!(self.terms) {
             Terms::Any | Terms::WithinLimit { .. } => (),
-            Terms::Delivered { purse, .. } => {
+            Terms::Delivered(delivery) => {
                 let units = self.claims.quantity(claim);
                 let share = divide(
-                    self.claims.amount(claim, comptime!(purse.budget)),
+                    self.claims.amount(claim, comptime!(delivery.purse.budget)),
                     units.extract(LOW_WORD),
                 );
                 let bounded = units.extract(HIGH_WORD) == 0 && share.extract(HIGH_WORD) == 0;
@@ -294,7 +301,7 @@ impl ClearingInput {
         self.claim_slots.set(claim, slot);
         let offer = rows_before(&self.offers, group, from, LineEnd::Finish);
         if !equal(self.claims.quantity(claim), zero())
-            && covers(&self.offers, offer, group)
+            && self.offers.covers(offer, group)
             && lt(self.offers.before(offer), from)
         {
             self.settle(slot, claim, offer, from);
@@ -313,7 +320,7 @@ impl ClearingInput {
         );
         let slot = offer + started;
         self.offer_slots.set(offer, slot);
-        if !equal(self.offers.quantity(offer), zero()) && covers(&self.claims, claim, group) {
+        if !equal(self.offers.quantity(offer), zero()) && self.claims.covers(claim, group) {
             self.settle(slot, claim, offer, from);
         }
     }
@@ -404,17 +411,8 @@ impl Clearing {
         offers: Sorted<'_>,
         trades: &StreamStore,
     ) -> Leftovers {
-        let side = |sorted: Sorted<'_>, side: Side| {
-            SegmentBuffers::new(
-                device,
-                sorted.counts,
-                sorted.rows,
-                side.group,
-                side.quantity,
-            )
-        };
-        let demand = side(claims, self.claims);
-        let supply = side(offers, self.offers);
+        let demand = SegmentBuffers::new(device, claims, self.claims);
+        let supply = SegmentBuffers::new(device, offers, self.offers);
         let served = device.empty(prefix_words(device, trades.capacity));
         let spent = device.empty(prefix_words(device, trades.capacity));
         device.clear(&served);
@@ -463,11 +461,14 @@ impl Clearing {
 
 #[cfg(test)]
 mod tests {
-    use super::super::compact;
+    use super::super::{
+        compact,
+        testing::{mixed, raw_stream},
+    };
     use super::*;
     use crate::stream::Record;
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
+    use bad_econ_compute::{storage::layout::decode, testing::device};
     use std::collections::BTreeMap;
 
     #[record]
@@ -484,10 +485,6 @@ mod tests {
         price: u32,
     }
 
-    fn mixed(value: usize, span: usize) -> usize {
-        (value.wrapping_mul(2_654_435_761) ^ (value >> 5)) % span
-    }
-
     fn stream<R: Record>(
         device: &Device,
         counts: &Counts,
@@ -500,11 +497,7 @@ mod tests {
             .copied()
             .chain(std::iter::repeat_n(hosts[0], capacity - hosts.len()))
             .collect::<Vec<_>>();
-        let flags = (0..capacity.next_multiple_of(64)).map(|row| u32::from(row < hosts.len()));
-        let words = flags
-            .chain(R::encode(&padded, capacity))
-            .collect::<Vec<_>>();
-        let raw = StreamStore::over(device.tensor(&words), "raw", R::WORDS, capacity, 0);
+        let raw = raw_stream::<R>(device, &padded, |row| row < hosts.len(), 0);
         let dense = StreamStore::new::<R>(device, &format!("dense {slot}"), capacity, slot);
         compact::<R>(device, counts, &raw, &dense);
         dense
@@ -555,17 +548,15 @@ mod tests {
         compact::<Trade>(device, &counts, &raw, &dense);
         let mut trades = dense.download::<Trade>(device, &counts)?;
         trades.sort_by_key(|trade| (trade.claim, trade.offer));
-        let amounts = |words: Vec<u32>, rows: usize| {
-            words
-                .chunks_exact(TICK_WORDS)
-                .take(rows)
-                .map(|pair| u64::from(pair[0]) | u64::from(pair[1]) << 32)
-                .collect::<Vec<_>>()
+        let amounts = |left: &CubeTensor, rows: usize| {
+            device
+                .read_range(left, 0, rows * TICK_WORDS)
+                .map(|words| decode(&words))
         };
         Ok(Cleared {
             trades,
-            claims_left: amounts(device.read(&left.claims)?, claims.len()),
-            offers_left: amounts(device.read(&left.offers)?, offers.len()),
+            claims_left: amounts(&left.claims, claims.len())?,
+            offers_left: amounts(&left.offers, offers.len())?,
         })
     }
 

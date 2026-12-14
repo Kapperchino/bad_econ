@@ -3,7 +3,7 @@ pub mod heating;
 pub mod home_production;
 
 pub use bad_econ_world::fatigue::*;
-pub use heating::HeatingDemand;
+pub use heating::{HeatingDemand, freezing_need};
 
 use crate::*;
 use bad_econ_compute::storage::words::*;

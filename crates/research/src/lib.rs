@@ -1,5 +1,7 @@
 use bad_econ_compute::gpu::device::WordRange;
 use bad_econ_compute::gpu::random::Stream;
+use bad_econ_compute::gpu::tensor::copy;
+use bad_econ_compute::parallel::reduction::sum_ticks;
 use bad_econ_compute::system::{AsBufferArg, WORK};
 use bad_econ_core::schedule::{HostStage, Schedule};
 use bad_econ_core::system::System;
@@ -33,6 +35,7 @@ use bad_econ_domain::arithmetic::hex;
 use bad_econ_domain::{Identity, MillModel, Phase, Row, Scenario, State, research::*};
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
+use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
 pub use kernels::{AttemptOutcome, StrikeParticipation};
 use sha2::{Digest, Sha256};
 pub use snapshot::{
@@ -285,7 +288,7 @@ impl ResearchRuntime {
             configuration_hash: encoded.configuration_hash,
             capacity_limits,
         };
-        runtime.save_audited(device)?;
+        runtime.save_audited(device);
         Ok(runtime)
     }
 
@@ -312,7 +315,7 @@ impl ResearchRuntime {
         (runtime.summary(economy)? == snapshot.summary)
             .then_some(())
             .context("research checkpoint summary mismatch")?;
-        runtime.save_audited(device)?;
+        runtime.save_audited(device);
         Ok(runtime)
     }
 
@@ -356,23 +359,21 @@ impl ResearchRuntime {
     }
 
     fn reduce_shards(&self, device: &Device, control: &CubeTensor) -> Result<()> {
-        let shards = self.summary_shards.meta.shape()[0] / SummaryLayout::WORDS;
-        let input = cubecl::std::tensor::TensorHandle::new_contiguous(
-            [shards, SummaryLayout::WORDS / TICK_WORDS],
-            self.summary_shards.handle.clone(),
-            <u64 as cubecl::prelude::Scalar>::elem_type_native(),
-        );
-        let totals = bad_econ_compute::parallel::reduction::sum_ticks(device, &input, 0, control)?;
-        let output = cubecl::std::tensor::TensorHandle::new_contiguous(
-            [1, SummaryLayout::WORDS / TICK_WORDS],
-            self.summary.handle.clone(),
-            <u64 as cubecl::prelude::Scalar>::elem_type_native(),
-        );
+        let ticks = u64::elem_type_native();
+        let summaries = |tensor: &CubeTensor| {
+            let rows = word_count(tensor) / SummaryLayout::WORDS;
+            TensorHandle::new_contiguous(
+                [rows, SummaryLayout::WORDS / TICK_WORDS],
+                tensor.handle.clone(),
+                ticks,
+            )
+        };
+        let totals = sum_ticks(device, &summaries(&self.summary_shards), 0, control)?;
         cubecl::std::tensor::copy_into(
             &device.client,
             totals.binding(),
-            output.binding(),
-            <u64 as cubecl::prelude::Scalar>::elem_type_native(),
+            summaries(&self.summary).binding(),
+            ticks,
         );
         Ok(())
     }
@@ -512,35 +513,30 @@ impl ResearchRuntime {
         self.summarize_state(economy, &self.state)
     }
 
-    fn snapshot_from(&self, words: Vec<u32>, summary: ResearchSummary) -> ResearchSnapshot {
-        ResearchSnapshot {
+    fn snapshot_of(
+        &self,
+        economy: DeviceEconomy<'_>,
+        state: &CubeTensor,
+    ) -> Result<ResearchSnapshot> {
+        Ok(ResearchSnapshot {
             profile: RESEARCH_PROFILE.into(),
             table_hash: RESEARCH_TABLE_HASH.into(),
             configuration_hash: self.configuration_hash.clone(),
-            words,
-            summary,
-        }
+            words: economy.device.read(state)?,
+            summary: self.summarize_state(economy, state)?,
+        })
     }
 
     pub fn snapshot(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSnapshot> {
-        let words = economy.device.read(&self.state)?;
-        Ok(self.snapshot_from(words, self.summary(economy)?))
+        self.snapshot_of(economy, &self.state)
     }
 
     pub fn audited_snapshot(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSnapshot> {
-        let summary = self.summarize_state(economy, &self.audited)?;
-        Ok(self.snapshot_from(economy.device.read(&self.audited)?, summary))
+        self.snapshot_of(economy, &self.audited)
     }
 
-    pub fn save_audited(&self, device: &Device) -> Result<()> {
-        bad_econ_compute::gpu::tensor::copy(device, &self.state, &self.audited);
-        Ok(())
-    }
-
-    pub fn restore_audited(&self, device: &Device) -> Result<()> {
-        bad_econ_compute::gpu::tensor::copy(device, &self.audited, &self.state);
-        self.control.clear(device);
-        Ok(())
+    fn save_audited(&self, device: &Device) {
+        copy(device, &self.state, &self.audited);
     }
 }
 
@@ -558,8 +554,12 @@ impl Subsystem for ResearchRuntime {
     fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
         match direction {
             CopyDirection::Save => self.save_audited(&world.device),
-            CopyDirection::Restore => self.restore_audited(&world.device),
+            CopyDirection::Restore => {
+                copy(&world.device, &self.audited, &self.state);
+                self.control.clear(&world.device);
+            }
         }
+        Ok(())
     }
 
     fn record(&self, world: &World, direction: CopyDirection, state: &mut State) -> Result<()> {

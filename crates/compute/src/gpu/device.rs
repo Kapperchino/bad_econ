@@ -1,13 +1,13 @@
 use super::{
     capabilities::{Backend, Capabilities},
-    clear::{ClearScope, clear_words, fill_words},
+    clear::{ClearScope, fill_words},
     memory::MemoryBudget,
 };
 use crate::{storage::layout::WORD_BYTES, system::word_count};
 use anyhow::{Context, Result, anyhow};
 use burn::tensor::{DType, Shape};
 use burn_wgpu::{CubeTensor, WgpuSetup, wgpu};
-use cubecl::client::Client;
+use cubecl::{client::Client, server::Handle};
 
 pub const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
@@ -43,8 +43,7 @@ pub struct ReadbackMeter {
 
 impl ReadbackMeter {
     fn record(&self, bytes: usize) {
-        self.bytes
-            .fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+        self.carry(bytes as u64);
     }
 
     pub fn bytes(&self) -> u64 {
@@ -258,14 +257,24 @@ impl Device {
                 .memory_dedicated_allocation(bytes, |bytes| self.client.create_from_slice(bytes)),
             TensorAllocation::Pooled => self.client.create_from_slice(bytes),
         };
+        self.contiguous([words.len()], handle, DType::U32)
+    }
+
+    pub(super) fn contiguous(
+        &self,
+        shape: impl Into<Shape>,
+        handle: Handle,
+        dtype: DType,
+    ) -> CubeTensor {
         CubeTensor::new_contiguous(
             self.client.clone(),
             self.cube.clone(),
-            Shape::new([words.len()]),
+            shape.into(),
             handle,
-            DType::U32,
+            dtype,
         )
     }
+
     pub fn empty(&self, words: usize) -> CubeTensor {
         let handle = match words * WORD_BYTES {
             bytes if bytes >= DEDICATED_BUFFER_BYTES => self
@@ -273,13 +282,7 @@ impl Device {
                 .memory_dedicated_allocation(bytes, |bytes| self.client.empty(bytes)),
             bytes => self.client.empty(bytes),
         };
-        CubeTensor::new_contiguous(
-            self.client.clone(),
-            self.cube.clone(),
-            Shape::new([words]),
-            handle,
-            DType::U32,
-        )
+        self.contiguous([words], handle, DType::U32)
     }
     pub fn resize_scratch(&self, previous: &CubeTensor, words: usize) -> CubeTensor {
         let bytes = (words * WORD_BYTES) as u64;
@@ -290,13 +293,7 @@ impl Device {
             self.empty(capacity).handle
         };
         handle.offset_end = Some(handle.size() - bytes);
-        CubeTensor::new_contiguous(
-            self.client.clone(),
-            self.cube.clone(),
-            Shape::new([words]),
-            handle,
-            DType::U32,
-        )
+        self.contiguous([words], handle, DType::U32)
     }
     pub fn state_buffer(&self, words: usize) -> CubeTensor {
         match words * WORD_BYTES {
@@ -312,13 +309,7 @@ impl Device {
                     .client
                     .memory_persistent_allocation(capacity, |capacity| self.client.empty(capacity))
                     .offset_end((capacity - bytes) as u64);
-                CubeTensor::new_contiguous(
-                    self.client.clone(),
-                    self.cube.clone(),
-                    Shape::new([words]),
-                    handle,
-                    DType::U32,
-                )
+                self.contiguous([words], handle, DType::U32)
             }
             _ => self.empty(words),
         }
@@ -473,11 +464,11 @@ impl Device {
     }
 
     pub fn clear_except_fault(&self, tensor: &CubeTensor) {
-        clear_words(self, tensor, ClearScope::ExceptFault);
+        fill_words(self, tensor, ClearScope::ExceptFault, 0);
     }
 
     pub fn clear(&self, tensor: &CubeTensor) {
-        clear_words(self, tensor, ClearScope::Everything);
+        self.fill(tensor, 0);
     }
 
     pub fn fill(&self, tensor: &CubeTensor, value: u32) {

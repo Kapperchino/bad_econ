@@ -59,7 +59,7 @@ pub enum PlaneProfile {
 }
 
 impl PlaneProfile {
-    pub const WIDTH: u32 = 32;
+    pub const WIDTH: u32 = SIMDGROUP_WIDTH;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

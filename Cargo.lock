@@ -798,7 +798,6 @@ dependencies = [
  "bytemuck",
  "clap",
  "cubecl",
- "cubek",
  "mimalloc",
  "serde",
  "serde_json",
@@ -815,13 +814,9 @@ dependencies = [
  "bad_econ_domain",
  "bad_econ_routing",
  "bad_econ_world",
- "burn",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
- "cubek",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -849,13 +844,8 @@ dependencies = [
  "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_world",
- "burn",
  "burn-wgpu",
- "bytemuck",
  "cubecl",
- "cubek",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -911,7 +901,6 @@ dependencies = [
  "bytemuck",
  "cubecl",
  "cubek",
- "serde",
 ]
 
 [[package]]
@@ -939,13 +928,8 @@ dependencies = [
  "bad_econ_domain",
  "bad_econ_markets",
  "bad_econ_world",
- "burn",
  "burn-wgpu",
- "bytemuck",
  "cubecl",
- "cubek",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -959,12 +943,9 @@ dependencies = [
  "bad_econ_domain",
  "bad_econ_markets",
  "bad_econ_world",
- "burn",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
- "cubek",
- "serde",
 ]
 
 [[package]]
@@ -992,13 +973,9 @@ dependencies = [
  "bad_econ_core",
  "bad_econ_domain",
  "bad_econ_world",
- "burn",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
- "cubek",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1021,13 +998,10 @@ dependencies = [
  "bad_econ_domain",
  "bad_econ_routing",
  "bad_econ_world",
- "burn",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
  "cubek",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1080,7 +1054,6 @@ dependencies = [
  "burn-wgpu",
  "bytemuck",
  "cubecl",
- "cubek",
  "serde",
  "serde_json",
 ]
@@ -1107,12 +1080,9 @@ dependencies = [
  "bad_econ_compute",
  "bad_econ_core",
  "bad_econ_domain",
- "burn",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
- "cubek",
- "serde",
  "serde_json",
 ]
 

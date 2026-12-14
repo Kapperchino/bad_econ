@@ -31,13 +31,12 @@ impl LivingRows {
     ) -> Result<Self> {
         let words = actors.div_ceil(u32::BITS as usize);
         let packed = device.empty(words);
-        let state_words = state.meta.num_elements();
         dispatch::<_, LivingRowsInput>(
             device,
             pack_living_rows,
-            Tiling::over(ITEM, words, device.workgroup()).axis(WORD, state_words),
+            over_words(Tiling::over(ITEM, words, device.workgroup()), [state]),
             |binder| LivingRowsInputLaunch {
-                state: binder.bind(state, &[WORD], &[state_words]),
+                state: bind_words(binder, state),
                 packed: binder.bind(&packed, &[ITEM], &[words]),
                 offset: (Field::LivingMembers as usize * shape.stride) as u32,
                 actors: actors as u32,
@@ -85,11 +84,6 @@ fn pack_living_rows(input: Config<LivingRowsInput>, space: &Partitioning) {
     }
 }
 
-pub(super) enum Staging {
-    Entry,
-    Settlement { fields: usize },
-}
-
 pub(super) struct StagedRows {
     pub(super) indices: CubeTensor,
     pub(super) shape: LedgerShape,
@@ -105,20 +99,11 @@ impl StagedRows {
         device: &Device,
         shape: LedgerShape,
         selected: &[usize],
-        staging: Staging,
+        purpose: &str,
+        fields: usize,
     ) -> Result<Self> {
-        let fields = match staging {
-            Staging::Entry => bad_econ_domain::BASE_FIELDS,
-            Staging::Settlement { fields } => fields,
-        };
         let elements = selected.len() * fields;
-        device.admit(
-            match staging {
-                Staging::Entry => "entry staging",
-                Staging::Settlement { .. } => "settlement staging",
-            },
-            elements as u64 * STAGED_ELEMENT_BYTES,
-        )?;
+        device.admit(purpose, elements as u64 * STAGED_ELEMENT_BYTES)?;
         Ok(Self {
             indices: device.tensor(
                 &selected
@@ -149,27 +134,23 @@ impl StagedRows {
         let blocks = pairs.div_ceil(device.workgroup() as usize);
         let slots =
             device.empty(parallel::ScanHierarchy::new(pairs, blocks, device.workgroup(), 1).end);
-        let state_words = state.meta.num_elements();
-        let rows = self.indices.meta.num_elements();
-        let packed_words = packed.meta.num_elements();
-        let slot_words = slots.meta.num_elements();
         let tiling = || {
-            Tiling::over(ITEM, pairs, device.workgroup()).axis(
-                WORD,
-                state_words.max(rows).max(packed_words).max(slot_words),
+            over_words(
+                Tiling::over(ITEM, pairs, device.workgroup()),
+                [state, &self.indices, &packed, &slots],
             )
         };
         let pair_rows = || EntryPairRowsLaunch {
-            rows: rows as u32,
+            rows: self.indices.meta.num_elements() as u32,
             shape: self.shape.launch(),
             elements: self.elements as u32,
             pairs: pairs as u32,
         };
         dispatch::<_, EntryPairCountInput>(device, count_wide_entries, tiling(), |binder| {
             EntryPairCountInputLaunch {
-                state: binder.bind(state, &[WORD], &[state_words]),
-                indices: binder.bind(&self.indices, &[WORD], &[rows]),
-                slots: binder.bind(&slots, &[WORD], &[slot_words]),
+                state: bind_words(binder, state),
+                indices: bind_words(binder, &self.indices),
+                slots: bind_words(binder, &slots),
                 pairs: pair_rows(),
                 scan: parallel::ScanMode::new(device),
             }
@@ -177,11 +158,11 @@ impl StagedRows {
         parallel::scan(device, &slots, pairs, blocks);
         dispatch::<_, EntryPairInput>(device, gather_entry_pairs, tiling(), |binder| {
             EntryPairInputLaunch {
-                state: binder.bind(state, &[WORD], &[state_words]),
-                indices: binder.bind(&self.indices, &[WORD], &[rows]),
-                slots: binder.bind(&slots, &[WORD], &[slot_words]),
-                packed: binder.bind(&packed, &[WORD], &[packed_words]),
-                written: binder.bind(&written, &[WORD], &[1]),
+                state: bind_words(binder, state),
+                indices: bind_words(binder, &self.indices),
+                slots: bind_words(binder, &slots),
+                packed: bind_words(binder, &packed),
+                written: bind_words(binder, &written),
                 pairs: pair_rows(),
             }
         });
@@ -414,19 +395,18 @@ pub(super) fn transfer(
         Transfer::Scatter => source.meta.shape()[0],
         _ => target.meta.shape()[0],
     } / TICK_WORDS;
-    let source_words = source.meta.num_elements();
-    let target_words = target.meta.num_elements();
-    let rows = indices.meta.num_elements();
     dispatch::<_, TransferInput>(
         device,
         transfer_registry_rows,
-        Tiling::over(ITEM, count, device.workgroup())
-            .axis(WORD, source_words.max(target_words).max(rows)),
+        over_words(
+            Tiling::over(ITEM, count, device.workgroup()),
+            [source, target, indices],
+        ),
         |binder| TransferInputLaunch {
-            source: binder.bind(source, &[WORD], &[source_words]),
-            target: binder.bind(target, &[WORD], &[target_words]),
-            indices: binder.bind(indices, &[WORD], &[rows]),
-            rows: rows as u32,
+            source: bind_words(binder, source),
+            target: bind_words(binder, target),
+            indices: bind_words(binder, indices),
+            rows: indices.meta.num_elements() as u32,
             shape: shape.launch(),
             count: count as u32,
             stage,

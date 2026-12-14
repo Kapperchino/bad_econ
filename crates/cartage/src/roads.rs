@@ -13,20 +13,8 @@ impl TransportMode for Roads {
         false
     }
 
-    fn access(_config: &EconomyConfig, _actor: u32) -> u32 {
-        0u32
-    }
-
-    fn bound_days(config: &EconomyConfig, access: u32) -> u32 {
-        travel_days(access, config.shipment_speed)
-    }
-
     fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route {
         Route::road(travel_days(delivery.trip, config.shipment_speed))
-    }
-
-    fn may_book(_config: &EconomyConfig, _delivery: &Delivery) -> bool {
-        false
     }
 
     fn demand(_economy: &mut EconomyView<'_>, _actor: u32, _good: u32) -> Ticks {

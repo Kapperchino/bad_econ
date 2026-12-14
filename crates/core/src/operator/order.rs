@@ -1,11 +1,12 @@
-use crate::stream::{Counts, DISPATCH_GROUPS, FieldSpan, Record, StreamStore};
+use super::rows::{Records, RecordsLaunch, RowCount, RowCountLaunch};
+use crate::stream::{Counts, FieldSpan, Record, StreamStore};
 use crate::system;
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::device::WordRange,
     parallel::group::{Grouped, GroupedOrder, KeyGroups},
-    storage::{tiles::Words, words::ceildiv},
+    storage::tiles::Words,
     system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
@@ -19,11 +20,10 @@ pub enum OrderKey {
 
 #[derive(CubeType, CubeLaunch)]
 struct KeyInput {
-    source: Words,
-    counts: Words,
+    flags: Words,
+    rows: Records,
+    count: RowCount,
     keys: Words,
-    capacity: u32,
-    count_word: u32,
     limit: u32,
     #[cube(comptime)]
     key: OrderKey,
@@ -34,19 +34,14 @@ fn fill_keys(input: Config<KeyInput>, members: Members) {
     let input = input.value;
     let mut keys = input.keys;
     let row = members.item;
-    if row < input.capacity {
+    if row < input.rows.capacity() {
         let stored = match comptime!(input.key) {
-            OrderKey::Emitted => input.source.get(row),
-            OrderKey::Field(field) => {
-                let value = input
-                    .source
-                    .get(comptime!(field.start) * input.capacity + row * comptime!(field.words));
-                select(
-                    row < input.counts.get(input.count_word),
-                    min(value, input.limit) + 1,
-                    0u32,
-                )
-            }
+            OrderKey::Emitted => input.flags.get(row),
+            OrderKey::Field(field) => select(
+                row < input.count.get(),
+                min(input.rows.word(row, field), input.limit) + 1,
+                0u32,
+            ),
         };
         keys.set(row, stored);
     }
@@ -55,65 +50,32 @@ fn fill_keys(input: Config<KeyInput>, members: Members) {
 #[derive(CubeType, CubeLaunch)]
 struct GatherInput {
     order: Words,
-    source: Words,
-    target: Words,
-    counts: Words,
-    source_capacity: u32,
-    target_capacity: u32,
+    source: Records,
+    target: Records,
+    count: RowCount,
     items: u32,
     region: u32,
-    count_word: u32,
-    span: u32,
     #[cube(comptime)]
     fields: Arc<[FieldSpan]>,
 }
 
 #[system(threads)]
 fn gather_rows(input: Config<GatherInput>, members: Members) {
-    let input = input.value;
+    let mut input = input.value;
     let order = Grouped::new(input.items, input.region);
-    let count = min(order.count(&input.order), input.target_capacity);
-    let mut target = input.target;
-    let mut counts = input.counts;
+    let count = min(order.count(&input.order), input.target.capacity());
     let position = members.item;
     if position < count {
         let row = order.item(&input.order, position);
-        #[unroll]
-        for at in 0..comptime!(input.fields.len()) {
-            let field = comptime!(input.fields[at]);
-            #[unroll]
-            for word in 0..comptime!(field.words) {
-                let value = input.source.get(
-                    comptime!(field.start) * input.source_capacity
-                        + row * comptime!(field.words)
-                        + word,
-                );
-                target.set(
-                    comptime!(field.start) * input.target_capacity
-                        + position * comptime!(field.words)
-                        + word,
-                    value,
-                );
-            }
-        }
+        input.target.copy(
+            position,
+            &input.source,
+            row,
+            comptime!(input.fields.clone()),
+        );
     }
     if position == 0 {
-        let groups = ceildiv(count, input.span);
-        let wide = groups > comptime!(DISPATCH_GROUPS);
-        counts.set(input.count_word, count);
-        counts.set(
-            input.count_word + 1,
-            select(wide, comptime!(DISPATCH_GROUPS), groups),
-        );
-        counts.set(
-            input.count_word + 2,
-            select(
-                count == 0,
-                0u32,
-                ceildiv(groups, comptime!(DISPATCH_GROUPS)),
-            ),
-        );
-        counts.set(input.count_word + 3, u32::cast_from(count > 0));
+        input.count.publish(count, members.width);
     }
 }
 
@@ -147,26 +109,26 @@ impl Ordering {
         key_bits: u32,
     ) -> Self {
         let groups = KeyGroups::new(device, stream.capacity);
-        let source = match key {
-            OrderKey::Emitted => stream.flags(),
-            OrderKey::Field(_) => stream.records(),
-        };
+
         dispatch::<_, KeyInput>(
             device,
             fill_keys,
             Tiling::whole(ITEMS, stream.capacity, device.workgroup()),
             |_| KeyInputLaunch {
-                source: source.buffer_arg(),
-                counts: counts.words.buffer_arg(),
+                flags: stream.flags().buffer_arg(),
+                rows: RecordsLaunch::of(stream),
+                count: RowCountLaunch::of(counts, stream),
                 keys: groups.keys.buffer_arg(),
-                capacity: stream.capacity as u32,
-                count_word: Counts::count_word(stream.slot) as u32,
                 limit: key_limit(key_bits),
                 key,
             },
         );
         let order = groups.sort(device, key_bits);
         Self { groups, order }
+    }
+
+    pub(super) fn emitted(device: &Device, counts: &Counts, stream: &StreamStore) -> Self {
+        Self::new(device, counts, stream, OrderKey::Emitted, 0)
     }
 }
 
@@ -183,15 +145,11 @@ pub(super) fn reorder<R: Record>(
         Tiling::whole(ITEMS, target.capacity, device.workgroup()),
         |_| GatherInputLaunch {
             order: ordering.groups.buffer.buffer_arg(),
-            source: source.records().buffer_arg(),
-            target: target.records().buffer_arg(),
-            counts: counts.words.buffer_arg(),
-            source_capacity: source.capacity as u32,
-            target_capacity: target.capacity as u32,
+            source: RecordsLaunch::of(source),
+            target: RecordsLaunch::of(target),
+            count: RowCountLaunch::of(counts, target),
             items: ordering.order.items,
             region: ordering.order.region,
-            count_word: Counts::count_word(target.slot) as u32,
-            span: device.workgroup(),
             fields: R::fields().into(),
         },
     );
@@ -203,7 +161,7 @@ pub fn compact<R: Record>(
     source: &StreamStore,
     target: &StreamStore,
 ) {
-    let ordering = Ordering::new(device, counts, source, OrderKey::Emitted, 0);
+    let ordering = Ordering::emitted(device, counts, source);
     reorder::<R>(device, counts, &ordering, source, target);
 }
 

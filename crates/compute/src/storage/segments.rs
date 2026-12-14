@@ -68,25 +68,24 @@ impl<E> Segmented<E> {
             },
         ))
         .collect::<Vec<_>>();
-        let slots = std::iter::repeat_with(|| None)
-            .take(members.len())
-            .collect::<Vec<Option<E>>>();
-        let cursors = segments
+        let mut cursors = segments
             .iter()
             .map(|segment| segment.first as usize)
             .collect::<Vec<_>>();
-        let (_, slots) =
-            members
-                .into_iter()
-                .fold((cursors, slots), |(mut cursors, mut slots), member| {
-                    slots[cursors[member.group]] = Some(member.entry);
-                    cursors[member.group] += 1;
-                    (cursors, slots)
-                });
+        let mut slots = members.iter().map(|_| None).collect::<Vec<_>>();
+        for member in members {
+            let cursor = &mut cursors[member.group];
+            slots[*cursor] = Some(member.entry);
+            *cursor += 1;
+        }
         Self {
             segments,
             entries: slots.into_iter().flatten().collect(),
         }
+    }
+
+    pub fn group(&self, group: usize) -> &[E] {
+        &self.entries[self.segments[group].range()]
     }
 
     pub fn groups(&self) -> impl Iterator<Item = &[E]> {

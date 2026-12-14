@@ -1,6 +1,10 @@
-use super::segments::{SegmentBuffers, Segments};
+use super::{
+    clearing::{Side, Sorted},
+    rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
+    segments::{SegmentBuffers, Segments},
+};
 use crate::{
-    stream::{Counts, DISPATCH_GROUPS, FieldSpan, Record, StreamStore},
+    stream::{Counts, FieldSpan, Granted, Record, StreamStore},
     system,
     table::{ColumnId, ColumnSpan},
     world::TableStore,
@@ -10,7 +14,7 @@ use bad_econ_compute::{
     storage::{
         layout::TICK_WORDS,
         tiles::Words,
-        words::{ceildiv, lt, minimum, minus, positive, zero},
+        words::{lt, minimum, positive, zero},
     },
     system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
@@ -34,18 +38,17 @@ pub struct Allocation {
 #[derive(CubeType, CubeLaunch)]
 struct GrantInput {
     segments: Segments,
-    source: Words,
-    granted: Words,
+    source: Records,
+    granted: Records,
+    count: RowCount,
     table: Words,
-    counts: Words,
     stride: u32,
-    count_word: u32,
     #[cube(comptime)]
     column: ColumnSpan,
     #[cube(comptime)]
     fields: Arc<[FieldSpan]>,
     #[cube(comptime)]
-    record_words: u32,
+    grant: FieldSpan,
     #[cube(comptime)]
     mode: FillMode,
 }
@@ -53,9 +56,8 @@ struct GrantInput {
 #[cube]
 impl GrantInput {
     fn grant(&mut self, row: u32) {
-        let length = self.segments.capacity();
         let quantity = self.segments.quantity(row);
-        let before = minus(self.segments.through(row), quantity);
+        let before = self.segments.before(row);
         let cell = comptime!(self.column.start) * self.stride
             + self.segments.target(row) * comptime!(TICK_WORDS as u32);
         let available = positive(self.table.amount(cell), before);
@@ -63,32 +65,9 @@ impl GrantInput {
             FillMode::Partial => minimum(quantity, available),
             FillMode::Whole => select(lt(available, quantity), zero(), quantity),
         };
-        #[unroll]
-        for at in 0..comptime!(self.fields.len()) {
-            let field = comptime!(self.fields[at]);
-            #[unroll]
-            for word in 0..comptime!(field.words) {
-                let at = comptime!(field.start) * length + row * comptime!(field.words) + word;
-                self.granted.set(at, self.source.get(at));
-            }
-        }
-        self.granted.set_amount(
-            comptime!(self.record_words) * length + row * comptime!(TICK_WORDS as u32),
-            granted,
-        );
-    }
-
-    fn publish(&mut self, count: u32, span: u32) {
-        let groups = ceildiv(count, span);
-        self.counts.set(self.count_word, count);
-        self.counts
-            .set(self.count_word + 1, min(groups, comptime!(DISPATCH_GROUPS)));
-        self.counts.set(
-            self.count_word + 2,
-            ceildiv(groups, comptime!(DISPATCH_GROUPS)),
-        );
-        self.counts
-            .set(self.count_word + 3, u32::cast_from(count > 0));
+        self.granted
+            .copy(row, &self.source, row, comptime!(self.fields.clone()));
+        self.granted.set_amount(row, self.grant, granted);
     }
 }
 
@@ -100,7 +79,7 @@ fn grant_requests(input: Config<GrantInput>, members: Members) {
         input.grant(members.item);
     }
     if members.item == 0 {
-        input.publish(count, members.width);
+        input.count.publish(count, members.width);
     }
 }
 
@@ -113,22 +92,31 @@ impl Allocation {
         sorted: &StreamStore,
         granted: &StreamStore,
     ) {
-        let segments = SegmentBuffers::new(device, counts, sorted, self.target, self.quantity);
+        let segments = SegmentBuffers::new(
+            device,
+            Sorted {
+                counts,
+                rows: sorted,
+            },
+            Side {
+                group: self.target,
+                quantity: self.quantity,
+            },
+        );
         dispatch::<_, GrantInput>(
             device,
             grant_requests,
             Tiling::whole(ITEMS, sorted.capacity, device.workgroup()),
             |_| GrantInputLaunch {
                 segments: segments.launch(),
-                source: sorted.records().buffer_arg(),
-                granted: granted.records().buffer_arg(),
+                source: RecordsLaunch::of(sorted),
+                granted: RecordsLaunch::of(granted),
+                count: RowCountLaunch::of(counts, granted),
                 table: table.owned().buffer_arg(),
-                counts: counts.words.buffer_arg(),
                 stride: table.stride as u32,
-                count_word: Counts::count_word(granted.slot) as u32,
                 column: table.layout.span(self.capacity),
                 fields: R::fields().into(),
-                record_words: R::WORDS as u32,
+                grant: Granted::<R>::GRANT,
                 mode: self.mode,
             },
         );

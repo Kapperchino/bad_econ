@@ -203,15 +203,11 @@ impl KernelRequest {
     }
 
     pub fn targeting(#[comptime] kind: RequestKind, row: u32) -> KernelRequest {
-        KernelRequest {
-            bits: comptime!(kind.bits()) + row + 1,
-        }
+        KernelRequest::new(kind, row + 1)
     }
 
     pub fn bare(#[comptime] kind: RequestKind) -> KernelRequest {
-        KernelRequest {
-            bits: comptime!(kind.bits()),
-        }
+        KernelRequest::new(kind, 0u32)
     }
 
     pub fn household(#[comptime] split: HouseholdSplit) -> KernelRequest {
@@ -280,12 +276,12 @@ impl KernelRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bad_econ_compute::gpu::batch::{self, RecordTiles};
     use bad_econ_compute::storage::tiles::{Row, RowMut};
     use bad_econ_compute::{
         system,
-        system::{Config, ITEM, ITEM_WORD, Partitioning, Tiling, dispatch},
+        system::{Config, Partitioning, RECORD, RECORD_WORD},
     };
-    use cubecl::tile::TileTensor;
 
     #[test]
     fn request_words_round_trip_kind_payload_and_targets() {
@@ -361,22 +357,15 @@ mod tests {
         );
     }
 
-    #[derive(CubeType, CubeLaunch)]
-    struct ProbeTiles {
-        input: TileTensor<'static>,
-        output: TileTensor<'static>,
-        count: u32,
-    }
-
     #[system(raw)]
-    fn request_probe(probe: Config<ProbeTiles>, space: &Partitioning) {
+    fn request_probe(probe: Config<RecordTiles>, space: &Partitioning) {
         let mut probe = probe.value;
-        let rows = probe.input.tile(space);
+        let rows = probe.records.tile(space);
         let output = probe.output.tile_mut(space);
         for group in space {
             for unit in &group {
-                if (unit.origin(ITEM) as u32) < probe.count {
-                    let row = Row::of(&rows.at(&unit), ITEM_WORD).number(0usize);
+                if (unit.origin(RECORD) as u32) < probe.count {
+                    let row = Row::of(&rows.at(&unit), RECORD_WORD).number(0usize);
                     let mut words = RowMut::of(output.at(&unit));
                     words.set_number(
                         0usize,
@@ -408,21 +397,9 @@ mod tests {
     fn kernel_requests_encode_the_host_request_words_on_gpu() -> anyhow::Result<()> {
         let device = bad_econ_compute::testing::device(64)?;
         let rows = [0u32, 1, 63, 0x00ff_fffe];
-        let input = device.tensor(&rows);
-        let output = device.empty(rows.len() * 8);
-        dispatch::<_, ProbeTiles>(
-            &device,
-            request_probe,
-            Tiling::over(ITEM, rows.len(), device.workgroup()).axis(ITEM_WORD, 8),
-            |binder| ProbeTilesLaunch {
-                input: binder.bind(&input, &[ITEM, ITEM_WORD], &[rows.len(), 1]),
-                output: binder.bind(&output, &[ITEM, ITEM_WORD], &[rows.len(), 8]),
-                count: rows.len() as u32,
-            },
-        );
         let expected = rows
             .iter()
-            .flat_map(|&row| {
+            .map(|&row| {
                 let target = RequestWord::targeting(RequestKind::Move, row as usize);
                 [
                     RequestWord::targeting(RequestKind::Invest, row as usize).bits(),
@@ -436,7 +413,10 @@ mod tests {
                 ]
             })
             .collect::<Vec<_>>();
-        assert_eq!(device.read(&output)?, expected);
+        assert_eq!(
+            batch::records::<_, [u32; 8], u32>(&device, request_probe, &rows)?,
+            expected
+        );
         Ok(())
     }
 }

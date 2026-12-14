@@ -70,7 +70,6 @@ impl IndustrialPopulation {
         }
         config.prices = prices::StartingPrices::production(&config).food();
         config.household_liquidity = HouseholdLiquidity::PaycheckToPaycheck;
-        config.behavior.price_response = PerMille::WHOLE;
         let commercial_farm_spacing = employment::InitialSettlement::new(&config).spacing();
         let mut grain_businesses = 0usize;
         (config.stores, config.distributors) = (0..config.firms)
@@ -86,7 +85,7 @@ impl IndustrialPopulation {
                 _ => firm >= Good::COUNT as u32 && firm % 6 == 1,
             })
             .map(|(firm, good)| enterprise::MerchantSite {
-                firm: Identity(u64::from(households + firm + 1)),
+                firm: generated_firm_identity(&config, firm as usize),
                 good,
                 handling_minutes: 5,
                 units_per_shift: 24,
@@ -108,16 +107,19 @@ impl IndustrialPopulation {
                     && (site.firm.0 - u64::from(households) - 1).is_multiple_of(3)
             });
         let labs = (0..config.firms.min(households))
-            .filter(|&firm| {
-                !matches!(
+            .map(|firm| {
+                (
+                    firm,
+                    generated_firm_identity(&config, firm as usize),
                     generated_good(&config, firm as usize),
-                    Good::Housing | Good::Railway
-                ) && !config
-                    .merchants()
-                    .any(|store| store.firm == Identity(u64::from(households + firm + 1)))
+                )
             })
-            .map(|firm| research::ResearchLab {
-                owner: Identity(u64::from(households + firm + 1)),
+            .filter(|&(_, owner, good)| {
+                !matches!(good, Good::Housing | Good::Railway)
+                    && !config.merchants().any(|store| store.firm == owner)
+            })
+            .map(|(firm, owner, good)| research::ResearchLab {
+                owner,
                 researcher: Identity(u64::from(firm + 1)),
                 discovered: 0,
                 mastered: 0,
@@ -126,7 +128,7 @@ impl IndustrialPopulation {
                 consent: research::Consent::Granted,
                 production_requirements: 0,
                 adoption: research::AdoptionPolicy::MasterAndAdoptPermitted,
-                methods: ProductionMethod::for_good(generated_good(&config, firm as usize)),
+                methods: ProductionMethod::available(good).into_iter().collect(),
                 projects: Technology::ALL
                     .into_iter()
                     .enumerate()

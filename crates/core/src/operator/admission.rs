@@ -1,6 +1,5 @@
-use super::clearing::{Fare, Purse, Side, Site, Sorted, Welcome, gap};
+use super::clearing::{Delivery, Fare, Side, Sorted, distance, welcome};
 use super::segments::{SegmentBuffers, Segments};
-use crate::stream::FieldSpan;
 use crate::system;
 use bad_econ_compute::{
     Device,
@@ -19,12 +18,7 @@ pub enum PriceOrder {
 pub struct Admission {
     pub claims: Side,
     pub offers: Side,
-    pub purse: Purse,
-    pub access: FieldSpan,
-    pub price: FieldSpan,
-    pub kind: FieldSpan,
-    pub claim: Site,
-    pub offer: Site,
+    pub delivery: Delivery,
     pub trip: Trip,
     pub fare: Fare,
     pub prices: PriceOrder,
@@ -73,26 +67,11 @@ struct AdmissionInput {
     #[cube(comptime)]
     trip: TripRule,
     #[cube(comptime)]
-    claim: Site,
-    #[cube(comptime)]
-    offer: Site,
-    #[cube(comptime)]
-    purse: Purse,
-    #[cube(comptime)]
-    access: FieldSpan,
-    #[cube(comptime)]
-    kind: FieldSpan,
-    #[cube(comptime)]
-    price: FieldSpan,
+    delivery: Delivery,
     #[cube(comptime)]
     prices: PriceOrder,
     #[cube(comptime)]
     pass: AdmissionPass,
-}
-
-#[cube]
-fn matched(side: &Segments, row: u32, group: u32) -> bool {
-    row < side.count() && side.target(min(row, max(side.count(), 1) - 1)) == group
 }
 
 #[cube]
@@ -114,27 +93,16 @@ impl AdmissionInput {
     fn cost(&self, claim: u32, offer: u32) -> u32 {
         let trips = match comptime!(self.trip) {
             TripRule::AtLeast => self.shortest_trip,
-            TripRule::Actual => {
-                let east = gap(
-                    self.claims.word(claim, comptime!(self.claim.x)),
-                    self.offers.word(offer, comptime!(self.offer.x)),
-                );
-                let north = gap(
-                    self.claims.word(claim, comptime!(self.claim.y)),
-                    self.offers.word(offer, comptime!(self.offer.y)),
-                );
-                self.fare.trips(east + north)
-            }
+            TripRule::Actual => self.fare.trips(distance(
+                &self.claims,
+                claim,
+                &self.offers,
+                offer,
+                self.delivery,
+            )),
         };
-        self.offers.word(offer, self.price)
-            + trips * self.claims.word(claim, comptime!(self.purse.rate))
-    }
-
-    fn welcome(&self, claim: u32) -> Welcome {
-        Welcome {
-            access: self.claims.word(claim, self.access),
-            limit: self.claims.word(claim, comptime!(self.purse.limit)),
-        }
+        self.offers.word(offer, comptime!(self.delivery.price))
+            + trips * self.claims.word(claim, comptime!(self.delivery.purse.rate))
     }
 
     fn admit_claim(&mut self, claim: u32) {
@@ -145,16 +113,15 @@ impl AdmissionInput {
         };
         let wanted = self.claims.quantity(claim);
         let mut admitted = zero();
-        if matched(&self.offers, cheapest, group) {
+        if self.offers.covers(cheapest, group) {
             let cost = self.cost(claim, cheapest);
-            if self
-                .welcome(claim)
-                .accepts(self.offers.word(cheapest, self.kind), cost)
-            {
+            let kind = self.offers.word(cheapest, comptime!(self.delivery.kind));
+            if welcome(&self.claims, claim, self.delivery).accepts(kind, cost) {
                 admitted = minimum(
                     wanted,
                     divide(
-                        self.claims.amount(claim, comptime!(self.purse.budget)),
+                        self.claims
+                            .amount(claim, comptime!(self.delivery.purse.budget)),
                         max(cost, 1),
                     ),
                 );
@@ -172,9 +139,9 @@ impl AdmissionInput {
             PriceOrder::DearestFirst => first(&self.claims, group),
         };
         let mut admitted = false;
-        if matched(&self.claims, keenest, group) {
-            admitted = self.welcome(keenest).tolerates(
-                self.offers.word(offer, self.kind),
+        if self.claims.covers(keenest, group) {
+            admitted = welcome(&self.claims, keenest, self.delivery).tolerates(
+                self.offers.word(offer, comptime!(self.delivery.kind)),
                 self.cost(keenest, offer),
             );
         }
@@ -204,17 +171,8 @@ fn admit_rows(input: Config<AdmissionInput>, members: Members) {
 
 impl Admission {
     pub fn run(&self, device: &Device, claims: Sorted<'_>, offers: Sorted<'_>) {
-        let segments = |sorted: Sorted<'_>, side: Side| {
-            SegmentBuffers::new(
-                device,
-                sorted.counts,
-                sorted.rows,
-                side.group,
-                side.quantity,
-            )
-        };
-        let demand = segments(claims, self.claims);
-        let supply = segments(offers, self.offers);
+        let demand = SegmentBuffers::new(device, claims, self.claims);
+        let supply = SegmentBuffers::new(device, offers, self.offers);
         [
             (AdmissionPass::Claims, claims.rows.capacity),
             (AdmissionPass::Offers, offers.rows.capacity),
@@ -231,12 +189,7 @@ impl Admission {
                     shortest_trip: self.trip.shortest(),
                     fare: self.fare.launch(),
                     trip: self.trip.rule(),
-                    claim: self.claim,
-                    offer: self.offer,
-                    purse: self.purse,
-                    access: self.access,
-                    kind: self.kind,
-                    price: self.price,
+                    delivery: self.delivery,
                     prices: self.prices,
                     pass,
                 },

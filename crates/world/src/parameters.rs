@@ -37,8 +37,6 @@ scalar_launch! {
         pub clock: MarketClock,
         #[cube(comptime)]
         pub scan: ScanMode,
-        #[cube(comptime)]
-        pub empty_orders: EmptyOrderMode,
         pub day: u32,
         pub matching_round: u32,
         pub settlement_rotation: u32,
@@ -61,7 +59,6 @@ impl EconomyParameters {
         Self {
             clock: MarketClock::Scalars,
             scan,
-            empty_orders: EmptyOrderMode::Settle,
             day: 0,
             matching_round: 0,
             settlement_rotation: 0,
@@ -108,14 +105,6 @@ impl EconomyParameters {
         self.matching_round + 1 < super::policy::MATCHING_ROUNDS as u32
     }
 
-    pub fn supplier_limit(&self) -> u32 {
-        select(
-            comptime!(self.market == MarketFlag::Input(InputMarket::Grain)),
-            super::policy::GRAIN_MARKET_QUOTES,
-            super::policy::DISCOVERY_CANDIDATES,
-        )
-    }
-
     pub fn traded_good(&self) -> u32 {
         match comptime!(self.market) {
             MarketFlag::Input(InputMarket::Grain) => u32::new(Good::Grain as i64),
@@ -132,11 +121,4 @@ impl EconomyParameters {
 pub enum MarketClock {
     Scalars,
     Device,
-}
-
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub enum EmptyOrderMode {
-    #[default]
-    Settle,
-    FeedbackOnly,
 }

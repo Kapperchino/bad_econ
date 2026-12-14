@@ -128,15 +128,10 @@ struct CompanyView {
     revision: Revision,
 }
 
-fn changed(
-    dashboard: Option<Res<Dashboard>>,
-    mut previous: Local<Watch<Option<CompanyView>>>,
-) -> bool {
-    previous.changed(dashboard.and_then(|dashboard| {
-        dashboard.page.company_page().map(|page| CompanyView {
-            page,
-            revision: dashboard.data.lock().revisions.observation,
-        })
+fn changed(dashboard: Res<Dashboard>, mut previous: Local<Watch<Option<CompanyView>>>) -> bool {
+    previous.changed(dashboard.page.company_page().map(|page| CompanyView {
+        page,
+        revision: dashboard.data.lock().revisions.observation,
     }))
 }
 
@@ -172,13 +167,17 @@ fn distribution(
     ranking: Ranking,
     day: u64,
 ) {
-    let labels = match ranking {
-        Ranking::Size => ["Under 10 workers", "10–49 workers", "50+ workers"],
-        _ => ["Profit", "Break-even", "Loss"],
-    };
-    let colors = match ranking {
-        Ranking::Size => [Tone::Muted, Tone::Accent, Tone::Text],
-        _ => [Tone::Positive, Tone::Muted, Tone::Negative],
+    let bands = match ranking {
+        Ranking::Size => [
+            ("Under 10 workers", Tone::Muted),
+            ("10–49 workers", Tone::Accent),
+            ("50+ workers", Tone::Text),
+        ],
+        _ => [
+            ("Profit", Tone::Positive),
+            ("Break-even", Tone::Muted),
+            ("Loss", Tone::Negative),
+        ],
     };
     let counts = businesses.iter().fold([0usize; 3], |mut counts, business| {
         let band = match ranking {
@@ -213,9 +212,9 @@ fn distribution(
                     ..default()
                 })
                 .with_children(|bar| {
-                    for (count, color) in counts
+                    for (count, (_, color)) in counts
                         .into_iter()
-                        .zip(colors)
+                        .zip(bands)
                         .filter(|(count, _)| *count > 0)
                     {
                         bar.spawn((
@@ -234,7 +233,7 @@ fn distribution(
                     ..ui::row(14.0)
                 })
                 .with_children(|legend| {
-                    for ((label, count), color) in labels.into_iter().zip(counts).zip(colors) {
+                    for ((label, color), count) in bands.into_iter().zip(counts) {
                         legend.spawn(ui::text(format!("{label}  {count}"), 13.0, color));
                     }
                 });

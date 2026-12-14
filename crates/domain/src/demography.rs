@@ -1,9 +1,9 @@
 use super::codes::{Counts, word_codes};
 use super::policy::policy_document;
-use super::{Field, Good, Identity, PerMille, State};
-use anyhow::{Context, Result, anyhow};
+use super::{Field, Good, Identity, PerMille, State, enterprise::EnterpriseState};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub use super::calendar::DAYS_PER_YEAR;
 pub const PROBABILITY_SCALE: u64 = 1_000_000_000_000;
@@ -270,13 +270,8 @@ impl DemographicPolicy {
             .iter()
             .enumerate()
             .filter(|(_, actor)| actor.kind.is_household())
-            .map(|(index, actor)| {
-                (
-                    actor.identity,
-                    state.get(super::Field::Fatigue, index) as u32,
-                )
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
+            .map(|(index, actor)| (actor.identity, state.get(Field::Fatigue, index) as u32))
+            .collect::<BTreeMap<_, _>>();
         let identities = seeds
             .iter()
             .map(|person| person.identity.0)
@@ -380,7 +375,7 @@ impl PopulationObservation {
             .iter()
             .enumerate()
             .map(|(index, actor)| (actor.identity, index))
-            .collect::<std::collections::HashMap<_, _>>();
+            .collect::<HashMap<_, _>>();
         state.people.iter().enumerate().fold(
             Self {
                 births: state.people.len() as u64 - state.initial_population,
@@ -391,15 +386,8 @@ impl PopulationObservation {
                     LivingState::Living => {
                         observation.living += 1;
                         let household = households[&person.household];
-                        let selected = state.get(super::Field::Worker, household) == index as u64;
-                        let owner = state
-                            .assigned(super::Field::InvestmentFirm, household)
-                            .row()
-                            .filter(|&firm| {
-                                state.get(super::Field::EnterpriseStatus, firm)
-                                    < u64::from(super::enterprise::EnterpriseState::Closed)
-                            })
-                            .is_some();
+                        let selected = state.get(Field::Worker, household) == index as u64;
+                        let owner = owns_open_firm(state, household);
                         let category = match () {
                             _ if person.age_days
                                 < policy.minimum_work_age_years * DAYS_PER_YEAR
@@ -409,7 +397,7 @@ impl PopulationObservation {
                                 Occupation::Dependent
                             }
                             _ if selected && owner => Occupation::Owner,
-                            _ if selected && state.get(super::Field::LandPlots, household) > 0 => {
+                            _ if selected && state.get(Field::LandPlots, household) > 0 => {
                                 Occupation::Farmer
                             }
                             _ if person.employer.is_some() => Occupation::WageWorker,
@@ -430,20 +418,28 @@ impl PopulationObservation {
     }
 }
 
-pub struct PersonRegistry<'a> {
-    pub people: &'a [Person],
+fn owns_open_firm(state: &State, household: usize) -> bool {
+    state
+        .assigned(Field::InvestmentFirm, household)
+        .row()
+        .is_some_and(|firm| {
+            state.get(Field::EnterpriseStatus, firm) < u64::from(EnterpriseState::Closed)
+        })
 }
-impl<'a> PersonRegistry<'a> {
-    pub fn new(state: &'a State) -> Result<Self> {
+
+pub struct PersonRegistry;
+
+impl PersonRegistry {
+    pub fn new(state: &State) -> Result<Self> {
         let actors = state
             .actors
             .iter()
             .map(|actor| (actor.identity, actor.kind))
-            .collect::<std::collections::HashMap<_, _>>();
+            .collect::<HashMap<_, _>>();
         let mut identities = actors
             .keys()
             .map(|identity| identity.0)
-            .collect::<std::collections::HashSet<_>>();
+            .collect::<HashSet<_>>();
         let valid = state.people.iter().all(|person| {
             let living_state = match person.state {
                 LivingState::Living => true,
@@ -468,19 +464,17 @@ impl<'a> PersonRegistry<'a> {
         (valid
             && state.initial_population <= state.people.len() as u64
             && actors.len() == state.actors.len())
-        .then_some(Self {
-            people: &state.people,
-        })
+        .then_some(Self)
         .context("invalid person registry identity, membership, mortality, or time budget")
     }
 }
 
-pub const AGE_FIELDS: [super::Field; 5] = {
+pub const AGE_FIELDS: [Field; 5] = {
     use super::Field::*;
     [Infants, Children, YoungAdults, OlderAdults, Seniors]
 };
 
-pub const FEMALE_FIELDS: [super::Field; 5] = {
+pub const FEMALE_FIELDS: [Field; 5] = {
     use super::Field::*;
     [
         FemaleInfants,
@@ -499,7 +493,7 @@ impl CohortPopulation {
         let mut registry = 0u128;
         let mut births = 0u128;
         for (row, actor) in state.actors.iter().enumerate() {
-            let living = [Infants, Children, YoungAdults, OlderAdults, Seniors]
+            let living = AGE_FIELDS
                 .into_iter()
                 .map(|field| u128::from(state.get(field, row)))
                 .sum::<u128>();
@@ -518,20 +512,13 @@ impl CohortPopulation {
                 && (actor.kind.is_household() || living + deaths + born == 0)
                 && state.get(CohortColdExposure, row) <= 365_000
                 && state.get(CohortFamineExposure, row) <= 365_000;
-            if !valid {
-                Err(anyhow!(
-                    "invalid demographic counts in cohort {}",
-                    actor.identity
-                ))?;
-            }
+            valid.then_some(()).with_context(|| {
+                format!("invalid demographic counts in cohort {}", actor.identity)
+            })?;
             registry += living + deaths;
             births += born;
         }
-        let identities = state
-            .actors
-            .identities()
-            .iter()
-            .collect::<std::collections::HashSet<_>>();
+        let identities = state.actors.identities().iter().collect::<HashSet<_>>();
         (registry == u128::from(state.initial_population) + births
             && identities.len() == state.actors.len())
         .then_some(Self)
@@ -551,16 +538,7 @@ impl CohortPopulation {
             let living = value(LivingMembers);
             let adults = value(YoungAdults) + value(OlderAdults);
             let dependents = living - adults;
-            let owner = u64::from(
-                adults > 0
-                    && state
-                        .assigned(InvestmentFirm, row)
-                        .row()
-                        .is_some_and(|firm| {
-                            state.get(EnterpriseStatus, firm)
-                                < u64::from(super::enterprise::EnterpriseState::Closed)
-                        }),
-            );
+            let owner = u64::from(adults > 0 && owns_open_firm(state, row));
             let farmers = match value(LandPlots) {
                 0 => 0,
                 _ => adults - owner,

@@ -305,7 +305,7 @@ impl RetailTerms {
         let staffed = (plan - min(plan, ledger.number(Field::Slots, firm)))
             * ledger.number(Field::OutputTicks, firm);
         let volume = u64::cast_from(max(max(ledger.number(Field::Demand, firm), staffed), 1));
-        let overhead = (native(books.overhead) + volume - 1) / volume;
+        let overhead = native(books.overhead).div_ceil(volume);
         let cost = ledger.number_at(pricing::cost_field(config, self.output, self.output), firm);
         let replacement = select(cost == 0, tables.opening_price(self.output - 1), cost);
         u32::cast_from(min(
@@ -319,8 +319,7 @@ impl RetailTerms {
         let firm = self.firm;
         let margin = ledger.number(Field::RetailMargin, firm);
         let scale = u64::cast_from(POLICY_SCALE);
-        let marked =
-            (u64::cast_from(unit_cost) * (scale + u64::cast_from(margin)) + scale - 1) / scale;
+        let marked = (u64::cast_from(unit_cost) * (scale + u64::cast_from(margin))).div_ceil(scale);
         let target = u32::cast_from(min(
             max(marked, u64::cast_from(config.minimum_price)),
             u64::cast_from(config.maximum_price),
@@ -595,13 +594,8 @@ pub fn plan_shifts(
             == bad_econ_domain::enterprise::CommercialNetworks::Enabled
     ) && pricing::distributor(&economy.ledger, firm)
     {
-        let service = market::search::exchange::relationships::staffing(
-            tables,
-            &economy.ledger,
-            control,
-            firm,
-            day,
-        );
+        let service =
+            market::exchange::desks::staffing(tables, &economy.ledger, control, firm, day);
         demand = plus(demand, service).record(control);
     }
     let units = minimum(demand, daily_handling_capacity(&*economy, firm));

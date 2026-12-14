@@ -16,6 +16,10 @@ pub const PRICE_TABLE: [u32; 65] = [
 pub fn add(a: u64, b: u64) -> Result<u64> {
     a.checked_add(b).context("resource overflow")
 }
+pub(crate) fn accumulate(total: &mut u64, amount: u64) -> Result<()> {
+    *total = add(*total, amount)?;
+    Ok(())
+}
 pub fn mul(a: u64, b: u64) -> Result<u64> {
     a.checked_mul(b).context("resource product overflow")
 }

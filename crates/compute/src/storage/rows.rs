@@ -55,7 +55,6 @@ macro_rules! row_layout {
             $first: Vec<$first_ty>,
             $($field: Vec<$ty>),*
         }
-        #[allow(clippy::len_without_is_empty)]
         impl $rows {
             pub fn len(&self) -> usize {
                 self.$first.len()

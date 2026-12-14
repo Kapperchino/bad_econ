@@ -50,9 +50,16 @@ quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["extra-traits", "full"] }
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
 windows = { version = "=0.62.2", default-features = false, features = ["Win32_Graphics_Dxgi"] }
+
+[workspace.lints.clippy]
+large_enum_variant = "allow"
+len_without_is_empty = "allow"
+manual_range_contains = "allow"
+match_like_matches_macro = "allow"
+single_match = "allow"
 
 [package]
 name = "bad_econ"
@@ -60,6 +67,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 autotests = false
+
+[lints]
+workspace = true
 
 [features]
 viewer = ["dep:bad_econ_viewer"]
@@ -71,16 +81,15 @@ bad_econ_domain.workspace = true
 bad_econ_simulation.workspace = true
 bad_econ_viewer = { workspace = true, optional = true }
 anyhow.workspace = true
-burn-wgpu.workspace = true
-bytemuck.workspace = true
 clap.workspace = true
 cubecl.workspace = true
-cubek.workspace = true
 mimalloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+burn-wgpu.workspace = true
+bytemuck.workspace = true
 bad_econ_compute = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_finance.workspace = true

@@ -202,7 +202,7 @@ fn receive(
     keys: Res<ButtonInput<KeyCode>>,
     mut actions: MessageReader<UiAction>,
     time: Res<Time<Real>>,
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     sounds: Res<Sounds>,
     mut feedback: ResMut<Feedback>,
     mut commands: Commands,
@@ -212,7 +212,7 @@ fn receive(
     let sound_changed = feedback.sound.respond(&keys, &pending);
     let flashes_changed = feedback.flashes.respond(&keys, &pending);
     let preference = flashes_changed.or(sound_changed);
-    let queued = dashboard.and_then(|dashboard| dashboard.data.lock().cues.drain(..).next_back());
+    let queued = dashboard.data.lock().cues.drain(..).next_back();
     let sound = queued.or(preference).and_then(|cue| {
         feedback.notice = Notice::Showing {
             cue,

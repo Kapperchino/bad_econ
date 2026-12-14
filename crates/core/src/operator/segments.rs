@@ -1,4 +1,8 @@
-use super::prefix::{prefix_words, tick_prefix};
+use super::{
+    clearing::{Side, Sorted},
+    prefix::{prefix_words, tick_prefix},
+    rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
+};
 use crate::{
     Ticks,
     stream::{Counts, FieldSpan, StreamStore},
@@ -36,48 +40,39 @@ impl SortedProbe for GroupProbe {
 #[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 pub(super) struct Segments {
-    source: Words,
+    rows: Records,
+    count: RowCount,
     prefix: Words,
     heads: Words,
     bases: Words,
-    counts: Words,
-    capacity: u32,
-    count_word: u32,
     #[cube(comptime)]
-    target: FieldSpan,
-    #[cube(comptime)]
-    quantity: FieldSpan,
+    side: Side,
 }
 
 #[cube]
 impl Segments {
     pub fn count(&self) -> u32 {
-        self.counts.get(self.count_word)
-    }
-
-    pub fn capacity(&self) -> u32 {
-        self.capacity
+        self.count.get()
     }
 
     pub fn target(&self, row: u32) -> u32 {
-        self.source
-            .get(comptime!(self.target.start) * self.capacity + row)
+        self.rows.word(row, comptime!(self.side.group))
     }
 
     pub fn quantity(&self, row: u32) -> Ticks {
-        self.source.amount(
-            comptime!(self.quantity.start) * self.capacity + row * comptime!(TICK_WORDS as u32),
-        )
+        self.rows.amount(row, comptime!(self.side.quantity))
     }
 
     pub fn word(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
-        self.source
-            .get(comptime!(field.start) * self.capacity + row * comptime!(field.words))
+        self.rows.word(row, field)
     }
 
     pub fn amount(&self, row: u32, #[comptime] field: FieldSpan) -> Ticks {
-        self.source
-            .amount(comptime!(field.start) * self.capacity + row * comptime!(TICK_WORDS as u32))
+        self.rows.amount(row, field)
+    }
+
+    pub fn covers(&self, row: u32, group: u32) -> bool {
+        row < self.count() && self.target(min(row, max(self.count(), 1) - 1)) == group
     }
 
     pub fn past(&self, group: u32) -> u32 {
@@ -97,10 +92,8 @@ impl Segments {
     }
 
     pub fn ration(&mut self, row: u32, quantity: Ticks) {
-        self.source.set_amount(
-            comptime!(self.quantity.start) * self.capacity + row * comptime!(TICK_WORDS as u32),
-            quantity,
-        );
+        self.rows
+            .set_amount(row, comptime!(self.side.quantity), quantity);
     }
 
     pub fn before(&self, row: u32) -> Ticks {
@@ -166,7 +159,7 @@ struct SegmentInput {
 fn mark_segments(input: Config<SegmentInput>, members: Members) {
     let mut input = input.value;
     let row = members.item;
-    if row < input.segments.capacity() {
+    if row < input.segments.rows.capacity() {
         match comptime!(input.pass) {
             SegmentPass::Mark => input.segments.mark(row),
             SegmentPass::Bases => input.segments.store_base(row),
@@ -175,28 +168,20 @@ fn mark_segments(input: Config<SegmentInput>, members: Members) {
 }
 
 pub(super) struct SegmentBuffers {
-    source: CubeTensor,
+    rows: StreamStore,
+    counts: Counts,
     prefix: CubeTensor,
     heads: CubeTensor,
     bases: CubeTensor,
-    counts: CubeTensor,
-    capacity: usize,
-    count_word: usize,
-    target: FieldSpan,
-    quantity: FieldSpan,
+    side: Side,
 }
 
 impl SegmentBuffers {
-    pub fn new(
-        device: &Device,
-        counts: &Counts,
-        sorted: &StreamStore,
-        target: FieldSpan,
-        quantity: FieldSpan,
-    ) -> Self {
-        let capacity = sorted.capacity;
+    pub fn new(device: &Device, sorted: Sorted<'_>, side: Side) -> Self {
+        let capacity = sorted.rows.capacity;
         let buffers = Self {
-            source: sorted.records(),
+            rows: sorted.rows.clone(),
+            counts: sorted.counts.clone(),
             prefix: device.empty(prefix_words(device, capacity)),
             heads: device.empty(
                 ScanHierarchy::new(0, capacity, device.workgroup(), 1)
@@ -204,11 +189,7 @@ impl SegmentBuffers {
                     .max(1),
             ),
             bases: device.empty(capacity * TICK_WORDS),
-            counts: counts.words.clone(),
-            capacity,
-            count_word: Counts::count_word(sorted.slot),
-            target,
-            quantity,
+            side,
         };
         buffers.run(device, SegmentPass::Mark);
         scan(device, &buffers.heads, 0, capacity);
@@ -221,7 +202,7 @@ impl SegmentBuffers {
         dispatch::<_, SegmentInput>(
             device,
             mark_segments,
-            Tiling::whole(ITEMS, self.capacity, device.workgroup()),
+            Tiling::whole(ITEMS, self.rows.capacity, device.workgroup()),
             |_| SegmentInputLaunch {
                 segments: self.launch(),
                 pass,
@@ -231,15 +212,12 @@ impl SegmentBuffers {
 
     pub fn launch(&self) -> SegmentsLaunch {
         SegmentsLaunch {
-            source: self.source.buffer_arg(),
+            rows: RecordsLaunch::of(&self.rows),
+            count: RowCountLaunch::of(&self.counts, &self.rows),
             prefix: self.prefix.buffer_arg(),
             heads: self.heads.buffer_arg(),
             bases: self.bases.buffer_arg(),
-            counts: self.counts.buffer_arg(),
-            capacity: self.capacity as u32,
-            count_word: self.count_word as u32,
-            target: self.target,
-            quantity: self.quantity,
+            side: self.side,
         }
     }
 }

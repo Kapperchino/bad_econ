@@ -2,9 +2,11 @@ use super::{KeyWidth, PipelineStep, StreamCapacity, StreamIndex, SystemStep, bin
 use crate::{
     stream::{Counts, StreamStore},
     system::SystemInstance,
-    world::{StreamSet, World, Wrote},
+    world::{StreamSet, World},
 };
+use bad_econ_compute::parallel::group::key_bits;
 use burn_wgpu::CubeTensor;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug)]
 pub struct StreamDeclaration {
@@ -229,9 +231,7 @@ impl CompiledPipeline {
             } => {
                 let bits = match width {
                     KeyWidth::Bits(bits) => *bits,
-                    KeyWidth::Rows(table) => {
-                        usize::BITS - world.table(table).rows.max(1).leading_zeros()
-                    }
+                    KeyWidth::Rows(table) => key_bits(world.table(table).rows.max(1)),
                 };
                 run(device, counts, store(*input), store(*output), *field, bits);
             }
@@ -257,10 +257,7 @@ impl CompiledPipeline {
                     &world.faults,
                     &world.fault_kinds,
                 );
-                world.wrote(|column| match column == scatter.column {
-                    true => Wrote::Changed,
-                    false => Wrote::Untouched,
-                });
+                world.wrote(&BTreeSet::from([scatter.column]));
             }
             PipelineStep::Repeat {
                 rounds,

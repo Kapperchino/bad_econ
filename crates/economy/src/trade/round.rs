@@ -1,34 +1,23 @@
-use super::feedback::{FeedbackTiming, MarketFeedback};
 use super::preparation::OrderPreparation;
-use super::settlement::{OrderSettlement, RangeEvidence};
-use super::submission::{InputActivity, OrderSubmission, rounded_capacity};
-use super::{MarketScale, MarketTurn, MatchingRound, MatchingState, Provisioning};
+use super::settlement::OrderSettlement;
+use super::{MarketScale, MarketTurn, MatchingRound, Provisioning};
 use super::{Markets, MarketsRef};
 use crate::{
-    EconomyStage, StageExtent, flags,
-    market::{
-        MarketStart,
-        demand::ConsumerReserves,
-        feedback::StapleRequests,
-        orders::{self, FeedbackOrigin, FeedbackSource},
-    },
-    parameters::{EconomyParameters, EmptyOrderMode, MarketClock},
+    EconomyStage, StageExtent,
+    market::{MarketStart, demand::ConsumerReserves, exchange, feedback::FeedbackSource, orders},
+    parameters::{EconomyParameters, MarketClock},
     routing::Modes,
     runtime::EconomyRuntime,
     scratch::ScratchRegion,
     subsystem::Trace,
     transport::{
-        BookingExecution, BookingPlan, BookingProgress, BookingStorage, NetworkActivity,
-        ResourceSelection, RouteAvailability, TradeBooking, TradeSession, TransportRuntime,
+        BookingExecution, BookingPlan, BookingStorage, NetworkActivity, TradeBooking, TradeSession,
+        TransportRuntime,
     },
 };
 use anyhow::Result;
-use bad_econ_compute::{
-    gpu::control::ControlWords,
-    storage::flags::CONSTRUCTED_EVENTS_WORD,
-    system::{ITEMS, Tiling},
-};
-use bad_econ_domain::{Market, Phase};
+use bad_econ_compute::system::{ITEMS, Tiling};
+use bad_econ_domain::Market;
 use bad_econ_world::host::EconomyHost;
 
 #[derive(Clone, Copy)]
@@ -40,20 +29,23 @@ pub struct MarketRound {
     pub(super) booking: BookingPlan,
     pub(super) round: MatchingRound,
     pub(super) provisioning: Provisioning,
-    pub(super) resources: ResourceSelection,
     pub(super) parameters: EconomyParameters,
 }
 
 impl MarketRound {
-    pub(super) fn consumer_reserves(&self) -> ConsumerReserves {
-        match (self.provisioning, self.trace, self.round.index()) {
-            (Provisioning::Nonfuel { reserves }, Trace::Discard, 0) => reserves,
-            (Provisioning::Nonfuel { .. }, Trace::Discard, _) => ConsumerReserves::Cached,
-            _ => ConsumerReserves::Ledger,
-        }
+    pub(super) fn open(markets: MarketsRef<'_>, turn: MarketTurn) -> Result<Self> {
+        let round = Self::new(markets, turn)?;
+        round.initialize(markets);
+        Ok(Self {
+            parameters: EconomyParameters {
+                clock: round.clock(markets),
+                ..round.parameters
+            },
+            ..round
+        })
     }
 
-    pub(super) fn new(markets: MarketsRef<'_>, turn: MarketTurn) -> Result<Self> {
+    fn new(markets: MarketsRef<'_>, turn: MarketTurn) -> Result<Self> {
         let MarketTurn {
             market,
             trace,
@@ -62,67 +54,31 @@ impl MarketRound {
             ..
         } = turn;
         let count = markets.world.metadata.actors.len();
-        let scale = MarketScale::of(count);
-        let mut parameters = markets.context().turn_parameters(turn)?;
-        if market == Market::Household {
-            parameters.sort_count = count as u32;
-        }
+        let parameters = markets.context().turn_parameters(turn)?;
         Ok(Self {
             market,
             trace,
             count,
-            scale,
+            scale: MarketScale::of(count),
             booking: markets.context().market_booking(market),
             round,
             provisioning,
-            resources: ResourceSelection::MarketSuppliers,
-            parameters,
+            parameters: EconomyParameters {
+                sort_count: match market {
+                    Market::Household => count as u32,
+                    _ => parameters.sort_count,
+                },
+                ..parameters
+            },
         })
     }
 
-    pub(super) fn open(markets: MarketsRef<'_>, turn: MarketTurn) -> Result<Self> {
-        let mut round = Self::new(markets, turn)?;
-        round.initialize(markets);
-        round.parameters.clock = round.clock(markets);
-        Ok(round)
-    }
-
-    pub(super) fn reopen_input(markets: MarketsRef<'_>, turn: MarketTurn) -> Result<Self> {
-        let round = Self::new(
-            markets,
-            MarketTurn {
-                phase: Phase::ProvisionPurchase,
-                trace: Trace::Discard,
-                ..turn
-            },
-        )?;
-        markets
-            .context()
-            .market_buffers()
-            .start(MarketStart::ContinueInput, &round.parameters);
-        Ok(Self {
-            parameters: EconomyParameters {
-                clock: MarketClock::Device,
-                ..round.parameters
-            },
-            ..round
-        }
-        .routed())
-    }
-
-    pub(super) fn routed(self) -> Self {
-        Self {
-            resources: ResourceSelection::RoutedInputs,
-            ..self
-        }
-    }
-
-    pub(super) fn initialize(&self, markets: MarketsRef<'_>) {
-        let start = match (self.market, self.round.index(), self.trace) {
-            (Market::Input(_) | Market::Consumer(_), 0, Trace::Discard) => {
+    fn initialize(&self, markets: MarketsRef<'_>) {
+        let start = match (self.market, self.round, self.trace) {
+            (Market::Input(_) | Market::Consumer(_), MatchingRound::FIRST, Trace::Discard) => {
                 MarketStart::PrepareCandidates
             }
-            (Market::Input(_) | Market::Consumer(_), 0, Trace::Record) => {
+            (Market::Input(_) | Market::Consumer(_), MatchingRound::FIRST, Trace::Record) => {
                 MarketStart::ResetCandidatesAndOrders
             }
             (Market::Input(_) | Market::Consumer(_), _, Trace::Record) => MarketStart::ResetOrders,
@@ -132,6 +88,37 @@ impl MarketRound {
             .context()
             .market_buffers()
             .start(start, &self.parameters);
+    }
+
+    fn clock(&self, markets: MarketsRef<'_>) -> MarketClock {
+        match (
+            self.trace,
+            self.scale,
+            self.booking,
+            markets.runtime.modes.network_activity,
+            markets.runtime.modes.booking_execution,
+            Modes::storage(&markets.world.economy.config),
+        ) {
+            (
+                Trace::Discard,
+                MarketScale::Large,
+                BookingPlan::Booked,
+                NetworkActivity::Active,
+                BookingExecution::Buffered,
+                BookingStorage::Unallocated,
+            )
+            | (Trace::Record, ..)
+            | (_, MarketScale::Small, ..) => MarketClock::Scalars,
+            _ => markets.runtime.modes.market_replay.clock(self.market),
+        }
+    }
+
+    pub(super) fn consumer_reserves(&self) -> ConsumerReserves {
+        match (self.provisioning, self.trace, self.round) {
+            (Provisioning::Nonfuel { reserves }, Trace::Discard, MatchingRound::FIRST) => reserves,
+            (Provisioning::Nonfuel { .. }, Trace::Discard, _) => ConsumerReserves::Cached,
+            _ => ConsumerReserves::Ledger,
+        }
     }
 
     pub(super) fn launch_stage(
@@ -153,22 +140,14 @@ impl MarketRound {
         });
     }
 
-    pub(super) fn launch_boundary(
-        &self,
-        markets: MarketsRef<'_>,
-        evidence: RangeEvidence,
-    ) -> RangeEvidence {
-        match evidence {
-            RangeEvidence::Pending => orders::prepare_folded_dispatch(
-                &markets.context().market_buffers().hosted(&self.parameters),
-                &markets.runtime.market.searches.dispatches,
-                self.count,
-                &markets.runtime.market.work.scratch,
-                self.parameters.count,
-            ),
-            RangeEvidence::Folded => self.launch_market_boundary(markets),
-        }
-        RangeEvidence::Folded
+    pub(super) fn launch_folded_boundary(&self, markets: MarketsRef<'_>) {
+        orders::prepare_folded_dispatch(
+            &markets.context().market_buffers().hosted(&self.parameters),
+            &markets.runtime.market.searches.dispatches,
+            self.count,
+            &markets.runtime.market.work.scratch,
+            self.parameters.count,
+        );
     }
 
     pub(super) fn launch_market_boundary(&self, markets: MarketsRef<'_>) {
@@ -187,21 +166,20 @@ impl MarketRound {
         invocations: usize,
     ) {
         use EconomyStage::*;
-        let device = &markets.world.device;
-        let groups = invocations.div_ceil(device.workgroup() as usize);
+        let workgroup = markets.world.device.workgroup();
         let offset = match stage {
             GroupExecute => orders::RANGE_DISPATCH,
             _ => orders::SORT_DISPATCH,
         };
         let dispatch = match stage {
-            GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRemainder
-            | GroupRanges | GroupRangesFill | GroupRangesJoin => Tiling::whole(
+            GroupExecute | GroupPrepare | GroupFinalize | GroupRemainder | GroupRanges
+            | GroupRangesFill | GroupRangesJoin => Tiling::whole(
                 ITEMS,
-                groups * device.workgroup() as usize,
-                device.workgroup(),
+                invocations.next_multiple_of(workgroup as usize),
+                workgroup,
             )
             .indirect(&markets.runtime.market.searches.dispatches, offset),
-            _ => Tiling::whole(ITEMS, invocations, device.workgroup()),
+            _ => Tiling::whole(ITEMS, invocations, workgroup),
         };
         markets
             .context()
@@ -209,7 +187,7 @@ impl MarketRound {
             .launch(stage, dispatch, &self.parameters);
     }
 
-    pub(super) fn finish_booking(&self, markets: &mut Markets<'_>) -> Result<BookingProgress> {
+    pub(super) fn finish_booking(&self, markets: &mut Markets<'_>) -> Result<()> {
         match (
             self.booking,
             self.trace,
@@ -217,66 +195,38 @@ impl MarketRound {
         ) {
             (BookingPlan::Booked, Trace::Record, _)
             | (BookingPlan::Booked, _, BookingExecution::Synchronous) => {
-                Modes::finish(markets.world, &self.trade(markets.runtime, None))
+                Modes::finish(markets.world, &self.trade(markets.runtime))
             }
-            _ => Ok(BookingProgress::Searching),
+            _ => Ok(()),
         }
     }
 
-    pub(super) fn complete_matching(
-        self,
-        markets: &mut Markets<'_>,
-        activity: Option<InputActivity>,
-    ) -> Result<MatchingState> {
-        let matching = MatchingState::from(self.finish_booking(markets)?);
-        match (
-            self.trace,
+    pub(super) fn finish_commercial(&self, markets: MarketsRef<'_>) {
+        if exchange::applies(
+            markets.world.economy.config.commercial_networks,
             self.market,
-            self.round.next().index() < markets.context().matching_rounds(self.market),
         ) {
-            (_, Market::Household, _) => self.checkout_matching(markets.shared()),
-            (Trace::Discard, Market::Input(_), true) => {
-                self.input_matching(markets.shared(), activity, matching)
-            }
-            _ => Ok(matching),
+            exchange::finish(
+                &self.host(markets),
+                &markets.runtime.market,
+                &self.parameters,
+            );
         }
     }
 
-    pub(super) fn checkout_matching(&self, markets: MarketsRef<'_>) -> Result<MatchingState> {
-        let filled = ControlWords::single(
-            &markets.world.device,
-            &markets.world.economy.control,
-            flags::BREAD_FILLED_WORD,
-        )?;
-        Ok(match filled {
-            0 => MatchingState::Exhausted,
-            _ => MatchingState::Searching,
-        })
-    }
-
-    pub(super) fn input_matching(
+    pub(super) fn record_feedback(
         &self,
-        markets: MarketsRef<'_>,
-        activity: Option<InputActivity>,
-        matching: MatchingState,
-    ) -> Result<MatchingState> {
-        let count = match &activity {
-            Some(activity) => activity.orders.count,
-            None => ControlWords::single(
-                &markets.world.device,
-                &markets.world.economy.control,
-                CONSTRUCTED_EVENTS_WORD,
-            )? as usize,
-        };
-        Ok(match (count, activity) {
-            (0, _) => MatchingState::Exhausted,
-            (_, Some(activity)) if self.parameters.clock == MarketClock::Device => {
-                MatchingState::DeviceInput {
-                    capacity: rounded_capacity(activity.candidates, self.count),
-                }
-            }
-            _ => matching,
-        })
+        markets: &mut Markets<'_>,
+        source: FeedbackSource,
+    ) -> Result<()> {
+        markets.journal().record_feedback(
+            self.count,
+            &EconomyParameters {
+                status_start: ScratchRegion::Statuses.start(self.count) as u32,
+                ..self.parameters
+            },
+            source,
+        )
     }
 
     pub(super) fn host<'m>(&self, markets: MarketsRef<'m>) -> EconomyHost<'m> {
@@ -286,105 +236,7 @@ impl MarketRound {
             .hosted(&markets.world.economy.control, self.parameters.day)
     }
 
-    pub(super) fn finish_commercial(self, markets: MarketsRef<'_>) {
-        use crate::market::search::exchange;
-        if exchange::applies(
-            markets.world.economy.config.commercial_networks,
-            self.market,
-        ) {
-            let recovery = match (self.round.index(), self.provisioning) {
-                (0, Provisioning::Standard) => exchange::SellerRecovery::for_market(
-                    markets.world.economy.config.commercial_networks,
-                    self.market,
-                    markets.context().matching_rounds(self.market),
-                ),
-                _ => exchange::SellerRecovery::Scheduled,
-            };
-            exchange::finish(
-                &self.host(markets),
-                &markets.runtime.market,
-                &self.parameters,
-                recovery,
-            );
-        }
-    }
-
-    pub(super) fn clock(&self, markets: MarketsRef<'_>) -> MarketClock {
-        match (
-            self.trace,
-            self.scale,
-            self.booking,
-            markets.runtime.modes.network_activity,
-            markets.runtime.modes.booking_execution,
-            Modes::storage(&markets.world.economy.config),
-        ) {
-            (
-                Trace::Discard,
-                MarketScale::Large(_),
-                BookingPlan::Booked,
-                NetworkActivity::Active,
-                BookingExecution::Buffered,
-                BookingStorage::Unallocated,
-            )
-            | (Trace::Record, ..)
-            | (_, MarketScale::Small, ..) => MarketClock::Scalars,
-            _ => markets.runtime.modes.market_replay.clock(self.market),
-        }
-    }
-
-    pub(super) fn market_feedback(&self, markets: MarketsRef<'_>) -> MarketFeedback {
-        match (self.market, self.provisioning) {
-            (Market::Labor | Market::Payroll, _) | (_, Provisioning::Minimum) => {
-                MarketFeedback::Skipped
-            }
-            (Market::Household, _) | (_, Provisioning::Choice) => MarketFeedback::Recorded,
-            _ if self.round.next().index() >= markets.context().matching_rounds(self.market) => {
-                MarketFeedback::Recorded
-            }
-            _ => MarketFeedback::Skipped,
-        }
-    }
-
-    pub(super) fn record_feedback(
-        self,
-        markets: &mut Markets<'_>,
-        timing: FeedbackTiming,
-    ) -> Result<()> {
-        let source = match (
-            timing,
-            self.market_feedback(markets.shared()),
-            markets.feedback().staple_requests(self.market),
-        ) {
-            (FeedbackTiming::Terminal, MarketFeedback::Recorded, _) => {
-                Some(match self.parameters.empty_orders {
-                    EmptyOrderMode::Settle => FeedbackSource::Constructed,
-                    EmptyOrderMode::FeedbackOnly => FeedbackSource::Searches,
-                })
-            }
-            (_, _, StapleRequests::Observed) => Some(FeedbackSource::ObserveStaples),
-            _ => None,
-        };
-        source.map_or(Ok(()), |source| self.record_feedback_from(markets, source))
-    }
-
-    pub(super) fn record_feedback_from(
-        mut self,
-        markets: &mut Markets<'_>,
-        source: FeedbackSource,
-    ) -> Result<()> {
-        self.parameters.status_start = ScratchRegion::Statuses.start(self.count) as u32;
-        markets.journal().record_feedback(
-            self.count,
-            &self.parameters,
-            FeedbackOrigin::Boundary(source),
-        )
-    }
-
-    pub(super) fn trade<'a>(
-        &self,
-        runtime: &'a EconomyRuntime,
-        routes: Option<RouteAvailability>,
-    ) -> TradeBooking<'a> {
+    pub(super) fn trade<'a>(&self, runtime: &'a EconomyRuntime) -> TradeBooking<'a> {
         TradeBooking {
             proposals: &runtime.market.work.proposals,
             scratch: &runtime.market.work.scratch,
@@ -393,17 +245,11 @@ impl MarketRound {
                 execution: runtime.modes.booking_execution,
                 trace: self.trace,
             },
-            resources: self.resources,
-            routes,
         }
     }
 
     pub(super) fn settlement(self) -> OrderSettlement {
         OrderSettlement { round: self }
-    }
-
-    pub(super) fn submission(self) -> OrderSubmission {
-        OrderSubmission { round: self }
     }
 
     pub(super) fn preparation(self) -> OrderPreparation {

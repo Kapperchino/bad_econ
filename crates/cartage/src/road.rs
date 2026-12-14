@@ -58,7 +58,7 @@ pub fn road_price(
 
 #[cube]
 pub fn waiting_field(config: &EconomyConfig, good: u32, days: u32) -> LedgerField {
-    config.waiting_column(good - 1, days)
+    LedgerField::awaiting(config, good - 1, days)
 }
 
 #[cube]
@@ -71,7 +71,7 @@ pub fn booking_field(
 ) -> LedgerField {
     LedgerField::either(
         distance == 0,
-        config.delivery_column(good - 1, (day + days) % config.ring),
+        LedgerField::shipment(config, good - 1, (day + days) % config.ring),
         waiting_field(config, good, days),
     )
 }

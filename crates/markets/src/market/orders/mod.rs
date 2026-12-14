@@ -1,41 +1,31 @@
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 use super::sorting::preceding;
-use crate::market::search::empty::SupplierCacheLayout;
+use crate::market::search::SearchColumn;
 use crate::{
     bargaining::WageSetting,
     configuration::EconomyConfig,
     flags::*,
-    layout::{ProposalLayout, proposal_word},
     parameters::*,
     scratch::{
         ScratchRegion, SortedOrders, TailSlot, alternate_source, block_slot, scratch_slot,
         tail_slot,
     },
-    spatial::SpatialView,
 };
 use bad_econ_compute::Device;
 use bad_econ_compute::gpu::device::MAX_WORKGROUP_SIZE;
-use bad_econ_compute::parallel::scatter::{ScatterGroups, scatter_words};
 use bad_econ_compute::{
     parallel::{
         self,
         search::{SortedProbe, SortedProbeExpand, partition_point},
     },
-    storage::{
-        codes::{code_word, max_word},
-        flags::*,
-        rows::word_layout,
-        tiles::Words,
-        words::ceildiv,
-    },
+    storage::{codes::max_word, flags::*, rows::word_layout, tiles::Words, words::ceildiv},
     system::{AsBufferArg, ITEMS, Members, Tiling},
 };
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::ActorRows;
-use bad_econ_domain::codes::word_codes;
 pub use bad_econ_world::dispatch::{DispatchGroups, active};
-use bad_econ_world::host::{Books, Control, ControlHost, EconomyHost};
+use bad_econ_world::host::{Control, ControlHost, EconomyHost};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
@@ -51,7 +41,6 @@ word_layout!(
         queue: DispatchGroups => QUEUE,
         search_compact: DispatchGroups => SEARCH_COMPACT,
         preparation: DispatchGroups => PREPARATION,
-        discovery: DispatchGroups => DISCOVERY,
     }
 );
 pub const SEARCH_DISPATCH: usize = DispatchLayout::SEARCH;
@@ -61,25 +50,7 @@ pub const HISTOGRAM_DISPATCH: usize = DispatchLayout::HISTOGRAMS;
 pub const QUEUE_DISPATCH: usize = DispatchLayout::QUEUE;
 pub const SEARCH_COMPACT_DISPATCH: usize = DispatchLayout::SEARCH_COMPACT;
 pub const PREPARATION_DISPATCH: usize = DispatchLayout::PREPARATION;
-pub(crate) const DISCOVERY_DISPATCH: usize = DispatchLayout::DISCOVERY;
 pub const COMPACTION_BLOCK: u32 = 256;
-
-pub(crate) const SEARCH_REQUEST_FIELDS: usize = 21;
-
-word_codes! {
-    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-    pub enum FeedbackSource {
-        Constructed = 0,
-        Searches = 1,
-        UnfilledCheckout = 2,
-        ObserveStaples = 3,
-    }
-}
-
-#[cube]
-pub(crate) fn wide_orders(control: &[u32]) -> u32 {
-    control[WIDE_ORDERS_WORD] | control[EMPTY_ORDERS_WORD]
-}
 
 #[cube]
 pub(crate) fn faults_clear(control: &[u32]) -> bool {
@@ -110,13 +81,11 @@ impl SearchBuffers {
     }
 
     fn request_words(rows: &ActorRows) -> usize {
-        rows.len() * (SEARCH_REQUEST_FIELDS + SupplierCacheLayout::new(rows).extra_words)
+        rows.len() * SearchColumn::COUNT
     }
 
     fn success_words(rows: &ActorRows) -> usize {
-        let actors = rows.len();
-        let first_firm = rows.firm_indices().next().unwrap_or(actors);
-        filtered_counts_offset(actors) + actors + 2 * (actors - first_firm)
+        success_regions_offset(rows.len()) + rows.len()
     }
 
     pub fn dispatch_buffer(device: &Device) -> CubeTensor {
@@ -130,7 +99,6 @@ impl SearchBuffers {
 
 const SUCCESS_WORD_BITS: u32 = 32;
 const SUCCESS_REGION_PADDING: u32 = 512;
-pub(crate) const PREFIX_BUYERS: u32 = 8192;
 
 pub fn search_counts_offset(actors: usize) -> usize {
     actors.div_ceil(SUCCESS_WORD_BITS as usize)
@@ -138,10 +106,6 @@ pub fn search_counts_offset(actors: usize) -> usize {
 
 pub fn search_blocks(actors: usize) -> usize {
     actors.div_ceil(COMPACTION_BLOCK as usize)
-}
-
-pub fn sample_items(actors: usize) -> usize {
-    actors.min(PREFIX_BUYERS as usize)
 }
 
 pub fn success_regions_offset(actors: usize) -> usize {
@@ -158,33 +122,6 @@ fn success_regions(actors: u32) -> u32 {
 #[cube]
 pub fn success_flag(actors: u32, position: u32) -> u32 {
     success_regions(actors) + position
-}
-
-pub fn success_samples_offset(actors: usize) -> usize {
-    success_regions_offset(actors) + actors
-}
-
-#[cube]
-pub fn success_samples(actors: u32) -> u32 {
-    success_regions(actors) + actors
-}
-
-pub fn success_filters_offset(actors: usize) -> usize {
-    success_samples_offset(actors) + ScatterGroups::words(sample_items(actors), actors)
-}
-
-#[cube]
-pub fn success_filters(actors: u32) -> u32 {
-    success_samples(actors) + scatter_words(min(actors, comptime!(PREFIX_BUYERS)), actors)
-}
-
-pub fn filtered_counts_offset(actors: usize) -> usize {
-    success_filters_offset(actors) + ScatterGroups::words(actors, actors)
-}
-
-#[cube]
-pub fn filtered_count(actors: u32, peer: u32) -> u32 {
-    success_filters(actors) + scatter_words(actors, actors) + peer
 }
 
 #[cube]
@@ -336,12 +273,6 @@ fn fold_dispatch_evidence(control: Control, input: Config<FoldedDispatchInput>, 
 
 #[cube]
 impl DispatchTiles {
-    fn publish_ranges(&mut self, total: u32, latch: u32) {
-        if latch == 0 {
-            self.control[RANGE_SLOTS_WORD] = total;
-        }
-    }
-
     pub(crate) fn store_dispatches(&mut self) {
         let control: &mut [u32] = &mut self.control;
         let dispatches = &mut self.dispatches;
@@ -406,46 +337,26 @@ pub(crate) fn store_dispatch(dispatches: &mut Words, offset: usize, groups: u32)
     dispatches.set(base + comptime!(DispatchGroups::Z as u32), 1);
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum PeerBound {
-    First,
-    PastLast,
-}
-
 #[derive(CubeType)]
 struct SortedPeers<'a> {
     scratch: &'a Words,
     orders: SortedOrders,
     peer: u32,
-    #[cube(comptime)]
-    bound: PeerBound,
 }
 
 #[cube]
 impl<'a> SortedProbe for SortedPeers<'a> {
     fn precedes(&self, index: u32) -> bool {
-        let other = self.scratch.get(self.orders.peer(index));
-        match comptime!(self.bound) {
-            PeerBound::First => other < self.peer,
-            PeerBound::PastLast => other == self.peer,
-        }
+        self.scratch.get(self.orders.peer(index)) == self.peer
     }
 }
 
 #[cube]
-fn peer_bound<'a>(
-    scratch: &'a Words,
-    orders: SortedOrders,
-    peer: u32,
-    start: u32,
-    end: u32,
-    #[comptime] bound: PeerBound,
-) -> u32 {
+fn peers_end<'a>(scratch: &'a Words, orders: SortedOrders, peer: u32, start: u32, end: u32) -> u32 {
     let probe = SortedPeers::<'a> {
         scratch,
         orders,
         peer,
-        bound,
     };
     partition_point::<SortedPeers<'a>>(&probe, start, end)
 }
@@ -471,13 +382,12 @@ impl<'a> OrderRanges<'a> {
     }
 
     fn after_peer(&self, start: u32, active: u32, peer: u32) -> u32 {
-        peer_bound(
+        peers_end(
             &*self.scratch,
             SortedOrders::of(self.parameters),
             peer,
             start + 1,
             active,
-            PeerBound::PastLast,
         )
     }
 
@@ -491,43 +401,7 @@ impl<'a> OrderRanges<'a> {
         );
     }
 
-    fn supplier_run(
-        &self,
-        control: &[u32],
-        spatial: &Words,
-        config: &EconomyConfig,
-        member: u32,
-    ) -> RangeRun {
-        let sellers = SpatialView::new(spatial, config);
-        let orders = active(control);
-        let mut run = RangeRun::empty();
-        if orders > 0 && member < sellers.seller_count() {
-            let peer = sellers.seller(member);
-            let start = peer_bound(
-                &*self.scratch,
-                SortedOrders::of(self.parameters),
-                peer,
-                0u32,
-                orders,
-                PeerBound::First,
-            );
-            if start < orders && self.peer(start) == peer {
-                run.slots = 1;
-                run.start = start;
-                run.peer = peer;
-                run.after = self.after_peer(start, orders, peer);
-            }
-        }
-        run
-    }
-
-    fn order_run(
-        &self,
-        control: &[u32],
-        config: &EconomyConfig,
-        id: u32,
-        #[comptime] table: RangeTable,
-    ) -> RangeRun {
+    fn order_run(&self, control: &[u32], config: &EconomyConfig, id: u32) -> RangeRun {
         let parameters = self.parameters;
         let active = active(control);
         let mut first = false;
@@ -544,13 +418,11 @@ impl<'a> OrderRanges<'a> {
             run.after = self.after_peer(id, active, run.peer);
             run.slots = min(run.after - id, MAX_RANGE_SPACING);
             if comptime!(
-                table == RangeTable::Queue
-                    || matches!(
-                        parameters.market,
-                        MarketFlag::Consumer(_) | MarketFlag::Payroll
-                    )
-                    || parameters.market == MarketFlag::Labor
-                        && config.bargaining.wages == WageSetting::Posted
+                matches!(
+                    parameters.market,
+                    MarketFlag::Consumer(_) | MarketFlag::Payroll
+                ) || parameters.market == MarketFlag::Labor
+                    && config.bargaining.wages == WageSetting::Posted
             ) {
                 run.slots = 1;
             }
@@ -558,30 +430,14 @@ impl<'a> OrderRanges<'a> {
         run
     }
 
-    fn range_run(
-        &self,
-        control: &[u32],
-        spatial: &Words,
-        config: &EconomyConfig,
-        item: u32,
-        #[comptime] table: RangeTable,
-    ) -> RangeRun {
-        match comptime!(table) {
-            RangeTable::Suppliers => self.supplier_run(control, spatial, config, item),
-            _ => self.order_run(control, config, item, table),
-        }
-    }
-
     pub fn count_ranges(
         &mut self,
         control: &[u32],
-        spatial: &Words,
         config: &EconomyConfig,
         item: u32,
-        #[comptime] table: RangeTable,
         members: &Members,
     ) {
-        let run = self.range_run(control, spatial, config, item, table);
+        let run = self.order_run(control, config, item);
         if members.item == 0 {
             self.scratch.set(
                 tail_slot(config.actors, TailSlot::Ranges),
@@ -601,19 +457,14 @@ impl<'a> OrderRanges<'a> {
     pub fn join_ranges(
         &mut self,
         control: &mut [u32],
-        spatial: &Words,
         config: &EconomyConfig,
         item: u32,
-        #[comptime] table: RangeTable,
         members: &Members,
     ) {
-        let groups = ceildiv(
-            self.range_items(&*control, spatial, config, table),
-            members.width,
-        );
+        let groups = ceildiv(active(&*control), members.width);
         if members.group < groups {
             let count = self.parameters.count;
-            let run = self.range_run(&*control, spatial, config, item, table);
+            let run = self.order_run(&*control, config, item);
             let mut before = 0u32;
             let mut block = members.unit;
             while block < members.group {
@@ -624,7 +475,7 @@ impl<'a> OrderRanges<'a> {
             let base = origin
                 + parallel::scan_prefix(before, comptime!(self.parameters.scan), members).total;
             let prefix = parallel::scan_prefix(run.slots, comptime!(self.parameters.scan), members);
-            self.place_run(&run, base + prefix.inclusive - run.slots, table);
+            self.place_run(&run, base + prefix.inclusive - run.slots);
             let writer = members.unit == 0 && members.group + 1 == groups;
             if writer {
                 control[RANGE_SLOTS_WORD] = base + prefix.total;
@@ -632,43 +483,7 @@ impl<'a> OrderRanges<'a> {
         }
     }
 
-    pub(crate) fn joined_total(
-        &self,
-        control: &[u32],
-        spatial: &Words,
-        config: &EconomyConfig,
-        #[comptime] table: RangeTable,
-        members: &Members,
-    ) -> u32 {
-        let count = self.parameters.count;
-        let groups = ceildiv(
-            self.range_items(control, spatial, config, table),
-            members.width,
-        );
-        let mut sum = 0u32;
-        let mut block = members.unit;
-        while block < groups {
-            sum += self.scratch.get(block_slot(0u32, count, block));
-            block += members.width;
-        }
-        self.scratch.get(tail_slot(config.actors, TailSlot::Ranges))
-            + parallel::scan_prefix(sum, comptime!(self.parameters.scan), members).total
-    }
-
-    fn range_items(
-        &self,
-        control: &[u32],
-        spatial: &Words,
-        config: &EconomyConfig,
-        #[comptime] table: RangeTable,
-    ) -> u32 {
-        match comptime!(table) {
-            RangeTable::Suppliers => SpatialView::new(spatial, config).seller_count(),
-            _ => active(control),
-        }
-    }
-
-    fn place_run(&mut self, run: &RangeRun, slot: u32, #[comptime] table: RangeTable) {
+    fn place_run(&mut self, run: &RangeRun, slot: u32) {
         let count = self.parameters.count;
         if run.slots > 0 {
             self.store(slot, run.start, run.after - run.start);
@@ -676,12 +491,10 @@ impl<'a> OrderRanges<'a> {
             for gap in 1..run.slots {
                 self.scratch.set(starts + gap, u32::MAX);
             }
-            if comptime!(table != RangeTable::Queue) {
-                self.scratch.set(
-                    scratch_slot(ScratchRegion::FillCursors, count, run.peer),
-                    run.after,
-                );
-            }
+            self.scratch.set(
+                scratch_slot(ScratchRegion::FillCursors, count, run.peer),
+                run.after,
+            );
         }
     }
 
@@ -689,15 +502,8 @@ impl<'a> OrderRanges<'a> {
         clippy::needless_borrow,
         reason = "cubecl expands a &mut field argument through into(), which cannot move the reference"
     )]
-    pub fn scan_ranges(
-        &mut self,
-        control: &mut [u32],
-        spatial: &Words,
-        config: &EconomyConfig,
-        #[comptime] table: RangeTable,
-        members: &Members,
-    ) {
-        let items = self.range_items(&*control, spatial, config, table);
+    pub fn scan_ranges(&mut self, control: &mut [u32], members: &Members) {
+        let items = active(&*control);
         let origin = control[RANGE_SLOTS_WORD];
         let total = parallel::scan_blocks(
             &mut self.scratch,
@@ -714,83 +520,17 @@ impl<'a> OrderRanges<'a> {
     pub fn fill_ranges(
         &mut self,
         control: &[u32],
-        spatial: &Words,
         config: &EconomyConfig,
         item: u32,
-        #[comptime] table: RangeTable,
         members: &Members,
     ) {
-        let run = self.range_run(control, spatial, config, item, table);
+        let run = self.order_run(control, config, item);
         let base = self
             .scratch
             .get(block_slot(0u32, self.parameters.count, members.group));
         let prefix = parallel::scan_prefix(run.slots, comptime!(self.parameters.scan), members);
-        self.place_run(&run, base + prefix.inclusive - run.slots, table);
+        self.place_run(&run, base + prefix.inclusive - run.slots);
     }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub struct RangeBoundaryInput {
-    pub spatial: Words,
-    pub scratch: Words,
-    pub dispatches: Words,
-    pub parameters: EconomyParameters,
-    pub preparation_resets: u32,
-    #[cube(comptime)]
-    pub shape: DispatchShape,
-}
-
-#[system(threads)]
-pub fn join_supplier_ranges(
-    mut books: Books,
-    control: Control,
-    input: Config<RangeBoundaryInput>,
-    members: Members,
-) {
-    let mut parameters = input.value.parameters;
-    parameters.refresh(&mut books.config);
-    let mut scratch = input.value.scratch;
-    let mut tiles = DispatchTiles::shaped(
-        control.words,
-        input.value.dispatches,
-        input.value.preparation_resets,
-        comptime!(input.value.shape),
-    );
-    let latch = parallel::reduce::<u32>(
-        tiles.control[LATCH_WORD],
-        comptime!(parallel::Reduction::Maximum),
-        &members,
-    );
-    if latch == 0 {
-        OrderRanges::new(&mut scratch, &parameters).join_ranges(
-            &mut tiles.control,
-            &input.value.spatial,
-            &books.config,
-            members.item,
-            comptime!(RangeTable::Suppliers),
-            &members,
-        );
-    }
-    if members.group == 0 {
-        let total = OrderRanges::new(&mut scratch, &parameters).joined_total(
-            &tiles.control,
-            &input.value.spatial,
-            &books.config,
-            comptime!(RangeTable::Suppliers),
-            &members,
-        );
-        if members.unit == 0 {
-            tiles.publish_ranges(total, latch);
-            tiles.store_dispatches();
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum RangeTable {
-    Suppliers,
-    Orders,
-    Queue,
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -809,70 +549,6 @@ impl RangeRun {
             start: 0u32,
             after: 0u32,
             peer: 0u32,
-        }
-    }
-}
-
-#[cube]
-pub fn compact_proposal(
-    peer: u32,
-    scratch: &mut Words,
-    parameters: &EconomyParameters,
-    id: u32,
-    members: &Members,
-) {
-    let count = parameters.count;
-    let mut present = 0u32;
-    if id < count {
-        present = u32::cast_from(peer != u32::MAX);
-        KernelEventStatus::new(comptime!(EventStatus::Inactive))
-            .store(scratch, scratch_slot(ScratchRegion::Statuses, count, id));
-        scratch.set(
-            scratch_slot(ScratchRegion::RangeStarts, count, id),
-            u32::MAX,
-        );
-    }
-    let prefix = parallel::scan_prefix(present, comptime!(parameters.scan), members);
-    if id < count {
-        scratch.set(
-            scratch_slot(ScratchRegion::RangeLengths, count, id),
-            prefix.inclusive,
-        );
-    }
-    if members.unit == 0 {
-        scratch.set(
-            scratch_slot(ScratchRegion::Totals, count, members.group),
-            prefix.total,
-        );
-    }
-}
-
-#[cube]
-pub fn compact_fill(
-    proposals: &mut Words,
-    scratch: &mut Words,
-    control: &mut [u32],
-    parameters: &EconomyParameters,
-    id: u32,
-    members: &Members,
-) {
-    let count = parameters.count;
-    let block = members.group;
-    if id == 0 {
-        let blocks = ceildiv(count, members.width);
-        control[CONSTRUCTED_EVENTS_WORD] =
-            scratch.get(scratch_slot(ScratchRegion::Totals, count, blocks - 1));
-    }
-    if id < count {
-        let actor = (id + parameters.settlement_rotation) % count;
-        let peer = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
-        if peer != u32::MAX {
-            let mut slot = scratch.get(scratch_slot(ScratchRegion::RangeLengths, count, id)) - 1;
-            if block > 0 {
-                slot += scratch.get(scratch_slot(ScratchRegion::Totals, count, block - 1));
-            }
-            scratch.set(scratch_slot(ScratchRegion::Peers, count, slot), peer);
-            scratch.set(scratch_slot(ScratchRegion::Buyers, count, slot), actor);
         }
     }
 }
@@ -1039,73 +715,4 @@ fn radix_histogram_offset(
         ));
     }
     offset
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum FeedbackOrigin {
-    Header,
-    Boundary(FeedbackSource),
-}
-
-#[derive(CubeType, Clone, Copy)]
-pub(crate) struct FeedbackContext {
-    pub source: u32,
-    pub events: u32,
-    pub latched: u32,
-}
-
-#[cube]
-impl FeedbackContext {
-    pub(crate) fn of(
-        feedback: &[u32],
-        control: &[u32],
-        #[comptime] origin: FeedbackOrigin,
-    ) -> FeedbackContext {
-        match comptime!(origin) {
-            FeedbackOrigin::Header => FeedbackContext::header(feedback),
-            FeedbackOrigin::Boundary(source) => FeedbackContext::boundary(control, source),
-        }
-    }
-
-    fn header(feedback: &[u32]) -> FeedbackContext {
-        FeedbackContext {
-            source: feedback[FEEDBACK_SOURCE_WORD],
-            events: feedback[FEEDBACK_EVENTS_WORD],
-            latched: feedback[FEEDBACK_LATCHED_FAULTS_WORD],
-        }
-    }
-
-    fn boundary(control: &[u32], #[comptime] source: FeedbackSource) -> FeedbackContext {
-        let code = match comptime!(source) {
-            FeedbackSource::Constructed => code_word::<FeedbackSource>(FeedbackSource::Constructed),
-            FeedbackSource::ObserveStaples => {
-                code_word::<FeedbackSource>(FeedbackSource::ObserveStaples)
-            }
-            FeedbackSource::UnfilledCheckout => select(
-                control[BREAD_FILLED_WORD] == 0,
-                code_word::<FeedbackSource>(FeedbackSource::Constructed),
-                code_word::<FeedbackSource>(FeedbackSource::ObserveStaples),
-            ),
-            FeedbackSource::Searches => select(
-                wide_orders(control) == 0,
-                code_word::<FeedbackSource>(FeedbackSource::Searches),
-                code_word::<FeedbackSource>(FeedbackSource::Constructed),
-            ),
-        };
-        FeedbackContext {
-            source: code,
-            events: select(
-                code == code_word::<FeedbackSource>(FeedbackSource::Searches),
-                control[SEARCHES_WORD],
-                control[CONSTRUCTED_EVENTS_WORD],
-            ),
-            latched: KernelFaults::load(control).bits(),
-        }
-    }
-
-    pub(crate) fn store(&self, feedback: &mut [u32]) {
-        feedback[FEEDBACK_LATCHED_FAULTS_WORD] = self.latched;
-        feedback[FEEDBACK_SOURCE_WORD] = self.source;
-        feedback[FEEDBACK_EVENTS_WORD] = self.events;
-    }
 }

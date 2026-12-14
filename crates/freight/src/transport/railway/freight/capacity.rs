@@ -51,19 +51,18 @@ pub(super) fn release_freight_capacity(
     if settlement.enabled() {
         Release::new(&settlement).run(members.item);
     }
-    match comptime!((settlement.market.fusion, settlement.market.execution.wave())) {
-        (DispatchFusion::Fused, Wave::Initial) => {
-            if members.item == 0 {
-                queue_bookings(
-                    &mut settlement.market.progress,
-                    &settlement.control.words,
-                    members.width,
-                    settlement.market.share_chunks,
-                    comptime!(Execution::Buffered(Wave::Retry)),
-                );
-            }
-        }
-        _ => {}
+    if comptime!(matches!(
+        (settlement.market.fusion, settlement.market.execution.wave()),
+        (DispatchFusion::Fused, Wave::Initial)
+    )) && members.item == 0
+    {
+        queue_bookings(
+            &mut settlement.market.progress,
+            &settlement.control.words,
+            members.width,
+            settlement.market.share_chunks,
+            comptime!(Execution::Buffered(Wave::Retry)),
+        );
     }
 }
 
@@ -123,7 +122,7 @@ const TRACKED_REGIONS: u32 = 16;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FreightFit { Tracking = 0, Allowed = 1, Denied = 2, Exhaustive = 3 }
+enum FreightFit { Tracking = 0 => TRACKING, Denied = 1 => DENIED, Exhaustive = 2 => EXHAUSTIVE }
 }
 
 #[derive(CubeType)]
@@ -178,20 +177,18 @@ impl<'a> CapacityRequest<'a> {
         let mut state = initial;
         let mut walk = RouteWalk::new(self.path);
         let mut record = u32::new(comptime!(i64::from(u32::MAX)));
-        if state == code_word::<FreightFit>(FreightFit::Tracking) {
+        if state == FreightFit::TRACKING {
             record = walk.next_region(&self.config.transport.rail);
         }
-        while record < self.config.transport.rail.region_count
-            && state == code_word::<FreightFit>(FreightFit::Tracking)
-        {
+        while record < self.config.transport.rail.region_count && state == FreightFit::TRACKING {
             let stock = self.available(self.config.actors + record);
             state = select(
                 lt(stock, self.quantity),
-                code_word::<FreightFit>(FreightFit::Denied),
+                FreightFit::DENIED,
                 select(
                     lt(stock, upper),
-                    code_word::<FreightFit>(FreightFit::Exhaustive),
-                    code_word::<FreightFit>(FreightFit::Tracking),
+                    FreightFit::EXHAUSTIVE,
+                    FreightFit::TRACKING,
                 ),
             );
             record = walk.next_region(&self.config.transport.rail);
@@ -206,22 +203,20 @@ impl<'a> CapacityRequest<'a> {
             funded,
             select(
                 self.quantity.extract(HIGH_WORD) == 0,
-                code_word::<FreightFit>(FreightFit::Tracking),
-                code_word::<FreightFit>(FreightFit::Exhaustive),
+                FreightFit::TRACKING,
+                FreightFit::EXHAUSTIVE,
             ),
-            code_word::<FreightFit>(FreightFit::Denied),
+            FreightFit::DENIED,
         );
         let mut records = Array::<u32>::new(comptime!(TRACKED_REGIONS as usize));
         let mut counts = Array::<u32>::new(comptime!(TRACKED_REGIONS as usize));
         let mut tracked = 0u32;
         let mut walk = RouteWalk::new(self.path);
         let mut record = u32::new(comptime!(i64::from(u32::MAX)));
-        if state == code_word::<FreightFit>(FreightFit::Tracking) {
+        if state == FreightFit::TRACKING {
             record = walk.next_region(&self.config.transport.rail);
         }
-        while record < self.config.transport.rail.region_count
-            && state == code_word::<FreightFit>(FreightFit::Tracking)
-        {
+        while record < self.config.transport.rail.region_count && state == FreightFit::TRACKING {
             let mut slot = tracked;
             for index in 0..tracked {
                 if records[index as usize] == record {
@@ -230,10 +225,10 @@ impl<'a> CapacityRequest<'a> {
             }
             state = select(
                 slot < TRACKED_REGIONS,
-                code_word::<FreightFit>(FreightFit::Tracking),
-                code_word::<FreightFit>(FreightFit::Exhaustive),
+                FreightFit::TRACKING,
+                FreightFit::EXHAUSTIVE,
             );
-            if state == code_word::<FreightFit>(FreightFit::Tracking) {
+            if state == FreightFit::TRACKING {
                 if slot == tracked {
                     records[slot as usize] = record;
                     counts[slot as usize] = 0;
@@ -244,19 +239,14 @@ impl<'a> CapacityRequest<'a> {
                 let stock = self.available(self.config.actors + record);
                 state = select(
                     lt(stock, upper) && lt(stock, required),
-                    code_word::<FreightFit>(FreightFit::Denied),
-                    code_word::<FreightFit>(FreightFit::Tracking),
+                    FreightFit::DENIED,
+                    FreightFit::TRACKING,
                 );
                 record = walk.next_region(&self.config.transport.rail);
             }
         }
-        state = select(
-            state == code_word::<FreightFit>(FreightFit::Tracking),
-            code_word::<FreightFit>(FreightFit::Allowed),
-            state,
-        );
-        let mut allowed = state == code_word::<FreightFit>(FreightFit::Allowed);
-        if state == code_word::<FreightFit>(FreightFit::Exhaustive) {
+        let mut allowed = state == FreightFit::TRACKING;
+        if state == FreightFit::EXHAUSTIVE {
             allowed = self.fits_exhaustive(control);
         }
         allowed
@@ -288,18 +278,14 @@ impl<'a> CapacityRequest<'a> {
             state = self.walk_regions(
                 select(
                     funded,
-                    select(
-                        visits > 0,
-                        code_word::<FreightFit>(FreightFit::Tracking),
-                        code_word::<FreightFit>(FreightFit::Exhaustive),
-                    ),
-                    code_word::<FreightFit>(FreightFit::Denied),
+                    select(visits > 0, FreightFit::TRACKING, FreightFit::EXHAUSTIVE),
+                    FreightFit::DENIED,
                 ),
                 upper,
             );
         }
-        let mut allowed = state == code_word::<FreightFit>(FreightFit::Tracking);
-        if state == code_word::<FreightFit>(FreightFit::Exhaustive) {
+        let mut allowed = state == FreightFit::TRACKING;
+        if state == FreightFit::EXHAUSTIVE {
             allowed = self.fits_tracked(control);
         }
         allowed
@@ -338,28 +324,23 @@ impl ResourceTable {
         }
     }
 
+    fn amount(&self, resource: u32, #[comptime] word: usize) -> Ticks {
+        load_tick_pair(&self.resources, resource as usize * RESOURCE_WORDS, word)
+    }
+
     pub(super) fn budget(&self, resource: u32) -> Ticks {
-        load_tick_pair(
-            &self.resources,
-            resource as usize * RESOURCE_WORDS,
-            comptime!(ResourceWords::BALANCE),
-        )
+        self.amount(resource, ResourceWords::BALANCE)
     }
 
     fn consumed(&self, resource: u32) -> Ticks {
-        load_tick_pair(
-            &self.resources,
-            resource as usize * RESOURCE_WORDS,
-            comptime!(ResourceWords::CONSUMED),
-        )
+        self.amount(resource, ResourceWords::CONSUMED)
     }
 
     pub(super) fn contested(&self, resource: u32) -> bool {
-        let base = resource as usize * RESOURCE_WORDS;
-        self.resources[base + ResourceWords::REQUEST_OVERFLOW] != 0
+        self.resources[resource as usize * RESOURCE_WORDS + ResourceWords::REQUEST_OVERFLOW] != 0
             || lt(
                 self.budget(resource),
-                load_tick_pair(&self.resources, base, comptime!(ResourceWords::REQUESTED)),
+                self.amount(resource, ResourceWords::REQUESTED),
             )
     }
 

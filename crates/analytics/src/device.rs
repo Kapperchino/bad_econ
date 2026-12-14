@@ -19,12 +19,10 @@ use super::systems::{
 use anyhow::{Context, Result};
 use bad_econ_compute::system::{CELL, FIELD, ITEM, WORD};
 pub use bad_econ_compute::{
-    Device, gpu::floats, parallel::reduction, storage::layout::MIN_BUFFER_WORDS, system::Tiling,
+    Device, gpu::floats, storage::layout::MIN_BUFFER_WORDS, system::Tiling,
 };
 use bad_econ_core::system::dispatch;
-use burn::tensor::DType;
 use burn_wgpu::CubeTensor;
-use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
 use cubek::reduce::ReduceOperation;
 
 #[derive(Clone)]
@@ -40,7 +38,7 @@ impl DeviceVector {
             .context("analytical vector exceeds dimension limit")?;
         let estimates = values
             .iter()
-            .map(|&value| TickEstimate::new(value as f32).map(|estimate| estimate.0))
+            .map(|&value| TickEstimate::new(value).map(|estimate| estimate.0))
             .collect::<Result<Vec<_>>>()?;
         let bounds = [estimates.as_slice(), estimates.as_slice()].concat();
         Ok(Self {
@@ -69,13 +67,6 @@ impl DeviceVector {
             data: floats::empty(device, [2, length]),
             length,
         }
-    }
-
-    pub fn len(&self) -> usize {
-        self.length
-    }
-    pub fn is_empty(&self) -> bool {
-        self.length == 0
     }
 
     pub fn read(&self, device: &Device) -> Result<Vec<Estimate>> {
@@ -247,7 +238,7 @@ impl DeviceOperator {
             &floats::reshape(&product.data, [2, self.rows, 1]),
         )?;
         launch_rescaling(device, &product.data, control, Scale::ONE.units());
-        let rows = device.empty((self.rows * CertificateWords::WORDS).max(CertificateWords::WORDS));
+        let rows = device.empty(self.rows.max(1) * CertificateWords::WORDS);
         dispatch::<_, CertificateRowTiles>(
             device,
             certify_rows,
@@ -261,22 +252,12 @@ impl DeviceOperator {
                 denominator: certificate.denominator,
             },
         );
-        let input = TensorHandle::new_contiguous(
-            [self.rows, CertificateWords::WORDS],
-            rows.handle.clone(),
-            u32::elem_type_native(),
-        );
         let flags = reduced(
             device,
-            reduction::reduce(
-                device,
-                &input,
-                0,
-                ReduceOperation::All,
-                reduction::Reduced::U32,
-            )?,
-            DType::U32,
-        );
+            &rows,
+            &[self.rows, CertificateWords::WORDS],
+            ReduceOperation::All,
+        )?;
         dispatch::<_, CertificateStatusTiles>(
             device,
             certify_status,
@@ -342,19 +323,7 @@ impl DeviceOperator {
                 rows: self.rows as u32,
             },
         );
-        let residuals =
-            TensorHandle::new_contiguous([self.rows], residuals.handle, f32::elem_type_native());
-        let norm = reduced(
-            device,
-            reduction::reduce(
-                device,
-                &residuals,
-                0,
-                ReduceOperation::Max,
-                reduction::Reduced::F32,
-            )?,
-            DType::F32,
-        );
+        let norm = reduced(device, &residuals, &[self.rows], ReduceOperation::Max)?;
         let error = floats::empty(device, [1]);
         dispatch::<_, SolutionErrorTiles>(
             device,

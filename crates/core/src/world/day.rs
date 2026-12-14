@@ -1,4 +1,4 @@
-use super::{World, totals::ColumnTotals};
+use super::{World, lifecycle::Population};
 use crate::{
     policy::QuantityColumns,
     system,
@@ -6,7 +6,10 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow};
 use bad_econ_compute::{
-    storage::{layout::TICK_WORDS, tiles::Words},
+    storage::{
+        layout::{TICK_WORDS, decode},
+        tiles::Words,
+    },
     system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
@@ -82,24 +85,20 @@ impl World {
         });
     }
 
-    fn summed(&self, columns: &[ColumnId]) -> Vec<ColumnTotals> {
-        columns
+    fn summed(&self, columns: &[ColumnId]) -> Result<Vec<u64>> {
+        let totals = columns
             .iter()
             .map(|&column| self.column_totals(column))
-            .collect()
-    }
-
-    fn read_totals(&self, totals: &[ColumnTotals]) -> Result<Vec<u64>> {
+            .collect::<Vec<_>>();
         totals.iter().try_fold(Vec::new(), |mut sums, total| {
             let words =
                 self.device
                     .read_range(&total.words, total.start, total.channels * TICK_WORDS)?;
             sums.resize(sums.len().max(total.channels), 0u64);
-            words
-                .chunks_exact(TICK_WORDS)
+            decode(&words)
+                .into_iter()
                 .zip(sums.iter_mut())
-                .try_for_each(|(words, sum)| {
-                    let value = u64::from(words[0]) | u64::from(words[1]) << u32::BITS;
+                .try_for_each(|(value, sum)| {
                     *sum = sum
                         .checked_add(value)
                         .context("an audited total overflows")?;
@@ -116,7 +115,7 @@ impl World {
             .map(|(&quantity, columns)| {
                 Ok(QuantityTotal {
                     quantity,
-                    held: self.read_totals(&self.summed(&columns.held))?,
+                    held: self.summed(&columns.held)?,
                 })
             })
             .collect()
@@ -128,9 +127,9 @@ impl World {
         columns: &QuantityColumns,
         opening: &[u64],
     ) -> Result<QuantityTotal> {
-        let held = self.read_totals(&self.summed(&columns.held))?;
-        let produced = self.read_totals(&self.summed(&columns.produced))?;
-        let consumed = self.read_totals(&self.summed(&columns.consumed))?;
+        let held = self.summed(&columns.held)?;
+        let produced = self.summed(&columns.produced)?;
+        let consumed = self.summed(&columns.consumed)?;
         let at = |values: &[u64], key: usize| u128::from(values.get(key).copied().unwrap_or(0));
         (0..held.len())
             .find(|&key| {
@@ -171,7 +170,7 @@ impl World {
             .observed
             .iter()
             .map(|(&metric, &column)| {
-                let sums = self.read_totals(&self.summed(&[column]))?;
+                let sums = self.summed(&[column])?;
                 Ok((metric, sums.iter().sum()))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
@@ -222,8 +221,8 @@ impl World {
                 self.report = report;
                 self.moment.day += 1;
                 match lifecycle {
-                    super::lifecycle::Population::Unchanged => self.copy_audited(Direction::Save),
-                    super::lifecycle::Population::Changed => {
+                    Population::Unchanged => self.copy_audited(Direction::Save),
+                    Population::Changed => {
                         let report = std::mem::take(&mut self.report);
                         self.open()?;
                         self.report = report;

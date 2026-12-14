@@ -120,10 +120,6 @@ impl RangeCheck {
         RangeCheck { cell }
     }
 
-    #[allow(
-        clippy::manual_range_contains,
-        reason = "CubeCL kernels require scalar comparisons"
-    )]
     pub fn checked(&self, value: f32) -> f32 {
         if !(value >= 0.0 && value < 18446744073709551616.0) {
             CellMut::of(self.cell.clone()).set(code_word::<Overflow>(Overflow::Exceeded));

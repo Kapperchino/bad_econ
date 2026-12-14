@@ -1,4 +1,4 @@
-use super::{World, store::Wrote};
+use super::World;
 use crate::{
     fault::{Faults, FaultsLaunch},
     index::IndexStore,
@@ -7,55 +7,22 @@ use crate::{
         ClockInput, ClockInputLaunch, ConfigId, Extent, Form, LaneMode, Lanes, StreamBindings,
         System, SystemInstance,
     },
-    table::{ColumnId, TableInput, TableInputLaunch, TableLayout},
+    table::{ColumnId, TableLayout},
 };
 use bad_econ_compute::{
     capabilities::{PlaneWidth, SIMDGROUP_WIDTH},
+    memo::Memo,
     system::{AsBufferArg, Binder, BoundArgument, ITEMS, Stage, Tiling},
 };
-use std::{
-    any::TypeId,
-    collections::{BTreeMap, BTreeSet},
-    sync::{Arc, RwLock},
-};
+use std::{any::TypeId, collections::BTreeSet};
 
-struct LaunchPlan {
+pub(super) struct LaunchPlan {
     tables: Vec<(&'static str, TableLayout)>,
     written: BTreeSet<ColumnId>,
     form: Form,
 }
 
-#[derive(Clone, Default)]
-pub struct LaunchPlans {
-    known: Arc<RwLock<BTreeMap<Vec<TypeId>, Arc<LaunchPlan>>>>,
-}
-
-impl LaunchPlans {
-    fn of(
-        &self,
-        instances: &[SystemInstance],
-        plan: impl FnOnce() -> LaunchPlan,
-    ) -> Arc<LaunchPlan> {
-        let kinds = instances
-            .iter()
-            .map(|instance| instance.kind)
-            .collect::<Vec<_>>();
-        let known = self
-            .known
-            .read()
-            .expect("launch plans")
-            .get(&kinds)
-            .cloned();
-        known.unwrap_or_else(|| {
-            self.known
-                .write()
-                .expect("launch plans")
-                .entry(kinds)
-                .or_insert_with(|| Arc::new(plan()))
-                .clone()
-        })
-    }
-}
+pub(super) type LaunchPlans = Memo<Vec<TypeId>, LaunchPlan>;
 
 #[derive(Clone)]
 pub struct StreamSet {
@@ -98,23 +65,6 @@ impl World {
     pub fn instance_over<S: System>(&self, system: S, streams: StreamBindings) -> SystemInstance {
         let lanes = system.spec().lanes;
         SystemInstance::new(system, &self.extents, self.lane_mode(lanes), streams)
-    }
-
-    fn table_arguments(&self, name: &'static str, layout: &TableLayout) -> [BoundArgument; 2] {
-        let table = self.table(name);
-        [
-            table.words_argument(),
-            BoundArgument::new::<TableInput>(
-                name,
-                TableInputLaunch {
-                    storage: table.storage,
-                    base: table.base as u32,
-                    stride: table.stride as u32,
-                    rows: table.rows as u32,
-                    layout: layout.clone(),
-                },
-            ),
-        ]
     }
 
     fn plan(&self, instances: &[SystemInstance]) -> LaunchPlan {
@@ -270,18 +220,8 @@ impl World {
     ) {
         if let Some(first) = instances.first() {
             let tiling = self.tiling(first, streams);
-            self.launch_tiled(instances, streams, configs, tiling);
+            self.launch_with(instances, streams, tiling, |_| configs);
         }
-    }
-
-    pub fn launch_tiled(
-        &self,
-        instances: &[SystemInstance],
-        streams: &StreamSet,
-        configs: Vec<BoundArgument>,
-        tiling: Tiling,
-    ) {
-        self.launch_with(instances, streams, tiling, |_| configs);
     }
 
     pub fn launch_with(
@@ -291,7 +231,8 @@ impl World {
         tiling: Tiling,
         bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
     ) {
-        let plan = self.plans.of(instances, || self.plan(instances));
+        let kinds = instances.iter().map(|instance| instance.kind).collect();
+        let plan = self.plans.get(kinds, || self.plan(instances));
         let arguments = [
             BoundArgument::new::<Faults>(
                 "",
@@ -300,11 +241,10 @@ impl World {
             BoundArgument::new::<ClockInput>("", ClockInputLaunch::at(self.moment, &self.extents)),
         ]
         .into_iter()
-        .chain(
-            plan.tables
-                .iter()
-                .flat_map(|(name, layout)| self.table_arguments(name, layout)),
-        )
+        .chain(plan.tables.iter().flat_map(|(name, layout)| {
+            let table = self.table(name);
+            [table.words_argument(), table.argument(layout.clone())]
+        }))
         .chain(self.index_arguments(instances))
         .chain(self.stream_arguments(instances, streams));
         let stage = arguments.fold(
@@ -315,7 +255,7 @@ impl World {
             Form::Raw => stage.launch_whole(&self.device, tiling, bind),
             Form::Rows | Form::Threads => stage.launch_threads(&self.device, tiling, bind),
         });
-        self.wrote(|column| Wrote::among(&plan.written, column));
+        self.wrote(&plan.written);
     }
 }
 

@@ -1,12 +1,11 @@
 use crate::configuration::EconomyConfig;
 use bad_econ_compute::storage::rows::WordWindow;
+use bad_econ_compute::storage::segments::{Member, Segmented};
 use bad_econ_compute::storage::tiles::Words;
-use bad_econ_compute::storage::words::ceildiv;
 use bad_econ_domain::enumerated;
-use bad_econ_domain::{ActorRows, Position, Scenario, ScenarioConfig, State};
+use bad_econ_domain::{Actor, ActorRows, Position, Scenario, ScenarioConfig, State};
 use cubecl::prelude::*;
 
-pub const DISCOVERY_BLOCK: u32 = 128;
 pub const QUERY_GRID: u32 = 128;
 
 #[derive(CubeType, CubeLaunch, Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +52,13 @@ impl SpatialGrid {
         self.side * self.side
     }
 
+    pub fn trading(config: &EconomyConfig) -> SpatialGrid {
+        SpatialGrid {
+            side: config.spatial_side,
+            tile: config.search_radius,
+        }
+    }
+
     pub fn cell_at(&self, x: u32, y: u32) -> u32 {
         y / self.tile * self.side + x / self.tile
     }
@@ -62,7 +68,7 @@ enumerated! {
     #[repr(u32)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum SpatialSegment {
-        Sellers = 0,
+        Quotes = 0,
         Actors = 1,
         Firms = 2,
     }
@@ -96,16 +102,8 @@ impl SpatialIndexLayout {
         segment as usize * self.segment_words()
     }
 
-    pub fn discovery(self) -> usize {
-        3 * self.segment_words()
-    }
-
-    pub fn discovery_blocks(self) -> usize {
-        self.actors.div_ceil(DISCOVERY_BLOCK as usize)
-    }
-
     pub fn query_members(self) -> usize {
-        self.discovery() + self.discovery_blocks() + 1
+        SpatialSegment::ALL.len() * self.segment_words()
     }
 
     pub fn query_offsets(self) -> usize {
@@ -143,94 +141,24 @@ impl SpatialSegments {
     }
 
     pub fn segment(&self, #[comptime] segment: SpatialSegment) -> u32 {
-        match segment {
-            SpatialSegment::Sellers => 0u32,
-            _ => comptime!(segment as u32) * self.words(),
-        }
+        comptime!(segment as u32) * self.words()
     }
 
     pub fn total(&self, #[comptime] segment: SpatialSegment) -> u32 {
-        match segment {
-            SpatialSegment::Sellers => self.cells,
-            _ => self.segment(segment) + self.cells,
-        }
+        self.segment(segment) + self.cells
     }
 
     pub fn members(&self, #[comptime] segment: SpatialSegment) -> u32 {
-        match segment {
-            SpatialSegment::Sellers => self.cells + 1,
-            _ => self.segment(segment) + self.cells + 1,
-        }
-    }
-
-    pub fn discovery(&self) -> u32 {
-        3 * self.words()
+        self.total(segment) + 1
     }
 
     pub fn query_members(&self) -> u32 {
-        self.discovery() + ceildiv(self.actors, DISCOVERY_BLOCK) + 1
+        comptime!(SpatialSegment::ALL.len() as u32) * self.words()
     }
 
     pub fn query_offsets(&self) -> u32 {
         self.query_members() + self.actors
     }
-}
-
-pub(crate) struct CellIndex {
-    offsets: Vec<u32>,
-    members: Vec<u32>,
-}
-
-impl CellIndex {
-    pub fn cell(&self, cell: u32) -> &[u32] {
-        &self.members
-            [self.offsets[cell as usize] as usize..self.offsets[cell as usize + 1] as usize]
-    }
-
-    pub fn new(cells: u32, entries: &[CellEntry]) -> Self {
-        let offsets = entries
-            .iter()
-            .fold(vec![0u32; cells as usize + 1], |mut counts, entry| {
-                counts[entry.cell as usize + 1] += 1;
-                counts
-            })
-            .into_iter()
-            .scan(0u32, |total, count| {
-                *total += count;
-                Some(*total)
-            })
-            .collect::<Vec<_>>();
-        let (_, members) = entries.iter().fold(
-            (offsets.clone(), vec![0u32; entries.len()]),
-            |(mut cursors, mut members), entry| {
-                let cursor = &mut cursors[entry.cell as usize];
-                members[*cursor as usize] = entry.actor;
-                *cursor += 1;
-                (cursors, members)
-            },
-        );
-        Self { offsets, members }
-    }
-
-    fn padded(self, capacity: usize) -> impl Iterator<Item = u32> {
-        let unused = capacity - self.members.len();
-        self.offsets
-            .into_iter()
-            .chain(self.members)
-            .chain(std::iter::repeat_n(0, unused))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Membership {
-    Everyone,
-    Firms,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct CellEntry {
-    pub cell: u32,
-    pub actor: u32,
 }
 
 pub struct SpatialIndex {
@@ -242,44 +170,37 @@ impl SpatialIndex {
     }
     pub fn from_actors(scenario: &Scenario, actors: &ActorRows) -> Self {
         let layout = SpatialIndexLayout::new(scenario.config(), actors.len());
-        let entries = |grid: SpatialGrid, membership: Membership| {
-            actors
-                .iter()
-                .enumerate()
-                .filter(|(_, actor)| match membership {
-                    Membership::Firms => actor.kind.is_firm(),
-                    Membership::Everyone => true,
-                })
-                .map(|(index, actor)| CellEntry {
-                    cell: grid.cell(actor.position),
-                    actor: index as u32,
-                })
-                .collect::<Vec<_>>()
+        let index = |grid: SpatialGrid, included: fn(&Actor) -> bool| {
+            Segmented::grouped(
+                grid.cells() as usize,
+                actors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, actor)| included(actor))
+                    .map(|(row, actor)| Member {
+                        group: grid.cell(actor.position) as usize,
+                        entry: row as u32,
+                    }),
+            )
         };
-        let segment = |segment: SpatialSegment| match segment {
-            SpatialSegment::Sellers => CellIndex::new(layout.market.cells(), &[]),
-            SpatialSegment::Actors => CellIndex::new(
-                layout.market.cells(),
-                &entries(layout.market, Membership::Everyone),
-            ),
-            SpatialSegment::Firms => CellIndex::new(
-                layout.market.cells(),
-                &entries(layout.market, Membership::Firms),
-            ),
-        };
-        let query = CellIndex::new(
-            layout.query.cells(),
-            &entries(layout.query, Membership::Everyone),
-        );
-        Self {
-            words: SpatialSegment::ALL
-                .into_iter()
-                .flat_map(|kind| segment(kind).padded(layout.actors))
-                .chain(std::iter::repeat_n(0, layout.discovery_blocks() + 1))
-                .chain(query.members)
-                .chain(query.offsets)
-                .collect(),
+        let mut words = Vec::with_capacity(layout.words());
+        for segment in SpatialSegment::ALL {
+            let members = index(
+                layout.market,
+                match segment {
+                    SpatialSegment::Quotes => |_| false,
+                    SpatialSegment::Actors => |_| true,
+                    SpatialSegment::Firms => |actor| actor.kind.is_firm(),
+                },
+            );
+            words.extend(members.offsets(0));
+            words.extend(&members.entries);
+            words.resize(layout.segment(segment) + layout.segment_words(), 0);
         }
+        let query = index(layout.query, |_| true);
+        words.extend(&query.entries);
+        words.extend(query.offsets(0));
+        Self { words }
     }
 }
 
@@ -309,24 +230,6 @@ impl SpatialView {
         }
     }
 
-    pub fn seller_count(&self) -> u32 {
-        self.spatial
-            .get(self.segments.total(SpatialSegment::Sellers))
-    }
-
-    pub fn seller(&self, member: u32) -> u32 {
-        self.spatial
-            .get(self.segments.members(SpatialSegment::Sellers) + member)
-    }
-
-    pub fn cell_start(&self, cell: u32) -> u32 {
-        self.spatial.get(cell)
-    }
-
-    pub fn cell_end(&self, cell: u32) -> u32 {
-        self.spatial.get(cell + 1)
-    }
-
     pub fn firm_count(&self) -> u32 {
         self.spatial.get(self.segments.total(SpatialSegment::Firms))
     }
@@ -342,41 +245,6 @@ impl SpatialView {
 
     pub fn cells(&self) -> u32 {
         self.segments.cells()
-    }
-
-    pub fn discovery_quote(&self, block: u32) -> u32 {
-        self.spatial.get(self.segments.discovery() + block)
-    }
-}
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub struct QueryTiles {
-    spatial: Words,
-    members: u32,
-    actors: u32,
-}
-
-#[cube]
-impl QueryTiles {
-    pub fn new(spatial: &Words, config: &EconomyConfig) -> QueryTiles {
-        QueryTiles {
-            spatial: spatial.clone(),
-            members: config.query_members(),
-            actors: config.actors,
-        }
-    }
-
-    pub fn start(&self, tile: u32) -> u32 {
-        self.spatial.get(self.members + self.actors + tile)
-    }
-
-    pub fn end(&self, tile: u32) -> u32 {
-        self.spatial.get(self.members + self.actors + tile + 1)
-    }
-
-    pub fn member(&self, slot: u32) -> u32 {
-        self.spatial.get(self.members + slot)
     }
 }
 
@@ -410,7 +278,6 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use bad_econ_compute::gpu::batch::{self, RecordTiles};
-    use bad_econ_compute::parallel::scatter::{ScatterGroups, scatter_words};
     use bad_econ_compute::storage::tiles::{Row, RowMut};
     use bad_econ_compute::{
         system,
@@ -440,10 +307,8 @@ mod tests {
                     );
                     result.set_number(2usize, segments.segment(SpatialSegment::Actors));
                     result.set_number(3usize, segments.segment(SpatialSegment::Firms));
-                    result.set_number(4usize, segments.discovery());
-                    result.set_number(5usize, segments.query_members());
-                    result.set_number(6usize, segments.query_offsets());
-                    result.set_number(7usize, scatter_words(actors, case.number(5usize)));
+                    result.set_number(4usize, segments.query_members());
+                    result.set_number(5usize, segments.query_offsets());
                 }
             }
         }
@@ -453,14 +318,14 @@ mod tests {
     fn kernel_layout_formulas_match_their_host_twins_on_gpu() -> Result<()> {
         let device = bad_econ_compute::testing::device(64)?;
         let cases = [
-            [1, 1, 0, 0, 0, 0],
-            [1, 4096, 4095, 17, 1, 1],
-            [8, 125, 999, 1, 4097, 513],
-            [16, 64, 1023, 1023, 70_000, 900],
-            [128, 8, 1023, 512, 1025, 5000],
+            [1, 1, 0, 0, 0],
+            [1, 4096, 4095, 17, 1],
+            [8, 125, 999, 1, 4097],
+            [16, 64, 1023, 1023, 70_000],
+            [128, 8, 1023, 512, 1025],
         ];
-        let rows = batch::records::<_, [u32; 8], [u32; 6]>(&device, formula_probe, &cases)?;
-        let expected = cases.map(|[side, tile, x, y, actors, keys]| {
+        let rows = batch::records::<_, [u32; 6], [u32; 5]>(&device, formula_probe, &cases)?;
+        let expected = cases.map(|[side, tile, x, y, actors]| {
             let grid = SpatialGrid { side, tile };
             let layout = SpatialIndexLayout {
                 market: grid,
@@ -472,10 +337,8 @@ mod tests {
                 grid.cell(Position { x, y }),
                 layout.segment(SpatialSegment::Actors) as u32,
                 layout.segment(SpatialSegment::Firms) as u32,
-                layout.discovery() as u32,
                 layout.query_members() as u32,
                 layout.query_offsets() as u32,
-                ScatterGroups::words(actors as usize, keys as usize) as u32,
             ]
         });
         assert_eq!(rows, expected);

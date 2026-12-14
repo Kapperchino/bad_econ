@@ -1,5 +1,8 @@
-use crate::spatial::{CellEntry, CellIndex, SpatialGrid};
-use bad_econ_compute::Device;
+use crate::spatial::SpatialGrid;
+use bad_econ_compute::{
+    Device,
+    storage::segments::{Member, Segmented},
+};
 use bad_econ_core::operator::{Choice, Level, Places};
 use bad_econ_domain::{ActorRows, OccupiedGround, Position, State};
 use burn_wgpu::CubeTensor;
@@ -78,19 +81,16 @@ impl Clusters {
             side: self.side.div_ceil(reach),
             tile: reach,
         };
-        let entries = self
-            .places
-            .iter()
-            .enumerate()
-            .map(|(index, place)| CellEntry {
-                cell: grid.cell(Position {
+        let buckets = Segmented::grouped(
+            grid.cells() as usize,
+            self.places.iter().enumerate().map(|(index, place)| Member {
+                group: grid.cell(Position {
                     x: place.x,
                     y: place.y,
-                }),
-                actor: index as u32,
-            })
-            .collect::<Vec<_>>();
-        let buckets = CellIndex::new(grid.cells(), &entries);
+                }) as usize,
+                entry: index,
+            }),
+        );
         let standing = |index: usize| {
             (
                 self.places[index].rows,
@@ -106,8 +106,8 @@ impl Clusters {
             };
             around(place.y)
                 .flat_map(|row| around(place.x).map(move |column| row * grid.side + column))
-                .flat_map(|bucket| buckets.cell(bucket))
-                .map(|&other| other as usize)
+                .flat_map(|bucket| buckets.group(bucket as usize))
+                .copied()
                 .filter(|_| movers.include(place))
                 .filter(|&other| {
                     place.distance(self.places[other]) <= reach && standing(other) > standing(index)

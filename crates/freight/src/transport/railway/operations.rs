@@ -142,13 +142,8 @@ fn upkeep_reach(ledger: &Ledger<'_>, firm: u32, units: u32) -> u32 {
 
 #[cube]
 fn draw(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32, good: u32, amount: Ticks) {
-    let remaining = minus(
-        ledger.good_value(GoodAccount::Inventory, good, firm),
-        amount,
-    );
-    ledger.set_good(GoodAccount::Inventory, good, firm, remaining);
-    ledger.increase_good(control, GoodAccount::Used, good, firm, amount);
-    ledger.increase(control, Field::Used, firm, amount);
+    let stock = ledger.good_value(GoodAccount::Inventory, good, firm);
+    ledger.use_input(control, good, firm, stock, amount);
 }
 
 #[cube]

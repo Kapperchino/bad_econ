@@ -266,56 +266,33 @@ fn finish_route(network: &mut RailNetwork, route: &RouteRow, node: u32) {
     }
 }
 
-#[cube]
-pub(super) fn rebuild_routes(network: &mut RailNetwork, levels: &LedgerColumn, members: &Members) {
-    let invocation = members.item;
-    let nodes = network.nodes;
-    let pair = self::route_pair(&*network, invocation);
-    let carrier = pair / max(nodes, 1);
-    let dirty = self::carrier_dirty(&*network, carrier);
-    if invocation < network.route_rows && dirty {
-        let route = RouteRow {
-            row: invocation * nodes * RouteCell::WORDS as u32,
-            carrier,
-            origin: pair % nodes,
-        };
-        let row = route.row;
-        let incidence = self::incidence(&*network);
-        for node in 0..nodes {
-            self::reset_route(network, &route, node);
-        }
-        let mut remaining = u32::cast_from(nodes);
-        while remaining > 0 {
-            let mut nearest = RouteCandidate::none(nodes);
-            for node in 0..nodes {
-                nearest.consider(&network.routes, row_cell(row, node), node);
-            }
-            remaining = select(nearest.node < nodes, remaining - 1, 0);
-            if nearest.node < nodes {
-                self::settle_route(network, row, nearest.node);
-                let incident = self::incident_segments(&*network, incidence, nearest.node);
-                for entry in incident.start..incident.end {
-                    let edge = self::table_entry(&*network, entry);
-                    let from = self::segment(&*network, edge, SegmentRecord::FROM);
-                    let to = self::segment(&*network, edge, SegmentRecord::TO);
-                    self::relax_route(network, levels, &route, &nearest, edge, from, to);
-                }
-            }
-        }
-        for node in 0..nodes {
-            self::finish_route(network, &route, node);
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum RouteSweep {
+    Serial,
+    Planes,
+}
+
+impl RouteSweep {
+    const fn lanes(self) -> u32 {
+        match self {
+            Self::Serial => 1,
+            Self::Planes => ROUTE_PLANE,
         }
     }
 }
 
 #[cube]
-pub(super) fn rebuild_routes_plane(
+pub(super) fn rebuild_routes(
     network: &mut RailNetwork,
     levels: &LedgerColumn,
     members: &Members,
+    #[comptime] sweep: RouteSweep,
 ) {
-    let invocation = members.item / comptime!(ROUTE_PLANE);
-    let lane = UNIT_POS_PLANE;
+    let invocation = members.item / comptime!(sweep.lanes());
+    let lane = match comptime!(sweep) {
+        RouteSweep::Serial => 0u32,
+        RouteSweep::Planes => UNIT_POS_PLANE,
+    };
     let nodes = network.nodes;
     let pair = self::route_pair(&*network, invocation);
     let carrier = pair / max(nodes, 1);
@@ -331,7 +308,7 @@ pub(super) fn rebuild_routes_plane(
         let mut owned = lane;
         while owned < nodes {
             self::reset_route(network, &route, owned);
-            owned += comptime!(ROUTE_PLANE);
+            owned += comptime!(sweep.lanes());
         }
         let mut remaining = u32::cast_from(nodes);
         while remaining > 0 {
@@ -339,12 +316,15 @@ pub(super) fn rebuild_routes_plane(
             let mut node = lane;
             while node < nodes {
                 candidate.consider(&network.routes, row_cell(row, node), node);
-                node += comptime!(ROUTE_PLANE);
+                node += comptime!(sweep.lanes());
             }
-            let nearest = candidate.plane_nearest();
+            let nearest = match comptime!(sweep) {
+                RouteSweep::Serial => candidate,
+                RouteSweep::Planes => candidate.plane_nearest(),
+            };
             remaining = select(nearest.node < nodes, remaining - 1, 0);
             if nearest.node < nodes {
-                if nearest.node % comptime!(ROUTE_PLANE) == lane {
+                if nearest.node % comptime!(sweep.lanes()) == lane {
                     self::settle_route(network, row, nearest.node);
                 }
                 let incident = self::incident_segments(&*network, incidence, nearest.node);
@@ -353,17 +333,20 @@ pub(super) fn rebuild_routes_plane(
                     let from = self::segment(&*network, edge, SegmentRecord::FROM);
                     let to = self::segment(&*network, edge, SegmentRecord::TO);
                     let target = select(from == nearest.node, to, from);
-                    if target % comptime!(ROUTE_PLANE) == lane {
+                    if target % comptime!(sweep.lanes()) == lane {
                         self::relax_route(network, levels, &route, &nearest, edge, from, to);
                     }
                 }
             }
         }
-        sync_plane_storage();
+        match comptime!(sweep) {
+            RouteSweep::Serial => (),
+            RouteSweep::Planes => sync_plane_storage(),
+        }
         let mut node = lane;
         while node < nodes {
             self::finish_route(network, &route, node);
-            node += comptime!(ROUTE_PLANE);
+            node += comptime!(sweep.lanes());
         }
     }
 }
@@ -576,44 +559,6 @@ pub fn station_distance(network: &RailNetwork, actors: &ActorTable, actor: u32, 
     let nx = network.stations.get(node * 2);
     let ny = network.stations.get(node * 2 + 1);
     max(x, nx) - min(x, nx) + max(y, ny) - min(y, ny)
-}
-
-#[cube]
-pub(super) fn refresh_inbound(network: &mut RailNetwork, ring: u32, members: &Members) {
-    let destination = members.item;
-    let nodes = network.nodes;
-    if destination < nodes && self::quotes_stale(&*network) {
-        let mut origin = 0u32;
-        let mut connected = false;
-        while origin < nodes && !connected {
-            let last = (origin * nodes + destination + 1) * ring - 1;
-            connected = network.quotes.get(last) < network.company_count;
-            origin += 1;
-        }
-        network.quotes.set(
-            QuoteTable::new(nodes, ring).inbound(destination),
-            u32::cast_from(connected),
-        );
-    }
-}
-
-#[cube]
-pub(crate) fn serves_buyer(network: &RailNetwork, buyer: u32, ring: u32) -> bool {
-    let mut available = false;
-    if self::has_routes(network) {
-        available = true;
-        match comptime!(network.indexing) {
-            RouteStorage::Indexed => {
-                let node = self::station_access(network, buyer, StationAccess::STATION);
-                available = network
-                    .quotes
-                    .get(QuoteTable::new(network.nodes, ring).inbound(node))
-                    != 0;
-            }
-            RouteStorage::Dense => (),
-        }
-    }
-    available
 }
 
 #[cube]

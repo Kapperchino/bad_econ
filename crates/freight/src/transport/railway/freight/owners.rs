@@ -17,7 +17,7 @@ pub(super) fn fold_freight_claims(
 ) {
     let settlement = FreightSettlement::open(books, control, market);
     if settlement.enabled() {
-        ShareFold::new(&settlement, SharePhase::Claims).run(SharePhase::Claims, &members);
+        ShareFold::new(&settlement, SharePhase::Claims).run(&members);
     }
 }
 
@@ -30,7 +30,7 @@ pub(super) fn fold_freight_commits(
 ) {
     let settlement = FreightSettlement::open(books, control, market);
     if settlement.enabled() {
-        ShareFold::new(&settlement, SharePhase::Commit).run(SharePhase::Commit, &members);
+        ShareFold::new(&settlement, SharePhase::Commit).run(&members);
     }
 }
 
@@ -72,14 +72,13 @@ impl ShareTotal {
 
     fn load(words: &Words, offset: u32) -> ShareTotal {
         ShareTotal {
-            value: ticks(words.get(offset), words.get(offset + 1)),
+            value: words.amount(offset),
             overflow: words.get(offset + 2),
         }
     }
 
     fn store(&self, words: &mut Words, offset: u32) {
-        words.set(offset, self.value.extract(LOW_WORD));
-        words.set(offset + 1, self.value.extract(HIGH_WORD));
+        words.set_amount(offset, self.value);
         words.set(offset + 2, self.overflow);
     }
 }
@@ -111,6 +110,17 @@ struct ShareTotals {
     primary: ShareTotal,
     secondary: ShareTotal,
     count: u32,
+}
+
+#[cube]
+impl ShareTotals {
+    fn empty() -> ShareTotals {
+        ShareTotals {
+            primary: ShareTotal::empty(),
+            secondary: ShareTotal::empty(),
+            count: 0u32,
+        }
+    }
 }
 
 #[derive(CubeType)]
@@ -240,11 +250,7 @@ impl ShareTable {
     }
 
     fn totals(&self, key: u32, active: u32) -> ShareTotals {
-        let mut totals = ShareTotals {
-            primary: ShareTotal::empty(),
-            secondary: ShareTotal::empty(),
-            count: 0u32,
-        };
+        let mut totals = ShareTotals::empty();
         let chunks = self.used_chunks(active);
         let mut chunk = 0u32;
         while chunk < chunks {
@@ -275,6 +281,8 @@ pub struct ShareFold<'a> {
     resources: ResourceTable,
     accounts: AccountTable,
     shares: ShareTable,
+    #[cube(comptime)]
+    phase: SharePhase,
 }
 
 #[cube]
@@ -292,10 +300,11 @@ impl<'a> ShareFold<'a> {
             resources: ResourceTable::of(input),
             accounts: AccountTable::of(input),
             shares: ShareTable::of(input),
+            phase,
         }
     }
 
-    pub(super) fn run(&mut self, #[comptime] phase: SharePhase, members: &Members) {
+    pub(super) fn run(&mut self, members: &Members) {
         let active = self.queue.active();
         let keys = ceildiv(max(self.shares.keys, 1), members.width);
         let shared = self.shares.shared(active, members) > 0;
@@ -303,10 +312,10 @@ impl<'a> ShareFold<'a> {
         let chunks = self.shares.used_chunks(active);
         let sellers = members.group >= keys && chunk < chunks;
         if shared && members.group < keys {
-            self.fold(phase, members.item, active);
+            self.fold(members.item, active);
         }
         if shared && sellers {
-            self.chunk_sellers(phase, chunk, active, members);
+            self.chunk_sellers(chunk, active, members);
         }
         if sellers {
             let span = self.shares.span(active);
@@ -314,7 +323,7 @@ impl<'a> ShareFold<'a> {
         }
     }
 
-    fn fold(&mut self, #[comptime] phase: SharePhase, key: u32, active: u32) {
+    fn fold(&mut self, key: u32, active: u32) {
         let regions = self.config.transport.rail.region_count;
         let kind = select(
             key < regions,
@@ -328,19 +337,19 @@ impl<'a> ShareFold<'a> {
         match kind {
             ShareKey::REGION => {
                 let totals = self.shares.totals(key, active);
-                self.settle_region(phase, key, &totals);
+                self.settle_region(key, &totals);
             }
             ShareKey::COMPANY => {
                 let totals = self.shares.totals(key, active);
-                self.settle_company(phase, key - regions, &totals);
+                self.settle_company(key - regions, &totals);
             }
             _ => {}
         }
     }
 
-    fn settle_region(&mut self, #[comptime] phase: SharePhase, record: u32, totals: &ShareTotals) {
+    fn settle_region(&mut self, record: u32, totals: &ShareTotals) {
         let resource = self.config.actors + record;
-        match comptime!(phase) {
+        match comptime!(self.phase) {
             SharePhase::Claims => {
                 self.resources.accrue_preferred(resource, &totals.primary);
                 self.resources.accrue_requested(resource, &totals.secondary);
@@ -353,13 +362,8 @@ impl<'a> ShareFold<'a> {
         }
     }
 
-    fn settle_company(
-        &mut self,
-        #[comptime] phase: SharePhase,
-        company: u32,
-        totals: &ShareTotals,
-    ) {
-        if comptime!(phase == SharePhase::Commit) {
+    fn settle_company(&mut self, company: u32, totals: &ShareTotals) {
+        if comptime!(self.phase == SharePhase::Commit) {
             let firm =
                 rail_network::company(&self.config.transport.rail, company, CompanyRecord::FIRM);
             self.accounts.accrue(
@@ -377,19 +381,16 @@ impl<'a> ShareFold<'a> {
         }
     }
 
-    fn chunk_sellers(
-        &mut self,
-        #[comptime] phase: SharePhase,
-        chunk: u32,
-        active: u32,
-        members: &Members,
-    ) {
+    fn chunk_sellers(&mut self, chunk: u32, active: u32, members: &Members) {
         let span = self.shares.span(active);
         let start = min(chunk * span, active);
         let end = min(start + span, active);
         let mut slot = start + members.unit;
         while slot < end {
-            self.seller_totals(phase, slot, active);
+            let seller = self.slot_seller(slot);
+            if self.seller_head(slot, seller) {
+                self.settle_seller(slot, seller, active);
+            }
             slot += members.width;
         }
     }
@@ -407,11 +408,7 @@ impl<'a> ShareFold<'a> {
     }
 
     fn claim_run(&self, start: u32, seller: u32, active: u32) -> ShareTotals {
-        let mut totals = ShareTotals {
-            primary: ShareTotal::empty(),
-            secondary: ShareTotal::empty(),
-            count: 0u32,
-        };
+        let mut totals = ShareTotals::empty();
         let mut slot = start;
         while self.seller_run(slot, seller, active) {
             let claim = self
@@ -448,14 +445,8 @@ impl<'a> ShareFold<'a> {
         totals
     }
 
-    fn settle_seller(
-        &mut self,
-        #[comptime] phase: SharePhase,
-        slot: u32,
-        seller: u32,
-        active: u32,
-    ) {
-        match comptime!(phase) {
+    fn settle_seller(&mut self, slot: u32, seller: u32, active: u32) {
+        match comptime!(self.phase) {
             SharePhase::Claims => {
                 let totals = self.claim_run(slot, seller, active);
                 self.resources.accrue_requested(seller, &totals.primary);
@@ -483,15 +474,6 @@ impl<'a> ShareFold<'a> {
                     &totals.used,
                     &mut self.control,
                 );
-            }
-        }
-    }
-
-    fn seller_totals(&mut self, #[comptime] phase: SharePhase, slot: u32, active: u32) {
-        if slot < active {
-            let seller = self.slot_seller(slot);
-            if self.seller_head(slot, seller) {
-                self.settle_seller(phase, slot, seller, active);
             }
         }
     }

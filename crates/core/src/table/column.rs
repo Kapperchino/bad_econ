@@ -2,7 +2,7 @@ use super::Domain;
 use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
     tiles::Words,
-    words::{Ticks, ticks},
+    words::Ticks,
 };
 use cubecl::prelude::*;
 
@@ -27,15 +27,11 @@ pub trait ColumnLoad: CubeType + Sized + 'static {
 #[cube]
 impl ColumnLoad for Ticks {
     fn load(words: &Words, at: u32) -> Ticks {
-        ticks(
-            words.get(at + comptime!(LOW_WORD as u32)),
-            words.get(at + comptime!(HIGH_WORD as u32)),
-        )
+        words.amount(at)
     }
 
     fn store(words: &mut Words, at: u32, value: Ticks) {
-        words.set(at + comptime!(LOW_WORD as u32), value.extract(LOW_WORD));
-        words.set(at + comptime!(HIGH_WORD as u32), value.extract(HIGH_WORD));
+        words.set_amount(at, value);
     }
 }
 

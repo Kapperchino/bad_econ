@@ -1,4 +1,4 @@
-use crate::Simulation;
+use crate::{Simulation, World};
 use anyhow::Result;
 use bad_econ_domain::ColumnIndex;
 use bad_econ_domain::network::{ColumnReader, Geometry, NetworkProbe, NetworkSample, Observation};
@@ -6,21 +6,19 @@ use bad_econ_economy::recovery::CopyDirection;
 use std::ops::Range;
 
 struct DeviceColumns<'a> {
-    simulation: &'a Simulation,
+    world: &'a World,
 }
 
 impl ColumnReader for DeviceColumns<'_> {
     fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
-        let world = &self.simulation.world;
-        world.read_column(column, rows)
+        self.world.read_column(column, rows)
     }
 
     fn portfolios(&mut self) -> Result<Vec<u32>> {
-        let world = &self.simulation.world;
-        world
+        self.world
             .economy
             .config
-            .commercial_history(&world.device, CopyDirection::Save)
+            .commercial_history(&self.world.device, CopyDirection::Save)
     }
 }
 
@@ -43,7 +41,9 @@ impl NetworkReport {
     pub fn observation(&self, simulation: &Simulation) -> Result<Observation> {
         let day = u32::try_from(simulation.snapshot.day)?;
         Observation::read(
-            &mut DeviceColumns { simulation },
+            &mut DeviceColumns {
+                world: &simulation.world,
+            },
             &simulation.world.metadata.actors,
             simulation.scenario().layout(),
             geometry(simulation),

@@ -3,7 +3,7 @@ use crate::{
     Device,
     capabilities::{PlaneOps, Platform, SIMDGROUP_WIDTH},
     gpu::tensor::{copy_contiguous, word_slice},
-    storage::tiles::{CellMut, Words},
+    storage::tiles::Words,
     system,
     system::{Config, Partitioning, Tiling, dispatch},
 };
@@ -14,52 +14,24 @@ use cubecl::tile::TileTensor;
 use std::ops::Range;
 const SNAPSHOT_LANES: u32 = 32;
 const LINE_WORDS: u32 = 4;
-pub(crate) const SNAPSHOT_PARTS: usize = 4;
+const SNAPSHOT_PARTS: usize = 4;
 pub const SNAPSHOT_BLOCK_WORDS: usize =
     SNAPSHOT_PARTS * SNAPSHOT_LANES as usize * LINE_WORDS as usize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 pub enum RingMaskState {
     Empty,
     Unknown,
 }
 
 pub fn reset_ring_mask(device: &Device, mask: &CubeTensor, state: RingMaskState) {
-    let blocks = mask.meta.num_elements();
-    dispatch::<_, RingMaskTiles>(
-        device,
-        reset_mask_blocks,
-        Tiling::over(BLOCK, blocks, device.workgroup()),
-        |binder| RingMaskTilesLaunch {
-            mask: binder.bind(mask, &[BLOCK], &[blocks]),
-            count: blocks as u32,
-            state,
+    device.fill(
+        mask,
+        match state {
+            RingMaskState::Empty => 0,
+            RingMaskState::Unknown => 1,
         },
     );
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct RingMaskTiles {
-    mask: TileTensor<'static>,
-    count: u32,
-    #[cube(comptime)]
-    state: RingMaskState,
-}
-
-#[system(raw)]
-fn reset_mask_blocks(input: Config<RingMaskTiles>, space: &Partitioning) {
-    let mut input = input.value;
-    let mask = input.mask.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if (unit.origin(BLOCK) as u32) < input.count {
-                CellMut::of(mask.at(&unit)).set(comptime!(match input.state {
-                    RingMaskState::Empty => 0u32,
-                    RingMaskState::Unknown => 1u32,
-                }));
-            }
-        }
-    }
 }
 
 #[derive(Clone, Default)]
@@ -200,6 +172,9 @@ impl SnapshotCopy {
         ring_end: usize,
         group_offset: usize,
     ) {
+        let total = source.meta.num_elements();
+        let first = ring_start.next_multiple_of(SNAPSHOT_BLOCK_WORDS);
+        let past = ring_end.min(total) / SNAPSHOT_BLOCK_WORDS * SNAPSHOT_BLOCK_WORDS;
         let hardware = &device.client.properties().hardware;
         let workgroup = match (
             hardware.max_units_per_cube >= 1024,
@@ -211,15 +186,11 @@ impl SnapshotCopy {
         match self {
             Self::Full => copy_contiguous(device, source, target),
             Self::Sparse(masks)
-                if device.capabilities.platform == Platform::MetalSimdgroups
-                    && ring_start.div_ceil(SNAPSHOT_BLOCK_WORDS)
-                        < ring_end.min(source.meta.num_elements()) / SNAPSHOT_BLOCK_WORDS =>
+                if device.capabilities.platform == Platform::MetalSimdgroups && first < past =>
             {
-                let first = ring_start.next_multiple_of(SNAPSHOT_BLOCK_WORDS);
-                let past = ring_end.min(source.meta.num_elements()) / SNAPSHOT_BLOCK_WORDS
-                    * SNAPSHOT_BLOCK_WORDS;
-                let groups = (past - first) / SNAPSHOT_BLOCK_WORDS;
-                for (start, end) in [(0, first), (past, source.meta.num_elements())] {
+                let words = past - first;
+                let groups = words / SNAPSHOT_BLOCK_WORDS;
+                for (start, end) in [(0, first), (past, total)] {
                     if start < end {
                         self.save_range(
                             device,
@@ -231,7 +202,6 @@ impl SnapshotCopy {
                         );
                     }
                 }
-                let words = past - first;
                 let blocks = masks.nonzero.meta.num_elements();
                 let units = groups.next_multiple_of(RING_WIDTH as usize);
                 dispatch::<_, RingBlockTiles>(
@@ -250,16 +220,24 @@ impl SnapshotCopy {
                     },
                 );
             }
-            Self::Sparse(masks) => SparseSave {
-                source,
-                target,
-                nonzero: &masks.nonzero,
-                current: &masks.current,
-                ring_start,
-                ring_end,
-                group_offset,
+            Self::Sparse(masks) => {
+                let groups = total.div_ceil(SNAPSHOT_BLOCK_WORDS);
+                SparseSave {
+                    source,
+                    target,
+                    nonzero: &masks.nonzero,
+                    current: &masks.current,
+                    ring_start,
+                    ring_end,
+                    group_offset,
+                }
+                .launch(
+                    device,
+                    workgroup,
+                    groups * SNAPSHOT_LANES as usize,
+                    groups,
+                );
             }
-            .launch(device, workgroup),
         }
     }
 }
@@ -277,23 +255,7 @@ struct SparseSave<'a> {
 }
 
 impl SparseSave<'_> {
-    fn groups(&self) -> usize {
-        self.source
-            .meta
-            .num_elements()
-            .div_ceil(SNAPSHOT_BLOCK_WORDS)
-    }
-
-    fn launch(&self, device: &Device, workgroup: u32) {
-        self.launch_units(
-            device,
-            workgroup,
-            self.groups() * SNAPSHOT_LANES as usize,
-            self.groups(),
-        );
-    }
-
-    fn launch_units(&self, device: &Device, workgroup: u32, units: usize, groups: usize) {
+    fn launch(&self, device: &Device, workgroup: u32, units: usize, groups: usize) {
         let words = self.source.meta.num_elements();
         let blocks = self.nonzero.meta.num_elements();
         dispatch::<_, SnapshotTiles>(
@@ -312,7 +274,7 @@ impl SparseSave<'_> {
                 ring_start: self.ring_start as u32,
                 ring_end: self.ring_end as u32,
                 group_offset: self.group_offset as u32,
-                parts: SNAPSHOT_PARTS as u32,
+
                 range: match self.ring_start < self.ring_end {
                     true => SnapshotRange::Ring,
                     false => SnapshotRange::Unobserved,
@@ -339,8 +301,6 @@ struct SnapshotTiles {
     ring_start: u32,
     ring_end: u32,
     group_offset: u32,
-    #[cube(comptime)]
-    parts: u32,
     #[cube(comptime)]
     range: SnapshotRange,
 }
@@ -389,22 +349,12 @@ impl SnapshotLine {
 fn observed_zero(input: &SnapshotTiles, current: &Words, block: u32, mask: u32) -> bool {
     match comptime!(input.range) {
         SnapshotRange::Ring => {
-            let width = comptime!(input.parts) * SNAPSHOT_LANES * LINE_WORDS;
+            let width = comptime!(SNAPSHOT_BLOCK_WORDS as u32);
             let start = block * width;
             start >= input.ring_start && start + width <= input.ring_end && current.get(mask) == 0
         }
         SnapshotRange::Unobserved => false,
     }
-}
-
-#[cube]
-fn plane_block_any(local: u32) -> bool {
-    plane_any(local != 0)
-}
-
-#[cube]
-fn plane_blocks_unaligned() -> bool {
-    PLANE_DIM != SNAPSHOT_LANES
 }
 
 #[system(raw)]
@@ -423,12 +373,12 @@ fn save_changed_blocks(input: Config<SnapshotTiles>, space: &Partitioning) {
                 let mask = input.group_offset + block;
                 let previous = nonzero.get(mask);
                 let zeroed = observed_zero(&input, &current, block, mask);
-                if plane_blocks_unaligned() || !zeroed || previous > 0 {
+                if PLANE_DIM != SNAPSHOT_LANES || !zeroed || previous > 0 {
                     let mut local = 0u32;
                     #[unroll]
-                    for part in 0..comptime!(input.parts) {
-                        let line = block * (comptime!(input.parts) * SNAPSHOT_LANES)
-                            + part * SNAPSHOT_LANES
+                    for part in 0..comptime!(SNAPSHOT_PARTS as u32) {
+                        let line = (block * comptime!(SNAPSHOT_PARTS as u32) + part)
+                            * SNAPSHOT_LANES
                             + lane;
                         if line * LINE_WORDS < input.words && (!zeroed || previous > 0) {
                             let mut value = SnapshotLine::empty();
@@ -442,7 +392,7 @@ fn save_changed_blocks(input: Config<SnapshotTiles>, space: &Partitioning) {
                             }
                         }
                     }
-                    let present = plane_block_any(local);
+                    let present = plane_any(local != 0);
                     if lane == 0 {
                         nonzero.set(mask, u32::cast_from(present));
                     }
@@ -627,7 +577,7 @@ mod tests {
             ring_end: 0,
             group_offset: 0,
         }
-        .launch_units(&device, 32, 64, 1);
+        .launch(&device, 32, 64, 1);
         assert_eq!(
             device.read_range(&target, 0, group_words)?,
             vec![17; group_words],

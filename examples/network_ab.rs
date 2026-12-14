@@ -23,6 +23,28 @@ struct Arguments {
     goods: Vec<String>,
 }
 
+const FLOWS: [&str; 7] = [
+    "produced",
+    "resold",
+    "final_made",
+    "final_resold",
+    "stock_makers",
+    "stock_resellers",
+    "unmet",
+];
+const GAPS: [&str; 3] = ["median_excess_ppm", "violation_ppm", "slope_ppm"];
+const POSITIONS: [&str; 3] = ["trial", "trading", "liquidating"];
+const TIERS: [&str; 5] = ["direct", "one", "two", "deeper", "unreached"];
+const SHOPPING: [&str; 3] = ["mean_distance", "p90_distance", "reseller_ppm"];
+const STRUCTURE: [&str; 6] = [
+    "churn_ppm",
+    "new_ppm",
+    "hub_overlap_ppm",
+    "degree_gini_ppm",
+    "coverage_ppm",
+    "active",
+];
+
 #[derive(Default)]
 struct Totals {
     sums: BTreeMap<String, f64>,
@@ -35,22 +57,49 @@ impl Totals {
         *self.counts.entry(key).or_default() += 1.0;
     }
 
+    fn record(&mut self, prefix: &str, values: &Value, fields: &[&str]) {
+        fields.iter().for_each(|&field| {
+            if let Some(value) = values[field].as_f64() {
+                self.add(format!("{prefix}.{field}"), value);
+            }
+        });
+    }
+
+    fn sample(&mut self, sample: &Value) {
+        Good::ALL.into_iter().enumerate().for_each(|(index, good)| {
+            let flow = &sample["goods"][index];
+            let tiers = &sample["structure"]["tiers"][index];
+            self.record(&format!("{good:?}"), flow, &FLOWS);
+            self.record(&format!("{good:?}.gaps"), &flow["gaps"], &GAPS);
+            self.record(
+                &format!("{good:?}.positions"),
+                &flow["positions"],
+                &POSITIONS,
+            );
+            self.record(&format!("{good:?}.tiers"), tiers, &TIERS);
+        });
+        self.record("shopping", &sample["shopping"], &SHOPPING);
+        self.record("structure", &sample["structure"], &STRUCTURE);
+        sample["structure"]["margins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .for_each(|(bin, margin)| {
+                let sellers = margin["sellers"].as_f64().unwrap_or(0.0);
+                let median = margin["median_margin_ppm"].as_f64().unwrap_or(0.0);
+                self.add(format!("margins.{bin}.sellers"), sellers);
+                self.add(format!("margins.{bin}.weighted"), sellers * median);
+            });
+    }
+
     fn sum(&self, key: &str) -> f64 {
         self.sums.get(key).copied().unwrap_or(0.0)
     }
 
     fn mean(&self, key: &str) -> Option<f64> {
-        self.counts
-            .get(key)
-            .filter(|count| **count > 0.0)
-            .map(|count| self.sum(key) / count)
+        self.counts.get(key).map(|count| self.sum(key) / count)
     }
-}
-
-fn number(value: &Value, path: &[&str]) -> Option<f64> {
-    path.iter()
-        .try_fold(value, |value, key| value.get(*key))
-        .and_then(Value::as_f64)
 }
 
 fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
@@ -62,89 +111,14 @@ fn read(path: &Path, from: u64, to: u64) -> Result<Totals> {
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     text.lines()
         .filter(|line| !line.is_empty())
-        .map(|line| serde_json::from_str::<Value>(line).map_err(anyhow::Error::from))
-        .filter(|sample| {
-            sample.as_ref().map_or(true, |sample| {
-                number(sample, &["day"]).is_some_and(|day| day >= from as f64 && day <= to as f64)
-            })
-        })
-        .try_fold(Totals::default(), |mut totals, sample| {
-            let sample = sample?;
-            Good::ALL.into_iter().enumerate().for_each(|(index, good)| {
-                let flow = &sample["goods"][index];
-                [
-                    "produced",
-                    "resold",
-                    "final_made",
-                    "final_resold",
-                    "stock_makers",
-                    "stock_resellers",
-                    "unmet",
-                ]
-                .into_iter()
-                .for_each(|field| {
-                    totals.add(
-                        format!("{good:?}.{field}"),
-                        number(flow, &[field]).unwrap_or(0.0),
-                    );
-                });
-                ["median_excess_ppm", "violation_ppm", "slope_ppm"]
-                    .into_iter()
-                    .for_each(|field| {
-                        number(flow, &["gaps", field])
-                            .into_iter()
-                            .for_each(|value| totals.add(format!("{good:?}.gaps.{field}"), value));
-                    });
-                ["absent", "trial", "trading", "liquidating"]
-                    .into_iter()
-                    .for_each(|field| {
-                        number(flow, &["positions", field])
-                            .into_iter()
-                            .for_each(|value| {
-                                totals.add(format!("{good:?}.positions.{field}"), value)
-                            });
-                    });
-                let tiers = &sample["structure"]["tiers"][index];
-                ["direct", "one", "two", "deeper", "unreached"]
-                    .into_iter()
-                    .for_each(|field| {
-                        number(tiers, &[field])
-                            .into_iter()
-                            .for_each(|value| totals.add(format!("{good:?}.tiers.{field}"), value));
-                    });
-            });
-            ["mean_distance", "p90_distance", "reseller_ppm"]
-                .into_iter()
-                .for_each(|field| {
-                    number(&sample, &["shopping", field])
-                        .into_iter()
-                        .for_each(|value| totals.add(format!("shopping.{field}"), value));
-                });
-            [
-                "churn_ppm",
-                "new_ppm",
-                "hub_overlap_ppm",
-                "degree_gini_ppm",
-                "coverage_ppm",
-                "active",
-            ]
-            .into_iter()
-            .for_each(|field| {
-                number(&sample, &["structure", field])
-                    .into_iter()
-                    .for_each(|value| totals.add(format!("structure.{field}"), value));
-            });
-            sample["structure"]["margins"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .for_each(|(bin, margin)| {
-                    let sellers = number(margin, &["sellers"]).unwrap_or(0.0);
-                    let median = number(margin, &["median_margin_ppm"]).unwrap_or(0.0);
-                    totals.add(format!("margins.{bin}.sellers"), sellers);
-                    totals.add(format!("margins.{bin}.weighted"), sellers * median);
-                });
+        .try_fold(Totals::default(), |mut totals, line| {
+            let sample = serde_json::from_str::<Value>(line)?;
+            if sample["day"]
+                .as_u64()
+                .is_some_and(|day| (from..=to).contains(&day))
+            {
+                totals.sample(&sample);
+            }
             Ok(totals)
         })
 }
@@ -153,79 +127,50 @@ fn metrics(totals: &Totals, goods: &[Good]) -> Vec<(String, Option<f64>)> {
     let per_good = goods.iter().flat_map(|good| {
         let key = |field: &str| format!("{good:?}.{field}");
         let sum = |field: &str| totals.sum(&key(field));
-        let tiers = ["direct", "one", "two", "deeper", "unreached"];
-        let tier_total = tiers
-            .iter()
-            .map(|tier| sum(&format!("tiers.{tier}")))
-            .sum::<f64>();
-        [
+        let tiers = TIERS.map(|tier| sum(&format!("tiers.{tier}")));
+        let tier_total = tiers.iter().sum::<f64>();
+        let ratios = [
+            ("resale_multiplier", sum("resold"), sum("produced")),
             (
-                key("resale_multiplier"),
-                ratio(sum("resold"), sum("produced")),
+                "middleman_share",
+                sum("final_resold"),
+                sum("final_resold") + sum("final_made"),
             ),
+            ("flow_depth", sum("resold"), sum("final_resold")),
             (
-                key("middleman_share"),
-                ratio(sum("final_resold"), sum("final_resold") + sum("final_made")),
+                "reseller_stock_share",
+                sum("stock_resellers"),
+                sum("stock_resellers") + sum("stock_makers"),
             ),
-            (key("flow_depth"), ratio(sum("resold"), sum("final_resold"))),
-            (
-                key("reseller_stock_share"),
-                ratio(
-                    sum("stock_resellers"),
-                    sum("stock_resellers") + sum("stock_makers"),
-                ),
-            ),
-            (key("unmet_per_resold"), ratio(sum("unmet"), sum("resold"))),
-            (
-                key("gap_excess_ppm"),
-                totals.mean(&key("gaps.median_excess_ppm")),
-            ),
-            (
-                key("gap_violation_ppm"),
-                totals.mean(&key("gaps.violation_ppm")),
-            ),
-            (key("gap_slope_ppm"), totals.mean(&key("gaps.slope_ppm"))),
-            (key("trial_positions"), totals.mean(&key("positions.trial"))),
-            (
-                key("trading_positions"),
-                totals.mean(&key("positions.trading")),
-            ),
-            (
-                key("liquidating_positions"),
-                totals.mean(&key("positions.liquidating")),
-            ),
+            ("unmet_per_resold", sum("unmet"), sum("resold")),
         ]
-        .into_iter()
-        .chain(tiers.into_iter().map(move |tier| {
-            (
-                key(&format!("tier_{tier}_share")),
-                ratio(sum(&format!("tiers.{tier}")), tier_total),
-            )
-        }))
-        .collect::<Vec<_>>()
+        .map(|(name, part, whole)| (key(name), ratio(part, whole)));
+        let means = [
+            ("gap_excess_ppm", "gaps.median_excess_ppm"),
+            ("gap_violation_ppm", "gaps.violation_ppm"),
+            ("gap_slope_ppm", "gaps.slope_ppm"),
+            ("trial_positions", "positions.trial"),
+            ("trading_positions", "positions.trading"),
+            ("liquidating_positions", "positions.liquidating"),
+        ]
+        .map(|(name, field)| (key(name), totals.mean(&key(field))));
+        let shares = TIERS
+            .into_iter()
+            .zip(tiers)
+            .map(|(tier, count)| (key(&format!("tier_{tier}_share")), ratio(count, tier_total)));
+        ratios
+            .into_iter()
+            .chain(means)
+            .chain(shares)
+            .collect::<Vec<_>>()
     });
-    let structure = [
-        "churn_ppm",
-        "new_ppm",
-        "hub_overlap_ppm",
-        "degree_gini_ppm",
-        "coverage_ppm",
-        "active",
-    ]
-    .into_iter()
-    .map(|field| {
-        (
-            format!("structure.{field}"),
-            totals.mean(&format!("structure.{field}")),
-        )
-    });
-    let shopping = ["mean_distance", "p90_distance", "reseller_ppm"]
+    let averages = STRUCTURE
+        .map(|field| format!("structure.{field}"))
         .into_iter()
-        .map(|field| {
-            (
-                format!("shopping.{field}"),
-                totals.mean(&format!("shopping.{field}")),
-            )
+        .chain(SHOPPING.map(|field| format!("shopping.{field}")))
+        .map(|key| {
+            let mean = totals.mean(&key);
+            (key, mean)
         });
     let margins = (0..5).map(|bin| {
         (
@@ -236,16 +181,13 @@ fn metrics(totals: &Totals, goods: &[Good]) -> Vec<(String, Option<f64>)> {
             ),
         )
     });
-    per_good
-        .chain(structure)
-        .chain(shopping)
-        .chain(margins)
-        .collect()
+    per_good.chain(averages).chain(margins).collect()
 }
 
-fn median(values: &mut [f64]) -> Option<f64> {
+fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let mut values = values.collect::<Vec<_>>();
     values.sort_by(f64::total_cmp);
-    (!values.is_empty()).then(|| values[values.len() / 2])
+    values.get(values.len() / 2).copied()
 }
 
 fn render(value: Option<f64>) -> String {
@@ -267,43 +209,25 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow!("unknown good {name}"))
         })
         .collect::<Result<Vec<_>>>()?;
+    let load = |path: &PathBuf| -> Result<_> {
+        Ok(metrics(&read(path, arguments.from, arguments.to)?, &goods))
+    };
     let pairs = arguments
         .baseline
         .iter()
         .zip(&arguments.candidate)
-        .map(|(baseline, candidate)| {
-            Ok((
-                metrics(&read(baseline, arguments.from, arguments.to)?, &goods),
-                metrics(&read(candidate, arguments.from, arguments.to)?, &goods),
-            ))
-        })
+        .map(|(baseline, candidate)| Ok((load(baseline)?, load(candidate)?)))
         .collect::<Result<Vec<_>>>()?;
-    let names = pairs
-        .first()
-        .map(|(baseline, _)| {
-            baseline
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     println!(
         "metric\tbaseline_median\tcandidate_median\tdiff_median\tup\tdown\tper_run(baseline→candidate)"
     );
-    names.iter().enumerate().for_each(|(index, name)| {
+    let names = pairs.first().into_iter().flat_map(|(baseline, _)| baseline);
+    names.enumerate().for_each(|(index, (name, _))| {
         let values = pairs
             .iter()
             .map(|(baseline, candidate)| (baseline[index].1, candidate[index].1))
             .collect::<Vec<_>>();
-        let mut before = values
-            .iter()
-            .filter_map(|(value, _)| *value)
-            .collect::<Vec<_>>();
-        let mut after = values
-            .iter()
-            .filter_map(|(_, value)| *value)
-            .collect::<Vec<_>>();
-        let mut diffs = values
+        let diffs = values
             .iter()
             .filter_map(|(baseline, candidate)| Some(candidate.as_ref()? - baseline.as_ref()?))
             .collect::<Vec<_>>();
@@ -316,9 +240,9 @@ fn main() -> Result<()> {
             .join(" ");
         println!(
             "{name}\t{}\t{}\t{}\t{up}\t{down}\t{runs}",
-            render(median(&mut before)),
-            render(median(&mut after)),
-            render(median(&mut diffs)),
+            render(median(values.iter().filter_map(|(value, _)| *value))),
+            render(median(values.iter().filter_map(|(_, value)| *value))),
+            render(median(diffs.iter().copied())),
         );
     });
     Ok(())

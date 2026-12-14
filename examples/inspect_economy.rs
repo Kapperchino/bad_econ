@@ -111,9 +111,12 @@ fn household_summaries(
     state: &State,
     members: &BTreeMap<Identity, u64>,
     classify: impl Fn(usize, Identity) -> HouseholdClass,
-) -> Vec<HouseholdSummary> {
-    let mut households = std::array::from_fn::<_, 5, _>(|_| Accounts::default());
-    let mut balances = std::array::from_fn::<_, 5, _>(|_| Vec::new());
+) -> [HouseholdSummary; 5] {
+    let mut households = HouseholdClass::ALL.map(|class| HouseholdSummary {
+        class,
+        accounts: Accounts::default(),
+    });
+    let mut balances = HouseholdClass::ALL.map(|_| Vec::new());
     for (index, actor) in state
         .actors
         .iter()
@@ -121,7 +124,7 @@ fn household_summaries(
         .filter(|(_, actor)| actor.kind.is_household())
     {
         let group = classify(index, actor.identity) as usize;
-        let summary = &mut households[group];
+        let summary = &mut households[group].accounts;
         summary.count += 1;
         let living = members.get(&actor.identity).copied().unwrap_or(0);
         let cash = state.get(Field::Cash, index);
@@ -148,16 +151,12 @@ fn household_summaries(
         summary.heating_need += state.get(Field::HeatingNeed, index);
         summary.heating_served += state.get(Field::HeatingServed, index);
     }
-    for (summary, balances) in households.iter_mut().zip(&mut balances) {
+    for (HouseholdSummary { accounts, .. }, balances) in households.iter_mut().zip(&mut balances) {
         balances.sort_unstable();
-        summary.cash_median = balances.get(balances.len() / 2).copied().unwrap_or(0);
-        summary.cash_p90 = balances.get(balances.len() * 9 / 10).copied().unwrap_or(0);
+        accounts.cash_median = balances.get(balances.len() / 2).copied().unwrap_or(0);
+        accounts.cash_p90 = balances.get(balances.len() * 9 / 10).copied().unwrap_or(0);
     }
-    HouseholdClass::ALL
-        .into_iter()
-        .zip(households)
-        .map(|(class, accounts)| HouseholdSummary { class, accounts })
-        .collect()
+    households
 }
 
 struct InitialCohorts {
@@ -277,8 +276,8 @@ fn industries(state: &State) -> [Industry; Good::COUNT] {
 struct DayInspection<'a> {
     day: u32,
     snapshot: &'a ObservationSnapshot,
-    households: Vec<HouseholdSummary>,
-    initial_households: Vec<HouseholdSummary>,
+    households: [HouseholdSummary; 5],
+    initial_households: [HouseholdSummary; 5],
     initial_people: [PeopleCohort; 5],
     industries: [Industry; Good::COUNT],
 }

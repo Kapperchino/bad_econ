@@ -1,5 +1,6 @@
-use super::{kernels::*, read_record, tables::*};
+use super::{column_sums, kernels::*, read_record, tables::*};
 use anyhow::{Context, Result};
+use bad_econ_agents::households::freezing_need;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::{
     storage::{
@@ -24,6 +25,8 @@ use bad_econ_world::{
     state::*,
     tables::actor,
 };
+use burn_wgpu::CubeTensor;
+use cubecl::prelude::*;
 
 tick_layout!(
     struct CohortTotals {
@@ -52,9 +55,6 @@ const OWNERS: usize = CohortTotals::OCCUPATIONS as usize + Occupation::Owner as 
 const UNEMPLOYED: usize = CohortTotals::OCCUPATIONS as usize + Occupation::Unemployed as usize;
 const DEPENDENT_OCCUPATION: usize =
     CohortTotals::OCCUPATIONS as usize + Occupation::Dependent as usize;
-const OTHER_ADULTS: usize = CohortTotals::OCCUPATIONS as usize + Occupation::OtherAdult as usize;
-use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 #[cube]
 fn events(count: u32, probability: u64, seed: u32, stream: u32) -> u32 {
@@ -115,23 +115,11 @@ pub(super) fn advance(
         let fatigue = ledger.number(Field::Fatigue, row);
         let mut occupational = 0u64;
         if employer > 0 && paid > 0 {
-            let firm = employer - 1;
-            let good = actors.kind(firm).bits();
             let shift = ledger.number(Field::Hours, row) / paid;
-            occupational = native(
-                OccupationalExposure {
-                    minutes: shift,
-                    condition: ledger.number(Field::EquipmentCondition, firm),
-                    safety: ledger.number(Field::SafetyProvision, firm),
-                    fatigue,
-                    method: ledger.number(Field::ActiveMethod, firm),
-                }
-                .risk(
-                    policy.occupational(good - 1),
-                    policy.parameters.reference_minutes,
-                ),
-            ) * u64::cast_from(paid)
-                / u64::cast_from(max(adults, 1));
+            occupational =
+                native(policy.workplace_risk(&*ledger, actors, employer - 1, shift, fatigue))
+                    * u64::cast_from(paid)
+                    / u64::cast_from(max(adults, 1));
         }
         let home = ledger.number(Field::HomeMinutes, row) / max(adults, 1);
         let cartage = ledger.number(Field::CartageMinutes, row) / max(adults, 1);
@@ -322,8 +310,10 @@ fn cohort_totals(ledger: &Ledger<'_>, row: u32, actors: u32) -> Array<u64> {
         totals[LIVING] = u64::cast_from(living);
         totals[DEPENDENTS] = u64::cast_from(living - adults);
         for metric in 0..5u32 {
-            totals[BIRTHS + metric as usize] =
-                native(ledger.value_at(LedgerField::member(ledger.config, Field::CohortBirths, metric), row));
+            totals[BIRTHS + metric as usize] = native(ledger.value_at(
+                LedgerField::member(ledger.config, Field::CohortBirths, metric),
+                row,
+            ));
         }
         totals[WORK_MINUTES] = u64::cast_from(ledger.number(Field::Hours, row))
             + u64::cast_from(select(
@@ -341,7 +331,6 @@ fn cohort_totals(ledger: &Ledger<'_>, row: u32, actors: u32) -> Array<u64> {
         totals[OWNERS] = u64::cast_from(owner);
         totals[UNEMPLOYED] = u64::cast_from(adults - owner - farmers - paid);
         totals[DEPENDENT_OCCUPATION] = u64::cast_from(living - adults);
-        totals[OTHER_ADULTS] = 0u64;
     }
     totals
 }
@@ -360,26 +349,7 @@ pub(super) fn totals(host: &EconomyHost<'_>) -> Result<CubeTensor> {
             lanes,
         },
     );
-    let dtype = <u64 as Scalar>::elem_type_native();
-    let input = cubecl::std::tensor::TensorHandle::new_contiguous(
-        [partials, CohortTotals::TICKS],
-        totals.handle,
-        dtype,
-    );
-    let sums = bad_econ_compute::parallel::reduction::reduce(
-        device,
-        &input,
-        0,
-        cubek::reduce::ReduceOperation::Sum,
-        bad_econ_compute::parallel::reduction::Reduced::U64,
-    )?;
-    Ok(CubeTensor::new_contiguous(
-        device.client.clone(),
-        device.cube.clone(),
-        burn::tensor::Shape::new([CohortTotals::WORDS]),
-        sums.handle,
-        burn::tensor::DType::U32,
-    ))
+    column_sums::<u64>(device, totals, [partials, CohortTotals::TICKS])
 }
 
 pub(super) fn observation(words: &[u32], initial_population: u64) -> Result<PopulationObservation> {

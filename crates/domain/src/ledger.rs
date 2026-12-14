@@ -3,8 +3,12 @@ use serde::{Deserialize, Serialize};
 use std::mem::offset_of;
 
 pub const MAX_LEGS: usize = 16;
-pub const LEG_WORDS: usize = size_of::<LegLayout>() / size_of::<u32>();
+pub const LEG_WORDS: usize = words(size_of::<LegLayout>());
 pub const EMPTY: u32 = u32::MAX;
+
+pub(crate) const fn words(bytes: usize) -> usize {
+    bytes / size_of::<u32>()
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -13,8 +17,8 @@ pub struct TickLayout {
     high: u32,
 }
 impl TickLayout {
-    pub const LOW: usize = offset_of!(Self, low) / size_of::<u32>();
-    pub const HIGH: usize = offset_of!(Self, high) / size_of::<u32>();
+    pub const LOW: usize = words(offset_of!(Self, low));
+    pub const HIGH: usize = words(offset_of!(Self, high));
 }
 impl From<u64> for TickLayout {
     fn from(value: u64) -> Self {
@@ -40,14 +44,14 @@ pub struct LegLayout {
     guard: TickLayout,
 }
 impl LegLayout {
-    pub const COORDINATE: usize = offset_of!(Self, coordinate) / size_of::<u32>();
-    pub const DEBIT_LOW: usize = offset_of!(Self, debit.low) / size_of::<u32>();
-    pub const DEBIT_HIGH: usize = offset_of!(Self, debit.high) / size_of::<u32>();
-    pub const CREDIT_LOW: usize = offset_of!(Self, credit.low) / size_of::<u32>();
-    pub const CREDIT_HIGH: usize = offset_of!(Self, credit.high) / size_of::<u32>();
-    pub const AUTHORIZATION: usize = offset_of!(Self, authorization) / size_of::<u32>();
-    pub const GUARD_LOW: usize = offset_of!(Self, guard.low) / size_of::<u32>();
-    pub const GUARD_HIGH: usize = offset_of!(Self, guard.high) / size_of::<u32>();
+    pub const COORDINATE: usize = words(offset_of!(Self, coordinate));
+    pub const DEBIT_LOW: usize = words(offset_of!(Self, debit.low));
+    pub const DEBIT_HIGH: usize = words(offset_of!(Self, debit.high));
+    pub const CREDIT_LOW: usize = words(offset_of!(Self, credit.low));
+    pub const CREDIT_HIGH: usize = words(offset_of!(Self, credit.high));
+    pub const AUTHORIZATION: usize = words(offset_of!(Self, authorization));
+    pub const GUARD_LOW: usize = words(offset_of!(Self, guard.low));
+    pub const GUARD_HIGH: usize = words(offset_of!(Self, guard.high));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

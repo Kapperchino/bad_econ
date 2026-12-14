@@ -1,12 +1,8 @@
-use crate::flags::FeedbackHeader;
-use crate::{parameters::EmptyOrderMode, search::SearchColumn, *};
+use crate::{search::BuyerDemand, *};
+use bad_econ_compute::gpu::device::MAX_WORKGROUP_SIZE;
 use bad_econ_compute::parallel::group::{Grouped, clear_key, store_key};
-use bad_econ_compute::parallel::sort::sort_pairs;
 use bad_econ_compute::parallel::workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree};
-use bad_econ_compute::storage::{
-    codes::code_word,
-    rows::{Columns, word_layout},
-};
+use bad_econ_compute::storage::{flags::CONTROL_WORDS, rows::word_layout};
 use bad_econ_compute::system::{Partitioning, active_walk};
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::enterprise::FoodAccess;
@@ -17,8 +13,6 @@ use bad_econ_world::{
 };
 
 const ABSENT_KEY: u32 = u32::MAX;
-const SCATTERED_LANES: u32 = 256;
-const SCATTERED_ITEMS: u32 = 4;
 const RUN_HEAD: u32 = 1;
 const UNFILLED_OVERFLOW: u32 = 2;
 const OBSERVED_OVERFLOW: u32 = 4;
@@ -50,64 +44,26 @@ word_layout!(
     struct JournalHeader {
         snapshot: u32 => SNAPSHOT,
         events: u32 => EVENTS,
-        source: u32 => SOURCE,
-        recorded: u32 => RECORDED,
-        latched: u32 => LATCHED,
     }
 );
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum FeedbackOrder {
-    Grouped,
-    Scattered,
+pub enum FeedbackSource {
+    Constructed,
+    ObserveStaples,
 }
 
-impl FeedbackOrder {
-    pub fn of(parameters: &EconomyParameters) -> Self {
-        match parameters.empty_orders {
-            EmptyOrderMode::Settle => Self::Grouped,
-            EmptyOrderMode::FeedbackOnly => Self::Scattered,
-        }
-    }
+pub fn journal_tiles(ids: usize, lanes: usize) -> usize {
+    ids.div_ceil(lanes).max(1)
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub struct FeedbackTile {
-    pub lanes: u32,
-    pub items: u32,
-}
-
-impl FeedbackTile {
-    pub fn of(order: FeedbackOrder, workgroup: u32) -> Self {
-        match order {
-            FeedbackOrder::Grouped => Self {
-                lanes: workgroup,
-                items: 1,
-            },
-            FeedbackOrder::Scattered => Self {
-                lanes: SCATTERED_LANES,
-                items: SCATTERED_ITEMS,
-            },
-        }
-    }
-
-    pub(crate) fn entries(self) -> u32 {
-        self.lanes * self.items
-    }
-
-    pub fn tiles(self, ids: usize) -> usize {
-        ids.div_ceil(self.entries() as usize).max(1)
-    }
-
-    pub fn words(self, ids: usize) -> usize {
-        let tiles = self.tiles(ids);
-        JournalHeader::WORDS + 2 * tiles + tiles * self.entries() as usize * FeedbackEntry::WORDS
-    }
+pub fn journal_words(ids: usize, lanes: usize) -> usize {
+    let tiles = journal_tiles(ids, lanes);
+    JournalHeader::WORDS + 2 * tiles + tiles * lanes * FeedbackEntry::WORDS
 }
 
 pub(crate) fn journal_capacity(actors: usize) -> usize {
-    let slots = actors + (SCATTERED_LANES * SCATTERED_ITEMS) as usize;
-    JournalHeader::WORDS + 2 * slots + slots * FeedbackEntry::WORDS
+    journal_words(actors + MAX_WORKGROUP_SIZE as usize, 1)
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -144,6 +100,12 @@ impl FeedbackOutcome {
             observed: 0u32.runtime(),
         }
     }
+
+    fn replace(&mut self, other: &FeedbackOutcome) {
+        self.key = other.key;
+        self.unfilled = other.unfilled;
+        self.observed = other.observed;
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -157,37 +119,26 @@ struct FirmFeedback {
 
 #[cube]
 impl FirmFeedback {
-    fn none() -> FirmFeedback {
-        FirmFeedback {
-            key: ABSENT_KEY.runtime(),
-            unfilled: SegmentTotal::zero(),
-            observed: SegmentTotal::zero(),
-            observations: 0u32.runtime(),
-            owner: false.runtime(),
-        }
-    }
-
     fn merge(&mut self, other: &FirmFeedback) {
         self.unfilled.merge(&other.unfilled);
         self.observed.merge(&other.observed);
         self.observations += other.observations;
     }
 
-    pub fn enter(&mut self, key: u32, previous: u32, position: u32) {
-        let head = position == 0 || previous != key;
-        self.key = key;
-        self.unfilled.value = select(head, 0u64, self.unfilled.value);
-        self.unfilled.overflow = self.unfilled.overflow && !head;
-        self.observed.value = select(head, 0u64, self.observed.value);
-        self.observed.overflow = self.observed.overflow && !head;
-        self.observations = select(head, 0u32, self.observations);
-        self.owner |= head;
-    }
-
-    fn record(&mut self, amount: u64, observed: u32) {
-        self.unfilled.add(amount);
-        self.observed.add(select(observed != 0, amount, 0u64));
-        self.observations += observed;
+    fn of(outcome: &FeedbackOutcome, owner: bool) -> FirmFeedback {
+        FirmFeedback {
+            key: outcome.key,
+            unfilled: SegmentTotal {
+                value: outcome.unfilled,
+                overflow: false.runtime(),
+            },
+            observed: SegmentTotal {
+                value: select(outcome.observed != 0, outcome.unfilled, 0u64),
+                overflow: false.runtime(),
+            },
+            observations: outcome.observed,
+            owner,
+        }
     }
 
     fn after(&self, carried: &FirmFeedback) -> FirmFeedback {
@@ -231,39 +182,6 @@ impl FirmFeedback {
                 &self.observed,
             );
         }
-    }
-}
-
-#[derive(CubeType)]
-struct TileEntries {
-    keys: Shared<[u64]>,
-    amounts: Shared<[u64]>,
-    flags: Shared<[u32]>,
-}
-
-#[cube]
-impl TileEntries {
-    fn new(#[comptime] tile: FeedbackTile) -> TileEntries {
-        let entries = comptime!(tile.entries() as usize);
-        TileEntries {
-            keys: Shared::<[u64]>::new_slice(entries),
-            amounts: Shared::<[u64]>::new_slice(entries),
-            flags: Shared::<[u32]>::new_slice(entries),
-        }
-    }
-
-    fn stash(&mut self, local: u32, outcome: &FeedbackOutcome) {
-        self.keys[local as usize] = (u64::cast_from(outcome.key) << 32) | u64::cast_from(local);
-        self.amounts[local as usize] = outcome.unfilled;
-        self.flags[local as usize] = outcome.observed;
-    }
-
-    fn key(&self, position: u32) -> u32 {
-        (self.keys[position as usize] >> 32) as u32
-    }
-
-    fn local(&self, position: u32) -> u32 {
-        self.keys[position as usize] as u32
     }
 }
 
@@ -342,11 +260,11 @@ pub struct FeedbackJournal {
 
 #[cube]
 impl FeedbackJournal {
-    fn new(words: Words, tiles: u32, #[comptime] tile: FeedbackTile) -> FeedbackJournal {
+    fn new(words: Words, tiles: u32, lanes: u32) -> FeedbackJournal {
         FeedbackJournal {
             words,
             tiles,
-            slots: tiles * comptime!(tile.entries()),
+            slots: tiles * lanes,
         }
     }
 
@@ -467,173 +385,78 @@ impl FeedbackJournal {
         }
     }
 
-    fn collect(
-        &mut self,
-        entries: &mut TileEntries,
-        #[comptime] order: FeedbackOrder,
-        #[comptime] tile: FeedbackTile,
-        members: &Members,
-    ) {
-        let span = comptime!(tile.entries());
-        if comptime!(order == FeedbackOrder::Scattered) {
-            sort_pairs(&mut entries.keys, span, members);
-        }
+    fn collect(&mut self, outcome: &FeedbackOutcome, members: &Members) {
+        let lane = members.unit;
+        let last = members.width - 1;
+        let key = outcome.key;
+        let mut keys = Shared::<[u32]>::new_slice(MAX_WORKGROUP_SIZE as usize);
+        keys[lane as usize] = key;
         sync_cube();
-        let mut runs = HeadRuns::new(comptime!(tile.items));
-        let mut tails = Array::<u32>::new(comptime!(tile.items as usize));
-        let mut run = FirmFeedback::none();
-        let mut emitted = 0u32;
-        #[unroll]
-        for item in 0..comptime!(tile.items) {
-            let position = members.unit * comptime!(tile.items) + item;
-            let key = entries.key(position);
-            let local = entries.local(position);
-            let tail = position + 1 == span || entries.key(min(position + 1, span - 1)) != key;
-            run.enter(key, entries.key(max(position, 1) - 1), position);
-            run.record(
-                entries.amounts[local as usize],
-                entries.flags[local as usize],
-            );
-            runs.set(item, &run);
-            let listed = tail && key != ABSENT_KEY;
-            tails[item as usize] = u32::cast_from(listed);
-            emitted += u32::cast_from(listed);
-        }
+        let head = lane == 0 || keys[(max(lane, 1) - 1) as usize] != key;
+        let tail = lane == last || keys[min(lane + 1, last) as usize] != key;
+        let run = FirmFeedback::of(outcome, head);
         let mut tree = RunTree::lanes(&run, members);
         WorkgroupTree::inclusive_scan::<RunTree>(&mut tree, members);
         let carried = tree.carried(members);
-        let ranks = parallel::prefix_sum::<u32>(emitted, members);
-        let first = entries.key(0);
-        let mut slot = members.group * span + ranks.inclusive - emitted;
-        #[unroll]
-        for item in 0..comptime!(tile.items) {
-            if tails[item as usize] != 0 {
-                let run = runs.get(item).after(&carried);
-                let position = members.unit * comptime!(tile.items) + item;
-                let edges = select(run.key == first, STARTS_TILE, 0u32)
-                    | select(position + 1 == span, ENDS_TILE, 0u32);
-                self.store_run(slot, &run, edges);
-                slot += 1;
-            }
+        let listed = tail && key != ABSENT_KEY;
+        let ranks = parallel::prefix_sum::<u32>(u32::cast_from(listed), members);
+        if listed {
+            let edges = select(keys[0usize] == key, STARTS_TILE, 0u32)
+                | select(lane == last, ENDS_TILE, 0u32);
+            self.store_run(
+                members.group * members.width + ranks.inclusive - 1,
+                &run.after(&carried),
+                edges,
+            );
         }
-        if members.unit == 0 {
+        if lane == 0 {
             self.set_run_count(members.group, ranks.total);
         }
     }
 
-    fn continues(&self, tile: u32, key: u32, #[comptime] shape: FeedbackTile) -> bool {
+    fn continues(&self, tile: u32, key: u32, lanes: u32) -> bool {
         let previous = max(tile, 1) - 1;
         let count = self.run_count(previous);
-        let slot = previous * comptime!(shape.entries()) + max(count, 1) - 1;
+        let slot = previous * lanes + max(count, 1) - 1;
         tile > 0
             && count > 0
             && self.field(slot, comptime!(FeedbackEntry::KEY)) == key
             && (self.edges(slot) & ENDS_TILE) != 0
     }
 
-    fn grouped_runs(
+    fn fold_runs(
         &self,
         feedback: &mut [u32],
         staple: &StapleJournal,
         tiles: u32,
-        #[comptime] shape: FeedbackTile,
         #[comptime] stores: StoreNetwork,
         members: &Members,
     ) {
-        let span = comptime!(shape.entries());
+        let span = members.width;
         let tile = members.group;
+        let index = members.unit;
         let count = self.run_count(tile);
-        #[unroll]
-        for item in 0..comptime!(shape.items) {
-            let index = item * comptime!(shape.lanes) + members.unit;
-            if index < count {
-                let slot = tile * span + index;
-                let mut run = self.run(slot);
-                let edges = self.edges(slot);
-                run.owner = !(index == 0
-                    && (edges & STARTS_TILE) != 0
-                    && self.continues(tile, run.key, shape));
-                let mut open = run.owner && index + 1 == count && (edges & ENDS_TILE) != 0;
-                let mut next = tile + 1;
-                while open && next < tiles {
-                    let follower = next * span;
-                    let followers = self.run_count(next);
-                    let joined = followers > 0
-                        && self.field(follower, comptime!(FeedbackEntry::KEY)) == run.key
-                        && (self.edges(follower) & STARTS_TILE) != 0;
-                    if joined {
-                        run.merge(&self.run(follower));
-                    }
-                    open = joined && followers == 1 && (self.edges(follower) & ENDS_TILE) != 0;
-                    next += 1;
+        if index < count {
+            let slot = tile * span + index;
+            let mut run = self.run(slot);
+            let edges = self.edges(slot);
+            run.owner =
+                !(index == 0 && (edges & STARTS_TILE) != 0 && self.continues(tile, run.key, span));
+            let mut open = run.owner && index + 1 == count && (edges & ENDS_TILE) != 0;
+            let mut next = tile + 1;
+            while open && next < tiles {
+                let follower = next * span;
+                let followers = self.run_count(next);
+                let joined = followers > 0
+                    && self.field(follower, comptime!(FeedbackEntry::KEY)) == run.key
+                    && (self.edges(follower) & STARTS_TILE) != 0;
+                if joined {
+                    run.merge(&self.run(follower));
                 }
-                run.fold(feedback, staple, stores);
+                open = joined && followers == 1 && (self.edges(follower) & ENDS_TILE) != 0;
+                next += 1;
             }
-        }
-    }
-
-    fn scattered_runs(
-        &self,
-        feedback: &mut [u32],
-        staple: &StapleJournal,
-        tiles: u32,
-        #[comptime] shape: FeedbackTile,
-        #[comptime] stores: StoreNetwork,
-        members: &Members,
-    ) {
-        let span = comptime!(shape.entries());
-        let tile = members.group;
-        let count = self.run_count(tile);
-        let mut keys = Shared::<[u32]>::new_slice(comptime!(shape.entries() as usize));
-        let mut heads = HeadRuns::new(comptime!(shape.items));
-        #[unroll]
-        for item in 0..comptime!(shape.items) {
-            let index = item * comptime!(shape.lanes) + members.unit;
-            let present = index < count;
-            let mut run = self.run(tile * span + min(index, count));
-            run.key = select(present, run.key, ABSENT_KEY);
-            run.owner = present;
-            heads.set(item, &run);
-        }
-        for other in 0..tiles {
-            let others = self.run_count(other);
-            #[unroll]
-            for item in 0..comptime!(shape.items) {
-                let index = item * comptime!(shape.lanes) + members.unit;
-                if index < others {
-                    keys[index as usize] =
-                        self.field(other * span + index, comptime!(FeedbackEntry::KEY));
-                }
-            }
-            sync_cube();
-            if other != tile {
-                #[unroll]
-                for item in 0..comptime!(shape.items) {
-                    let mut run = heads.get(item);
-                    let mut low = 0u32;
-                    let mut high = others;
-                    while low < high {
-                        let middle = low + (high - low) / 2;
-                        let before = keys[middle as usize] < run.key;
-                        low = select(before, middle + 1, low);
-                        high = select(before, high, middle);
-                    }
-                    let found =
-                        run.owner && low < others && keys[min(low, span - 1) as usize] == run.key;
-                    if found && other < tile {
-                        run.owner = false;
-                    }
-                    if found && other > tile {
-                        run.merge(&self.run(other * span + low));
-                    }
-                    heads.set(item, &run);
-                }
-            }
-            sync_cube();
-        }
-        #[unroll]
-        for item in 0..comptime!(shape.items) {
-            heads.get(item).fold(feedback, staple, stores);
+            run.fold(feedback, staple, stores);
         }
     }
 
@@ -642,10 +465,8 @@ impl FeedbackJournal {
         feedback: &mut [u32],
         staple: &StapleJournal,
         tiles: u32,
-        #[comptime] tile: FeedbackTile,
         members: &Members,
     ) {
-        let span = comptime!(tile.entries());
         let requests = self.tile_requests(members.group);
         let last = members.group + 1 == tiles;
         if requests > 0 || last {
@@ -655,77 +476,19 @@ impl FeedbackJournal {
                 preceding += self.tile_requests(other);
                 other += members.width;
             }
-            let mut base = self.header(comptime!(JournalHeader::SNAPSHOT))
+            let base = self.header(comptime!(JournalHeader::SNAPSHOT))
                 + parallel::reduce::<u32>(preceding, comptime!(Reduction::Sum), members);
-            #[unroll]
-            for item in 0..comptime!(tile.items) {
-                let id = members.group * span + item * comptime!(tile.lanes) + members.unit;
-                let requested = self.field(id, comptime!(FeedbackEntry::REQUEST));
-                let prefix = parallel::prefix_sum::<u32>(requested, members);
-                if requested != 0 {
-                    staple.allocate(feedback, self, id, base + prefix.inclusive - requested);
-                }
-                base += prefix.total;
+            let id = members.item;
+            let requested = self.field(id, comptime!(FeedbackEntry::REQUEST));
+            let prefix = parallel::prefix_sum::<u32>(requested, members);
+            if requested != 0 {
+                staple.allocate(feedback, self, id, base + prefix.inclusive - requested);
             }
             if last && members.unit == 0 {
-                staple.advance_to(feedback, base);
+                staple.advance_to(feedback, base + prefix.total);
             }
         }
     }
-}
-
-#[derive(CubeType)]
-struct HeadRuns {
-    firms: Array<u32>,
-    unfilled: Array<u64>,
-    observed: Array<u64>,
-    observations: Array<u32>,
-    states: Array<u32>,
-}
-
-#[cube]
-impl HeadRuns {
-    fn new(#[comptime] items: u32) -> HeadRuns {
-        HeadRuns {
-            firms: Array::<u32>::new(comptime!(items as usize)),
-            unfilled: Array::<u64>::new(comptime!(items as usize)),
-            observed: Array::<u64>::new(comptime!(items as usize)),
-            observations: Array::<u32>::new(comptime!(items as usize)),
-            states: Array::<u32>::new(comptime!(items as usize)),
-        }
-    }
-
-    fn set(&mut self, item: u32, run: &FirmFeedback) {
-        let at = item as usize;
-        self.firms[at] = run.key;
-        self.unfilled[at] = run.unfilled.value;
-        self.observed[at] = run.observed.value;
-        self.observations[at] = run.observations;
-        self.states[at] = run.flags();
-    }
-
-    fn get(&self, item: u32) -> FirmFeedback {
-        let at = item as usize;
-        let state = self.states[at];
-        FirmFeedback {
-            key: self.firms[at],
-            unfilled: SegmentTotal {
-                value: self.unfilled[at],
-                overflow: (state & UNFILLED_OVERFLOW) != 0,
-            },
-            observed: SegmentTotal {
-                value: self.observed[at],
-                overflow: (state & OBSERVED_OVERFLOW) != 0,
-            },
-            observations: self.observations[at],
-            owner: (state & RUN_HEAD) != 0,
-        }
-    }
-}
-
-#[cube]
-fn keyed_source(source: u32) -> bool {
-    source != code_word::<orders::FeedbackSource>(orders::FeedbackSource::ObserveStaples)
 }
 
 #[cube]
@@ -738,72 +501,58 @@ fn record_feedback(
     feedback: &mut [u32],
     journal: &mut FeedbackJournal,
     parameters: &EconomyParameters,
-    context: &orders::FeedbackContext,
     id: u32,
-    #[comptime] order: FeedbackOrder,
+    #[comptime] source: FeedbackSource,
     #[comptime] staples: StapleRequests,
 ) -> FeedbackOutcome {
-    let mut outcome = FeedbackOutcome::absent();
-    if id < context.events && context.latched == 0 {
-        let source = context.source;
-        let actor =
-            if source == code_word::<orders::FeedbackSource>(orders::FeedbackSource::Searches) {
-                requests.get(id)
-            } else {
-                outcomes.get(SortedOrders::of(parameters).buyer(id))
-            };
-        let firm = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
-        let status = KernelEventStatus::load(outcomes, parameters.status_start + actor);
-        let observed = comptime!(staples == StapleRequests::Observed)
-            && firm != NO_ACTOR
-            && economy.actors.kind(actor).is_household()
-            && pricing::merchant(&economy.ledger, firm);
-        if observed && KernelFaults::load(&*feedback).is_empty() {
-            observe_staple(
-                &*economy,
-                requests,
-                &*proposals,
-                feedback,
-                journal,
-                parameters,
-                &StaplePurchase {
-                    id,
-                    actor,
-                    seller: firm,
-                },
-                &status,
-            );
-        }
-        let ledger = &mut economy.ledger;
-        let mut unfilled = zero();
-        let terminal =
-            source != code_word::<orders::FeedbackSource>(orders::FeedbackSource::ObserveStaples);
-        if terminal
-            && firm != NO_ACTOR
-            && status.contains(comptime!(EventStatus::Accepted))
-            && market::search::exchange::commercial_input(ledger.config, tables, parameters, actor)
-        {
-            unfilled = market::search::exchange::unfilled_units(ledger.config, tables, actor, firm);
-        }
-        if terminal && firm != NO_ACTOR && status.contains(comptime!(EventStatus::Rejected)) {
-            unfilled = proposal_quantity(&*proposals, actor);
-
-            if comptime!(parameters.market == MarketFlag::Household)
-                && ledger.code::<FoodAccess>(actor).is(FoodAccess::Satisfied)
-            {
-                ledger.set_code(actor, Code::<FoodAccess>::of(FoodAccess::MatchingFailure));
-            }
-        }
-        let filled = !equal(unfilled, zero());
-        let listed = match comptime!(order) {
-            FeedbackOrder::Grouped => terminal && firm != NO_ACTOR,
-            FeedbackOrder::Scattered => filled,
-        };
-        outcome.key = select(listed, firm + 1, ABSENT_KEY);
-        outcome.unfilled = native(unfilled);
-        outcome.observed = u32::cast_from(observed && filled);
+    let actor = outcomes.get(SortedOrders::of(parameters).buyer(id));
+    let firm = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
+    let status = KernelEventStatus::load(outcomes, parameters.status_start + actor);
+    let observed = comptime!(staples == StapleRequests::Observed)
+        && firm != NO_ACTOR
+        && economy.actors.kind(actor).is_household()
+        && pricing::merchant(&economy.ledger, firm);
+    if observed && KernelFaults::load(&*feedback).is_empty() {
+        observe_staple(
+            &*economy,
+            requests,
+            &*proposals,
+            feedback,
+            journal,
+            parameters,
+            &StaplePurchase {
+                id,
+                actor,
+                seller: firm,
+            },
+            &status,
+        );
     }
-    outcome
+    let ledger = &mut economy.ledger;
+    let terminal = comptime!(source == FeedbackSource::Constructed);
+    let mut unfilled = zero();
+    if terminal
+        && firm != NO_ACTOR
+        && status.contains(comptime!(EventStatus::Accepted))
+        && market::exchange::commercial_input(ledger.config, parameters, actor)
+    {
+        unfilled = market::exchange::SellerShortage::missing(ledger.config, tables, actor, firm);
+    }
+    if terminal && firm != NO_ACTOR && status.contains(comptime!(EventStatus::Rejected)) {
+        unfilled = proposal_quantity(&*proposals, actor);
+
+        if comptime!(parameters.market == MarketFlag::Household)
+            && ledger.code::<FoodAccess>(actor).is(FoodAccess::Satisfied)
+        {
+            ledger.set_code(actor, Code::<FoodAccess>::of(FoodAccess::MatchingFailure));
+        }
+    }
+    let filled = !equal(unfilled, zero());
+    FeedbackOutcome {
+        key: select(terminal && firm != NO_ACTOR, firm + 1, ABSENT_KEY),
+        unfilled: native(unfilled),
+        observed: u32::cast_from(observed && filled),
+    }
 }
 
 #[derive(CubeType)]
@@ -831,15 +580,7 @@ fn observe_staple(
     {
         let actors = economy.ledger.config.actors;
         let price = pricing::posted_price(economy, seller, parameters.traded_good());
-        let demand = Columns::<SearchColumn>::new(requests, actors);
-        let wanted = ticks(
-            demand.get(SearchColumn::WantedLow, actor),
-            demand.get(SearchColumn::WantedHigh, actor),
-        );
-        let budget = ticks(
-            demand.get(SearchColumn::PowerLow, actor),
-            demand.get(SearchColumn::PowerHigh, actor),
-        );
+        let demand = BuyerDemand::load(requests, actors, actor);
         let filled = select(
             status.contains(comptime!(EventStatus::Accepted)),
             proposal_quantity(proposals, actor),
@@ -847,7 +588,10 @@ fn observe_staple(
         );
         let cash = economy.ledger.value(Field::Cash, actor);
         let authorized = plus(cash, times(filled, price).record(feedback)).record(feedback);
-        let funded = minimum(wanted, divide(minimum(budget, authorized), max(price, 1)));
+        let funded = minimum(
+            demand.wanted,
+            divide(minimum(demand.purchasing_power, authorized), max(price, 1)),
+        );
         if price > 0 && !equal(funded, zero()) {
             StapleJournal::new(actors).observe(
                 feedback,
@@ -884,13 +628,6 @@ pub(super) struct SegmentTotal {
 
 #[cube]
 impl SegmentTotal {
-    pub(super) fn zero() -> SegmentTotal {
-        SegmentTotal {
-            value: 0u64.runtime(),
-            overflow: false.runtime(),
-        }
-    }
-
     pub(super) fn add(&mut self, amount: u64) {
         let total = self.value + amount;
         self.overflow |= total < self.value;
@@ -924,11 +661,7 @@ pub struct RecordFeedbackInput {
     pub ids: u32,
     pub parameters: EconomyParameters,
     #[cube(comptime)]
-    pub origin: orders::FeedbackOrigin,
-    #[cube(comptime)]
-    pub order: FeedbackOrder,
-    #[cube(comptime)]
-    pub tile: FeedbackTile,
+    pub source: FeedbackSource,
     #[cube(comptime)]
     pub staples: StapleRequests,
 }
@@ -961,22 +694,18 @@ pub fn record_order_feedback(
     let requests = input.requests;
     let mut proposals = input.proposals;
     let mut outcomes = input.outcomes;
-    let tile = comptime!(input.tile);
-    let mut journal = FeedbackJournal::new(input.journal, input.tiles, tile);
-    let span = comptime!(tile.entries());
     let staples = comptime!(input.staples);
-    let context =
-        orders::FeedbackContext::of(&input.feedback, &control.words, comptime!(input.origin));
-    let events = min(context.events, input.ids);
-    let keyed = keyed_source(context.source);
-    for group in active_walk(space, max(ceildiv(events, span), 1)) {
+    let work = comptime!(space.levels()[0].dimensions()[0]);
+    let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
+    let mut journal = FeedbackJournal::new(input.journal, input.tiles, width);
+    let events = min(control.words[CONSTRUCTED_EVENTS_WORD], input.ids);
+    let open = KernelFaults::load(&control.words).is_empty();
+    for group in active_walk(space, max(ceildiv(events, width), 1)) {
         for unit in &group {
             let members = Members::of(space, &unit);
-            if members.item == 0 {
+            let id = members.item;
+            if id == 0 {
                 journal.set_header(comptime!(JournalHeader::EVENTS), events);
-                journal.set_header(comptime!(JournalHeader::SOURCE), context.source);
-                journal.set_header(comptime!(JournalHeader::RECORDED), context.events);
-                journal.set_header(comptime!(JournalHeader::LATCHED), context.latched);
                 if comptime!(staples == StapleRequests::Observed) {
                     journal.set_header(
                         comptime!(JournalHeader::SNAPSHOT),
@@ -984,15 +713,11 @@ pub fn record_order_feedback(
                     );
                 }
             }
-            if members.group * span < events {
-                let mut entries = TileEntries::new(tile);
-                let mut requested = 0u32;
-                #[unroll]
-                for item in 0..comptime!(tile.items) {
-                    let local = item * comptime!(tile.lanes) + members.unit;
-                    let id = members.group * span + local;
-                    journal.store(id, comptime!(FeedbackEntry::REQUEST), 0u32);
-                    let outcome = record_feedback(
+            if members.group * width < events {
+                journal.store(id, comptime!(FeedbackEntry::REQUEST), 0u32);
+                let mut outcome = FeedbackOutcome::absent();
+                if id < events && open {
+                    outcome.replace(&record_feedback(
                         &input.tables,
                         &mut view,
                         &requests,
@@ -1001,16 +726,14 @@ pub fn record_order_feedback(
                         &mut input.feedback,
                         &mut journal,
                         &parameters,
-                        &context,
                         id,
-                        comptime!(input.order),
+                        comptime!(input.source),
                         staples,
-                    );
-                    entries.stash(local, &outcome);
-                    requested += journal.field(id, comptime!(FeedbackEntry::REQUEST));
+                    ));
                 }
-                if keyed {
-                    journal.collect(&mut entries, comptime!(input.order), tile, &members);
+                let requested = journal.field(id, comptime!(FeedbackEntry::REQUEST));
+                if comptime!(input.source == FeedbackSource::Constructed) {
+                    journal.collect(&outcome, &members);
                 }
                 if comptime!(staples == StapleRequests::Observed) {
                     let total =
@@ -1031,11 +754,7 @@ pub struct FoldFeedbackInput {
     pub tiles: u32,
     pub actors: u32,
     #[cube(comptime)]
-    pub origin: orders::FeedbackOrigin,
-    #[cube(comptime)]
-    pub order: FeedbackOrder,
-    #[cube(comptime)]
-    pub tile: FeedbackTile,
+    pub source: FeedbackSource,
     #[cube(comptime)]
     pub stores: StoreNetwork,
     #[cube(comptime)]
@@ -1045,45 +764,27 @@ pub struct FoldFeedbackInput {
 #[system(raw)]
 pub fn fold_order_feedback(input: Config<FoldFeedbackInput>, space: &Partitioning) {
     let mut input = input.value;
-    let tile = comptime!(input.tile);
-    let journal = FeedbackJournal::new(input.journal, input.tiles, tile);
+    let work = comptime!(space.levels()[0].dimensions()[0]);
+    let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
+    let journal = FeedbackJournal::new(input.journal, input.tiles, width);
     let staple = StapleJournal::new(input.actors);
-    let events = journal.header(comptime!(JournalHeader::EVENTS));
-    let tiles = ceildiv(events, comptime!(tile.entries()));
-    let keyed = keyed_source(journal.header(comptime!(JournalHeader::SOURCE)));
-    for group in active_walk(space, max(tiles, 1)) {
+    let tiles = ceildiv(journal.header(comptime!(JournalHeader::EVENTS)), width);
+    for group in active_walk(space, tiles) {
         for unit in &group {
             let members = Members::of(space, &unit);
-            if comptime!(input.origin != orders::FeedbackOrigin::Header) && members.item == 0 {
-                orders::FeedbackContext {
-                    source: journal.header(comptime!(JournalHeader::SOURCE)),
-                    events: journal.header(comptime!(JournalHeader::RECORDED)),
-                    latched: journal.header(comptime!(JournalHeader::LATCHED)),
-                }
-                .store(&mut input.feedback);
-            }
-            if keyed && members.group < tiles {
-                match comptime!(input.order) {
-                    FeedbackOrder::Grouped => journal.grouped_runs(
+            if members.group < tiles {
+                if comptime!(input.source == FeedbackSource::Constructed) {
+                    journal.fold_runs(
                         &mut input.feedback,
                         &staple,
                         tiles,
-                        tile,
                         comptime!(input.stores),
                         &members,
-                    ),
-                    FeedbackOrder::Scattered => journal.scattered_runs(
-                        &mut input.feedback,
-                        &staple,
-                        tiles,
-                        tile,
-                        comptime!(input.stores),
-                        &members,
-                    ),
+                    );
                 }
-            }
-            if comptime!(input.staples == StapleRequests::Observed) && members.group < tiles {
-                journal.allocate_requests(&mut input.feedback, &staple, tiles, tile, &members);
+                if comptime!(input.staples == StapleRequests::Observed) {
+                    journal.allocate_requests(&mut input.feedback, &staple, tiles, &members);
+                }
             }
         }
     }
@@ -1114,12 +815,12 @@ impl StapleRecord {
 pub const RECORD_WORDS: usize = StapleRecord::WORDS;
 
 pub fn fixed_words(actors: usize) -> usize {
-    FeedbackHeader::WORDS + 6 * actors
+    CONTROL_WORDS + 6 * actors
 }
 
 #[cube]
 pub(crate) fn unfilled_offset(firm: u32) -> u32 {
-    comptime!(FeedbackHeader::WORDS as u32) + firm * comptime!(TICK_WORDS as u32)
+    comptime!(CONTROL_WORDS as u32) + firm * comptime!(TICK_WORDS as u32)
 }
 
 pub fn record_start(actors: usize) -> usize {
@@ -1185,7 +886,7 @@ pub struct StapleOrder {
 #[cube]
 impl StapleJournal {
     pub fn new(actors: u32) -> Self {
-        let terminal = comptime!(FeedbackHeader::WORDS as u32) + 2 * actors;
+        let terminal = comptime!(CONTROL_WORDS as u32) + 2 * actors;
         let observations = terminal + 2 * actors;
         let heads = observations + 2 * actors;
         let firsts = heads + actors;

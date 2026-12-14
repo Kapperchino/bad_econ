@@ -27,7 +27,7 @@ impl<'a> MerchantMarket<'a> {
     }
 
     fn reach(&self, from: Position, to: Position) -> bool {
-        from.x.abs_diff(to.x) + from.y.abs_diff(to.y) <= self.scenario.config().search_radius
+        from.distance(to) <= self.scenario.config().search_radius
     }
 
     fn operating(&self, firm: usize) -> bool {
@@ -88,10 +88,9 @@ impl<'a> MerchantMarket<'a> {
                     .iter()
                     .filter(|(rival, _)| self.reach(position, *rival))
                     .count() as u64;
-                let distance = origin.x.abs_diff(position.x) + origin.y.abs_diff(position.y);
                 (
                     need / (competition + 1),
-                    std::cmp::Reverse(distance),
+                    std::cmp::Reverse(origin.distance(position)),
                     position,
                 )
             })

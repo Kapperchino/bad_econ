@@ -1,8 +1,7 @@
 use super::{
-    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, Position, Row, Scenario, State,
-    Technique,
+    Actor, ActorKind, ActorRows, Field, Good, Position, Row, Scenario, State, Technique,
     actors::Axis,
-    enterprise::{EnterpriseState, Ownership, OwnershipShare},
+    enterprise::{EnterpriseState, Ownership},
     property::{AssignedRegion, PropertyUse, RegionIndex},
 };
 use anyhow::{Context, Result};
@@ -50,13 +49,6 @@ struct RentalMove {
     actor: usize,
     previous: Option<usize>,
     current: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum RentalRefreshMode {
-    Current,
-    Sparse,
-    Dense,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -217,13 +209,8 @@ impl RentalRegion {
 fn region(scenario: &Scenario, position: Position) -> RegionIndex {
     scenario
         .config()
-        .property
-        .as_ref()
-        .map_or(RegionIndex(0), |property| {
-            property
-                .region(position)
-                .expect("validated property region")
-        })
+        .region(position)
+        .expect("validated property region")
 }
 
 impl RentalRegistry {
@@ -340,14 +327,9 @@ impl RentalRegistry {
                     })
                 })
                 .collect::<Vec<_>>();
-            let mode = match moves.len() {
-                0 => RentalRefreshMode::Current,
-                1..=255 => RentalRefreshMode::Sparse,
-                _ => RentalRefreshMode::Dense,
-            };
-            match mode {
-                RentalRefreshMode::Current => RentalRefresh::Current,
-                RentalRefreshMode::Sparse => {
+            match moves.len() {
+                0 => RentalRefresh::Current,
+                1..=255 => {
                     for movement in moves {
                         if let Some(account) = movement.previous {
                             let tenants = &mut self.accounts[account].tenants;
@@ -367,7 +349,7 @@ impl RentalRegistry {
                     }
                     RentalRefresh::Changed
                 }
-                RentalRefreshMode::Dense => {
+                _ => {
                     for movement in moves {
                         self.assignments[movement.actor] = movement.current;
                     }
@@ -457,9 +439,10 @@ impl RentalRegistry {
 }
 
 pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
+    let config = scenario.config();
     let mut households = BTreeMap::<RegionIndex, Vec<usize>>::new();
     for (index, actor) in state.actors.iter().enumerate() {
-        if actor.kind.is_household() && scenario.config().rent.is_some() {
+        if actor.kind.is_household() && config.rent.is_some() {
             households
                 .entry(region(scenario, actor.position))
                 .or_default()
@@ -485,7 +468,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                     .collect(),
             };
             for site in sites {
-                let owner = match &scenario.config().property {
+                let owner = match &config.property {
                     Some(property) => state
                         .actors
                         .row_of(property.at(region_index).landowner)
@@ -523,7 +506,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
         state.set_recipe(
             index,
             super::industry::Recipe {
-                technique: Technique::housing(match scenario.config().property {
+                technique: Technique::housing(match config.property {
                     Some(_) => 1,
                     None => DEFAULT_HOUSING_UNITS,
                 })?,
@@ -531,23 +514,16 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             },
         );
         state.retain_basic_recipe(index);
-        state.set(
-            Field::EnterpriseStatus,
-            index,
-            EnterpriseState::Operating as u64,
-        );
+        state.set_code(index, EnterpriseState::Operating);
         state.set(Field::EquipmentCondition, index, 1000);
         state.set(
             Field::Price,
             index,
-            scenario
-                .config()
+            config
                 .rent
                 .map_or(1, |rent| {
-                    rent.household_daily.clamp(
-                        scenario.config().minimum_price.get(),
-                        scenario.config().maximum_price,
-                    )
+                    rent.household_daily
+                        .clamp(config.minimum_price.get(), config.maximum_price)
                 })
                 .into(),
         );
@@ -557,23 +533,12 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             index,
             Good::Construction.initial_price().into(),
         );
-        if scenario.config().people.is_some()
-            && state.get(Field::InvestmentFirm, actor.owner.0) == 0
-        {
-            state.set(
-                Field::InvestmentFirm,
-                actor.owner.0,
-                AssignedRow::from(Some(index)).word(),
-            );
+        if config.people.is_some() && state.get(Field::InvestmentFirm, actor.owner.0) == 0 {
+            state.assign(Field::InvestmentFirm, actor.owner.0, index);
         }
-        state.ownership.push(Ownership {
-            firm: actor.identity,
-            shares: vec![OwnershipShare {
-                household: state.actors.at(actor.owner.0).identity,
-                units: 1_000_000,
-            }],
-        });
-        if scenario.config().property.is_some() {
+        let owner = state.actors.at(actor.owner.0).identity;
+        state.ownership.push(Ownership::sole(actor.identity, owner));
+        if config.property.is_some() {
             state.set(
                 Field::PropertyRegion,
                 index,
@@ -584,20 +549,16 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
     }
     for account in RentalRegistry::new(scenario, state).accounts {
         let automatic = account.landlord >= before
-            || (scenario.config().population.is_none() && scenario.config().property.is_none());
+            || (config.population.is_none() && config.property.is_none());
         let mut plots = 0;
         for tenant in account.tenants {
-            state.set(
-                Field::Landlord,
-                tenant,
-                AssignedRow::from(Some(account.landlord)).word(),
-            );
+            state.assign(Field::Landlord, tenant, account.landlord);
             if let (true, ActorKind::Household, 0) = (
                 automatic,
                 state.actors.at(tenant).kind,
                 state.get(Field::LandPlots, tenant),
             ) {
-                plots += match scenario.config().property {
+                plots += match config.property {
                     Some(_) => state.get(Field::OccupiedPlots, tenant),
                     None => u64::from(state.actors.at(tenant).capacity),
                 };
@@ -605,7 +566,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             }
         }
         let site = account.landlord;
-        let occupied = match (automatic, &scenario.config().property) {
+        let occupied = match (automatic, &config.property) {
             (true, Some(_)) => plots,
             (true, None) => plots.div_ceil(state.get(Field::OutputTicks, site)),
             (false, Some(_)) => state.get(Field::OccupiedPlots, site),

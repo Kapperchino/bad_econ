@@ -1,4 +1,5 @@
 use super::RouteAvailability;
+use crate::configuration::launch_copy;
 use bad_econ_compute::Device;
 use bad_econ_compute::storage::rows::word_layout;
 use bad_econ_compute::storage::tiles::Words;
@@ -197,10 +198,6 @@ impl Network {
         }
     }
 
-    pub fn route_availability(&self) -> RouteAvailability {
-        self.availability
-    }
-
     pub fn replace_route_availability(
         &mut self,
         availability: RouteAvailability,
@@ -210,23 +207,29 @@ impl Network {
 
     pub fn launch(&self) -> RailNetworkLaunch {
         let topology = &self.topology;
-        RailNetworkLaunch {
+        launch_copy!(topology => RailNetworkLaunch {
+            indexing,
+            nodes,
+            route_index,
+            route_rows,
+            company_count,
+            segment_count,
+            speed_multiplier,
+            length_unit,
+            region_count,
+            region_base,
+            region_blocks,
+            initial_actors,
+            units_per_level,
+        };
             service: match topology.company_count {
                 0 => RailService::Absent,
                 _ => RailService::Operating,
             },
-            indexing: topology.indexing,
             route_nodes: match self.availability {
                 RouteAvailability::Available => topology.nodes,
                 RouteAvailability::Dormant => 0,
             },
-            nodes: topology.nodes,
-            route_index: topology.route_index,
-            route_rows: topology.route_rows,
-            company_count: topology.company_count,
-            segment_count: topology.segment_count,
-            speed_multiplier: topology.speed_multiplier,
-            length_unit: topology.length_unit,
             stations: topology.stations.buffer_arg(),
             access: self.access.buffer_arg(),
             companies: self.companies.companies.buffer_arg(),
@@ -238,11 +241,6 @@ impl Network {
             quotes: topology.quotes.buffer_arg(),
             regions: topology.regions.buffer_arg(),
             segment_regions: topology.segment_regions.buffer_arg(),
-            region_count: topology.region_count,
-            region_base: topology.region_base,
-            region_blocks: topology.region_blocks,
-            initial_actors: topology.initial_actors,
-            units_per_level: topology.units_per_level,
-        }
+        )
     }
 }

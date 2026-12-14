@@ -455,6 +455,13 @@ fn scheduled(build: impl Fn(&mut WorldBuilder)) -> Result<World> {
     builder.build(device(64)?, 1)
 }
 
+fn groups(world: &World) -> Vec<Vec<&'static str>> {
+    world
+        .schedule()
+        .map(|schedule| schedule.groups())
+        .unwrap_or_default()
+}
+
 fn refusal(world: Result<World>) -> String {
     world
         .err()
@@ -464,12 +471,6 @@ fn refusal(world: Result<World>) -> String {
 
 #[test]
 fn the_compiler_orders_fuses_and_refuses_schedules() -> Result<()> {
-    let groups = |world: &World| {
-        world
-            .schedule()
-            .map(|schedule| schedule.groups())
-            .unwrap_or_default()
-    };
     let fused = scheduled(|world| {
         world
             .schedule()
@@ -558,26 +559,21 @@ fn carry_home(grant: Granted<Order>, households: Households) {
 
 #[test]
 fn unfilled_orders_retry_until_every_shelf_is_empty_on_gpu() -> Result<()> {
-    let mut builder = WorldBuilder::default();
-    builder
-        .table::<Household>()
-        .table::<Firm>()
-        .rows::<Household>(HOUSEHOLDS)
-        .rows::<Firm>(FIRMS);
-    builder.schedule().stage(
-        "market",
-        Pipeline::<Order>::from(shop).repeat(FIRMS as u32, |round| {
-            round
-                .allocate(
-                    Allocating::against::<order::seller, firm::stock>()
-                        .asking::<order::quantity>()
-                        .order_by::<order::priority>(16),
-                )
-                .fill(carry_home)
-                .then(look_elsewhere)
-        }),
-    );
-    let mut world = builder.build(device(64)?, 5)?;
+    let mut world = scheduled(|world| {
+        world.schedule().stage(
+            "market",
+            Pipeline::<Order>::from(shop).repeat(FIRMS as u32, |round| {
+                round
+                    .allocate(
+                        Allocating::against::<order::seller, firm::stock>()
+                            .asking::<order::quantity>()
+                            .order_by::<order::priority>(16),
+                    )
+                    .fill(carry_home)
+                    .then(look_elsewhere)
+            }),
+        );
+    })?;
     let mut households = world.empty::<Household, HouseholdMirror>();
     (0..HOUSEHOLDS).for_each(|row| households.set_cash(row, 1000));
     world.upload::<Household>(&households.cells);
@@ -628,9 +624,8 @@ fn modules_meet_at_anchor_stages_inside_each_phase() -> Result<()> {
             .during("morning")
             .before("clear");
     })?;
-    let groups = world.schedule().map(|schedule| schedule.groups());
     assert_eq!(
-        groups.unwrap_or_default(),
+        groups(&world),
         [["wake"], ["clear"], ["work"], ["eat"], ["clear"], ["late"]]
     );
     Ok(())

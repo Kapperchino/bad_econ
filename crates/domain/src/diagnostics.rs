@@ -14,17 +14,19 @@ pub struct BusinessAccount {
     pub revenue: u64,
 }
 impl BusinessAccount {
-    fn including(self, state: &State, index: usize) -> Result<Self> {
+    pub(super) fn read(value: impl Fn(Field) -> u64) -> Self {
+        Self {
+            opening_cash: value(Field::BusinessOpeningCash),
+            closing_cash: value(Field::BusinessClosingCash),
+            revenue: value(Field::BusinessRevenue),
+        }
+    }
+
+    fn plus(self, other: Self) -> Result<Self> {
         Ok(Self {
-            opening_cash: add(
-                self.opening_cash,
-                state.get(Field::BusinessOpeningCash, index),
-            )?,
-            closing_cash: add(
-                self.closing_cash,
-                state.get(Field::BusinessClosingCash, index),
-            )?,
-            revenue: add(self.revenue, state.get(Field::BusinessRevenue, index))?,
+            opening_cash: add(self.opening_cash, other.opening_cash)?,
+            closing_cash: add(self.closing_cash, other.closing_cash)?,
+            revenue: add(self.revenue, other.revenue)?,
         })
     }
 
@@ -183,7 +185,8 @@ impl EconomyObservation {
             }
         }
         self.firm_cash[output] = add(self.firm_cash[output], state.get(Field::Cash, index))?;
-        self.accounts[output] = self.accounts[output].including(state, index)?;
+        self.accounts[output] =
+            self.accounts[output].plus(BusinessAccount::read(|field| state.get(field, index)))?;
         Ok(self)
     }
 }

@@ -247,20 +247,24 @@ fn maintenance_expired(ledger: &Ledger<'_>, firm: u32) -> bool {
 #[cube]
 pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32) {
     let due = maintenance_due(&*ledger, firm);
-    let work = minimum(due, ledger.value(Field::Construction, firm));
+    let stock = ledger.value(Field::Construction, firm);
+    let work = minimum(due, stock);
     if !equal(work, zero()) {
-        property::PropertySite::new(firm).consume(
-            ledger,
-            control,
-            good_word(Good::Construction),
-            work,
-        );
+        ledger.use_input(control, good_word(Good::Construction), firm, stock, work);
         ledger.increase(control, Field::MaintenanceWork, firm, work);
     }
     if maintenance_expired(&*ledger, firm) && equal(work, due) {
         ledger.set_number(Field::MaintenanceDays, firm, MAINTENANCE_DAYS);
         ledger.set(Field::MaintenanceWork, firm, zero());
     }
+}
+
+#[cube]
+fn homes(ledger: &Ledger<'_>, firm: u32) -> Ticks {
+    times32(
+        ledger.number(Field::OccupiedPlots, firm),
+        ledger.number(Field::OutputTicks, firm),
+    )
 }
 
 #[cube]
@@ -306,22 +310,13 @@ impl RentalGroup {
     fn open(&self, control: &mut [u32], ledger: &mut Ledger<'_>) {
         let firm = self.firm;
         let expired = ledger.value(Field::Housing, firm);
-        property::PropertySite::new(firm).consume(
-            ledger,
-            control,
-            good_word(Good::Housing),
-            expired,
-        );
+        ledger.use_input(control, good_word(Good::Housing), firm, expired, expired);
         let days = ledger.number(Field::MaintenanceDays, firm);
         let operating = ledger
             .code::<EnterpriseState>(firm)
             .is(EnterpriseState::Operating);
-        let capacity = times32(
-            ledger.number(Field::OccupiedPlots, firm),
-            ledger.number(Field::OutputTicks, firm),
-        );
         let open = operating && (days > 0 || ledger.config.household_rent > 0);
-        let supply = select(open, capacity, zero());
+        let supply = select(open, homes(&*ledger, firm), zero());
         ledger.set_number(
             Field::MaintenanceDays,
             firm,
@@ -373,12 +368,9 @@ impl RentalGroup {
             let occupied = minimum(supply, ticks(households, 0));
             economy.ledger.set(Field::Sales, firm, occupied);
             self.post_rent(control, &mut economy.ledger, occupied.extract(LOW_WORD));
-            property::PropertySite::new(firm).consume(
-                &mut economy.ledger,
-                control,
-                good_word(Good::Housing),
-                occupied,
-            );
+            economy
+                .ledger
+                .use_input(control, good_word(Good::Housing), firm, supply, occupied);
         }
     }
 
@@ -490,14 +482,9 @@ impl RentalGroup {
     }
 
     fn expansion_demand(&self, ledger: &Ledger<'_>, demand: u32) -> bool {
-        let firm = self.firm;
-        let capacity = times32(
-            ledger.number(Field::OccupiedPlots, firm),
-            ledger.number(Field::OutputTicks, firm),
-        );
         !lt(
             divide(times32(demand, 100), EXPANSION_OCCUPANCY_PERCENT),
-            maximum(capacity, ticks(1, 0)),
+            maximum(homes(ledger, self.firm), ticks(1, 0)),
         )
     }
 
@@ -547,6 +534,7 @@ mod tests {
         Experiment, Scenario, enterprise::ExpansionPolicy, landlords::RentalRegistry,
     };
     use bad_econ_world::host::EconomyHost;
+    use burn_wgpu::CubeTensor;
 
     fn assign_rentals(host: &EconomyHost<'_>) {
         let (device, config) = (host.device(), host.config());
@@ -558,6 +546,13 @@ mod tests {
             |_| RentalScanLaunch {
                 mode: parallel::ScanMode::new(device),
             },
+        );
+    }
+
+    fn collect_rents(host: &EconomyHost<'_>) {
+        host.run_tiled(
+            settle_rentals,
+            group_per_business(host.device(), host.config()),
         );
     }
 
@@ -607,32 +602,26 @@ mod tests {
             Configuration::new(&device, &scenario, &initial, &bad_econ_routing::Transports);
         let metadata = ActorMetadataRows::from_actors(&scenario, &initial.actors);
         let actors = device.tensor(&metadata.words());
+        let run = |state: &CubeTensor, control: &ControlBuffer, step: fn(&EconomyHost<'_>)| {
+            let economy = DeviceEconomy {
+                device: &device,
+                state,
+                actors: &actors,
+                config: &config,
+            };
+            step(&economy.hosted(control.tensor(), 0));
+        };
         for capacity in [0, 65, 257, u32::MAX] {
             initial.set(Field::OutputTicks, firm, u64::from(capacity));
             let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
             let control = ControlBuffer::new(&device);
             let mut actual = initial.clone();
-            assign_rentals(
-                &DeviceEconomy {
-                    device: &device,
-                    state: &state,
-                    actors: &actors,
-                    config: &config,
-                }
-                .hosted(control.tensor(), 0),
-            );
+            run(&state, &control, assign_rentals);
             actual.values = decode(&device.read(&state)?);
             let departed = eligible[0];
             actual.set(Field::LivingMembers, departed, 0);
             device.write(&state, bytemuck::cast_slice(&encode(&actual.values)));
-            DeviceEconomy {
-                device: &device,
-                state: &state,
-                actors: &actors,
-                config: &config,
-            }
-            .hosted(control.tensor(), 0)
-            .run_tiled(settle_rentals, group_per_business(&device, &config));
+            run(&state, &control, collect_rents);
             actual.values = decode(&device.read(&state)?);
             control.check(&device)?;
             let housed = eligible
@@ -675,14 +664,7 @@ mod tests {
         overflow.set(Field::RentPending, account.tenants[0], u64::MAX);
         let state = device.tensor(bytemuck::cast_slice(&encode(&overflow.values)));
         let control = ControlBuffer::new(&device);
-        DeviceEconomy {
-            device: &device,
-            state: &state,
-            actors: &actors,
-            config: &config,
-        }
-        .hosted(control.tensor(), 0)
-        .run_tiled(settle_rentals, group_per_business(&device, &config));
+        run(&state, &control, collect_rents);
         assert!(
             control
                 .read(&device)?

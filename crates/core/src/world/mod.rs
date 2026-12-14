@@ -13,7 +13,7 @@ pub use checkpoint::{Checkpoint, TableRecord};
 pub use day::{DayReport, QuantityTotal};
 pub use launch::StreamSet;
 pub use lifecycle::{Despawn, DespawnHost};
-pub use store::{HostedShape, Hosting, TableStore, World, Wrote};
+pub use store::{HostedShape, Hosting, TableStore, World};
 
 #[cfg(test)]
 mod tests;

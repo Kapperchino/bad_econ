@@ -1,11 +1,12 @@
 use super::{
     Economy, Field, Good, Identity, PerGood, ScenarioConfig, ScenarioFeature, State, StoreNetwork,
     calendar,
+    employment::InitialSettlement,
     enterprise::{HouseholdProduction, MerchantSite},
-    food, railway,
+    food, landlords, railway,
     scenario::{generated_firm_identity, generated_good},
 };
-use crate::arithmetic::add;
+use crate::arithmetic::accumulate;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +16,7 @@ pub(super) struct StartingReserves {
     wood: u64,
     days: u32,
     buffer_days: u32,
-    food: Option<super::food::FoodPolicy>,
+    food: Option<food::FoodPolicy>,
 }
 
 impl StartingReserves {
@@ -26,7 +27,7 @@ impl StartingReserves {
             _ => config.buffer_days.max(config.coverage + delivery_days),
         };
         let heat = config.demography.initial_household_members
-            * super::calendar::Weather::default().heating_units_per_person;
+            * calendar::Weather::default().heating_units_per_person;
         Self {
             household_stock: u64::from(config.household_need)
                 * u64::from(config.demography.initial_household_members)
@@ -75,9 +76,7 @@ pub(super) struct StartingStock {
 
 impl StartingStock {
     pub fn add_to(&self, goods: &mut PerGood<u64>) -> Result<()> {
-        let total = &mut goods[self.good];
-        *total = add(*total, self.units)?;
-        Ok(())
+        accumulate(&mut goods[self.good], self.units)
     }
 
     pub fn seed(&self, state: &mut State, actor: usize) -> Result<()> {
@@ -194,7 +193,7 @@ impl StartingProduction {
         });
         let stocks = PerGood::from_fn(|good| match (good, config.economy) {
             (Good::Railway, _) => 0,
-            (Good::Grain | Good::Flax | Good::Cotton | Good::Dye, _) => {
+            (good, _) if good.is_crop() => {
                 production[good]
                     * match config.buffer_days {
                         0 => 0,
@@ -349,7 +348,7 @@ pub(super) struct StartingDemand {
     pub daily: PerGood<u64>,
     food: u64,
     household_grain: u64,
-    calibration: Option<super::food::FoodPolicy>,
+    calibration: Option<food::FoodPolicy>,
 }
 
 impl StartingDemand {
@@ -364,36 +363,30 @@ impl StartingDemand {
                     + config.demography.work_food_per_mille.get(),
             )
             + u64::from(dependents) * u64::from(config.demography.food_requirement_per_mille[1]);
-        let food = (households * u64::from(config.household_need) * requirements).div_ceil(1000);
+        let portions = |households: u64| {
+            (households * u64::from(config.household_need) * requirements).div_ceil(1000)
+        };
+        let food = portions(households);
         let harvest = match config.household_production {
             HouseholdProduction::Unavailable => 0,
             HouseholdProduction::Available {
                 annual_yield_per_plot,
                 ..
             } => {
-                let plots = match &config.land_access {
-                    Some(land) => land
-                        .allocations
-                        .iter()
-                        .map(|grant| u64::from(grant.plots))
-                        .sum(),
-                    None => {
-                        u64::from(
-                            super::employment::InitialSettlement::new(config)
-                                .farmers(config.population_size()),
-                        ) * u64::from(members.div_ceil(2))
-                    }
-                };
-                let farming_households = match &config.land_access {
-                    Some(land) => land
-                        .allocations
-                        .iter()
-                        .filter(|grant| grant.plots > 0)
-                        .count() as u64,
-                    None => u64::from(
-                        super::employment::InitialSettlement::new(config)
-                            .farmers(config.population_size()),
+                let (plots, farming_households) = match &config.land_access {
+                    Some(land) => (
+                        land.allocated(),
+                        land.allocations
+                            .iter()
+                            .filter(|grant| grant.plots > 0)
+                            .count() as u64,
                     ),
+                    None => {
+                        let farmers = u64::from(
+                            InitialSettlement::new(config).farmers(config.population_size()),
+                        );
+                        (farmers * u64::from(members.div_ceil(2)), farmers)
+                    }
                 };
                 let crop = plots * u64::from(annual_yield_per_plot);
                 let surplus = if config.version.supports(ScenarioFeature::HouseholdMilling) {
@@ -402,10 +395,7 @@ impl StartingDemand {
                     crop
                 };
                 let bread = config.food.map_or(surplus, |food| food.bread(surplus));
-                (bread / 365).min(
-                    (farming_households * u64::from(config.household_need) * requirements)
-                        .div_ceil(1000),
-                )
+                (bread / 365).min(portions(farming_households))
             }
         };
         let baking_flour = if config.version.supports(ScenarioFeature::HouseholdMilling) {
@@ -435,8 +425,8 @@ impl StartingDemand {
             demand.include(
                 Good::Construction,
                 households
-                    .div_ceil(u64::from(super::landlords::DEFAULT_HOUSING_UNITS))
-                    .div_ceil(u64::from(super::landlords::MAINTENANCE_DAYS)),
+                    .div_ceil(u64::from(landlords::DEFAULT_HOUSING_UNITS))
+                    .div_ceil(u64::from(landlords::MAINTENANCE_DAYS)),
             );
         }
         for good in Good::ALL {

@@ -20,6 +20,7 @@ pub(crate) mod tests {
     use anyhow::{Context, Result};
     use bad_econ_domain::{Experiment, Scenario, company::Company};
     use bad_econ_domain::{Identity, Row};
+    use bad_econ_economy::scratch::ScratchRegion;
 
     fn operators(scenario: &Scenario, state: &bad_econ_domain::State) -> Vec<usize> {
         scenario
@@ -835,21 +836,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_gpu()
-    -> Result<()> {
+    fn repeated_input_initialization_resets_orders_and_preserves_faults_on_gpu() -> Result<()> {
         use bad_econ_compute::storage::flags::FAULT_WORD;
         use bad_econ_domain::Market;
 
         #[derive(Clone, Copy, Debug)]
         enum ResetCase {
-            Suppliers,
-            Empty,
+            Clear,
             Fault,
         }
 
         let workgroup = 64;
         let device = bad_econ_compute::testing::device(workgroup)?;
-        for case in [ResetCase::Suppliers, ResetCase::Empty, ResetCase::Fault] {
+        for case in [ResetCase::Clear, ResetCase::Fault] {
             let scenario = Scenario::industrial(67, 42, Experiment::Transport)?;
             let mut initial = scenario.initial()?;
             initial.set(Field::Bread, 0, 0);
@@ -870,29 +869,15 @@ pub(crate) mod tests {
                 .start(market::MarketStart::ResetCandidatesAndOrders, &parameters);
             let clean_statuses = device.read_range(
                 &simulation.subsystems.economy.market.work.scratch,
-                4 * count,
+                ScratchRegion::Statuses.start(count),
                 count,
             )?;
-            let cells = (simulation.world.economy.config.spatial_side
-                * simulation.world.economy.config.spatial_side) as usize;
-            let mut spatial = vec![0; simulation.world.economy.spatial.meta.num_elements()];
-            match case {
-                ResetCase::Suppliers | ResetCase::Fault => {
-                    let suppliers = [0, 67, 68];
-                    spatial[cells] = suppliers.len() as u32;
-                    for (index, seller) in suppliers.into_iter().enumerate() {
-                        spatial[cells + 1 + index] = seller as u32;
-                    }
-                }
-                ResetCase::Empty => (),
-            }
             control[FAULT_WORD] = match case {
                 ResetCase::Fault => FaultFlags::ARITHMETIC_OVERFLOW.bits(),
-                _ => 0,
+                ResetCase::Clear => 0,
             };
             let sentinel = 0x1234_5678;
             device.write(&simulation.world.economy.control, &control);
-            device.write(&simulation.world.economy.spatial, &spatial);
             device.write(
                 &simulation.subsystems.economy.market.work.scratch,
                 &vec![
@@ -914,12 +899,12 @@ pub(crate) mod tests {
                 .start(market::MarketStart::ResetOrders, &parameters);
             let expected_statuses = match case {
                 ResetCase::Fault => vec![sentinel; count],
-                _ => clean_statuses,
+                ResetCase::Clear => clean_statuses,
             };
             assert_eq!(
                 device.read_range(
                     &simulation.subsystems.economy.market.work.scratch,
-                    4 * count,
+                    ScratchRegion::Statuses.start(count),
                     count
                 )?,
                 expected_statuses,
@@ -933,7 +918,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn indexed_routes_match_dense_routes_quotes_and_destination_access_on_gpu() -> Result<()> {
+    fn indexed_routes_match_dense_routes_and_quotes_on_gpu() -> Result<()> {
         let scenario = Scenario::new(serde_json::from_str(include_str!(
             "../../../../scenarios/railway.json"
         ))?)?;
@@ -991,26 +976,7 @@ pub(crate) mod tests {
                 expected_row
             );
         }
-        let quote_cells = nodes * nodes * scenario.ring();
-        let quote_terms = quote_cells + nodes;
-        assert_eq!(
-            &actual.quotes[..quote_cells],
-            &expected.quotes[..quote_cells]
-        );
-        assert_eq!(
-            &actual.quotes[quote_terms..],
-            &expected.quotes[quote_terms..]
-        );
-        for destination in 0..nodes {
-            let connected = (0..nodes).any(|origin| {
-                expected.quotes[(origin * nodes + destination + 1) * scenario.ring() - 1]
-                    < dense.topology.company_count
-            });
-            assert_eq!(
-                actual.quotes[quote_cells + destination],
-                u32::from(connected)
-            );
-        }
+        assert_eq!(actual.quotes, expected.quotes);
         Ok(())
     }
 }

@@ -1,17 +1,12 @@
-use super::Good;
+use super::{Good, ledger::words};
 use bytemuck::{Pod, Zeroable};
 use std::mem::offset_of;
 
-pub const RECOVERY_DAYS: u32 = 7;
 pub const PORTFOLIO_SLOTS: usize = 32;
 pub const RELATIONSHIPS_PER_GOOD: u32 = 4;
 pub const RELATIONSHIP_WORDS: usize = 7;
 pub const FLOW_WORDS: usize = 5;
 pub const HOUSEHOLD_FLOW_WORDS: usize = 2 * FLOW_WORDS;
-
-const fn words(bytes: usize) -> usize {
-    bytes / size_of::<u32>()
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

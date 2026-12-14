@@ -20,15 +20,10 @@ pub enum ScratchRegion {
     StagingB = 11,
     Blocks = 12,
     FillCursors = 13,
-    SortedMembers = 14,
-    EmptyKeys = 15,
-    BlockStats = 16,
-    IndexRanks = 17,
-    IndexBlocks = 18,
 }
 
 impl ScratchRegion {
-    const REGIONS: usize = Self::IndexBlocks as usize + 1;
+    const REGIONS: usize = Self::FillCursors as usize + 1;
     const TAIL_WORDS: usize = 512;
 
     pub const fn start(self, count: usize) -> usize {
@@ -71,7 +66,7 @@ pub enum TailSlot {
 }
 
 impl TailSlot {
-    pub const APPEND_LISTS: u32 = 16;
+    pub const APPEND_LISTS: u32 = 2;
 
     const fn word(self) -> u32 {
         match self {

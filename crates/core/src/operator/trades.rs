@@ -1,5 +1,8 @@
-use super::clearing::{Trade, trade};
-use super::order::{OrderKey, Ordering, reorder, sort};
+use super::{
+    clearing::{Trade, trade},
+    order::{Ordering, reorder, sort},
+    rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
+};
 use crate::stream::{Counts, FieldSpan, Record, RecordLoad, StreamStore};
 use crate::system;
 use anyhow::Result;
@@ -7,6 +10,7 @@ use bad_econ_compute::{
     Device,
     parallel::{
         Reduction,
+        group::key_bits,
         search::{SortedProbe, SortedProbeExpand, partition_point},
         workgroup,
     },
@@ -15,6 +19,7 @@ use bad_econ_compute::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use std::sync::Arc;
 
 const GATHERED: usize = 0;
 const SORTED: usize = 1;
@@ -73,15 +78,12 @@ impl TradeRows {
 
 #[derive(CubeType, CubeLaunch)]
 struct GatherInput {
-    source: Words,
-    target: Words,
-    counts: Words,
-    count_word: u32,
+    source: Records,
+    target: Records,
+    count: RowCount,
     first: u32,
-    trades: u32,
-    all: u32,
     #[cube(comptime)]
-    fields: std::sync::Arc<[FieldSpan]>,
+    fields: Arc<[FieldSpan]>,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -160,48 +162,20 @@ impl Depths {
     }
 }
 
-fn waves(device: &Device, trades: &StreamStore) -> Result<usize> {
-    let opening = Depths::folded(
-        device,
-        trades,
-        &device.empty(1),
-        trades.capacity,
-        WavePass::Trades,
-    );
-    let deepest = std::iter::successors(Some(opening), |depths| {
-        (depths.rows > 1)
-            .then(|| Depths::folded(device, trades, &depths.words, depths.rows, WavePass::Depths))
-    })
-    .last();
-    deepest.map_or(Ok(0), |depths| {
-        Ok(device.read_range(&depths.words, 0, 1)?[0] as usize)
-    })
-}
-
 #[system(threads)]
 fn gather_trades(input: Config<GatherInput>, members: Members) {
     let mut input = input.value;
     let row = members.item;
     if row == 0 {
-        input.counts.set(input.count_word, input.all);
+        input.count.set(input.target.capacity());
     }
-    if row < input.trades {
-        #[unroll]
-        for at in 0..comptime!(input.fields.len()) {
-            let field = comptime!(input.fields[at]);
-            #[unroll]
-            for word in 0..comptime!(field.words) {
-                let value = input.source.get(
-                    comptime!(field.start) * input.trades + row * comptime!(field.words) + word,
-                );
-                input.target.set(
-                    comptime!(field.start) * input.all
-                        + (input.first + row) * comptime!(field.words)
-                        + word,
-                    value,
-                );
-            }
-        }
+    if row < input.source.capacity() {
+        input.target.copy(
+            input.first + row,
+            &input.source,
+            row,
+            comptime!(input.fields.clone()),
+        );
     }
 }
 
@@ -213,11 +187,27 @@ pub struct TradeBook {
 
 impl TradeBook {
     pub fn waves(&self, device: &Device) -> Result<usize> {
-        waves(device, &self.trades)
+        let trades = &self.trades;
+        let opening = Depths::folded(
+            device,
+            trades,
+            &device.empty(1),
+            trades.capacity,
+            WavePass::Trades,
+        );
+        let deepest = std::iter::successors(Some(opening), |depths| {
+            (depths.rows > 1).then(|| {
+                Depths::folded(device, trades, &depths.words, depths.rows, WavePass::Depths)
+            })
+        })
+        .last();
+        deepest.map_or(Ok(0), |depths| {
+            Ok(device.read_range(&depths.words, 0, 1)?[0] as usize)
+        })
     }
 
     pub fn flagged(&self, device: &Device) -> Result<Option<Self>> {
-        let ordering = Ordering::new(device, &self.counts, &self.trades, OrderKey::Emitted, 0);
+        let ordering = Ordering::emitted(device, &self.counts, &self.trades);
         let [count] = Ordering::counts(device, [&ordering])?;
         Ok((count > 0).then(|| {
             let counts = Counts::new(device, SLOTS);
@@ -238,13 +228,10 @@ impl TradeBook {
                     gather_trades,
                     Tiling::whole(ITEMS, part.capacity, device.workgroup()),
                     |_| GatherInputLaunch {
-                        source: part.records().buffer_arg(),
-                        target: gathered.records().buffer_arg(),
-                        counts: counts.words.buffer_arg(),
-                        count_word: Counts::count_word(GATHERED) as u32,
+                        source: RecordsLaunch::of(part),
+                        target: RecordsLaunch::of(&gathered),
+                        count: RowCountLaunch::of(&counts, &gathered),
                         first: first as u32,
-                        trades: part.capacity as u32,
-                        all: all as u32,
                         fields: Trade::fields().into(),
                     },
                 );
@@ -257,7 +244,7 @@ impl TradeBook {
                 &gathered,
                 &trades,
                 FieldSpan::of::<trade::claim>(),
-                usize::BITS - claims.leading_zeros(),
+                key_bits(claims),
             );
             Self { counts, trades }
         })

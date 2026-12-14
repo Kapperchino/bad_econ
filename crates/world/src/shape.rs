@@ -15,6 +15,11 @@ pub enum Segment {
     Firms(usize),
 }
 
+struct StoredSpan {
+    cell: usize,
+    skipped: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LedgerShape {
     pub stride: usize,
@@ -101,12 +106,23 @@ impl LedgerShape {
         }
     }
 
+    fn stored(self, field: usize, rows: usize) -> StoredSpan {
+        match self.segment(field) {
+            Segment::Actors(index) => StoredSpan {
+                cell: index * self.stride,
+                skipped: 0,
+            },
+            Segment::Firms(index) => StoredSpan {
+                cell: self.firm_cells() + index * self.firm_rows(),
+                skipped: self.first_firm.min(rows),
+            },
+        }
+    }
+
     pub fn store(self, values: &[u64], rows: usize) -> Result<Vec<u64>> {
-        let logical = rows * self.fields;
         (0..self.fields)
-            .filter(|&field| matches!(self.segment(field), Segment::Firms(_)))
-            .find(|field| {
-                values[field * rows..field * rows + self.first_firm.min(rows)]
+            .find(|&field| {
+                values[field * rows..field * rows + self.stored(field, rows).skipped]
                     .iter()
                     .any(|&value| value != 0)
             })
@@ -115,32 +131,20 @@ impl LedgerShape {
             })?;
         let mut cells = vec![0; self.cells()];
         (0..self.fields).for_each(|field| {
-            let column = &values[field * rows..(field + 1) * rows];
-            let (start, column) = match self.segment(field) {
-                Segment::Actors(index) => (index * self.stride, column),
-                Segment::Firms(index) => (
-                    self.firm_cells() + index * self.firm_rows(),
-                    &column[self.first_firm.min(rows)..],
-                ),
-            };
-            cells[start..start + column.len()].copy_from_slice(column);
+            let StoredSpan { cell, skipped } = self.stored(field, rows);
+            let column = &values[field * rows + skipped..(field + 1) * rows];
+            cells[cell..cell + column.len()].copy_from_slice(column);
         });
-        cells.extend_from_slice(&values[logical..]);
+        cells.extend_from_slice(&values[rows * self.fields..]);
         Ok(cells)
     }
 
     pub fn load(self, cells: &[u64], rows: usize) -> Vec<u64> {
         let mut values = vec![0; rows * self.fields];
         (0..self.fields).for_each(|field| {
-            let column = &mut values[field * rows..(field + 1) * rows];
-            let (start, column) = match self.segment(field) {
-                Segment::Actors(index) => (index * self.stride, column),
-                Segment::Firms(index) => (
-                    self.firm_cells() + index * self.firm_rows(),
-                    &mut column[self.first_firm.min(rows)..],
-                ),
-            };
-            column.copy_from_slice(&cells[start..start + column.len()]);
+            let StoredSpan { cell, skipped } = self.stored(field, rows);
+            let column = &mut values[field * rows + skipped..(field + 1) * rows];
+            column.copy_from_slice(&cells[cell..cell + column.len()]);
         });
         values.extend_from_slice(&cells[self.cells()..]);
         values

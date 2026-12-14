@@ -63,7 +63,6 @@ pub(super) struct TransitionInput {
     pub incoming: TileTensor<'static>,
     pub control: Box<[u32]>,
     pub relocation: Relocation,
-    pub count: u32,
 }
 
 #[system(raw)]
@@ -83,14 +82,14 @@ pub(super) fn apply_transitions(input: Config<TransitionInput>, space: &Partitio
     for group in space {
         for unit in &group {
             let actor = unit.origin(ITEM) as u32;
-            if actor < input.count {
+            if actor < input.relocation.actors {
                 let request = KernelRequest::load(requests.get(actor));
                 let mut faults = KernelFaults::none();
                 let received = times32(incoming.get(actor), MOVING_FARE);
                 let available =
                     plus(state.value(Field::Cash, actor), received).accumulate(&mut faults);
                 let moving_cost = select(
-                    request.destination(input.count) != NO_ACTOR,
+                    request.destination(input.relocation.actors) != NO_ACTOR,
                     ticks(MOVING_FARE, 0),
                     zero(),
                 );

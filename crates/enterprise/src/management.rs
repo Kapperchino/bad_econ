@@ -1,7 +1,12 @@
 use super::ITEM;
 use bad_econ_compute::{
     Device,
-    storage::{codes::code_word, rows::word_layout, segments::Segmented, tiles::Words, words::*},
+    storage::{
+        rows::{RecordView, word_layout},
+        segments::Segmented,
+        tiles::Words,
+        words::*,
+    },
     system::{AsBufferArg, Members, Tiling},
 };
 use bad_econ_core::{
@@ -75,28 +80,18 @@ struct OwnerTable {
 
 #[cube]
 impl OwnerTable {
-    fn field(&self, group: u32, #[comptime] field: usize) -> u32 {
-        self.words
-            .get(group * comptime!(OwnerGroup::WORDS as u32) + comptime!(field as u32))
-    }
-
-    fn firm(&self, start: u32, index: u32) -> u32 {
-        self.words.get(start + index)
-    }
-
     fn assign(&self, ledger: &mut Ledger<'_>, day: u32, group: u32) {
         let config = ledger.config;
         if group < self.groups && comptime!(config.home_production == HomeProduction::Available) {
-            let owner = self.field(group, OwnerGroup::OWNER);
-            let start = self.field(group, OwnerGroup::START);
-            let end = self.field(group, OwnerGroup::END);
+            let record = RecordView::at(&self.words, group as usize * OwnerGroup::WORDS);
+            let owner = record.number(OwnerGroup::OWNER);
+            let start = record.number(OwnerGroup::START);
+            let end = record.number(OwnerGroup::END);
             let mut active = 0;
             for offset in 0..end - start {
-                let firm = self.firm(start, (offset + day) % (end - start));
+                let firm = self.words.get(start + (offset + day) % (end - start));
                 let status = ledger.code::<EnterpriseState>(firm);
-                if status.bits() != code_word::<EnterpriseState>(EnterpriseState::Closed)
-                    && active == 0
-                {
+                if status.is_not(EnterpriseState::Closed) && active == 0 {
                     active = firm + 1;
                 }
             }

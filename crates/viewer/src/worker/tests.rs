@@ -8,14 +8,18 @@ use bad_econ_compute::testing as support;
 use bad_econ_domain::*;
 use bevy::prelude::{App, Assets, ColorMaterial, Image, Mesh, MinimalPlugins};
 
+fn publisher(scenario: &Scenario) -> Publisher<fn()> {
+    Publisher {
+        data: SharedDisplay::new(scenario),
+        wake: || (),
+    }
+}
+
 #[test]
 fn comparing_seeds_preserves_history_and_starts_a_new_run_on_gpu() -> Result<()> {
     let scenario = Scenario::baseline(8, 42, Experiment::Baseline)?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    let publisher = Publisher {
-        data: SharedDisplay::new(Display::new(&scenario)),
-        wake: || (),
-    };
+    let publisher = publisher(&scenario);
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
     simulation.advance()?;
     publish(&mut simulation, &publisher, Publication::Snapshot, None)?;
@@ -86,21 +90,15 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     state.set(Field::EnterpriseStatus, 4, EnterpriseState::Forming as u64);
     let mut simulation =
         Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
-    let publisher = Publisher {
-        data: SharedDisplay::new(Display::new(&scenario)),
-        wake: || (),
-    };
+    let publisher = publisher(&scenario);
     let mut app = App::new();
     let (sender, _receiver) = crossbeam_channel::unbounded();
-    app.insert_resource(Dashboard {
+    app.insert_resource(Dashboard::new(
         sender,
-        data: publisher.data.clone(),
-        selected: Identity(4),
-        chart: Chart::Businesses,
-        page: DashboardPage::Metrics,
-        period: super::super::model::Period::default(),
-        series: super::super::model::SeriesSelection::All,
-    });
+        publisher.data.clone(),
+        Identity(4),
+        Chart::Businesses,
+    ));
     app.add_plugins((MinimalPlugins, PresentationPlugin));
     app.init_resource::<Assets<Image>>()
         .init_resource::<Assets<Mesh>>()
@@ -189,7 +187,7 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
         Launch,
         companies::{CompaniesPlugin, Direction, Ranking, panel},
         controls,
-        model::{Menu, Period, SeriesSelection},
+        model::Menu,
         ui::{ActorSelection, UiAction},
     };
     use bevy::prelude::{ButtonInput, Commands, KeyCode, Node, Startup, Text, Update};
@@ -207,10 +205,7 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
     }
     let mut sim =
         Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
-    let publisher = Publisher {
-        data: SharedDisplay::new(Display::new(&scenario)),
-        wake: || (),
-    };
+    let publisher = publisher(&scenario);
     publish(&mut sim, &publisher, Publication::Restart, None)?;
     let (sender, receiver) = crossbeam_channel::unbounded();
     let mut app = App::new();
@@ -221,15 +216,12 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
             scenario,
             workgroup: 64,
         })
-        .insert_resource(Dashboard {
+        .insert_resource(Dashboard::new(
             sender,
-            data: publisher.data.clone(),
-            selected: Identity(1),
-            chart: Chart::Employment,
-            page: DashboardPage::Metrics,
-            period: Period::default(),
-            series: SeriesSelection::All,
-        })
+            publisher.data.clone(),
+            Identity(1),
+            Chart::Employment,
+        ))
         .add_systems(Update, controls);
     app.add_systems(Startup, |mut commands: Commands| {
         commands.spawn(Node::default()).with_children(panel);
@@ -297,10 +289,7 @@ fn benchmark_million_people_viewer_days_on_gpu() -> Result<()> {
         42,
         Experiment::Baseline,
     )?;
-    let publisher = Publisher {
-        data: SharedDisplay::new(Display::new(&scenario)),
-        wake: || (),
-    };
+    let publisher = publisher(&scenario);
     let mut simulation = Simulation::new(scenario, support::device(64)?)?;
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
     let mut measured = Vec::new();

@@ -164,7 +164,10 @@ impl FirmPricing {
                     cost,
                     times32(
                         ledger.number(Field::InputTicks, firm),
-                        ledger.number_at(LedgerField::member(config, Field::FirstInputCost, input), firm),
+                        ledger.number_at(
+                            LedgerField::member(config, Field::FirstInputCost, input),
+                            firm,
+                        ),
                     ),
                 )
                 .record(control);
@@ -466,6 +469,23 @@ pub fn replacement_field(config: &EconomyConfig, input: u32) -> LedgerField {
 }
 
 #[derive(CubeType)]
+struct NearbyCells {
+    first: u32,
+    last: u32,
+}
+
+#[cube]
+impl NearbyCells {
+    fn around(position: u32, config: &EconomyConfig) -> Self {
+        let center = position / config.search_radius;
+        NearbyCells {
+            first: max(center, 1u32) - 1,
+            last: min(center + 1, config.spatial_side - 1),
+        }
+    }
+}
+
+#[derive(CubeType)]
 pub struct ReplacementMarket<'a> {
     spatial: &'a Words,
     day: u32,
@@ -494,7 +514,10 @@ impl<'a> ReplacementMarket<'a> {
         let ledger = &economy.ledger;
         let output = economy.actors.kind(buyer).bits();
         let good = match input {
-            0 | 1 => ledger.number_at(LedgerField::member(economy.ledger.config, Field::FirstInput, input), buyer),
+            0 | 1 => ledger.number_at(
+                LedgerField::member(economy.ledger.config, Field::FirstInput, input),
+                buyer,
+            ),
             _ => select(
                 merchant(ledger, buyer) && output != good_word(Good::Grain),
                 output,
@@ -542,7 +565,7 @@ impl<'a> ReplacementMarket<'a> {
         let spatial = self.spatial;
         let lanes = comptime!(self.lanes);
         let config = economy.ledger.config;
-        let grid = indexing::market_grid(config);
+        let grid = SpatialGrid::trading(config);
         let cells = grid.cell_count();
         let segment = firm_cells(config, cells);
         let mut lane = 0u32;
@@ -553,8 +576,8 @@ impl<'a> ReplacementMarket<'a> {
             SearchLanes::Single => 1u32,
             SearchLanes::Plane => SEARCH_PLANE,
         });
-        let columns = search::SearchAxis::around(economy.actors.x(buyer), config);
-        let rows = search::SearchAxis::around(economy.actors.y(buyer), config);
+        let columns = NearbyCells::around(economy.actors.x(buyer), config);
+        let rows = NearbyCells::around(economy.actors.y(buyer), config);
         let mut quote = 0u32;
         let mut best = ticks(u32::MAX, u32::MAX);
         let mut order = max_word();
@@ -575,7 +598,7 @@ impl<'a> ReplacementMarket<'a> {
                     let price = match comptime!(quotes) {
                         QuoteSource::Indexed | QuoteSource::Masked => {
                             let firms = spatial.get(segment.total());
-                            spatial.get(FirmQuotes::new(cells, firms).offer(begin + rotated))
+                            spatial.get(FirmQuotes::new(firms).offer(begin + rotated))
                         }
                         QuoteSource::FromLedger => offer_price(tables, economy, seller, good),
                     };

@@ -116,10 +116,7 @@ impl<'a> Lifecycle<'a> {
                 if let Some(snapshot) = previous {
                     self.simulation.snapshot = snapshot;
                 }
-                self.simulation.status = RuntimeState::Fault {
-                    last_audited_day: self.simulation.world.clock.audited_day,
-                    message: error.to_string(),
-                };
+                self.record_fault(&error);
                 Err(
                     match self
                         .simulation
@@ -170,40 +167,31 @@ impl<'a> Lifecycle<'a> {
                 DayReplay::Booking(records) => Modes::reserve(&mut self.simulation.world, records),
                 DayReplay::StapleObservations => self.grow_staple_observations(),
             }
-            .inspect_err(|error| {
-                self.simulation.status = RuntimeState::Fault {
-                    last_audited_day: self.simulation.world.clock.audited_day,
-                    message: error.to_string(),
-                };
-            })?;
+            .inspect_err(|error| self.record_fault(error))?;
             self.simulation.status = previous_status.clone();
             result = attempt(self);
         }
         result
     }
 
+    fn record_fault(&mut self, error: &anyhow::Error) {
+        self.simulation.status = RuntimeState::Fault {
+            last_audited_day: self.simulation.world.clock.audited_day,
+            message: error.to_string(),
+        };
+    }
+
     fn grow_staple_observations(&mut self) -> Result<()> {
-        let actors = self.simulation.world.metadata.actors.len();
-        let fixed = feedback::record_start(actors);
-        let current = self
-            .simulation
-            .subsystems
-            .economy
-            .market
-            .work
-            .feedback
-            .meta
-            .num_elements();
+        let device = &self.simulation.world.device;
+        let observations = &mut self.simulation.subsystems.economy.market.work.feedback;
+        let fixed = feedback::record_start(self.simulation.world.metadata.actors.len());
+        let current = observations.meta.num_elements();
         let words = current
             .checked_add(current - fixed)
             .filter(|&words| words <= u32::MAX as usize)
             .context("seller demand observation address space exhausted")?;
-        self.simulation
-            .world
-            .device
-            .admit("seller demand observations", (words * WORD_BYTES) as u64)?;
-        self.simulation.subsystems.economy.market.work.feedback =
-            self.simulation.world.device.empty(words);
+        device.admit("seller demand observations", (words * WORD_BYTES) as u64)?;
+        *observations = device.empty(words);
         Ok(())
     }
 

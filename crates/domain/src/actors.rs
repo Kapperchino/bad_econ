@@ -70,12 +70,6 @@ impl TryFrom<u32> for ActorKind {
     }
 }
 
-impl From<Good> for ActorKind {
-    fn from(good: Good) -> Self {
-        Self::Firm(good)
-    }
-}
-
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -105,12 +99,6 @@ impl From<u64> for AssignedRow {
 impl From<Option<usize>> for AssignedRow {
     fn from(row: Option<usize>) -> Self {
         Self(row.map_or(0, |row| row as u64 + 1))
-    }
-}
-
-impl From<AssignedRow> for u64 {
-    fn from(assignment: AssignedRow) -> u64 {
-        assignment.0
     }
 }
 
@@ -146,6 +134,14 @@ pub struct Position {
 impl Position {
     pub fn distance(self, other: Self) -> u32 {
         self.x.abs_diff(other.x) + self.y.abs_diff(other.y)
+    }
+
+    pub(crate) fn within(self, lower: Self, upper: Self) -> bool {
+        (lower.x..upper.x).contains(&self.x) && (lower.y..upper.y).contains(&self.y)
+    }
+
+    pub(crate) fn on_map(self, map_size: u32) -> bool {
+        self.x < map_size && self.y < map_size
     }
 }
 

@@ -16,7 +16,6 @@ pub(super) struct NetworkTopology {
 }
 
 pub(super) struct RouteTables {
-    pub(super) indexing: RouteStorage,
     pub(super) index: usize,
     pub(super) rows: usize,
     pub(super) offsets: Vec<u32>,
@@ -184,7 +183,6 @@ impl NetworkTopology {
             .chain(self.incident_segments.table_at(carriers.len()))
             .collect::<Vec<_>>();
         let dense = stations * companies;
-        let indexing = storage;
         match storage {
             RouteStorage::Indexed => {
                 let index = offsets.len();
@@ -208,7 +206,6 @@ impl NetworkTopology {
                     },
                 );
                 RouteTables {
-                    indexing,
                     index,
                     rows,
                     offsets: offsets.into_iter().chain(lookup).chain(origins).collect(),
@@ -219,7 +216,6 @@ impl NetworkTopology {
                 }
             }
             RouteStorage::Dense => RouteTables {
-                indexing,
                 index: 0,
                 rows: dense,
                 offsets,

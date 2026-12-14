@@ -63,19 +63,27 @@ pub struct Recipe {
     pub inputs: [Option<Good>; 2],
 }
 
-pub struct ProductionScale {
-    pub bonus_per_mille: u32,
+impl Recipe {
+    pub(super) fn columns(self) -> [(Field, u64); 5] {
+        let [first, second] = self.inputs.map(|input| input.map_or(0, |good| good as u64));
+        [
+            (Field::LaborMinutes, self.technique.labor_minutes.into()),
+            (Field::InputTicks, self.technique.input_ticks.into()),
+            (Field::OutputTicks, self.technique.output_ticks.into()),
+            (Field::FirstInput, first),
+            (Field::SecondInput, second),
+        ]
+    }
 }
+
+pub struct ProductionScale;
 
 impl ProductionScale {
     pub const BONUS_PER_DOUBLING: u32 = 50;
     pub const MAX_DOUBLINGS: u32 = 3;
 
-    pub fn for_plots(plots: u64) -> Self {
-        Self {
-            bonus_per_mille: plots.max(1).ilog2().min(Self::MAX_DOUBLINGS)
-                * Self::BONUS_PER_DOUBLING,
-        }
+    pub(super) fn bonus_per_mille(plots: u64) -> u32 {
+        plots.max(1).ilog2().min(Self::MAX_DOUBLINGS) * Self::BONUS_PER_DOUBLING
     }
 }
 
@@ -98,11 +106,7 @@ impl ProductionMethod {
         Self::available(good) == Some(self)
     }
 
-    pub fn for_good(good: Good) -> Vec<Self> {
-        Self::available(good).into_iter().collect()
-    }
-
-    fn available(good: Good) -> Option<Self> {
+    pub fn available(good: Good) -> Option<Self> {
         match good {
             Good::Grain | Good::Flax | Good::Cotton | Good::Dye => Some(Self::MechanicalHarvesting),
             Good::Flour => Some(Self::SteamMilling),

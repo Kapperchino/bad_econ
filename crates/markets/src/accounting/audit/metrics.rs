@@ -1,4 +1,3 @@
-use bad_econ_world::tables::Firm;
 use super::*;
 use bad_econ_compute::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
 use bad_econ_compute::parallel::workgroup::Reduction;
@@ -12,6 +11,7 @@ use bad_econ_domain::{
     codes::{WordCode, word_codes},
     enterprise::EnterpriseModel,
 };
+use bad_econ_world::tables::Firm;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 
@@ -463,10 +463,6 @@ impl Metric {
             || (self.kind == Good::COUNT as u32 + 1 && kind > 0)
     }
 
-    #[allow(
-        clippy::match_like_matches_macro,
-        reason = "CubeCL expands match but not matches!"
-    )]
     fn needs_stock(&self) -> bool {
         match self.source {
             Source::PRICE_FIELD | Source::PRICE_SQUARE | Source::PRICED_FIRM => true,
@@ -668,7 +664,10 @@ impl SummaryInput {
                 if selected {
                     total = checked_sum(
                         total,
-                        native(ledger.value_at(LedgerField::any(ledger.config, definition.field), actor)),
+                        native(
+                            ledger
+                                .value_at(LedgerField::any(ledger.config, definition.field), actor),
+                        ),
                         control,
                     );
                 }

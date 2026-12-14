@@ -1,5 +1,10 @@
 use crate::*;
-use bad_econ_domain::{codes::word_codes, enterprise::EnterpriseModel, food::WheatHusbandry};
+use bad_econ_domain::{
+    calendar::{DAYS_PER_YEAR, GROWING_DAYS},
+    codes::word_codes,
+    enterprise::EnterpriseModel,
+    food::WheatHusbandry,
+};
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -35,7 +40,10 @@ impl CropCalendar {
         CropCalendar {
             harvest_start: config.home.harvest_start,
             harvest_days: config.home.harvest_days,
-            growing_days: min(211, 365 - config.home.harvest_days),
+            growing_days: min(
+                comptime!(GROWING_DAYS),
+                comptime!(DAYS_PER_YEAR) - config.home.harvest_days,
+            ),
             wheat_rotation: comptime!(
                 config.food.commercial_wheat == WheatHusbandry::NorfolkFourCourse
             ),
@@ -102,6 +110,10 @@ impl CropDay {
 
     fn rotates_wheat(&self, good: u32) -> bool {
         self.wheat_rotation && good == good_word(Good::Grain)
+    }
+
+    fn rotates_seasonal_wheat(&self, good: u32) -> bool {
+        self.rotates_wheat(good) && !self.continuous()
     }
 
     pub fn fieldwork(&self, good: u32) -> bool {
@@ -177,7 +189,7 @@ impl FarmSite {
 
     pub fn offer_wheat(&self, ledger: &mut Ledger<'_>, control: &mut [u32], day: u32) {
         let date = CropCalendar::new(ledger.config).on(day);
-        if date.rotates_wheat(self.good) && !date.continuous() && self.is_farm(&*ledger) {
+        if date.rotates_seasonal_wheat(self.good) && self.is_farm(&*ledger) {
             let firm = self.actor;
             let stock = ledger.value(Field::Grain, firm);
             let daily =
@@ -252,8 +264,7 @@ impl<'a, 'b> FarmPlan<'a, 'b> {
         let good = self.site.good;
         let config = ledger.config;
         let mut funded = divide(budget.cash, budget.pay);
-        if self.day.rotates_wheat(good)
-            && !self.day.continuous()
+        if self.day.rotates_seasonal_wheat(good)
             && self.day.cultivating()
             && self.site.is_farm(ledger)
         {
@@ -326,7 +337,7 @@ impl<'a, 'b> FarmPlan<'a, 'b> {
             select(self.day.continuous(), recurring, daily),
             zero(),
         );
-        if self.day.rotates_wheat(good) && self.day.harvesting() && !self.day.continuous() {
+        if self.day.rotates_seasonal_wheat(good) && self.day.harvesting() {
             let pace = comptime!(WheatHusbandry::HARVEST_WORK_PER_PACKET);
             divide_up(standing, pace, control)
         } else {
@@ -395,7 +406,7 @@ impl<'a> FarmProduction<'a> {
         let ready = self.day.harvesting();
         let mut available = completed;
         if crop {
-            available = if self.day.rotates_wheat(good) && ready && !self.day.continuous() {
+            available = if self.day.rotates_seasonal_wheat(good) && ready {
                 self.reap(control, completed)
             } else {
                 self.harvest(control, completed)

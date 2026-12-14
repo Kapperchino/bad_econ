@@ -1,13 +1,13 @@
-use anyhow::Context;
-
 use super::{
     Economy, Good, Identity, ScenarioConfig, State,
-    calendar::{CalendarDate, DAYS_PER_YEAR, HarvestSeason},
+    calendar::{CalendarDate, DAYS_PER_YEAR, HarvestSeason, growing_days},
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     prices::StartingPrices,
-    scenario::SourceIndex,
+    scenario::{SourceIndex, generated_firm_identity, generated_good},
     supply::StartingProduction,
 };
+use crate::arithmetic::{DrawKey, DrawPurpose, add};
+use anyhow::{Context, Result};
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum HiringTerm {
 }
 
 impl HiringTerm {
-    pub(super) fn at_firm(state: &State, firm: usize, worker_plots: u64) -> anyhow::Result<Self> {
+    pub(super) fn at_firm(state: &State, firm: usize, worker_plots: u64) -> Result<Self> {
         let good = state
             .actors
             .kind(firm)
@@ -36,13 +36,7 @@ impl HiringTerm {
     }
 
     pub(super) fn opening_days(self, seed: u64, employer: Identity) -> u64 {
-        let draw = crate::arithmetic::DrawKey::opening(
-            seed,
-            employer,
-            crate::arithmetic::DrawPurpose::HiringTerm,
-        )
-        .draw();
-        1 + draw % self as u64
+        1 + DrawKey::opening(seed, employer, DrawPurpose::HiringTerm).draw() % self as u64
     }
 }
 
@@ -131,14 +125,16 @@ impl InitialEmployment {
                     HarvestSeason::in_window(CalendarDate::default(), harvest_start, harvest_days);
                 let seasonal_days = match (season, harvest_days) {
                     (HarvestSeason::Growing, _) | (_, 365) => 0,
-                    _ => (harvest_start + 365 - 211.min(365 - harvest_days)) % 365,
+                    _ => {
+                        (harvest_start + DAYS_PER_YEAR - growing_days(harvest_days)) % DAYS_PER_YEAR
+                    }
                 };
                 let mut slots = 0;
                 let employers = (0..config.firms as usize)
                     .map(|firm| {
-                        let good = super::scenario::generated_good(config, firm);
+                        let good = generated_good(config, firm);
                         let actor = config.population_size() as usize + firm;
-                        let merchant = merchants.get(&Identity(actor as u64 + 1));
+                        let merchant = merchants.get(&generated_firm_identity(config, firm));
                         let (output, capacity) = match (merchant, good) {
                             (Some(store), _) => (store.units_per_shift, config.capacity),
                             (None, Good::Railway) => (1, 0),
@@ -187,18 +183,19 @@ impl InitialEmployment {
         }
     }
 
-    pub fn cash(&self, config: &ScenarioConfig, household: SourceIndex) -> anyhow::Result<u64> {
+    pub fn cash(&self, config: &ScenarioConfig, household: SourceIndex) -> Result<u64> {
         let cash = config.household_liquidity.cash(
             config.household_cash,
             config.seed,
             Identity(household.0 as u64 + 1),
         )?;
-        let days = match self.employer(household).map(|firm| {
-            super::scenario::generated_good(config, firm.0 - config.population_size() as usize)
-        }) {
+        let days = match self
+            .employer(household)
+            .map(|firm| generated_good(config, firm.0 - config.population_size() as usize))
+        {
             Some(good) if good.is_crop() => self.seasonal_days,
             _ => 0,
         };
-        crate::arithmetic::add(cash, self.household_daily * u64::from(days))
+        add(cash, self.household_daily * u64::from(days))
     }
 }

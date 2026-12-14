@@ -1,5 +1,6 @@
 use super::{
     Economy, Good, MillModel, PerGood, ScenarioConfig,
+    calendar::{self, DAYS_PER_YEAR},
     enterprise::{HouseholdProduction, MerchantSite},
     food,
 };
@@ -17,22 +18,20 @@ struct ProductionCycle {
 
 impl ProductionCycle {
     fn new(config: &ScenarioConfig, good: Good) -> Self {
-        match (good, config.household_production) {
-            (
-                Good::Grain | Good::Flax | Good::Cotton | Good::Dye,
-                HouseholdProduction::Available {
-                    harvest_days: harvest_days @ 1..=364,
-                    ..
-                },
-            ) => Self {
-                work_days: u64::from(match (good, config.food) {
-                    (Good::Grain, Some(food)) => {
-                        food.commercial_wheat.paid_days(211.min(365 - harvest_days))
-                    }
-                    _ => 211.min(365 - harvest_days),
-                }),
-                output_days: 365,
-            },
+        match config.household_production {
+            HouseholdProduction::Available {
+                harvest_days: harvest_days @ 1..=364,
+                ..
+            } if good.is_crop() => {
+                let growing_days = calendar::growing_days(harvest_days);
+                Self {
+                    work_days: u64::from(match (good, config.food) {
+                        (Good::Grain, Some(food)) => food.commercial_wheat.paid_days(growing_days),
+                        _ => growing_days,
+                    }),
+                    output_days: u64::from(DAYS_PER_YEAR),
+                }
+            }
             _ => Self {
                 work_days: 1,
                 output_days: 1,
@@ -108,7 +107,7 @@ impl StartingPrices {
 
     pub fn household_daily(&self, config: &ScenarioConfig) -> u64 {
         let members = config.demography.initial_household_members;
-        let heat = members * super::calendar::Weather::default().heating_units_per_person;
+        let heat = members * calendar::Weather::default().heating_units_per_person;
         let bread = config
             .merchants()
             .filter(|site| site.good == Good::Bread)

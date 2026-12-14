@@ -4,36 +4,22 @@ use crate::{
     EconomyStage,
     buffers::EconomyBuffers,
     flags::MarketFlag,
-    market::{
-        feedback::{
-            FeedbackOrder, FeedbackTile, FoldFeedbackInput, FoldFeedbackInputLaunch,
-            FoldObservationsInput, FoldObservationsInputLaunch, ObservationInput,
-            ObservationInputLaunch, RecordFeedbackInput, RecordFeedbackInputLaunch, StapleRequests,
-            carry_staple_totals, fixed_words, fold_order_feedback, fold_staple_totals,
-            publish_staple_observations, record_capacity, record_order_feedback, record_start,
-        },
-        orders::FeedbackOrigin,
+    market::feedback::{
+        FeedbackSource, FoldFeedbackInput, FoldFeedbackInputLaunch, FoldObservationsInput,
+        FoldObservationsInputLaunch, ObservationInput, ObservationInputLaunch, RecordFeedbackInput,
+        RecordFeedbackInputLaunch, StapleRequests, carry_staple_totals, fixed_words,
+        fold_order_feedback, fold_staple_totals, journal_tiles, journal_words,
+        publish_staple_observations, record_capacity, record_order_feedback, record_start,
     },
     parameters::EconomyParameters,
 };
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::{device::MAX_WORKGROUP_SIZE, tensor::word_slice},
-    parallel::group::KeyGroups,
+    parallel::group::{KeyGroups, key_bits},
     system::{AsBufferArg, ITEMS, Tiling, word_count},
 };
 use bad_econ_domain::{Market, Phase};
-
-pub(super) enum FeedbackTiming {
-    During,
-    Terminal,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MarketFeedback {
-    Recorded,
-    Skipped,
-}
 
 pub struct FeedbackStages<'a> {
     markets: MarketsRef<'a>,
@@ -113,7 +99,7 @@ impl<'a> FeedbackStages<'a> {
                 actors,
             },
         );
-        let order = observations.sort(device, u32::BITS - actors.leading_zeros());
+        let order = observations.sort(device, key_bits(actors as usize));
         let tiling = || Tiling::whole(ITEMS, records, MAX_WORKGROUP_SIZE);
         let input = || FoldObservationsInputLaunch {
             feedback: feedback.buffer_arg(),
@@ -141,17 +127,16 @@ impl<'a> FeedbackJournal<'a> {
         &mut self,
         count: usize,
         parameters: &EconomyParameters,
-        origin: FeedbackOrigin,
+        source: FeedbackSource,
     ) -> Result<()> {
-        let order = FeedbackOrder::of(parameters);
-        let tile = FeedbackTile::of(order, self.markets.world.device.workgroup());
-        let tiles = tile.tiles(count);
-        self.reserve_journal(tile.words(count))?;
+        let lanes = self.markets.world.device.workgroup();
+        let tiles = journal_tiles(count, lanes as usize);
+        self.reserve_journal(journal_words(count, lanes as usize))?;
         let host = self.markets.world.hosted()?;
         let config = host.config();
         let work = &self.markets.runtime.market.work;
         let staples = StapleRequests::of(config.store_network, parameters.market);
-        let tiling = || Tiling::whole(ITEMS, tiles * tile.lanes as usize, tile.lanes);
+        let tiling = || Tiling::whole(ITEMS, tiles * lanes as usize, lanes);
         host.dispatch::<_, RecordFeedbackInput>(record_order_feedback, tiling(), |_| {
             RecordFeedbackInputLaunch {
                 tables: config.tables(),
@@ -163,9 +148,7 @@ impl<'a> FeedbackJournal<'a> {
                 tiles: tiles as u32,
                 ids: count as u32,
                 parameters: parameters.launch(),
-                origin,
-                order,
-                tile,
+                source,
                 staples,
             }
         });
@@ -175,9 +158,7 @@ impl<'a> FeedbackJournal<'a> {
                 journal: work.journal.buffer_arg(),
                 tiles: tiles as u32,
                 actors: config.actors,
-                origin,
-                order,
-                tile,
+                source,
                 stores: config.store_network,
                 staples,
             }

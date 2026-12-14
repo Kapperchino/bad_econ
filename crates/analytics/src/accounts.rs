@@ -19,9 +19,9 @@ struct DeviceResearch {
 }
 
 pub(super) struct DeviceAccounts {
-    goods: DeviceOperator,
+    pub(super) goods: DeviceOperator,
     goods_values: DeviceOperator,
-    labor: DeviceOperator,
+    pub(super) labor: DeviceOperator,
     labor_values: DeviceOperator,
     coupled: Option<DeviceOperator>,
     research: Option<DeviceResearch>,
@@ -73,14 +73,6 @@ impl DeviceAccounts {
         })
     }
 
-    pub(super) fn occupational_hours(
-        &self,
-        device: &Device,
-        gross_requirements: &DeviceVector,
-    ) -> Result<DeviceVector> {
-        self.labor.apply(device, gross_requirements)
-    }
-
     pub(super) fn external_values(
         &self,
         device: &Device,
@@ -91,16 +83,6 @@ impl DeviceAccounts {
         let forcing = self.labor_values.apply(device, weights)?;
         self.goods_values
             .solve(device, &forcing, certificate, budget)
-    }
-
-    pub(super) fn goods_requirements(
-        &self,
-        device: &Device,
-        demand: &DeviceVector,
-        certificate: &Contraction,
-        budget: SolveBudget,
-    ) -> Result<DeviceSolution> {
-        self.goods.solve(device, demand, certificate, budget)
     }
 
     pub(super) fn coupled_values(
@@ -163,9 +145,9 @@ impl DeviceAccounts {
             }
             None => final_demand.clone(),
         };
-        let gross_requirements = self.goods_requirements(device, &demand, certificate, budget)?;
+        let gross_requirements = self.goods.solve(device, &demand, certificate, budget)?;
         let occupational_hours = gross_requirements.values(device)?.try_map(|requirements| {
-            let production = self.occupational_hours(device, requirements)?;
+            let production = self.labor.apply(device, requirements)?;
             match research {
                 Some((research, attempts)) => {
                     production.add(device, &research.hours.apply(device, attempts)?)
@@ -251,7 +233,7 @@ pub(super) fn comparator(
     (requirement.length == 1 && labels.iter().all(|label| !label.trim().is_empty()))
         .then_some(())
         .context("comparator requires complete context and a scalar requirement")?;
-    let living = TickEstimate::admit(living)?;
+    TickEstimate::new(living)?;
     let output = device.empty(ComparisonWords::WORDS);
     let control = AnalyticControl::new(device, 1);
     dispatch::<_, ComparisonTiles>(

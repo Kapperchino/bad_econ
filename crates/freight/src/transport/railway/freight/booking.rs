@@ -113,17 +113,11 @@ impl BookingRecords {
     }
 
     pub(super) fn amount(&self, buyer: u32, #[comptime] word: usize) -> Ticks {
-        ticks(
-            self.words.get(booking_word(buyer, word)),
-            self.words.get(booking_word(buyer, word + 1)),
-        )
+        self.words.amount(booking_word(buyer, word))
     }
 
     fn set_amount(&mut self, buyer: u32, #[comptime] word: usize, amount: Ticks) {
-        self.words
-            .set(booking_word(buyer, word), amount.extract(LOW_WORD));
-        self.words
-            .set(booking_word(buyer, word + 1), amount.extract(HIGH_WORD));
+        self.words.set_amount(booking_word(buyer, word), amount);
     }
 
     fn clear(&mut self, buyer: u32, #[comptime] phase: SharePhase) {
@@ -387,26 +381,24 @@ impl<'a> BookingRound<'a> {
         }
     }
 
-    fn process(&mut self, invocation: u32) -> u32 {
+    fn process(&mut self, slot: u32) -> u32 {
         let mut queued = max_word();
-        if invocation < self.queue.active() {
-            let priority = self.queue.priority(invocation);
-            let buyer = self.queue.buyer(priority);
-            let state = self.bookings.records.state(buyer);
-            self.bookings.records.clear(buyer, comptime!(self.phase));
-            match comptime!(self.phase) {
-                SharePhase::Claims => self.propose(buyer, state),
-                SharePhase::Commit => {
-                    self.settle_ready(buyer, priority, state);
-                    queued = select(
-                        self.bookings
-                            .records
-                            .state(buyer)
-                            .is(BookingState::Retrying),
-                        priority,
-                        u32::MAX,
-                    );
-                }
+        let priority = self.queue.priority(slot);
+        let buyer = self.queue.buyer(priority);
+        let state = self.bookings.records.state(buyer);
+        self.bookings.records.clear(buyer, comptime!(self.phase));
+        match comptime!(self.phase) {
+            SharePhase::Claims => self.propose(buyer, state),
+            SharePhase::Commit => {
+                self.settle_ready(buyer, priority, state);
+                queued = select(
+                    self.bookings
+                        .records
+                        .state(buyer)
+                        .is(BookingState::Retrying),
+                    priority,
+                    u32::MAX,
+                );
             }
         }
         queued
@@ -632,7 +624,8 @@ impl<'a> BookingRound<'a> {
         let old_field = cartage::waiting_field(self.config, good, booking.road_days);
         let waiting = ledger.value(Field::RoadFreight, buyer);
         ledger.set(Field::RoadFreight, buyer, minus(waiting, amount));
-        let new_field = self.config.delivery_column(
+        let new_field = LedgerField::shipment(
+            self.config,
             good - 1,
             (self.parameters.day + booking.path.days) % self.config.ring,
         );

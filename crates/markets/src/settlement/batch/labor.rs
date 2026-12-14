@@ -72,10 +72,30 @@ impl LaborBalances {
         let second_input = select(second > 0, input, zero());
         let total_input = plus(first_input, second_input);
         LaborBalances {
-            cash: UniformBalance::new(ledger, LedgerField::of(ledger.config, Field::Cash), peer, wage),
-            escrow: UniformBalance::new(ledger, LedgerField::of(ledger.config, Field::Escrow), peer, wage),
-            slots: UniformBalance::new(ledger, LedgerField::of(ledger.config, Field::Slots), peer, ticks(1, 0)),
-            pipeline: UniformBalance::new(ledger, LedgerField::of(ledger.config, Field::Pipeline), peer, output),
+            cash: UniformBalance::new(
+                ledger,
+                LedgerField::of(ledger.config, Field::Cash),
+                peer,
+                wage,
+            ),
+            escrow: UniformBalance::new(
+                ledger,
+                LedgerField::of(ledger.config, Field::Escrow),
+                peer,
+                wage,
+            ),
+            slots: UniformBalance::new(
+                ledger,
+                LedgerField::of(ledger.config, Field::Slots),
+                peer,
+                ticks(1, 0),
+            ),
+            pipeline: UniformBalance::new(
+                ledger,
+                LedgerField::of(ledger.config, Field::Pipeline),
+                peer,
+                output,
+            ),
             stock: UniformBalance::new(
                 ledger,
                 LedgerField::good(ledger.config, GoodAccount::Inventory, first),
@@ -177,39 +197,6 @@ impl LaborBalances {
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum LaborExecution {
-    Complete,
-    Deferred,
-}
-
-#[cube]
-fn settle_labor_jobs(
-    mut books: Books,
-    mut control: Control,
-    mut input: SettlementInput,
-    space: &Partitioning,
-    #[comptime] execution: LaborExecution,
-) {
-    input.parameters.refresh(&mut books.config);
-    let active = orders::job_count(&control.words, RANGE_SLOTS_WORD);
-    for group in active_walk(space, active) {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            settle_labor(
-                &mut EconomyView::of(&books).ledger,
-                &mut input.proposals,
-                &mut input.scratch,
-                &mut control.words,
-                &input.parameters,
-                execution,
-                &members,
-            );
-        }
-        sync_cube();
-    }
-}
-
 #[system(raw)]
 #[access(
     reads(
@@ -231,41 +218,28 @@ fn settle_labor_jobs(
     )
 )]
 pub fn settle_labor_orders(
-    books: Books,
-    control: Control,
+    mut books: Books,
+    mut control: Control,
     input: Config<SettlementInput>,
     space: &Partitioning,
 ) {
-    settle_labor_jobs(books, control, input.value, space, LaborExecution::Complete);
-}
-
-#[system(raw)]
-#[access(
-    reads(
-        Actor::first_input,
-        Actor::input_ticks,
-        Actor::labor_minutes,
-        Actor::output_ticks,
-        Actor::second_input,
-        Actor::wage
-    ),
-    writes(
-        Actor::cash,
-        Actor::escrow,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::slots,
-        Actor::used
-    )
-)]
-pub fn settle_labor_to_capacity(
-    books: Books,
-    control: Control,
-    input: Config<SettlementInput>,
-    space: &Partitioning,
-) {
-    settle_labor_jobs(books, control, input.value, space, LaborExecution::Deferred);
+    let mut input = input.value;
+    input.parameters.refresh(&mut books.config);
+    let active = orders::job_count(&control.words, RANGE_SLOTS_WORD);
+    for group in active_walk(space, active) {
+        for unit in &group {
+            let members = Members::of(space, &unit);
+            settle_labor(
+                &mut EconomyView::of(&books).ledger,
+                &mut input.proposals,
+                &mut input.scratch,
+                &mut control.words,
+                &input.parameters,
+                &members,
+            );
+        }
+        sync_cube();
+    }
 }
 
 #[cube]
@@ -275,7 +249,6 @@ fn settle_labor(
     scratch: &mut Words,
     control: &mut [u32],
     parameters: &EconomyParameters,
-    #[comptime] execution: LaborExecution,
     members: &Members,
 ) {
     let config = ledger.config;
@@ -297,11 +270,7 @@ fn settle_labor(
         let mut accepted = 0u32;
         let mut cursor = start;
         let mut faulted = 0u32;
-        while cursor < end
-            && (comptime!(execution == LaborExecution::Complete)
-                || capacity.overflow <= capacity.available
-                || accepted < capacity.available)
-        {
+        while cursor < end {
             let index = cursor + members.unit;
             let mut actor = 0u32;
             let mut prior = KernelEventStatus::new(comptime!(EventStatus::Inactive));
@@ -342,12 +311,6 @@ fn settle_labor(
             KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
         }
         if members.unit == 0 {
-            if comptime!(execution == LaborExecution::Deferred) {
-                scratch.set(
-                    scratch_slot(ScratchRegion::FillCursors, count, peer),
-                    min(cursor, end),
-                );
-            }
             balances.faults.record(control);
             balances.store(ledger, peer, accepted);
             range.complete(scratch, count, job);

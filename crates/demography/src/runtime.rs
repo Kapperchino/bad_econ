@@ -186,25 +186,7 @@ impl DemographyRuntime {
                 lanes,
             },
         );
-        let input = cubecl::std::tensor::TensorHandle::new_contiguous(
-            [partials, PersonTotals::WORDS],
-            buffer.handle,
-            <u32 as cubecl::prelude::Scalar>::elem_type_native(),
-        );
-        let sums = bad_econ_compute::parallel::reduction::reduce(
-            device,
-            &input,
-            0,
-            cubek::reduce::ReduceOperation::Sum,
-            bad_econ_compute::parallel::reduction::Reduced::U64,
-        )?;
-        let sums = CubeTensor::new_contiguous(
-            device.client.clone(),
-            device.cube.clone(),
-            burn::tensor::Shape::new([PersonTotals::WORDS * TICK_WORDS]),
-            sums.handle,
-            burn::tensor::DType::U32,
-        );
+        let sums = column_sums::<u32>(device, buffer, [partials, PersonTotals::WORDS])?;
         host.dispatch::<_, PopulationTotalsInput>(
             fold_population_totals,
             Tiling::over(METRIC, PersonTotals::WORDS, device.workgroup()),
@@ -361,9 +343,7 @@ impl DemographyRuntime {
     pub fn birth_buffer(&self) -> &CubeTensor {
         &self.births
     }
-}
 
-impl DemographyRuntime {
     pub fn form_households(
         &self,
         host: &EconomyHost<'_>,

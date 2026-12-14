@@ -1,8 +1,8 @@
 use super::*;
 use crate::subsystem::Trace;
 use crate::transport::{
-    BookingExecution, BookingPlan, BookingProgress, NetworkActivity, RouteAvailability,
-    TradeBooking, TransportRuntime,
+    BookingExecution, BookingPlan, NetworkActivity, RouteAvailability, TradeBooking,
+    TransportRuntime,
 };
 use anyhow::Result;
 
@@ -17,7 +17,7 @@ impl<'a> FreightTrade<'a> {
     }
 
     fn activity(world: &World) -> NetworkActivity {
-        match world.economy.config.transport.rail.route_availability() {
+        match world.economy.config.transport.rail.availability {
             RouteAvailability::Available => NetworkActivity::Active,
             RouteAvailability::Dormant => NetworkActivity::Dormant,
         }
@@ -33,14 +33,12 @@ impl<'a> FreightTrade<'a> {
     pub fn execution(&self, world: &World) -> Option<Execution> {
         match (
             Railways::booking(&world.scenario),
-            self.trade.routes,
             Self::activity(world),
             self.trade.session.execution,
             self.trade.session.trace,
         ) {
-            (BookingPlan::Skipped, _, _, _, _)
-            | (_, Some(RouteAvailability::Dormant), _, _, _)
-            | (_, _, NetworkActivity::Dormant, BookingExecution::Buffered, Trace::Discard) => None,
+            (BookingPlan::Skipped, _, _, _)
+            | (_, NetworkActivity::Dormant, BookingExecution::Buffered, Trace::Discard) => None,
             _ => Some(self.initial()),
         }
     }
@@ -56,10 +54,6 @@ impl<'a> FreightTrade<'a> {
             },
             stage,
             execution,
-            match execution {
-                Execution::Buffered(_) => self.trade.resources,
-                Execution::Immediate(_) => ResourceSelection::AllFirms,
-            },
         );
         Ok(())
     }
@@ -86,24 +80,19 @@ impl<'a> FreightTrade<'a> {
         Ok(())
     }
 
-    pub fn finish(&self, world: &mut World) -> Result<BookingProgress> {
-        let progress = match (
+    pub fn finish(&self, world: &mut World) -> Result<()> {
+        match (
             self.trade.session.trace,
             Self::activity(world),
             self.trade.session.execution,
         ) {
             (Trace::Discard, NetworkActivity::Dormant, _) => {
-                self.commit(world, Execution::Immediate(Wave::Initial))?;
-                BookingProgress::Searching
+                self.commit(world, Execution::Immediate(Wave::Initial))
             }
-            (Trace::Discard, _, BookingExecution::Buffered) => {
-                self.finish_buffered(world)?;
-                BookingProgress::Searching
-            }
-            _ => self.finish_immediate(world)?,
-        };
-        self.launch(world, Stage::Accounts, self.initial())?;
-        Ok(progress)
+            (Trace::Discard, _, BookingExecution::Buffered) => self.finish_buffered(world),
+            _ => self.finish_immediate(world),
+        }?;
+        self.launch(world, Stage::Accounts, self.initial())
     }
 
     fn finish_buffered(&self, world: &mut World) -> Result<()> {
@@ -130,21 +119,16 @@ impl<'a> FreightTrade<'a> {
         Ok(())
     }
 
-    fn finish_immediate(&self, world: &mut World) -> Result<BookingProgress> {
+    fn finish_immediate(&self, world: &mut World) -> Result<()> {
         let mut next_wave = Some(Wave::Initial);
-        let mut progress = BookingProgress::Searching;
         while let Some(wave) = next_wave {
             let execution = Execution::Immediate(wave);
             self.prepare_retry(world, execution)?;
-            let ClaimPreparation { claims, searches } = prepare_market_claims(
+            let claims = prepare_market_claims(
                 &world.device,
                 &mut world.economy.config,
                 &world.economy.control,
             )?;
-            progress = match searches {
-                0 => BookingProgress::Exhausted,
-                _ => BookingProgress::Searching,
-            };
             if let ClaimWork::Ready = claims {
                 for stage in [Stage::EmitClaims, Stage::SortClaims, Stage::Resolve] {
                     self.launch(world, stage, execution)?;
@@ -153,7 +137,7 @@ impl<'a> FreightTrade<'a> {
             self.commit(world, execution)?;
             next_wave = wave.next(claims);
         }
-        Ok(progress)
+        Ok(())
     }
 
     fn prepare_retry(&self, world: &World, execution: Execution) -> Result<()> {

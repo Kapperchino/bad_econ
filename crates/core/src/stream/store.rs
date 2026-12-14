@@ -79,7 +79,7 @@ impl StreamStore {
     }
 
     pub fn clear_flags(&self, device: &Device) {
-        device.clear(&word_slice(&self.words, 0, self.capacity));
+        device.clear(&self.flags());
     }
 
     pub fn flags(&self) -> CubeTensor {

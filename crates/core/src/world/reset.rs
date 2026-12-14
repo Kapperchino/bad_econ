@@ -1,9 +1,5 @@
 use super::World;
-use crate::{
-    policy::PolicyPlan,
-    system,
-    table::{ColumnSpan, TableSchema},
-};
+use crate::{system, table::ColumnSpan};
 use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
@@ -40,22 +36,6 @@ fn reset_columns(input: Config<ResetInput>, members: Members) {
                 }
             }
         }
-    }
-}
-
-impl PolicyPlan {
-    pub fn of<'a>(schemas: impl IntoIterator<Item = &'a TableSchema>) -> Self {
-        let mut plan = Self::default();
-        schemas
-            .into_iter()
-            .flat_map(|schema| &schema.columns)
-            .for_each(|column| {
-                column
-                    .policies
-                    .iter()
-                    .for_each(|policy| policy.apply(column.id, &mut plan))
-            });
-        plan
     }
 }
 

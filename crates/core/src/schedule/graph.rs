@@ -109,18 +109,9 @@ impl Reachable {
         Self { from }
     }
 
-    fn between(&self, left: usize, right: usize) -> Reachability {
-        match self.from[left].contains(&right) || self.from[right].contains(&left) {
-            true => Reachability::Connected,
-            false => Reachability::Separate,
-        }
+    fn connects(&self, left: usize, right: usize) -> bool {
+        self.from[left].contains(&right) || self.from[right].contains(&left)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reachability {
-    Connected,
-    Separate,
 }
 
 impl<'a, C> Graph<'a, C> {
@@ -162,24 +153,20 @@ impl<'a, C> Graph<'a, C> {
             .iter()
             .enumerate()
             .flat_map(|(at, stage)| {
-                let after = stage.after.iter().map(move |name| (*name, at, Side::After));
-                let before = stage
-                    .before
-                    .iter()
-                    .map(move |name| (*name, at, Side::Before));
-                after.chain(before)
-            })
-            .map(|(name, at, side)| {
-                let other = self.position(name, self.stages[at].phase)?;
-                let (from, to) = match side {
-                    Side::After => (other, at),
-                    Side::Before => (at, other),
-                };
-                Ok(Edge {
+                let edge = |from, to| Edge {
                     from,
                     to,
                     reason: EdgeReason::Declared,
-                })
+                };
+                let after = stage
+                    .after
+                    .iter()
+                    .map(move |name| Ok(edge(self.position(name, stage.phase)?, at)));
+                let before = stage
+                    .before
+                    .iter()
+                    .map(move |name| Ok(edge(at, self.position(name, stage.phase)?)));
+                after.chain(before)
             })
             .collect()
     }
@@ -220,7 +207,7 @@ impl<'a, C> Graph<'a, C> {
         let pairs = (0..self.stages.len())
             .flat_map(|left| (left + 1..self.stages.len()).map(move |right| (left, right)));
         pairs
-            .filter(|&(left, right)| reachable.between(left, right) == Reachability::Separate)
+            .filter(|&(left, right)| !reachable.connects(left, right))
             .map(|(left, right)| self.conflict(left, right, rule))
             .collect::<Result<Vec<_>>>()
             .map(|edges| edges.into_iter().flatten().collect())
@@ -291,10 +278,4 @@ impl<'a, C> Graph<'a, C> {
             anyhow!("these stages wait for each other: {stuck}")
         })
     }
-}
-
-#[derive(Clone, Copy)]
-enum Side {
-    After,
-    Before,
 }

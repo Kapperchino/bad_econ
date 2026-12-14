@@ -4,7 +4,7 @@ use super::{
     StateAudit, StateColumn, calendar, demography, diagnostics, enterprise, finance, railway,
     research,
 };
-use crate::arithmetic::add;
+use crate::arithmetic::{accumulate, add, mul};
 use anyhow::{Context, Result};
 use serde::Serialize;
 
@@ -23,13 +23,12 @@ impl QuoteDistribution {
             _ => self.minimum.min(quote),
         };
         self.maximum = self.maximum.max(quote);
-        self.count = add(self.count, 1)?;
-        self.total = add(self.total, quote)?;
-        self.squares = add(
-            self.squares,
+        accumulate(&mut self.count, 1)?;
+        accumulate(&mut self.total, quote)?;
+        accumulate(
+            &mut self.squares,
             quote.checked_mul(quote).context("quote square overflow")?,
-        )?;
-        Ok(())
+        )
     }
     pub fn mean(&self) -> f64 {
         self.total as f64 / self.count.max(1) as f64
@@ -121,19 +120,20 @@ impl ObservationSnapshot {
         self.include_balances(state, i)?;
         let mut freight = FreightTally::default();
         for good in Good::ALL {
-            self.inventories[good] = add(
-                self.inventories[good],
-                state.get(StateColumn::Inventory(good), i),
+            let value = |column: StateColumn| state.get(column, i);
+            accumulate(
+                &mut self.inventories[good],
+                value(StateColumn::Inventory(good)),
             )?;
             let transit = freight.include_good(scenario, state, i, actor, good)?;
-            self.transit[good] = add(self.transit[good], transit)?;
-            let output = state.get(StateColumn::HouseholdOutput(good), i);
-            self.household_production[good] = add(self.household_production[good], output)?;
-            self.produced[good] = add(self.produced[good], output)?;
-            self.used[good] = add(self.used[good], state.get(StateColumn::Used(good), i))?;
-            self.consumption[good] = add(
-                self.consumption[good],
-                state.get(StateColumn::Consumption(good), i),
+            accumulate(&mut self.transit[good], transit)?;
+            let output = value(StateColumn::HouseholdOutput(good));
+            accumulate(&mut self.household_production[good], output)?;
+            accumulate(&mut self.produced[good], output)?;
+            accumulate(&mut self.used[good], value(StateColumn::Used(good)))?;
+            accumulate(
+                &mut self.consumption[good],
+                value(StateColumn::Consumption(good)),
             )?;
         }
         match actor.kind {
@@ -144,23 +144,23 @@ impl ObservationSnapshot {
     }
 
     fn include_balances(&mut self, state: &State, i: usize) -> Result<()> {
-        self.cash = add(
-            self.cash,
-            add(state.get(Field::Cash, i), state.get(Field::Escrow, i))?,
-        )?;
-        let rent = state.get(Field::RentTreasury, i);
-        self.rent_collected = add(self.rent_collected, rent)?;
-        self.rent_arrears = add(self.rent_arrears, state.get(Field::RentArrears, i))?;
-        self.cash = add(self.cash, state.get(Field::RentPending, i))?;
-        self.cash = add(self.cash, state.get(Field::DeliveryEscrow, i))?;
-        let reserve = state.get(Field::PayrollReserve, i);
-        let tax = state.get(Field::TaxTreasury, i);
-        let charge = state.get(Field::ChargeTreasury, i);
-        self.payroll_reserves = add(self.payroll_reserves, reserve)?;
-        self.income_tax = add(self.income_tax, tax)?;
-        self.employee_charges = add(self.employee_charges, charge)?;
-        self.cash = add(self.cash, add(reserve, add(tax, charge)?)?)?;
-        Ok(())
+        let value = |field: Field| state.get(field, i);
+        accumulate(&mut self.rent_collected, value(Field::RentTreasury))?;
+        accumulate(&mut self.rent_arrears, value(Field::RentArrears))?;
+        accumulate(&mut self.payroll_reserves, value(Field::PayrollReserve))?;
+        accumulate(&mut self.income_tax, value(Field::TaxTreasury))?;
+        accumulate(&mut self.employee_charges, value(Field::ChargeTreasury))?;
+        [
+            Field::Cash,
+            Field::Escrow,
+            Field::RentPending,
+            Field::DeliveryEscrow,
+            Field::PayrollReserve,
+            Field::TaxTreasury,
+            Field::ChargeTreasury,
+        ]
+        .into_iter()
+        .try_for_each(|field| accumulate(&mut self.cash, value(field)))
     }
 
     fn include_household(
@@ -176,8 +176,8 @@ impl ObservationSnapshot {
             state.get(Field::LivingMembers, i) > 0
                 && state.get(Field::HousingStatus, i) == HousingState::Homeless as u64,
         );
-        self.shortages = add(self.shortages, state.get(Field::Shortage, i))?;
-        self.consumed = add(self.consumed, state.get(Field::Consumed, i))?;
+        accumulate(&mut self.shortages, state.get(Field::Shortage, i))?;
+        accumulate(&mut self.consumed, state.get(Field::Consumed, i))?;
         let members = match scenario.config().people {
             Some(_) => state.get(Field::LivingMembers, i),
             None => 1,
@@ -202,7 +202,7 @@ impl ObservationSnapshot {
         self.firm_entries += u64::from(i >= scenario.actors());
         self.firm_closures += u64::from(status == enterprise::EnterpriseState::Closed);
         self.distributors += u64::from(
-            state.get(Field::EnterpriseModel, i) == enterprise::EnterpriseModel::Distributor as u64
+            enterprise::EnterpriseModel::at(state, i) == enterprise::EnterpriseModel::Distributor
                 && status != enterprise::EnterpriseState::Closed,
         );
         if matches!(
@@ -211,9 +211,8 @@ impl ObservationSnapshot {
         ) {
             self.include_quotes(scenario, state, i, output)?;
         }
-        self.produced[output] = add(self.produced[output], state.get(Field::Produced, i))?;
-        self.inventories[output] = add(self.inventories[output], state.get(Field::Pipeline, i))?;
-        Ok(())
+        accumulate(&mut self.produced[output], state.get(Field::Produced, i))?;
+        accumulate(&mut self.inventories[output], state.get(Field::Pipeline, i))
     }
 
     fn include_quotes(
@@ -227,8 +226,7 @@ impl ObservationSnapshot {
         self.markets[output].wages.include(wage)?;
         self.minimum_wage = self.minimum_wage.min(wage);
         self.maximum_wage = self.maximum_wage.max(wage);
-        let dealer =
-            state.get(Field::EnterpriseModel, i) != enterprise::EnterpriseModel::Producer as u64;
+        let dealer = enterprise::EnterpriseModel::at(state, i).is_merchant();
         for good in Good::ALL {
             let stock = state.get(Field::inventory(good), i);
             let price = match good {
@@ -257,15 +255,13 @@ impl ObservationSnapshot {
     }
 
     fn with_observed_extremes(self) -> Self {
+        let observed = |minimum| match minimum {
+            u64::MAX => 0,
+            value => value,
+        };
         Self {
-            minimum_wage: match self.minimum_wage {
-                u64::MAX => 0,
-                value => value,
-            },
-            minimum_price: match self.minimum_price {
-                u64::MAX => 0,
-                value => value,
-            },
+            minimum_wage: observed(self.minimum_wage),
+            minimum_price: observed(self.minimum_price),
             ..self
         }
     }
@@ -335,11 +331,8 @@ impl FreightTally {
                 state.get(layout.column(LayoutColumn::Cartage { good, days: slot }), i);
             let rate = slot as u64
                 * u64::from(railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY * scenario.config().wage);
-            self.shipped = add(self.shipped, in_transit)?;
-            self.payable = add(
-                self.payable,
-                crate::arithmetic::mul(awaiting_carriage, rate)?,
-            )?;
+            accumulate(&mut self.shipped, in_transit)?;
+            accumulate(&mut self.payable, mul(awaiting_carriage, rate)?)?;
             add(total, add(in_transit, awaiting_carriage)?)
         })?;
         let transit = state.get(StateColumn::Transit(good), i);

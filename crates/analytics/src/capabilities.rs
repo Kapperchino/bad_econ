@@ -45,7 +45,7 @@ impl CapabilityGraph {
         Ok(Self { nodes, edges })
     }
 
-    pub(super) fn closure(&self, device: &Device, seeds: &[u32]) -> Result<CapabilityClosure> {
+    pub(super) fn closure(&self, device: &Device, seeds: &[u32]) -> Result<Vec<u32>> {
         (seeds.len() == self.nodes)
             .then_some(())
             .context("capability seed/mask shape mismatch")?;
@@ -93,10 +93,7 @@ impl CapabilityGraph {
             );
             std::mem::swap(&mut current, &mut next);
         })?;
-        Ok(CapabilityClosure {
-            values: current,
-            nodes: self.nodes,
-        })
+        device.read_range(&current, 0, self.nodes)
     }
 }
 
@@ -104,17 +101,6 @@ fn non_empty(values: &[u32]) -> &[u32] {
     match values {
         [] => &[0],
         values => values,
-    }
-}
-
-pub(super) struct CapabilityClosure {
-    values: CubeTensor,
-    nodes: usize,
-}
-
-impl CapabilityClosure {
-    pub(super) fn download(&self, device: &Device) -> Result<Vec<u32>> {
-        device.read_range(&self.values, 0, self.nodes)
     }
 }
 

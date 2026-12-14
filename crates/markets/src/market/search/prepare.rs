@@ -1,6 +1,34 @@
-use super::*;
+use super::{
+    append::{AppendBlock, AppendList, AppendStaging},
+    *,
+};
 use crate::market::demand::ConsumerQuotes;
 use bad_econ_domain::{enterprise::EnterpriseModel, property::ProjectStatus};
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Preparation {
+    Demand = 0 => DEMAND_WORD,
+    Inventory = 1,
+}
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum PreparationRound {
+    First,
+    Continue,
+    Capture,
+    Selected,
+}
+
+impl PreparationRound {
+    const fn append_block(self) -> AppendBlock {
+        match self {
+            Self::Selected => AppendBlock::Plane,
+            Self::First | Self::Continue | Self::Capture => AppendBlock::Group,
+        }
+    }
+}
 
 #[cube]
 fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
@@ -22,9 +50,9 @@ fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
 }
 
 #[derive(CubeType)]
-pub(super) struct PreparedBuyer {
-    pub(super) job: u32,
-    pub(super) candidate: u32,
+struct PreparedBuyer {
+    job: u32,
+    candidate: u32,
 }
 
 #[derive(CubeType)]
@@ -35,7 +63,7 @@ struct BuyerRequest {
 }
 
 #[derive(CubeType)]
-pub struct BuyerPreparation<'a> {
+struct BuyerPreparation<'a> {
     state: Words,
     actors: ActorTable,
     config: &'a EconomyConfig,
@@ -55,7 +83,7 @@ pub struct BuyerPreparation<'a> {
 
 #[cube]
 impl<'a> BuyerPreparation<'a> {
-    pub(super) fn new(input: &'a MarketSearch) -> Self {
+    fn new(input: &'a MarketSearch) -> Self {
         BuyerPreparation::<'a> {
             state: input.state.clone(),
             actors: input.actors.clone(),
@@ -73,7 +101,7 @@ impl<'a> BuyerPreparation<'a> {
         }
     }
 
-    pub(super) fn prepare_buyer(
+    fn prepare_buyer(
         &mut self,
         invocation: u32,
         span: u32,
@@ -91,7 +119,7 @@ impl<'a> BuyerPreparation<'a> {
         };
         if invocation < count {
             let id = self.queued_buyer(invocation, round);
-            self.reset_columns(invocation, id, round);
+            self.reset_columns(invocation, id);
             match self.classify(id, round).bits() {
                 Preparation::DEMAND_WORD => {
                     let request = self.request(id, round);
@@ -107,7 +135,7 @@ impl<'a> BuyerPreparation<'a> {
     }
 
     fn capture_reserve(&mut self, invocation: u32) {
-        let reserves = comptime!(self.program.options.consumer_reserves);
+        let reserves = comptime!(self.program.reserves);
         if comptime!(reserves == ConsumerReserves::Capture) && invocation < self.config.actors {
             let reserve = consumption::ConsumerFoodReserve::capture(
                 &Ledger::new(&self.state, self.config),
@@ -131,8 +159,7 @@ impl<'a> BuyerPreparation<'a> {
             self.successes[invocation as usize] = 0;
         }
         let flags = orders::success_flag(self.config.actors, 0u32);
-        let cleared =
-            self.config.actors + min(comptime!(orders::PREFIX_BUYERS), self.config.actors);
+        let cleared = self.config.actors;
         let mut word = select(invocation < span, invocation, cleared);
         while word < cleared {
             self.successes[(flags + word) as usize] = 0;
@@ -149,21 +176,12 @@ impl<'a> BuyerPreparation<'a> {
         id
     }
 
-    fn reset_columns(&mut self, invocation: u32, id: u32, #[comptime] round: PreparationRound) {
+    fn reset_columns(&mut self, invocation: u32, id: u32) {
         let market = comptime!(self.parameters.market);
         if comptime!(self.status_reset == StatusReset::Full) {
             KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
                 &mut self.scratch,
                 scratch_slot(ScratchRegion::Statuses, self.config.actors, invocation),
-            );
-        }
-        if comptime!(
-            matches!(market, MarketFlag::Consumer(_)) && round == PreparationRound::Capture
-        ) {
-            ColumnsMut::<ConsumerColumn>::new(&self.searches, self.config.actors).set(
-                ConsumerColumn::CacheSummary,
-                id,
-                0,
             );
         }
         if comptime!(matches!(
@@ -214,7 +232,7 @@ impl<'a> BuyerPreparation<'a> {
     }
 
     fn request(&mut self, id: u32, #[comptime] round: PreparationRound) -> BuyerRequest {
-        let reserves = comptime!(self.program.options.consumer_reserves);
+        let reserves = comptime!(self.program.reserves);
         let market = comptime!(self.parameters.market);
         let mut economy = EconomyView::new(&self.state, &self.actors, self.config);
         let mut request = BuyerRequest {
@@ -232,7 +250,7 @@ impl<'a> BuyerPreparation<'a> {
                     self.parameters,
                     id,
                     comptime!(ConsumerQuotes {
-                        source: self.program.options.quote_source,
+                        source: self.program.quotes,
                         reserves,
                     }),
                 );
@@ -262,18 +280,15 @@ impl<'a> BuyerPreparation<'a> {
         purchasing_power: Ticks,
         #[comptime] round: PreparationRound,
     ) -> bool {
-        let slot = column_word::<BreadColumn>(BreadColumn::Priority, self.config.actors, id);
-        let misses = column_word::<BreadColumn>(BreadColumn::Misses, self.config.actors, id);
-        let mut search = searching;
-        if comptime!(round.priority() == BreadPriority::Continue) {
-            search = self.searches.get(slot) != 0
-                && self.searches.get(misses) < comptime!(CHECKOUT_MISSES)
+        let columns = Columns::<SearchColumn>::new(&self.searches, self.config.actors);
+        if comptime!(round == PreparationRound::Continue) {
+            columns.get(SearchColumn::Priority, id) != 0
                 && !equal(wanted, zero())
-                && !equal(purchasing_power, zero());
+                && !equal(purchasing_power, zero())
         } else {
-            self.searches.set(misses, 0u32);
-            self.searches.set(
-                slot,
+            ColumnsMut::<SearchColumn>::new(&self.searches, self.config.actors).set(
+                SearchColumn::Priority,
+                id,
                 select(
                     searching,
                     bread_priority(
@@ -285,8 +300,8 @@ impl<'a> BuyerPreparation<'a> {
                     0,
                 ),
             );
+            searching
         }
-        search
     }
 
     fn eligible(
@@ -316,9 +331,6 @@ impl<'a> BuyerPreparation<'a> {
                 || k.bits() == good_word(Good::Railway)
                 || pricing::merchant(&economy.ledger, id);
             eligible = select(k.is_household(), request.searching, firm);
-        }
-        if comptime!(round == PreparationRound::Capture && market == MarketFlag::Household) {
-            eligible = request.searching || pricing::shop(&economy.ledger, id);
         }
         if comptime!(
             round == PreparationRound::Capture && matches!(market, MarketFlag::Consumer(_))
@@ -534,21 +546,17 @@ fn prepare_appended(
     members: &Members,
 ) {
     let prepared = BuyerPreparation::new(search).prepare_buyer(members.item, span, round);
-    let actors = search.config.actors;
-    AppendLists::of(search).append_item(
+    let mut staging = AppendStaging::of(search);
+    staging.append(
         comptime!(AppendList::Jobs),
         comptime!(round.append_block()),
-        members.item,
-        actors,
         prepared.job,
         members,
     );
     if comptime!(round == PreparationRound::Capture) {
-        AppendLists::of(search).append_item(
+        staging.append(
             comptime!(AppendList::Candidates),
             comptime!(AppendBlock::Group),
-            members.item,
-            actors,
             prepared.candidate,
             members,
         );

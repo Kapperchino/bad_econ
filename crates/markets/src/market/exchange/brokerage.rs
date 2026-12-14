@@ -1,13 +1,13 @@
-use super::*;
+use super::{
+    desks::{BrokerLabor, commission_rate},
+    relationships::{Connection, knows_supplier, portfolio},
+    *,
+};
 use crate::market::posting::Postings;
-use crate::market::search::quotes::SearchLanes;
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::random::mix,
-    parallel::{
-        Reduction,
-        scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
-    },
+    parallel::scatter::{ScatterGroups, ScatterSlots},
     system::Tiling,
 };
 use bad_econ_core::{
@@ -20,6 +20,7 @@ use bad_econ_core::{
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::commerce::{EXPECTED_FEES, REQUESTED_ORDERS, REQUESTED_UNITS, TURNOVER};
 use bad_econ_world::{
+    commerce::broker_actor,
     host::{Books, Control, EconomyHost},
     tables::{actor, firm},
 };
@@ -146,7 +147,7 @@ impl Introductions {
     fn unserved(&self, host: &EconomyHost<'_>, left: &CubeTensor) -> CubeTensor {
         let device = host.device();
         let rows = self.wants.capacity;
-        let groups = scatter(host, rows, 1);
+        let groups = ScatterGroups::new(device, rows, 1);
         host.dispatch::<_, UnservedInput>(
             count_unserved,
             Tiling::whole(ITEMS, rows, device.workgroup()),
@@ -156,7 +157,7 @@ impl Introductions {
                 totals: groups.buffer.buffer_arg(),
             },
         );
-        summed(host, &groups, 1)
+        groups.sums(device)
     }
 
     fn pay(
@@ -191,7 +192,7 @@ impl Introductions {
                 parameters: parameters.launch(),
             },
         );
-        let [fees, orders, values] = [(); 3].map(|()| scatter(host, rows, brokers));
+        let [fees, orders, values] = [(); 3].map(|()| ScatterGroups::new(device, rows, brokers));
         host.dispatch::<_, ServiceInput>(
             total_services,
             Tiling::whole(ITEMS, rows, device.workgroup()),
@@ -210,9 +211,9 @@ impl Introductions {
             },
         );
         DeskSales {
-            fees: summed(host, &fees, brokers),
-            orders: summed(host, &orders, brokers),
-            values: summed(host, &values, brokers),
+            fees: fees.sums(device),
+            orders: orders.sums(device),
+            values: values.sums(device),
         }
     }
 }
@@ -225,45 +226,14 @@ struct DeskSales {
 
 impl DeskSales {
     fn none(host: &EconomyHost<'_>) -> Self {
-        let empty = || zeroed(host, host.config().broker_directory.len());
+        let brokers = host.config().broker_directory.len();
+        let [fees, orders, values] = [(); 3].map(|()| ScatterGroups::none(host.device(), brokers));
         Self {
-            fees: empty(),
-            orders: empty(),
-            values: empty(),
+            fees,
+            orders,
+            values,
         }
     }
-}
-
-fn zeroed(host: &EconomyHost<'_>, keys: usize) -> CubeTensor {
-    let totals = host.device().empty(2 * keys);
-    host.device().clear(&totals);
-    totals
-}
-
-fn scatter(host: &EconomyHost<'_>, rows: usize, keys: usize) -> ScatterGroups {
-    ScatterGroups::over(
-        host.device().empty(ScatterGroups::words(rows, keys)),
-        rows,
-        keys,
-    )
-}
-
-fn summed(host: &EconomyHost<'_>, groups: &ScatterGroups, keys: usize) -> CubeTensor {
-    let totals = zeroed(host, keys);
-    groups.reduce(
-        host.device(),
-        Folds {
-            first: Reduction::Sum,
-            second: Reduction::Sum,
-        },
-        ScatterSink::Pair,
-        &totals,
-        SinkOffsets {
-            primary: 0,
-            secondary: 0,
-        },
-    );
-    totals
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -300,7 +270,7 @@ fn find_strangers(mut books: Books, mut input: Config<StrangerInput>, members: M
         );
         let mut stranger = false;
         if buyer >= config.first_firm && seller >= config.first_firm && home != away {
-            stranger = !relationships::knows_supplier(
+            stranger = !knows_supplier(
                 config,
                 &input.value.tables,
                 buyer,
@@ -387,23 +357,20 @@ fn list_desks(mut books: Books, mut input: Config<DeskInput>, members: Members) 
     let slot = members.item;
     if slot < config.brokers {
         let tables = &input.value.tables;
-        let broker = Broker::at(config, tables, slot).actor;
+        let broker = broker_actor(tables, slot);
         let economy = EconomyView::of(&books);
         let good = input.value.parameters.traded_good();
-        let labor = quotes::desk_labor(tables, &economy.ledger, broker);
-        let units = labor.quote(
-            config,
-            tables,
-            broker,
-            input.value.parameters.day,
-            labor.capacity,
-        );
+        let labor = BrokerLabor::of(tables, &economy.ledger, broker);
+        let units = labor.units(config, tables, broker, input.value.parameters.day);
         let posted = pricing::posted_price(&economy, broker, good);
         let price = select(posted > 0, posted, tables.opening_price(good - 1));
-        let rate = relationships::commission_rate(config, tables, broker);
+        let rate = commission_rate(config, tables, broker);
         let fee = max(price * rate / comptime!(POLICY_SCALE), 1);
         let serving = pricing::distributor(&economy.ledger, broker)
-            && operating(&economy.ledger, broker)
+            && economy
+                .ledger
+                .code::<EnterpriseState>(broker)
+                .is(EnterpriseState::Operating)
             && units > 0;
         input.value.flags.set(slot, u32::cast_from(serving));
         Supply::store(
@@ -443,7 +410,7 @@ fn count_unserved(mut input: Config<UnservedInput>, members: Members) {
             .left
             .amount(row * comptime!(TICK_WORDS as u32))
             .extract(LOW_WORD);
-        ScatterSlots::new(0u32, input.value.rows).store(
+        ScatterSlots::new(input.value.rows).store(
             &mut input.value.totals,
             row,
             0u32,
@@ -512,20 +479,19 @@ fn pay_brokers(
         for row in services.first(trades.first(claim))..last {
             let service = services.trade(row);
             let trade = trades.trade(service.claim);
-            let broker = Broker::at(config, &input.value.tables, service.offer).actor;
+            let broker = broker_actor(&input.value.tables, service.offer);
             let ask = pricing::posted_price(&economy, input.value.first_seller + trade.offer, good);
-            let repeat = Relationship::record(
+            let repeat = Trade {
+                buyer,
+                peer: broker,
+                quantity: service.amount,
+                value: times(service.amount, ask).value,
+            }
+            .remember(
                 config,
                 &mut input.value.tables,
-                &Trade {
-                    buyer,
-                    day: input.value.parameters.day,
-                    quantity: service.amount,
-                    value: times(service.amount, ask).value,
-                },
-                broker,
-                relationships::code(good, comptime!(Connection::Broker)),
-                comptime!(SearchLanes::Single),
+                &input.value.parameters,
+                comptime!(Connection::Broker),
             );
             input.value.returning.set(row, u32::cast_from(repeat));
             let fee = desk_fee(&input.value.desks, config.brokers, service.offer);
@@ -544,7 +510,7 @@ fn pay_brokers(
                 &mut control.words,
                 buyer,
                 good,
-                unit_fee(fees, units),
+                u32::cast_from(native(fees) / max(native(units), 1u64)),
             );
         }
     }
@@ -613,7 +579,7 @@ fn total_services(mut books: Books, mut input: Config<ServiceInput>, members: Me
             input.value.parameters.traded_good(),
         );
         let value = native(times32(units, ask)) >> comptime!(VALUE_SHIFT as u64);
-        let slots = ScatterSlots::new(0u32, input.value.service_count);
+        let slots = ScatterSlots::new(input.value.service_count);
         slots.store(
             &mut input.value.fees,
             row,
@@ -665,7 +631,7 @@ fn post_desks(
     let slot = members.item;
     if slot < config.brokers {
         let tables = &mut input.value.tables;
-        let broker = Broker::at(config, tables, slot).actor;
+        let broker = broker_actor(tables, slot);
         let mut ledger = Ledger::new(&books.words, config);
         let units = input.value.fees.get(2 * slot);
         let fees = ticks(input.value.fees.get(2 * slot + 1), 0);
@@ -677,8 +643,8 @@ fn post_desks(
         let requested_orders = orders + ceildiv(input.value.unserved.get(1u32), config.brokers);
         let fee = desk_fee(&input.value.desks, config.brokers, slot);
         if units > 0 {
-            let labor = quotes::desk_labor(tables, &ledger, broker);
-            let admin = labor.administration(labor.prior_orders, orders) as u32;
+            let labor = BrokerLabor::of(tables, &ledger, broker);
+            let admin = labor.administration(orders) as u32;
             let open = ledger.value(Field::RetailOpen, broker);
             ledger.set(Field::RetailOpen, broker, positive(open, ticks(admin, 0)));
             ledger.increase_at(
@@ -696,7 +662,7 @@ fn post_desks(
                 fees,
             );
         }
-        let at = relationships::portfolio(config, broker);
+        let at = portfolio(config, broker);
         let history = &mut tables.commercial_mut().portfolios;
         history[at + comptime!(SETTLED_ORDERS)] += orders;
         history[at + comptime!(REPEAT_ORDERS)] += repeat;

@@ -10,8 +10,6 @@ use super::compaction::queue_freight_bookings;
 use super::owners::{fold_freight_claims, fold_freight_commits, used_share_chunks};
 use super::storage;
 use super::*;
-use crate::spatial::{SpatialSegment, SpatialSegments};
-use bad_econ_compute::storage::rows::WordWindow;
 use bad_econ_compute::system::Tiling;
 use bad_econ_core::{system, system::Config};
 use bad_econ_world::host::{Books, Control, EconomyHost};
@@ -22,48 +20,25 @@ struct DispatchPlan {
     workgroup: u32,
     parameters: FreightParameters,
     spatial: Words,
-    #[cube(comptime)]
-    resource_selection: ResourceSelection,
 }
-
-pub use crate::transport::ResourceSelection;
 
 #[system(threads)]
 fn plan_freight_dispatches(books: Books, control: Control, plan: Config<DispatchPlan>) {
     let mut input = plan.value;
     input.parameters.refresh(&books.config);
     let active = control.words[CONSTRUCTED_EVENTS_WORD];
-    let layout = FreightParticipants::new(
-        &books.config,
-        &input.spatial,
-        input.parameters.good,
-        active,
-        comptime!(input.resource_selection),
-    );
+    let layout =
+        FreightParticipants::new(&books.config, &input.spatial, input.parameters.good, active);
     let resources = layout.sellers + layout.carriers + books.config.transport.rail.region_count;
-    let routed = comptime!(input.resource_selection != ResourceSelection::RoutedInputs)
-        || control.words[crate::flags::NETWORK_BOOKING_WORD] > 0;
-    if !routed {
-        input.progress[comptime!(Wave::Initial.progress())] = 0;
-        input.progress[comptime!(Wave::Retry.progress())] = 0;
-    }
     set_dispatch(
         &mut input.progress,
         DispatchSlot::Resource,
-        select(routed, ceildiv(max(resources, 1), input.workgroup), 0),
+        ceildiv(max(resources, 1), input.workgroup),
     );
-    let initialized = select(
-        routed,
-        ceildiv(max(max(resources, active), 1), input.workgroup),
-        0,
-    );
+    let initialized = ceildiv(max(max(resources, active), 1), input.workgroup);
     set_dispatch(&mut input.progress, DispatchSlot::Initialize, initialized);
     set_dispatch(&mut input.progress, DispatchSlot::RetryResource, 0u32);
-    set_dispatch(
-        &mut input.progress,
-        DispatchSlot::QueueScatter,
-        max(initialized, 1),
-    );
+    set_dispatch(&mut input.progress, DispatchSlot::QueueScatter, initialized);
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -215,13 +190,7 @@ pub struct FreightLaunch<'a> {
 
 #[cfg(any(test, feature = "testing"))]
 pub fn launch(host: &EconomyHost<'_>, work: FreightLaunch<'_>, stage: Stage) {
-    launch_buffered(
-        host,
-        work,
-        stage,
-        Execution::Immediate(Wave::Initial),
-        ResourceSelection::AllFirms,
-    );
+    launch_buffered(host, work, stage, Execution::Immediate(Wave::Initial));
 }
 
 pub fn launch_buffered(
@@ -229,13 +198,12 @@ pub fn launch_buffered(
     work: FreightLaunch<'_>,
     stage: Stage,
     execution: Execution,
-    resource_selection: ResourceSelection,
 ) {
     let device = host.device();
     let config = host.config();
     let buffers = &config.transport.rail.freight;
-    if let Stage::Snapshot = stage {
-        host.dispatch::<_, DispatchPlan>(
+    match stage {
+        Stage::Snapshot => host.dispatch::<_, DispatchPlan>(
             plan_freight_dispatches,
             Tiling::whole(ITEMS, 1, 1),
             |_| DispatchPlanLaunch {
@@ -243,14 +211,11 @@ pub fn launch_buffered(
                 workgroup: device.workgroup(),
                 parameters: work.parameters.into(),
                 spatial: work.spatial.buffer_arg(),
-                resource_selection,
             },
-        );
-    }
-    match StageRoute::from(stage) {
-        StageRoute::SortClaims => claims::sort_buffered(host, buffers, execution),
-        StageRoute::AdmitClaims => admit_claims(host, buffers, execution),
-        StageRoute::Queue => host.dispatch::<_, QueuePlan>(
+        ),
+        Stage::SortClaims => claims::sort_buffered(host, buffers, execution),
+        Stage::AdmitClaims => admit_claims(host, buffers, execution),
+        Stage::Queue => host.dispatch::<_, QueuePlan>(
             plan_booking_dispatches,
             Tiling::whole(ITEMS, 1, 1),
             |_| QueuePlanLaunch {
@@ -260,22 +225,18 @@ pub fn launch_buffered(
                 execution,
             },
         ),
-        StageRoute::Kernel(stage) => {
-            let settlement = SettlementLaunch {
-                host,
-                work,
-                execution,
-                fusion: DispatchFusion::of(execution, ClaimStorage::new(config)),
-                resource_selection: match resource_selection {
-                    ResourceSelection::RoutedInputs => ResourceSelection::MarketSuppliers,
-                    selection => selection,
-                },
-            };
-            std::iter::once(&stage)
-                .chain(stage.followups())
-                .for_each(|&kernel| settlement.launch(kernel));
-        }
+        _ => (),
     }
+    let settlement = SettlementLaunch {
+        host,
+        work,
+        execution,
+        fusion: DispatchFusion::of(execution, ClaimStorage::new(config)),
+    };
+    stage
+        .kernels()
+        .iter()
+        .for_each(|&kernel| settlement.launch(kernel));
 }
 
 struct SettlementLaunch<'a> {
@@ -283,7 +244,6 @@ struct SettlementLaunch<'a> {
     work: FreightLaunch<'a>,
     execution: Execution,
     fusion: DispatchFusion,
-    resource_selection: ResourceSelection,
 }
 
 impl SettlementLaunch<'_> {
@@ -337,7 +297,6 @@ impl SettlementLaunch<'_> {
                 terms: storage::admission_terms(buffers, device),
                 parameters: parameters.into(),
                 fusion: self.fusion,
-                resource_selection: self.resource_selection,
                 execution: self.execution,
             },
         );
@@ -353,7 +312,12 @@ fn settlement_dispatch(
     fusion: DispatchFusion,
 ) -> Tiling {
     let buffers = &config.transport.rail.freight;
-    let active_groups = parameters.count.div_ceil(device.workgroup()) as usize;
+    let workgroup = device.workgroup();
+    let grouped = |groups: usize| Tiling::whole(ITEMS, groups * workgroup as usize, workgroup);
+    let planned = |groups: usize, slot: DispatchSlot| {
+        grouped(groups).indirect(&buffers.dispatches, slot.word())
+    };
+    let active_groups = parameters.count.div_ceil(workgroup) as usize;
     let seller_bound = match parameters.good {
         good if good == Good::Bread as u32 || good == Good::Grain as u32 => {
             parameters.count as usize
@@ -363,124 +327,58 @@ fn settlement_dispatch(
     let resource_groups = (config.transport.rail.firms as usize
         + config.transport.rail.topology.region_count as usize
         + seller_bound)
-        .div_ceil(device.workgroup() as usize);
+        .div_ceil(workgroup as usize);
     let initialize_groups = resource_groups.max(active_groups);
     let share_keys = (config.transport.rail.topology.region_count
         + config.transport.rail.topology.company_count)
         .max(1) as usize;
-    let key_groups = share_keys.div_ceil(device.workgroup() as usize);
+    let key_groups = share_keys.div_ceil(workgroup as usize);
     match (execution, stage, fusion) {
-        (_, KernelStage::ClaimTotal, DispatchFusion::Fused) => Tiling::whole(
-            ITEMS,
-            active_groups * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::ClaimTotal.word()),
+        (_, KernelStage::ClaimTotal, DispatchFusion::Fused) => {
+            planned(active_groups, DispatchSlot::ClaimTotal)
+        }
         (
             Execution::Buffered(_),
             KernelStage::Propose | KernelStage::Commit,
             DispatchFusion::Fused,
-        ) => Tiling::whole(
-            ITEMS,
-            buffers.share_chunks * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::ShareChunks.word()),
-        (_, KernelStage::Propose | KernelStage::Commit, _) => Tiling::whole(
-            ITEMS,
-            buffers.share_chunks * device.workgroup() as usize,
-            device.workgroup(),
-        ),
-        (_, KernelStage::Fold(_), _) => Tiling::whole(
-            ITEMS,
-            (key_groups + buffers.share_chunks) * device.workgroup() as usize,
-            device.workgroup(),
-        ),
-        (_, KernelStage::Queue, DispatchFusion::Fused) => Tiling::whole(
-            ITEMS,
-            initialize_groups * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::QueueScatter.word()),
-        (_, KernelStage::Queue, DispatchFusion::Deferred) => Tiling::whole(
-            ITEMS,
-            initialize_groups * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::Initialize.word()),
-        (Execution::Buffered(_), KernelStage::EmitClaims, _) => Tiling::whole(
-            ITEMS,
-            active_groups * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::ClaimActive.word()),
-        (Execution::Buffered(_), KernelStage::Resolve, _) => Tiling::whole(
-            ITEMS,
-            resource_groups * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::ClaimResource.word()),
-        (_, KernelStage::EmitClaims | KernelStage::ClaimTotal, _) => Tiling::whole(
-            ITEMS,
-            active_groups * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::Booking.word()),
-        (Execution::Buffered(Wave::Retry), KernelStage::CountClaims | KernelStage::Release, _) => {
-            Tiling::whole(
-                ITEMS,
-                resource_groups * device.workgroup() as usize,
-                device.workgroup(),
-            )
-            .indirect(&buffers.dispatches, DispatchSlot::RetryResource.word())
+        ) => planned(buffers.share_chunks, DispatchSlot::ShareChunks),
+        (_, KernelStage::Propose | KernelStage::Commit, _) => grouped(buffers.share_chunks),
+        (_, KernelStage::Fold(_), _) => grouped(key_groups + buffers.share_chunks),
+        (_, KernelStage::Queue, DispatchFusion::Fused) => {
+            planned(initialize_groups, DispatchSlot::QueueScatter)
         }
-        (_, KernelStage::Initialize, _) => Tiling::whole(
-            ITEMS,
-            initialize_groups * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::Initialize.word()),
-        _ => Tiling::whole(
-            ITEMS,
-            resource_groups * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .indirect(&buffers.dispatches, DispatchSlot::Resource.word()),
+        (_, KernelStage::Initialize | KernelStage::Queue, _) => {
+            planned(initialize_groups, DispatchSlot::Initialize)
+        }
+        (Execution::Buffered(_), KernelStage::EmitClaims, _) => {
+            planned(active_groups, DispatchSlot::ClaimActive)
+        }
+        (Execution::Buffered(_), KernelStage::Resolve, _) => {
+            planned(resource_groups, DispatchSlot::ClaimResource)
+        }
+        (_, KernelStage::EmitClaims | KernelStage::ClaimTotal, _) => {
+            planned(active_groups, DispatchSlot::Booking)
+        }
+        (Execution::Buffered(Wave::Retry), KernelStage::CountClaims | KernelStage::Release, _) => {
+            planned(resource_groups, DispatchSlot::RetryResource)
+        }
+        _ => planned(resource_groups, DispatchSlot::Resource),
     }
 }
 
 #[derive(CubeType)]
 pub struct FreightParticipants {
-    indexed: bool,
     pub(super) sellers: u32,
     pub(super) carriers: u32,
 }
 
 #[cube]
 impl FreightParticipants {
-    pub(super) fn new(
-        config: &EconomyConfig,
-        spatial: &Words,
-        good: u32,
-        active: u32,
-        #[comptime] selection: ResourceSelection,
-    ) -> Self {
-        let sites = SpatialView::new(spatial, config);
-        let firms = sites.firm_count();
+    pub(super) fn new(config: &EconomyConfig, spatial: &Words, good: u32, active: u32) -> Self {
         let home = good == comptime!(Good::Bread as u32) || good == comptime!(Good::Grain as u32);
-        let suppliers = sites.seller_count();
-        let indexed = comptime!(selection != ResourceSelection::AllFirms)
-            && !home
-            && good != comptime!(Good::Railway as u32)
-            && suppliers + config.transport.rail.company_count < firms;
         FreightParticipants {
-            indexed,
-            sellers: select(indexed, suppliers, firms),
-            carriers: select(
-                indexed,
-                config.transport.rail.company_count,
-                select(home, active, 0),
-            ),
+            sellers: SpatialView::new(spatial, config).firm_count(),
+            carriers: select(home, active, 0),
         }
     }
 }
@@ -522,8 +420,6 @@ pub struct ResourceIndex<'a> {
     scratch: Words,
     control: Box<[u32]>,
     parameters: &'a FreightParameters,
-    #[cube(comptime)]
-    resource_selection: ResourceSelection,
 }
 
 #[cube]
@@ -536,47 +432,27 @@ impl<'a> ResourceIndex<'a> {
             scratch: input.market.scratch.clone(),
             control: input.control.words.clone(),
             parameters: &input.market.parameters,
-            resource_selection: comptime!(input.market.resource_selection),
         }
     }
 
     pub(super) fn resource(&self, index: u32) -> u32 {
         let actors = &self.actors;
-        let segments = SpatialSegments::new(
-            self.config.spatial_side * self.config.spatial_side,
-            self.config.actors,
-        );
         let active = self.parameters.active(&self.control);
-        let layout = FreightParticipants::new(
-            self.config,
-            &self.spatial,
-            self.parameters.good,
-            active,
-            comptime!(self.resource_selection),
-        );
+        let layout =
+            FreightParticipants::new(self.config, &self.spatial, self.parameters.good, active);
         let mut resource = u32::new(comptime!(i64::from(u32::MAX)));
         if index < layout.sellers {
-            let members = select(
-                layout.indexed,
-                segments.members(SpatialSegment::Sellers),
-                segments.members(SpatialSegment::Firms),
-            );
-            resource = WordWindow::at(&self.spatial, members).get(index);
+            resource = SpatialView::new(&self.spatial, self.config).firm(index);
         } else if index < layout.sellers + layout.carriers {
             let slot = index - layout.sellers;
-            if layout.indexed {
-                resource =
-                    rail_network::company(&self.config.transport.rail, slot, CompanyRecord::FIRM);
-            } else {
-                let sorted = SortedOrders::new(self.parameters.sort_source, self.parameters.count);
-                let seller = self.scratch.get(sorted.peer(slot));
-                let mut first = true;
-                if slot > 0 {
-                    first = self.scratch.get(sorted.peer(slot - 1)) != seller;
-                }
-                if first && actors.kind(seller).is_household() {
-                    resource = seller;
-                }
+            let sorted = SortedOrders::new(self.parameters.sort_source, self.parameters.count);
+            let seller = self.scratch.get(sorted.peer(slot));
+            let mut first = true;
+            if slot > 0 {
+                first = self.scratch.get(sorted.peer(slot - 1)) != seller;
+            }
+            if first && actors.kind(seller).is_household() {
+                resource = seller;
             }
         } else {
             resource = self.config.actors + index - layout.sellers - layout.carriers;

@@ -23,33 +23,24 @@ pub fn assemble_successes(
 }
 
 #[derive(CubeType, Clone, Copy)]
-pub struct SettlementRotation {
+struct SettlementRotation {
     rotation: u32,
     count: u32,
 }
 
 #[cube]
 impl SettlementRotation {
-    pub(super) fn new(rotation: u32, count: u32) -> SettlementRotation {
+    fn new(rotation: u32, count: u32) -> SettlementRotation {
         SettlementRotation { rotation, count }
     }
 
-    pub(super) fn position(&self, actor: u32) -> u32 {
+    fn position(&self, actor: u32) -> u32 {
         (actor + self.count - self.rotation) % self.count
-    }
-
-    pub(super) fn actor(&self, position: u32) -> u32 {
-        (position + self.rotation) % self.count
-    }
-
-    pub(super) fn wrapped_actor(&self, position: u32) -> u32 {
-        let rotated = position + self.rotation;
-        select(rotated < self.count, rotated, rotated - self.count)
     }
 }
 
 #[derive(CubeType)]
-pub struct SuccessBitmap<'a> {
+struct SuccessBitmap<'a> {
     words: &'a [u32],
     masks: u32,
     actors: u32,
@@ -57,7 +48,7 @@ pub struct SuccessBitmap<'a> {
 
 #[cube]
 impl<'a> SuccessBitmap<'a> {
-    pub(super) fn new(words: &'a [u32], count: u32, actors: u32) -> Self {
+    fn new(words: &'a [u32], count: u32, actors: u32) -> Self {
         SuccessBitmap::<'a> {
             words,
             masks: ceildiv(count, 32),
@@ -65,39 +56,23 @@ impl<'a> SuccessBitmap<'a> {
         }
     }
 
-    pub(super) fn mask_words(&self) -> u32 {
+    fn mask_words(&self) -> u32 {
         self.masks
-    }
-
-    pub(super) fn marked(&self, word: u32, count: u32) -> u32 {
-        let mut mask = 0u32;
-        #[unroll]
-        for bit in 0..32u32 {
-            let position = word * 32 + bit;
-            let stored =
-                self.words[orders::success_flag(self.actors, min(position, count - 1)) as usize];
-            mask |= u32::cast_from(position < count && stored != 0) << bit;
-        }
-        mask
     }
 
     fn flagged(&self, position: u32) -> bool {
         self.words[orders::success_flag(self.actors, position) as usize] != 0
     }
 
-    pub(super) fn word(&self, word: u32) -> u32 {
+    fn word(&self, word: u32) -> u32 {
         self.words[word as usize]
     }
 
-    pub(super) fn flag(&self, position: u32) -> u32 {
-        self.words[(position / 32) as usize] & (1u32 << (position % 32))
-    }
-
-    pub(super) fn block_total(&self, block: u32) -> u32 {
+    fn block_total(&self, block: u32) -> u32 {
         self.words[(self.masks + block) as usize]
     }
 
-    pub(super) fn total(&self, blocks: u32) -> u32 {
+    fn total(&self, blocks: u32) -> u32 {
         match blocks {
             0 => 0u32,
             _ => self.block_total(blocks - 1),
@@ -106,8 +81,86 @@ impl<'a> SuccessBitmap<'a> {
 }
 
 #[cube]
-pub fn keep_success(words: &mut [u32], actors: u32, position: u32, kept: u32) {
-    words[orders::success_flag(actors, position) as usize] = kept;
+fn order_position(requests: &Words, parameters: &EconomyParameters, actor: u32) -> u32 {
+    match comptime!(parameters.market) {
+        MarketFlag::Household => {
+            Columns::<SearchColumn>::new(requests, parameters.count)
+                .get(SearchColumn::Priority, actor)
+                - 1
+        }
+        _ => SettlementRotation::new(parameters.settlement_rotation, parameters.count)
+            .position(actor),
+    }
+}
+
+#[cube]
+pub fn mark_order(
+    actors: u32,
+    requests: &Words,
+    successes: &mut [u32],
+    parameters: &EconomyParameters,
+    actor: u32,
+    kept: u32,
+) {
+    let position = order_position(requests, parameters, actor);
+    successes[orders::success_flag(actors, position) as usize] = kept;
+}
+
+#[derive(CubeType)]
+pub(super) struct CompactedOrder {
+    pub(super) actor: u32,
+    pub(super) peer: u32,
+}
+
+#[cube]
+pub(super) fn compact(
+    proposals: &Words,
+    searches: &Words,
+    successes: &[u32],
+    scratch: &mut Words,
+    control: &mut [u32],
+    parameters: &EconomyParameters,
+    job: u32,
+) -> CompactedOrder {
+    let count = parameters.count;
+    let bitmap = SuccessBitmap::new(successes, count, count);
+    let blocks = ceildiv(count, orders::COMPACTION_BLOCK);
+    let mut order = CompactedOrder {
+        actor: no_actor(),
+        peer: no_actor(),
+    };
+    if job == 0 {
+        control[CONSTRUCTED_EVENTS_WORD] = bitmap.total(blocks);
+    }
+    if job < control[SEARCHES_WORD] {
+        order.actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);
+        order.peer = proposals.get(proposal_word(order.actor, ProposalLayout::ACTOR));
+        if order.peer != NO_ACTOR {
+            KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
+                scratch,
+                scratch_slot(ScratchRegion::Statuses, count, order.actor),
+            );
+            let position = order_position(searches, parameters, order.actor);
+            let block = position / orders::COMPACTION_BLOCK;
+            let word = position / 32;
+            let kept = bitmap.word(word);
+            let bit = 1u32 << (position % 32);
+            if kept & bit != 0 {
+                let mut slot = 0u32;
+                if block > 0 {
+                    slot = bitmap.block_total(block - 1);
+                }
+                for preceding in block * (orders::COMPACTION_BLOCK / 32)..word {
+                    slot += bitmap.word(preceding).count_ones();
+                }
+                slot += (kept & (bit - 1)).count_ones();
+                let mut regions = ColumnsMut::<ScratchRegion>::new(scratch, count);
+                regions.set(ScratchRegion::Peers, slot, order.peer);
+                regions.set(ScratchRegion::Buyers, slot, order.actor);
+            }
+        }
+    }
+    order
 }
 
 #[derive(CubeType, CubeLaunch)]

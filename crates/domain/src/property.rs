@@ -3,7 +3,7 @@ use super::{
     ActorKind, Field, Good, GoodKind, Identity, Position, Row, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
-use crate::arithmetic::add;
+use crate::arithmetic::accumulate;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -115,8 +115,7 @@ pub struct PropertyRegion {
 
 impl PropertyRegion {
     pub fn contains(&self, position: Position) -> bool {
-        (self.lower.x..self.upper.x).contains(&position.x)
-            && (self.lower.y..self.upper.y).contains(&position.y)
+        position.within(self.lower, self.upper)
     }
 }
 
@@ -230,15 +229,16 @@ impl PropertyConfig {
         }
         for index in 0..state.actors.len() {
             let actor = state.actors.at(index);
+            let region = self.region(actor.position)?;
             state.set(
                 Field::PropertyRegion,
                 index,
-                AssignedRegion::from(self.region(actor.position)?).word(),
+                AssignedRegion::from(region).word(),
             );
             state.set_code(index, PropertyUse::for_site(state, index));
             let plots = match (
                 actor.kind,
-                rental_regions.contains(&self.region(actor.position)?),
+                rental_regions.contains(&region),
                 state.get(Field::LandPlots, index),
             ) {
                 (ActorKind::Household, true, 0) => 0,
@@ -355,7 +355,7 @@ impl PropertyConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RegionAllocation {
     pub plots: u64,
     pub housing: u64,
@@ -380,13 +380,7 @@ impl PropertySnapshot {
             .iter()
             .map(|region| RegionAllocation {
                 plots: region.plots.into(),
-                housing: 0,
-                farms: 0,
-                factories: 0,
-                stores: 0,
-                reserved: 0,
-                subsistence: 0,
-                free: 0,
+                ..RegionAllocation::default()
             })
             .collect::<Vec<_>>();
         let mut displaced_plots = 0;
@@ -452,18 +446,21 @@ impl PropertySnapshot {
                 .code::<PropertyUse>(index)
                 .context("invalid property use")?
             {
-                PropertyUse::Housing => region.housing = add(region.housing, plots)?,
-                PropertyUse::Farm => region.farms = add(region.farms, plots)?,
-                PropertyUse::Factory => region.factories = add(region.factories, plots)?,
-                PropertyUse::Store => region.stores = add(region.stores, plots)?,
+                PropertyUse::Housing => accumulate(&mut region.housing, plots)?,
+                PropertyUse::Farm => accumulate(&mut region.farms, plots)?,
+                PropertyUse::Factory => accumulate(&mut region.factories, plots)?,
+                PropertyUse::Store => accumulate(&mut region.stores, plots)?,
             }
-            region.reserved = add(region.reserved, reserved)?;
-            let RegionIndex(current) = config.region(state.actors.at(index).position)?;
-            regions[current].subsistence = add(
-                regions[current].subsistence,
+            accumulate(&mut region.reserved, reserved)?;
+            let RegionIndex(current) = config.region(actor.position)?;
+            accumulate(
+                &mut regions[current].subsistence,
                 state.get(Field::LandPlots, index),
             )?;
-            displaced_plots = add(displaced_plots, state.get(Field::DisplacedPlots, index))?;
+            accumulate(
+                &mut displaced_plots,
+                state.get(Field::DisplacedPlots, index),
+            )?;
         }
         for region in &mut regions {
             let occupied = u128::from(region.housing)

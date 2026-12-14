@@ -1,4 +1,7 @@
-use crate::{configuration::EconomyConfig, policy::MAXIMUM_WAGE};
+use crate::{
+    configuration::{EconomyConfig, scalar_launch},
+    policy::MAXIMUM_WAGE,
+};
 use bad_econ_compute::storage::{codes::Code, flags::KernelFaults, layout::LOW_WORD, words::*};
 use bad_econ_domain::{
     PAYROLL_SCALE,
@@ -13,28 +16,19 @@ const BASE_REFUSAL: u32 = 21_000;
 const MAXIMUM_COVER_MILLIDAYS: u32 = 10_500;
 
 #[cube]
-fn kept(checked: CheckedTicks, faults: &mut KernelFaults) -> Ticks {
-    faults.insert(checked.faults);
-    checked.value
-}
-
-#[cube]
 fn ceil_ratio(value: Ticks, numerator: u32, denominator: u32, faults: &mut KernelFaults) -> Ticks {
-    kept(
-        CheckedTicks::ceiling_ratio(value, numerator, denominator),
-        faults,
-    )
+    CheckedTicks::ceiling_ratio(value, numerator, denominator).accumulate(faults)
 }
 
 #[cube]
 fn grid_floor(value: Ticks, quantum: u32, faults: &mut KernelFaults) -> Ticks {
-    kept(times(divide(value, quantum), quantum), faults)
+    times(divide(value, quantum), quantum).accumulate(faults)
 }
 
 #[cube]
 fn grid_ceil(value: Ticks, quantum: u32, faults: &mut KernelFaults) -> Ticks {
     let ceiling = ceil_ratio(value, 1, quantum, faults);
-    kept(times(ceiling, quantum), faults)
+    times(ceiling, quantum).accumulate(faults)
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -79,7 +73,7 @@ impl WageQuote {
         faults: &mut KernelFaults,
     ) -> Ticks {
         let difference = minus(maximum(first, desired), minimum(first, desired));
-        let upward = kept(ratio(difference, weight, BARGAINING_SCALE), faults);
+        let upward = ratio(difference, weight, BARGAINING_SCALE).accumulate(faults);
         let downward = ceil_ratio(difference, weight, BARGAINING_SCALE, faults);
         let rising = plus(first, upward);
         faults.insert(KernelFaults::when(!lt(desired, first), rising.faults));
@@ -98,23 +92,25 @@ pub enum WageSetting {
     Bargained,
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-pub struct BargainingConfig {
-    #[cube(comptime)]
-    pub wages: WageSetting,
-    pub legal_minimum: u32,
-    pub quantum: u32,
-    pub daily_cash_cost: u32,
-    pub funded_other: u32,
-    pub participating_adults: u32,
-    pub normal_day_minutes: u32,
-    pub work_cost_per_minute: u32,
-    pub desired_wage: u32,
-    pub mandate: u32,
-    pub withdrawal: u32,
-    pub alternatives: u32,
-    pub concentration: u32,
-    pub replacements: u32,
+scalar_launch! {
+    #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
+    pub struct BargainingConfig => BargainingConfigLaunch {
+        #[cube(comptime)]
+        pub wages: WageSetting,
+        pub legal_minimum: u32,
+        pub quantum: u32,
+        pub daily_cash_cost: u32,
+        pub funded_other: u32,
+        pub participating_adults: u32,
+        pub normal_day_minutes: u32,
+        pub work_cost_per_minute: u32,
+        pub desired_wage: u32,
+        pub mandate: u32,
+        pub withdrawal: u32,
+        pub alternatives: u32,
+        pub concentration: u32,
+        pub replacements: u32,
+    }
 }
 impl BargainingConfig {
     pub fn new(policy: Option<&BargainingPolicy>) -> Self {
@@ -136,24 +132,6 @@ impl BargainingConfig {
                 concentration: policy.concentration.get(),
                 replacements: policy.replacements.get(),
             },
-        }
-    }
-    pub fn launch(self) -> BargainingConfigLaunch {
-        BargainingConfigLaunch {
-            wages: self.wages,
-            legal_minimum: self.legal_minimum,
-            quantum: self.quantum,
-            daily_cash_cost: self.daily_cash_cost,
-            funded_other: self.funded_other,
-            participating_adults: self.participating_adults,
-            normal_day_minutes: self.normal_day_minutes,
-            work_cost_per_minute: self.work_cost_per_minute,
-            desired_wage: self.desired_wage,
-            mandate: self.mandate,
-            withdrawal: self.withdrawal,
-            alternatives: self.alternatives,
-            concentration: self.concentration,
-            replacements: self.replacements,
         }
     }
 }
@@ -299,18 +277,14 @@ fn required_gross(
             if status.is(IncomeSearch::Pending) {
                 need.deduct(&available, denominator);
             }
-            let sum = plus(result, used);
-            sum.faults.record(control);
-            result = sum.value;
+            result = plus(result, used).record(control);
         }
         lower = upper;
         rate = bracket.rate;
     }
     if status.is(IncomeSearch::Pending) {
         let remaining = need.gross(PAYROLL_SCALE - rate - charge, denominator, control);
-        let sum = plus(result, remaining);
-        sum.faults.record(control);
-        result = sum.value;
+        result = plus(result, remaining).record(control);
     }
     plus(prior, result).faults.record(control);
     result
@@ -332,9 +306,8 @@ pub fn negotiate(
     let mut cover = u32::new(comptime!(MAXIMUM_COVER_MILLIDAYS as i64));
     if cash_cost > 0 {
         let bounded_cash = minimum(request.household_cash, times32(cash_cost, 11));
-        let scaled = ratio(bounded_cash, 1000, cash_cost);
-        scaled.faults.record(control);
-        cover = min(scaled.value.extract(LOW_WORD), MAXIMUM_COVER_MILLIDAYS);
+        let scaled = ratio(bounded_cash, 1000, cash_cost).record(control);
+        cover = min(scaled.extract(LOW_WORD), MAXIMUM_COVER_MILLIDAYS);
     }
     let base = cash_cost - min(cash_cost, config.bargaining.funded_other);
     let refusal = select(cash_cost == 0, UNFUNDED_REFUSAL, BASE_REFUSAL + 2 * cover);
@@ -414,7 +387,7 @@ mod tests {
     use super::*;
     use crate::configuration::{Configuration, TaxBracket};
     use anyhow::Result;
-    use bad_econ_compute::storage::layout::TICK_WORDS;
+    use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
     use bad_econ_compute::storage::rows::{RecordView, word_layout};
     use bad_econ_compute::storage::tiles::Words;
     use bad_econ_compute::{Device, gpu::control::ControlBuffer, storage::flags::FaultFlags};
@@ -518,7 +491,9 @@ mod tests {
         }
     }
 
-    fn check(device: Device) -> Result<()> {
+    #[test]
+    fn exact_bracket_and_fraction_inversion_on_gpu() -> Result<()> {
+        let device = bad_econ_compute::testing::device(64)?;
         let fixture = TaxFixture {
             thresholds: [100, 500, u64::from(u32::MAX) + 100, u64::MAX - 1000],
             rates: [100, 300, 200, 900, 100],
@@ -565,16 +540,10 @@ mod tests {
         );
         let actual = device.read(&output)?;
         assert_eq!(control.read(&device)?.fault_flags()?, FaultFlags::empty());
-        for (case, words) in cases.iter().zip(actual.chunks_exact(2)) {
-            let value = u64::from(words[0]) | (u64::from(words[1]) << 32);
+        for (case, value) in cases.iter().zip(decode(&actual)) {
             assert_eq!(value, fixture.expected(case), "{case:?}");
         }
         Ok(())
-    }
-
-    #[test]
-    fn exact_bracket_and_fraction_inversion_on_gpu() -> Result<()> {
-        check(bad_econ_compute::testing::device(64)?)
     }
 
     word_layout!(#[derive(Debug)] struct WageCase {
@@ -657,11 +626,7 @@ mod tests {
                 control: control.tensor().buffer_arg(),
             },
         );
-        let quotes = device
-            .read(&output)?
-            .chunks_exact(TICK_WORDS)
-            .map(|words| u64::from(words[0]) | (u64::from(words[1]) << 32))
-            .collect::<Vec<_>>();
+        let quotes = decode(&device.read(&output)?);
         let expected = cases
             .iter()
             .flat_map(|case| {

@@ -57,33 +57,29 @@ impl AnalyticControl {
     }
 
     fn folded(&self, device: &Device) -> Result<CubeTensor> {
-        let cells = TensorHandle::new_contiguous(
-            [self.slots],
-            self.overflow.handle.clone(),
-            u32::elem_type_native(),
-        );
-        Ok(reduced(
-            device,
-            reduction::reduce(
-                device,
-                &cells,
-                0,
-                ReduceOperation::Max,
-                reduction::Reduced::U32,
-            )?,
-            DType::U32,
-        ))
+        reduced(device, &self.overflow, &[self.slots], ReduceOperation::Max)
     }
 }
 
-pub(super) fn reduced(device: &Device, reduction: TensorHandle, dtype: DType) -> CubeTensor {
-    CubeTensor::new_contiguous(
+pub(super) fn reduced(
+    device: &Device,
+    cells: &CubeTensor,
+    shape: &[usize],
+    operation: ReduceOperation,
+) -> Result<CubeTensor> {
+    let (element, output) = match cells.dtype {
+        DType::F32 => (f32::elem_type_native(), reduction::Reduced::F32),
+        _ => (u32::elem_type_native(), reduction::Reduced::U32),
+    };
+    let input = TensorHandle::new_contiguous(shape, cells.handle.clone(), element);
+    let reduction = reduction::reduce(device, &input, 0, operation, output)?;
+    Ok(CubeTensor::new_contiguous(
         device.client.clone(),
         device.cube.clone(),
         Shape::from(reduction.shape().to_vec()),
         reduction.handle,
-        dtype,
-    )
+        cells.dtype,
+    ))
 }
 
 pub(super) fn items(device: &Device, count: usize) -> Tiling {

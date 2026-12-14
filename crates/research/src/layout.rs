@@ -278,14 +278,15 @@ impl MethodLayout {
             good,
             scenario.configured_technique(firm),
         );
+        let [first_input, second_input] = recipe.inputs.map(|input| input.map_or(0, Good::word));
         Self {
             identity: method.word(),
             requirements: method.technology().word(),
             labor_minutes: recipe.technique.labor_minutes,
             input_ticks: recipe.technique.input_ticks,
             output_ticks: recipe.technique.output_ticks,
-            first_input: recipe.inputs[0].map_or(0, Good::word),
-            second_input: recipe.inputs[1].map_or(0, Good::word),
+            first_input,
+            second_input,
         }
     }
 }

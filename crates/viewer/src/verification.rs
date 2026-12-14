@@ -205,13 +205,28 @@ struct VerificationPresentation<'w, 's> {
     atlas: Res<'w, atlas::Layer>,
 }
 impl VerificationPresentation<'_, '_> {
-    fn employment_image(&self) -> Entity {
+    fn window(&mut self) -> Mut<'_, Window> {
+        self.windows.single_mut().expect("primary window").1
+    }
+
+    fn visible_crosshairs(&self) -> usize {
+        self.crosshairs
+            .iter()
+            .filter(|(visibility, _, _)| **visibility == Visibility::Inherited)
+            .count()
+    }
+
+    fn employment_plot(&self) -> &Children {
         let (_, _, children) = self
             .plots
             .iter()
             .find(|(plot, _, _)| **plot == ui::Plot::Preview(Chart::Employment))
             .expect("employment plot");
         children
+    }
+
+    fn employment_image(&self) -> Entity {
+        self.employment_plot()
             .iter()
             .find(|child| self.images.contains(*child))
             .expect("employment chart image")
@@ -258,10 +273,7 @@ impl VerificationPresentation<'_, '_> {
         let inset = PLOT_MARGIN / node.inverse_scale_factor();
         let extent = node.size() - 2.0 * inset;
         let point = transform.translation - extent * 0.5 + extent * from.lerp(to, 0.6);
-        self.windows
-            .single_mut()
-            .expect("primary window")
-            .1
+        self.window()
             .set_physical_cursor_position(Some(point.as_dvec2()));
         point
     }
@@ -295,11 +307,7 @@ impl VerificationPresentation<'_, '_> {
 
     fn retained(&self) -> RetainedPresentation {
         assert_eq!(self.meshes.iter().count(), 1, "charts share one GPU mesh");
-        let (_, _, children) = self
-            .plots
-            .iter()
-            .find(|(plot, _, _)| **plot == ui::Plot::Preview(Chart::Employment))
-            .expect("employment plot children");
+        let children = self.employment_plot();
         assert!(
             children.len() <= 8,
             "plot UI must remain bounded independently of history"
@@ -367,451 +375,368 @@ struct VerificationMessages<'w> {
 
 fn verify(
     mut verification: ResMut<Verification>,
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     launch: Res<Launch>,
     feedback: Res<feedback::Feedback>,
     mut presentation: VerificationPresentation,
     mut commands: Commands,
     mut messages: VerificationMessages,
 ) {
-    if let Some(dashboard) = dashboard {
-        let display = dashboard.data.lock();
-        match (
-            Instant::now() >= verification.deadline,
-            display.status.failed() || display.error.is_some(),
-        ) {
-            (true, _) | (_, true) => {
-                eprintln!(
-                    "viewer verification failed in {:?} / {:?}: {} {}",
-                    verification.state,
-                    verification.click,
-                    display.status.label(),
-                    display.error.as_deref().unwrap_or("")
+    let display = dashboard.data.lock();
+    let idle = matches!(verification.click, VerificationClick::Idle);
+    let inspected = |identity: Identity| {
+        display
+            .inspection
+            .as_ref()
+            .is_some_and(|record| record.actor.identity == identity)
+    };
+    if Instant::now() >= verification.deadline || display.status.failed() || display.error.is_some()
+    {
+        eprintln!(
+            "viewer verification failed in {:?} / {:?}: {} {}",
+            verification.state,
+            verification.click,
+            display.status.label(),
+            display.error.as_deref().unwrap_or("")
+        );
+        messages.exit.write(AppExit::error());
+        verification.state = VerificationState::Complete;
+    } else {
+        verification.state = match verification.state {
+            VerificationState::Start => {
+                let (window, settings) = presentation.windows.single().expect("primary window");
+                assert_eq!(presentation.appearance.selection, Appearance::System);
+                assert_eq!(
+                    *presentation.theme,
+                    settings.window_theme.map(Theme::from).unwrap_or_default(),
+                    "startup appearance should follow the primary window"
                 );
-                messages.exit.write(AppExit::error());
-                verification.state = VerificationState::Complete;
+                messages.appearances.write(WindowThemeChanged {
+                    window,
+                    theme: WindowTheme::Dark,
+                });
+                verification.press(UiAction::Reset, VerificationState::AwaitReset)
             }
-            _ => {
-                verification.state = match verification.state {
-                    VerificationState::Start => {
-                        let (window, settings) =
-                            presentation.windows.single().expect("primary window");
-                        assert_eq!(presentation.appearance.selection, Appearance::System);
-                        assert_eq!(
-                            *presentation.theme,
-                            settings.window_theme.map(Theme::from).unwrap_or_default(),
-                            "startup appearance should follow the primary window"
-                        );
-                        messages.appearances.write(WindowThemeChanged {
-                            window,
-                            theme: WindowTheme::Dark,
-                        });
-                        verification.click = VerificationClick::Move(UiAction::Reset);
-                        VerificationState::AwaitReset
-                    }
-                    VerificationState::AwaitReset if feedback.current() == Some(Cue::Reset) => {
-                        verification.click = VerificationClick::Move(UiAction::Step);
-                        VerificationState::AwaitDay
-                    }
-                    VerificationState::AwaitDay if feedback.current() == Some(Cue::Stepped) => {
-                        assert_eq!(display.snapshot.day, 1);
-                        Capture::StepFeedback.after(6)
-                    }
-                    VerificationState::Countdown(countdown) => countdown.tick(&mut commands),
-                    VerificationState::InspectHousehold => {
-                        verification.click =
-                            VerificationClick::Move(UiAction::Inspect(ActorSelection::Household));
-                        VerificationState::AwaitInspection
-                    }
-                    VerificationState::AwaitInspection if display.inspection.is_some() => {
-                        verification.click = VerificationClick::Move(UiAction::Step);
-                        VerificationState::AwaitInspectionRefresh
-                    }
-                    VerificationState::AwaitInspectionRefresh
-                        if display.snapshot.day == 2
-                            && display
-                                .inspection
-                                .as_ref()
-                                .is_some_and(|record| record.day == 2) =>
-                    {
-                        verification.click = VerificationClick::Move(UiAction::Compare);
-                        VerificationState::AwaitComparison
-                    }
-                    VerificationState::AwaitComparison
-                        if Some(display.seed) == launch.scenario.config().seed.checked_add(1)
-                            && display.snapshot.day == 2
-                            && matches!(
-                                display.status,
-                                DisplayState::Active(RuntimeState::Paused)
-                            )
-                            && feedback.current() == Some(Cue::Compared) =>
-                    {
-                        verification.click =
-                            VerificationClick::Move(UiAction::Inspect(ActorSelection::Firm));
-                        VerificationState::AwaitFirmInspection
-                    }
-                    VerificationState::AwaitFirmInspection
-                        if display
-                            .inspection
-                            .as_ref()
-                            .is_some_and(|record| record.actor.kind.is_firm()) =>
-                    {
-                        let identity = display.firms.last().expect("map firm").identity;
-                        verification.click = VerificationClick::Move(UiAction::Inspect(
-                            ActorSelection::Identity(identity),
-                        ));
-                        VerificationState::AwaitMapInspection(identity)
-                    }
-                    VerificationState::AwaitMapInspection(identity)
-                        if display
-                            .inspection
-                            .as_ref()
-                            .is_some_and(|record| record.actor.identity == identity) =>
-                    {
-                        verification.click =
-                            VerificationClick::Move(UiAction::Atlas(atlas::Layer::Shortage));
-                        VerificationState::AwaitAtlas(atlas::Layer::Shortage)
-                    }
-                    VerificationState::AwaitAtlas(layer)
-                        if *presentation.atlas == layer
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        match layer {
-                            atlas::Layer::Shortage => {
-                                verification.click =
-                                    VerificationClick::Move(UiAction::Atlas(atlas::Layer::Sites));
-                                VerificationState::AwaitAtlas(atlas::Layer::Sites)
-                            }
-                            atlas::Layer::Sites => {
-                                verification.click =
-                                    VerificationClick::Move(UiAction::Speed(Speed::Slow));
-                                VerificationState::AwaitSpeed(presentation.retained())
-                            }
-                        }
-                    }
-                    VerificationState::AwaitSpeed(retained)
-                        if display.speed == Speed::Slow
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        presentation.assert_retained(retained);
-                        let index = display
-                            .identities
-                            .iter()
-                            .position(|identity| *identity == dashboard.selected)
-                            .expect("selected actor");
-                        let previous = display.identities
-                            [(index + display.identities.len() - 1) % display.identities.len()];
-                        verification.click =
-                            VerificationClick::Move(UiAction::Inspect(ActorSelection::Previous));
-                        VerificationState::AwaitPrevious {
-                            identity: previous,
-                            presentation: retained,
-                        }
-                    }
+            VerificationState::AwaitReset if feedback.current() == Some(Cue::Reset) => {
+                verification.press(UiAction::Step, VerificationState::AwaitDay)
+            }
+            VerificationState::AwaitDay if feedback.current() == Some(Cue::Stepped) => {
+                assert_eq!(display.snapshot.day, 1);
+                Capture::StepFeedback.after(6)
+            }
+            VerificationState::Countdown(countdown) => countdown.tick(&mut commands),
+            VerificationState::InspectHousehold => verification.press(
+                UiAction::Inspect(ActorSelection::Household),
+                VerificationState::AwaitInspection,
+            ),
+            VerificationState::AwaitInspection if display.inspection.is_some() => {
+                verification.press(UiAction::Step, VerificationState::AwaitInspectionRefresh)
+            }
+            VerificationState::AwaitInspectionRefresh
+                if display.snapshot.day == 2
+                    && display
+                        .inspection
+                        .as_ref()
+                        .is_some_and(|record| record.day == 2) =>
+            {
+                verification.press(UiAction::Compare, VerificationState::AwaitComparison)
+            }
+            VerificationState::AwaitComparison
+                if Some(display.seed) == launch.scenario.config().seed.checked_add(1)
+                    && display.snapshot.day == 2
+                    && matches!(display.status, DisplayState::Active(RuntimeState::Paused))
+                    && feedback.current() == Some(Cue::Compared) =>
+            {
+                verification.press(
+                    UiAction::Inspect(ActorSelection::Firm),
+                    VerificationState::AwaitFirmInspection,
+                )
+            }
+            VerificationState::AwaitFirmInspection
+                if display
+                    .inspection
+                    .as_ref()
+                    .is_some_and(|record| record.actor.kind.is_firm()) =>
+            {
+                let identity = display.firms.last().expect("map firm").identity;
+                verification.press(
+                    UiAction::Inspect(ActorSelection::Identity(identity)),
+                    VerificationState::AwaitMapInspection(identity),
+                )
+            }
+            VerificationState::AwaitMapInspection(identity) if inspected(identity) => verification
+                .press(
+                    UiAction::Atlas(atlas::Layer::Shortage),
+                    VerificationState::AwaitAtlas(atlas::Layer::Shortage),
+                ),
+            VerificationState::AwaitAtlas(layer) if *presentation.atlas == layer && idle => {
+                match layer {
+                    atlas::Layer::Shortage => verification.press(
+                        UiAction::Atlas(atlas::Layer::Sites),
+                        VerificationState::AwaitAtlas(atlas::Layer::Sites),
+                    ),
+                    atlas::Layer::Sites => verification.press(
+                        UiAction::Speed(Speed::Slow),
+                        VerificationState::AwaitSpeed(presentation.retained()),
+                    ),
+                }
+            }
+            VerificationState::AwaitSpeed(retained) if display.speed == Speed::Slow && idle => {
+                presentation.assert_retained(retained);
+                let index = display
+                    .identities
+                    .iter()
+                    .position(|identity| *identity == dashboard.selected)
+                    .expect("selected actor");
+                let count = display.identities.len();
+                verification.press(
+                    UiAction::Inspect(ActorSelection::Previous),
                     VerificationState::AwaitPrevious {
-                        identity,
+                        identity: display.identities[(index + count - 1) % count],
                         presentation: retained,
-                    } if display
-                        .inspection
-                        .as_ref()
-                        .is_some_and(|record| record.actor.identity == identity)
-                        && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        presentation.assert_retained(retained);
-                        let next = display.firms.last().expect("map firm").identity;
-                        verification.click =
-                            VerificationClick::Move(UiAction::Inspect(ActorSelection::Next));
-                        VerificationState::AwaitNext {
-                            identity: next,
-                            presentation: retained,
-                        }
-                    }
-                    VerificationState::AwaitNext {
-                        identity,
-                        presentation: retained,
-                    } if display
-                        .inspection
-                        .as_ref()
-                        .is_some_and(|record| record.actor.identity == identity)
-                        && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        presentation.assert_retained(retained);
-                        verification.click = VerificationClick::Move(UiAction::Companies);
-                        VerificationState::AwaitCompanies
-                    }
-                    VerificationState::AwaitCompanies
-                        if dashboard.page.company_page().is_some()
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        verification.click =
-                            VerificationClick::Move(UiAction::Rank(companies::Ranking::Profit));
-                        VerificationState::AwaitCompanyRanking
-                    }
-                    VerificationState::AwaitCompanyRanking
-                        if dashboard
-                            .page
-                            .company_page()
-                            .is_some_and(|page| page.ranking == companies::Ranking::Profit)
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        Capture::Companies.take(&mut commands)
-                    }
-                    VerificationState::LeaveCompanies => {
-                        verification.click =
-                            VerificationClick::Move(UiAction::Menu(model::Menu::Overview));
-                        VerificationState::AwaitOverview
-                    }
-                    VerificationState::AwaitOverview
-                        if dashboard.page == DashboardPage::Metrics
-                            && presentation.grid_ready(model::Menu::Overview)
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        presentation.assert_grid(model::Menu::Overview);
-                        verification.click =
-                            VerificationClick::Hover(UiAction::Chart(Chart::Employment));
-                        VerificationState::AwaitOverviewHover
-                    }
-                    VerificationState::AwaitOverviewHover
-                        if presentation
-                            .crosshairs
-                            .iter()
-                            .any(|(visibility, _, _)| *visibility == Visibility::Inherited) =>
-                    {
-                        assert_eq!(
-                            presentation
-                                .crosshairs
-                                .iter()
-                                .filter(|(visibility, _, _)| **visibility == Visibility::Inherited)
-                                .count(),
-                            4,
-                            "synchronized crosshair on each overview chart"
-                        );
-                        let point = presentation.hover_employment_line(&display, dashboard.period);
-                        VerificationState::AwaitOverviewLine(point)
-                    }
-                    VerificationState::AwaitOverviewLine(point)
-                        if let Some(tooltip) = presentation.tooltip_above_cursor()
-                            && let Some((_, dot)) =
-                                presentation.dots.iter().find(|(visibility, transform)| {
-                                    **visibility == Visibility::Inherited
-                                        && transform.translation.distance(point) <= 2.0
-                                }) =>
-                    {
-                        let (_, _, crosshair) = presentation.employment_crosshair();
-                        assert!(
-                            (crosshair.translation.x - dot.translation.x).abs() <= 1.0,
-                            "crosshair and dot align"
-                        );
-                        let text = presentation
-                            .children
-                            .iter_descendants::<Children>(tooltip)
-                            .filter_map(|entity| presentation.text.get(entity).ok())
-                            .map(|text| text.0.as_str())
-                            .collect::<Vec<_>>();
-                        let history = match text.first().copied() {
-                            Some("Day 2 · count") => &display.history,
-                            Some("Day 2 · count · Reference") => {
-                                &display.comparison.as_ref().expect("comparison run").history
-                            }
-                            header => panic!("unexpected tooltip header {header:?}"),
-                        };
-                        let value = Reading::span(history, 2..=2)
-                            .next()
-                            .map(farmers_without_paid_work)
-                            .expect("hovered employment sample");
-                        assert_eq!(
-                            text[1..],
-                            ["Farmers without paid work", &format!("{value:.0}")]
-                        );
-                        assert!(
-                            presentation
-                                .text
-                                .iter()
-                                .all(|text| !text.0.starts_with("Cursor  ·"))
-                        );
-                        assert!(presentation.chart_lines_dimmed(), "other chart lines fade");
-                        verification.click = VerificationClick::Move(UiAction::ToggleRun);
-                        VerificationState::AwaitOverviewPlayback {
-                            start_day: display.snapshot.day,
-                            crosshair_left: presentation.employment_crosshair_left(),
-                        }
-                    }
-                    VerificationState::AwaitOverviewPlayback {
-                        start_day,
-                        crosshair_left,
-                    } => {
-                        let current = presentation.employment_crosshair_left();
-                        assert!(
-                            (current - crosshair_left).abs() <= 12.0,
-                            "crosshair stays near the cursor during playback"
-                        );
-                        if display.snapshot.day.saturating_sub(start_day) >= 2 {
-                            verification.click = VerificationClick::Move(UiAction::ToggleRun);
-                            VerificationState::AwaitOverviewPause
-                        } else {
-                            verification.state
-                        }
-                    }
-                    VerificationState::AwaitOverviewPause
-                        if matches!(display.status, DisplayState::Active(RuntimeState::Paused))
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        presentation
-                            .windows
-                            .single_mut()
-                            .expect("primary window")
-                            .1
-                            .set_physical_cursor_position(None);
-                        VerificationState::AwaitOverviewLeave
-                    }
-                    VerificationState::AwaitOverviewLeave
-                        if presentation
-                            .tooltip
-                            .single()
-                            .is_ok_and(|(_, visibility, _, _)| {
-                                *visibility == Visibility::Hidden
-                            }) =>
-                    {
-                        assert!(
-                            !presentation.chart_lines_dimmed(),
-                            "chart opacity is restored"
-                        );
-                        assert!(
-                            presentation
-                                .dots
-                                .iter()
-                                .all(|(visibility, _)| *visibility == Visibility::Hidden)
-                        );
-                        verification.click =
-                            VerificationClick::Move(UiAction::Chart(Chart::Employment));
-                        VerificationState::AwaitChart(Chart::Employment)
-                    }
-                    VerificationState::AwaitMenu(chart)
-                        if dashboard.page == DashboardPage::Metrics
-                            && dashboard.chart.spec().menu == chart.spec().menu
-                            && presentation.grid_ready(chart.spec().menu)
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        presentation.assert_grid(chart.spec().menu);
-                        let first = chart.spec().menu.charts()[0];
-                        verification.click = VerificationClick::Move(UiAction::Chart(first));
-                        if first == chart {
-                            VerificationState::AwaitChart(chart)
-                        } else {
-                            VerificationState::AwaitCategoryChart(chart)
-                        }
-                    }
-                    VerificationState::AwaitCategoryChart(chart)
-                        if dashboard.page == DashboardPage::Chart
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        verification.click = VerificationClick::Move(UiAction::Chart(chart));
-                        VerificationState::AwaitChart(chart)
-                    }
-                    VerificationState::AwaitChart(chart)
-                        if dashboard.page == DashboardPage::Chart
-                            && dashboard.chart == chart
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        Capture::Chart.after(3)
-                    }
-                    VerificationState::AwaitPeriod(period)
-                        if dashboard.period == period
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        match period {
-                            Period::Month => {
-                                verification.click =
-                                    VerificationClick::Move(UiAction::Period(Period::Year));
-                                VerificationState::AwaitPeriod(Period::Year)
-                            }
-                            Period::Year => {
-                                verification.click =
-                                    VerificationClick::Move(UiAction::Period(Period::FiveYears));
-                                VerificationState::AwaitPeriod(Period::FiveYears)
-                            }
-                            Period::FiveYears => {
-                                verification.click =
-                                    VerificationClick::Move(UiAction::Period(Period::All));
-                                VerificationState::AwaitPeriod(Period::All)
-                            }
-                            Period::All => {
-                                verification.click =
-                                    VerificationClick::Move(UiAction::FocusSeries(0));
-                                VerificationState::AwaitFocus
-                            }
-                        }
-                    }
-                    VerificationState::AwaitFocus
-                        if dashboard.series == SeriesSelection::Only(0)
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        verification.click = VerificationClick::Move(UiAction::AllSeries);
-                        VerificationState::AwaitAllSeries
-                    }
-                    VerificationState::AwaitAllSeries
-                        if dashboard.series == SeriesSelection::All
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        verification.click = VerificationClick::Move(UiAction::Sound);
-                        VerificationState::AwaitPreferences
-                    }
-                    VerificationState::AwaitPreferences
-                        if feedback.current() == Some(Cue::Preferences) =>
-                    {
-                        VerificationState::Resize
-                    }
-                    VerificationState::Resize => {
-                        presentation
-                            .windows
-                            .single_mut()
-                            .expect("primary window")
-                            .1
-                            .resolution
-                            .set(1280.0, 800.0);
-                        Capture::Compact.after(24)
-                    }
-                    VerificationState::AwaitLightOverride
-                        if presentation.appearance.selection
-                            == Appearance::Override(Theme::Light)
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        assert_eq!(*presentation.theme, Theme::Light);
-                        assert_eq!(presentation.appearance.system, Theme::Dark);
-                        verification.click = VerificationClick::Move(UiAction::ToggleDarkMode);
-                        VerificationState::AwaitDarkOverride
-                    }
-                    VerificationState::AwaitDarkOverride
-                        if presentation.appearance.selection
-                            == Appearance::Override(Theme::Dark)
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        assert_eq!(*presentation.theme, Theme::Dark);
-                        messages.appearances.write(WindowThemeChanged {
-                            window: presentation.windows.single().expect("primary window").0,
-                            theme: WindowTheme::Light,
-                        });
-                        VerificationState::AwaitSystemSetting
-                    }
-                    VerificationState::AwaitSystemSetting
-                        if presentation.appearance.system == Theme::Light =>
-                    {
-                        assert_eq!(*presentation.theme, Theme::Dark);
-                        verification.click = VerificationClick::Move(UiAction::ToggleDarkMode);
-                        VerificationState::AwaitFinalLightOverride
-                    }
-                    VerificationState::AwaitFinalLightOverride
-                        if presentation.appearance.selection
-                            == Appearance::Override(Theme::Light)
-                            && matches!(verification.click, VerificationClick::Idle) =>
-                    {
-                        assert_eq!(*presentation.theme, Theme::Light);
-                        Capture::Light.after(12)
-                    }
-                    state => state,
-                };
+                    },
+                )
             }
-        }
+            VerificationState::AwaitPrevious {
+                identity,
+                presentation: retained,
+            } if inspected(identity) && idle => {
+                presentation.assert_retained(retained);
+                verification.press(
+                    UiAction::Inspect(ActorSelection::Next),
+                    VerificationState::AwaitNext {
+                        identity: display.firms.last().expect("map firm").identity,
+                        presentation: retained,
+                    },
+                )
+            }
+            VerificationState::AwaitNext {
+                identity,
+                presentation: retained,
+            } if inspected(identity) && idle => {
+                presentation.assert_retained(retained);
+                verification.press(UiAction::Companies, VerificationState::AwaitCompanies)
+            }
+            VerificationState::AwaitCompanies
+                if dashboard.page.company_page().is_some() && idle =>
+            {
+                verification.press(
+                    UiAction::Rank(companies::Ranking::Profit),
+                    VerificationState::AwaitCompanyRanking,
+                )
+            }
+            VerificationState::AwaitCompanyRanking
+                if dashboard
+                    .page
+                    .company_page()
+                    .is_some_and(|page| page.ranking == companies::Ranking::Profit)
+                    && idle =>
+            {
+                Capture::Companies.take(&mut commands)
+            }
+            VerificationState::LeaveCompanies => verification.press(
+                UiAction::Menu(model::Menu::Overview),
+                VerificationState::AwaitOverview,
+            ),
+            VerificationState::AwaitOverview
+                if dashboard.page == DashboardPage::Metrics
+                    && presentation.grid_ready(model::Menu::Overview)
+                    && idle =>
+            {
+                presentation.assert_grid(model::Menu::Overview);
+                verification.click = VerificationClick::Hover(UiAction::Chart(Chart::Employment));
+                VerificationState::AwaitOverviewHover
+            }
+            VerificationState::AwaitOverviewHover if presentation.visible_crosshairs() > 0 => {
+                assert_eq!(
+                    presentation.visible_crosshairs(),
+                    4,
+                    "synchronized crosshair on each overview chart"
+                );
+                let point = presentation.hover_employment_line(&display, dashboard.period);
+                VerificationState::AwaitOverviewLine(point)
+            }
+            VerificationState::AwaitOverviewLine(point)
+                if let Some(tooltip) = presentation.tooltip_above_cursor()
+                    && let Some((_, dot)) =
+                        presentation.dots.iter().find(|(visibility, transform)| {
+                            **visibility == Visibility::Inherited
+                                && transform.translation.distance(point) <= 2.0
+                        }) =>
+            {
+                let (_, _, crosshair) = presentation.employment_crosshair();
+                assert!(
+                    (crosshair.translation.x - dot.translation.x).abs() <= 1.0,
+                    "crosshair and dot align"
+                );
+                let text = presentation
+                    .children
+                    .iter_descendants::<Children>(tooltip)
+                    .filter_map(|entity| presentation.text.get(entity).ok())
+                    .map(|text| text.0.as_str())
+                    .collect::<Vec<_>>();
+                let history = match text.first().copied() {
+                    Some("Day 2 · count") => &display.history,
+                    Some("Day 2 · count · Reference") => {
+                        &display.comparison.as_ref().expect("comparison run").history
+                    }
+                    header => panic!("unexpected tooltip header {header:?}"),
+                };
+                let value = Reading::span(history, 2..=2)
+                    .next()
+                    .map(farmers_without_paid_work)
+                    .expect("hovered employment sample");
+                assert_eq!(
+                    text[1..],
+                    ["Farmers without paid work", &format!("{value:.0}")]
+                );
+                assert!(
+                    presentation
+                        .text
+                        .iter()
+                        .all(|text| !text.0.starts_with("Cursor  ·"))
+                );
+                assert!(presentation.chart_lines_dimmed(), "other chart lines fade");
+                verification.press(
+                    UiAction::ToggleRun,
+                    VerificationState::AwaitOverviewPlayback {
+                        start_day: display.snapshot.day,
+                        crosshair_left: presentation.employment_crosshair_left(),
+                    },
+                )
+            }
+            VerificationState::AwaitOverviewPlayback {
+                start_day,
+                crosshair_left,
+            } => {
+                let current = presentation.employment_crosshair_left();
+                assert!(
+                    (current - crosshair_left).abs() <= 12.0,
+                    "crosshair stays near the cursor during playback"
+                );
+                match display.snapshot.day.saturating_sub(start_day) {
+                    0..2 => verification.state,
+                    _ => verification
+                        .press(UiAction::ToggleRun, VerificationState::AwaitOverviewPause),
+                }
+            }
+            VerificationState::AwaitOverviewPause
+                if matches!(display.status, DisplayState::Active(RuntimeState::Paused)) && idle =>
+            {
+                presentation.window().set_physical_cursor_position(None);
+                VerificationState::AwaitOverviewLeave
+            }
+            VerificationState::AwaitOverviewLeave
+                if presentation
+                    .tooltip
+                    .single()
+                    .is_ok_and(|(_, visibility, _, _)| *visibility == Visibility::Hidden) =>
+            {
+                assert!(
+                    !presentation.chart_lines_dimmed(),
+                    "chart opacity is restored"
+                );
+                assert!(
+                    presentation
+                        .dots
+                        .iter()
+                        .all(|(visibility, _)| *visibility == Visibility::Hidden)
+                );
+                verification.press(
+                    UiAction::Chart(Chart::Employment),
+                    VerificationState::AwaitChart(Chart::Employment),
+                )
+            }
+            VerificationState::AwaitMenu(chart)
+                if dashboard.page == DashboardPage::Metrics
+                    && dashboard.menu() == chart.spec().menu
+                    && presentation.grid_ready(dashboard.menu())
+                    && idle =>
+            {
+                presentation.assert_grid(dashboard.menu());
+                let first = dashboard.menu().charts()[0];
+                let next = match first == chart {
+                    true => VerificationState::AwaitChart(chart),
+                    false => VerificationState::AwaitCategoryChart(chart),
+                };
+                verification.press(UiAction::Chart(first), next)
+            }
+            VerificationState::AwaitCategoryChart(chart)
+                if dashboard.page == DashboardPage::Chart && idle =>
+            {
+                verification.press(UiAction::Chart(chart), VerificationState::AwaitChart(chart))
+            }
+            VerificationState::AwaitChart(chart)
+                if dashboard.page == DashboardPage::Chart && dashboard.chart == chart && idle =>
+            {
+                Capture::Chart.after(3)
+            }
+            VerificationState::AwaitPeriod(period) if dashboard.period == period && idle => {
+                match Period::ALL.get(period as usize + 1) {
+                    Some(&next) => verification
+                        .press(UiAction::Period(next), VerificationState::AwaitPeriod(next)),
+                    None => {
+                        verification.press(UiAction::FocusSeries(0), VerificationState::AwaitFocus)
+                    }
+                }
+            }
+            VerificationState::AwaitFocus
+                if dashboard.series == SeriesSelection::Only(0) && idle =>
+            {
+                verification.press(UiAction::AllSeries, VerificationState::AwaitAllSeries)
+            }
+            VerificationState::AwaitAllSeries
+                if dashboard.series == SeriesSelection::All && idle =>
+            {
+                verification.press(UiAction::Sound, VerificationState::AwaitPreferences)
+            }
+            VerificationState::AwaitPreferences if feedback.current() == Some(Cue::Preferences) => {
+                VerificationState::Resize
+            }
+            VerificationState::Resize => {
+                presentation.window().resolution.set(1280.0, 800.0);
+                Capture::Compact.after(24)
+            }
+            VerificationState::AwaitLightOverride
+                if presentation.appearance.selection == Appearance::Override(Theme::Light)
+                    && idle =>
+            {
+                assert_eq!(*presentation.theme, Theme::Light);
+                assert_eq!(presentation.appearance.system, Theme::Dark);
+                verification.press(
+                    UiAction::ToggleDarkMode,
+                    VerificationState::AwaitDarkOverride,
+                )
+            }
+            VerificationState::AwaitDarkOverride
+                if presentation.appearance.selection == Appearance::Override(Theme::Dark)
+                    && idle =>
+            {
+                assert_eq!(*presentation.theme, Theme::Dark);
+                messages.appearances.write(WindowThemeChanged {
+                    window: presentation.windows.single().expect("primary window").0,
+                    theme: WindowTheme::Light,
+                });
+                VerificationState::AwaitSystemSetting
+            }
+            VerificationState::AwaitSystemSetting
+                if presentation.appearance.system == Theme::Light =>
+            {
+                assert_eq!(*presentation.theme, Theme::Dark);
+                verification.press(
+                    UiAction::ToggleDarkMode,
+                    VerificationState::AwaitFinalLightOverride,
+                )
+            }
+            VerificationState::AwaitFinalLightOverride
+                if presentation.appearance.selection == Appearance::Override(Theme::Light)
+                    && idle =>
+            {
+                assert_eq!(*presentation.theme, Theme::Light);
+                Capture::Light.after(12)
+            }
+            state => state,
+        };
     }
 }
 
@@ -901,6 +826,11 @@ fn pointer_input(window: Entity, position: Vec2, action: PointerAction) -> Point
 }
 
 impl Verification {
+    fn press(&mut self, action: UiAction, next: VerificationState) -> VerificationState {
+        self.click = VerificationClick::Move(action);
+        next
+    }
+
     fn capture(&mut self, image: &Image, label: &str) {
         match save_verified_frame(image, label) {
             Ok(path) => eprintln!("viewer captured {}", path.display()),
@@ -929,27 +859,19 @@ fn capture_verified_frame(
 ) {
     let chart = dashboard.chart;
     verification.capture(&captured.image, &chart.file_label());
-    match chart {
-        Chart::Research => {
-            verification.click = VerificationClick::Move(UiAction::Period(Period::Month));
-            verification.state = VerificationState::AwaitPeriod(Period::Month);
+    let next = chart.next();
+    let menu = next.spec().menu;
+    let (action, state) = match chart {
+        Chart::Research => (
+            UiAction::Period(Period::Month),
+            VerificationState::AwaitPeriod(Period::Month),
+        ),
+        _ if menu == chart.spec().menu => {
+            (UiAction::Chart(next), VerificationState::AwaitChart(next))
         }
-        _ => {
-            let next = chart.next();
-            let menu = next.spec().menu;
-            (verification.click, verification.state) = if menu == chart.spec().menu {
-                (
-                    VerificationClick::Move(UiAction::Chart(next)),
-                    VerificationState::AwaitChart(next),
-                )
-            } else {
-                (
-                    VerificationClick::Move(UiAction::Menu(menu)),
-                    VerificationState::AwaitMenu(next),
-                )
-            };
-        }
-    }
+        _ => (UiAction::Menu(menu), VerificationState::AwaitMenu(next)),
+    };
+    verification.state = verification.press(action, state);
 }
 
 #[derive(SystemParam)]
@@ -1002,8 +924,10 @@ fn capture_compact_frame(
                 "{action:?} ends at {end:?} outside {viewport:?}"
             );
         });
-    verification.click = VerificationClick::Move(UiAction::ToggleDarkMode);
-    verification.state = VerificationState::AwaitLightOverride;
+    verification.state = verification.press(
+        UiAction::ToggleDarkMode,
+        VerificationState::AwaitLightOverride,
+    );
 }
 
 fn capture_light_frame(

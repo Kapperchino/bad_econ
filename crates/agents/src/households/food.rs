@@ -1,14 +1,5 @@
 use crate::*;
-use bad_econ_domain::{codes::word_codes, food::FoodIncome};
-
-word_codes! {
-    #[derive(Clone, Copy)]
-    enum BreadTier {
-        Low = 0 => LOW_WORD,
-        Medium = 1 => MEDIUM_WORD,
-        Rich = 2,
-    }
-}
+use bad_econ_domain::food::FoodIncome;
 
 const BAKING_FLOUR_UNITS: u32 = 25;
 const BAKING_BREAD_UNITS: u32 = 64;
@@ -168,28 +159,21 @@ impl BreadDemand {
                 max(self.members, 1),
                 1,
             ));
-        let tier = Code::<BreadTier>::select(
+        let portions = select(
             per_capita >= u64::cast_from(config.food.rich_salary),
-            Code::<BreadTier>::of(BreadTier::Rich),
-            Code::<BreadTier>::select(
+            10u32,
+            select(
                 per_capita >= u64::cast_from(config.food.medium_salary),
-                Code::<BreadTier>::of(BreadTier::Medium),
-                Code::<BreadTier>::of(BreadTier::Low),
+                2u32,
+                1u32,
             ),
         );
-        let portions = match tier.bits() {
-            BreadTier::LOW_WORD => 1u32,
-            BreadTier::MEDIUM_WORD => 2u32,
-            _ => 10u32,
-        };
-        let nominal = self.members * config.household_need * portions;
+        let portion = self.members * config.household_need;
+        let nominal = portion * portions;
         let affordable = (salary / 5) * 4 / u64::cast_from(max(self.price, 1));
         let purchasing = max(
-            max(self.minimum, self.members * config.household_need),
-            min(
-                affordable,
-                u64::cast_from(self.members * config.household_need * 10),
-            ) as u32,
+            max(self.minimum, portion),
+            min(affordable, u64::cast_from(portion * 10)) as u32,
         );
         config.food.rationed(
             select(

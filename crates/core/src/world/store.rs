@@ -5,7 +5,10 @@ use crate::{
     policy::PolicyPlan,
     schedule::CompiledSchedule,
     system::{ConfigId, Moment},
-    table::{ColumnId, Extents, Mirror, Storage, Table, TableLayout, TableName, TableSchema},
+    table::{
+        ColumnId, Extents, Mirror, Storage, Table, TableInput, TableInputLaunch, TableLayout,
+        TableName, TableSchema,
+    },
 };
 use anyhow::{Result, anyhow};
 use bad_econ_compute::{
@@ -23,6 +26,7 @@ use std::{
 
 pub type ConfigArgument = Box<dyn Fn() -> BoundArgument + Send + Sync>;
 
+#[derive(Clone)]
 pub struct TableStore {
     pub schema: Arc<TableSchema>,
     pub layout: TableLayout,
@@ -59,8 +63,21 @@ impl TableStore {
         }
     }
 
-    pub(crate) fn words_argument(&self) -> BoundArgument {
+    pub(super) fn words_argument(&self) -> BoundArgument {
         BoundArgument::new::<Words>(self.storage.owner, self.buffer.buffer_arg())
+    }
+
+    pub(super) fn argument(&self, layout: TableLayout) -> BoundArgument {
+        BoundArgument::new::<TableInput>(
+            self.schema.name,
+            TableInputLaunch {
+                storage: self.storage,
+                base: self.base as u32,
+                stride: self.stride as u32,
+                rows: self.rows as u32,
+                layout,
+            },
+        )
     }
 
     pub fn owned(&self) -> &CubeTensor {
@@ -80,13 +97,8 @@ impl TableStore {
         let buffer = device.empty(self.words());
         tensor::copy_contiguous(device, self.owned(), &buffer);
         Self {
-            schema: self.schema.clone(),
-            layout: self.layout.clone(),
             buffer,
-            storage: self.storage,
-            base: 0,
-            stride: self.stride,
-            rows: self.rows,
+            ..self.clone()
         }
     }
 
@@ -122,7 +134,7 @@ pub struct World {
     pub faults: CubeTensor,
     pub report: DayReport,
     pub(crate) opened: Arc<BTreeSet<ColumnId>>,
-    pub(super) plans: LaunchPlans,
+    pub(super) plans: Arc<LaunchPlans>,
     pub(super) configs: BTreeMap<ConfigId, ConfigArgument>,
     pub(super) schedule: Option<CompiledSchedule>,
     pub(super) lifecycle: Vec<LifecycleStage>,
@@ -137,7 +149,7 @@ pub struct HostedShape {
     pub policies: Arc<PolicyPlan>,
     pub fault_kinds: FaultKinds,
     opened: Arc<BTreeSet<ColumnId>>,
-    plans: LaunchPlans,
+    plans: Arc<LaunchPlans>,
 }
 
 impl HostedShape {
@@ -158,7 +170,7 @@ impl HostedShape {
                     .map(|span| span.column)
                     .collect(),
             ),
-            plans: LaunchPlans::default(),
+            plans: Arc::default(),
         }
     }
 }
@@ -235,10 +247,10 @@ impl World {
         self.indexes.borrow_mut().clear();
     }
 
-    pub fn wrote(&self, columns: impl Fn(ColumnId) -> Wrote) {
+    pub fn wrote(&self, columns: &BTreeSet<ColumnId>) {
         self.indexes
             .borrow_mut()
-            .retain(|index, _| columns(index.column) == Wrote::Untouched);
+            .retain(|index, _| !columns.contains(&index.column));
     }
 
     pub fn check(&self) -> Result<()> {
@@ -251,20 +263,5 @@ impl World {
                 .join(", ");
             anyhow!("day {} raised {names}", self.moment.day)
         })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Wrote {
-    Changed,
-    Untouched,
-}
-
-impl Wrote {
-    pub fn among(columns: &BTreeSet<ColumnId>, column: ColumnId) -> Self {
-        match columns.contains(&column) {
-            true => Self::Changed,
-            false => Self::Untouched,
-        }
     }
 }

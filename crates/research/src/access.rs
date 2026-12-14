@@ -10,6 +10,7 @@ use bad_econ_compute::system::AsBufferArg;
 use bad_econ_domain::{Field, Good, MillModel};
 use bad_econ_world::state::Ledger;
 use burn_wgpu::CubeTensor;
+use cubecl::prelude::*;
 
 #[derive(CubeType, Clone, Copy)]
 pub(super) struct ShardRange {
@@ -36,7 +37,6 @@ impl ShardRange {
         min((self.shard + 1) * self.chunk, self.count)
     }
 }
-use cubecl::prelude::*;
 
 #[cube]
 pub(super) fn cap_plan(ledger: &mut Ledger<'_>, firm: u32, capacity: Ticks) {

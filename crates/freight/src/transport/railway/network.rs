@@ -200,7 +200,7 @@ pub fn build_with_stations(
         firms: state.actors.firms() as u32,
         freight,
         topology: RailTopology {
-            indexing: tables.indexing,
+            indexing: storage,
             nodes: stations.len() as u32,
             route_index: tables.index as u32,
             route_rows: tables.rows as u32,
@@ -222,9 +222,8 @@ pub fn build_with_stations(
             routes: tables.routes,
             quotes: device.tensor(&vec![
                 0;
-                (4 * stations.len() * stations.len() * scenario.ring()
-                    + stations.len())
-                .max(1)
+                (4 * stations.len() * stations.len() * scenario.ring())
+                    .max(1)
             ]),
             regions: device.tensor(&topology.regions),
             segment_regions: device.tensor(&topology.segment_regions),

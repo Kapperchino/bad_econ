@@ -404,9 +404,10 @@ impl<'a> LedgerAudit<'a> {
     fn transit_goods(&self, actor: u32) -> u32 {
         let mut goods = 0u32;
         for good in 0u32..Good::COUNT as u32 {
-            let held = self
-                .ledger
-                .value_at(LedgerField::indexed_good(self.ledger.config, GoodAccount::Transit, good), actor);
+            let held = self.ledger.value_at(
+                LedgerField::indexed_good(self.ledger.config, GoodAccount::Transit, good),
+                actor,
+            );
             goods |= u32::cast_from(!equal(held, zero())) << good;
         }
         goods
@@ -467,9 +468,10 @@ impl<'a> LedgerAudit<'a> {
         let valid = comptime!(!self.tracking.uses_plane()) || actor < config.actors;
         let mut held = zero();
         if valid {
-            held = self
-                .ledger
-                .value_at(LedgerField::indexed_good(self.ledger.config, GoodAccount::Transit, good), actor);
+            held = self.ledger.value_at(
+                LedgerField::indexed_good(self.ledger.config, GoodAccount::Transit, good),
+                actor,
+            );
         }
         let scan = match comptime!(self.tracking) {
             RingTracking::ObservedOccupiedPlane => {
@@ -484,8 +486,8 @@ impl<'a> LedgerAudit<'a> {
         let mut total = TransitTotal::new();
         if scan {
             for slot in 0u32..config.ring {
-                let field = config.delivery_column(good, slot);
-                let waiting_field = config.waiting_column(good, slot);
+                let field = LedgerField::shipment(config, good, slot);
+                let waiting_field = LedgerField::awaiting(config, good, slot);
                 let mut waiting = zero();
                 let mut amount = zero();
                 if valid {
@@ -501,13 +503,7 @@ impl<'a> LedgerAudit<'a> {
         total.check(held, control);
     }
 
-    fn mark_transit(
-        &self,
-        ring_mask: &mut [u32],
-        cell: u32,
-        amount: Ticks,
-        members: &Members,
-    ) {
+    fn mark_transit(&self, ring_mask: &mut [u32], cell: u32, amount: Ticks, members: &Members) {
         let block = cell * comptime!(TICK_WORDS as u32)
             / bad_econ_compute::gpu::snapshot::SNAPSHOT_BLOCK_WORDS as u32;
         match comptime!(self.tracking) {
@@ -560,10 +556,10 @@ impl<'a> LedgerAudit<'a> {
             }
             let mut transit = TransitTotal::new();
             for good in 0u32..Good::COUNT as u32 {
-                transit.add(
-                    self.ledger
-                        .value_at(LedgerField::indexed_good(self.ledger.config, GoodAccount::Transit, good), actor),
-                );
+                transit.add(self.ledger.value_at(
+                    LedgerField::indexed_good(self.ledger.config, GoodAccount::Transit, good),
+                    actor,
+                ));
             }
             transit.check(self.ledger.value(Field::Transit, actor), control);
             if comptime!(self.seeding.seeds(self.tracking, tables.ring_occupancy)) {

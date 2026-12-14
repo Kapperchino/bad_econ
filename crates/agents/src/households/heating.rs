@@ -10,14 +10,20 @@ pub struct HeatingDemand {
 }
 
 #[cube]
+pub fn freezing_need(config: &EconomyConfig, living: u32) -> u32 {
+    living * (max(config.heating_per_person, 2) - 2)
+}
+
+#[cube]
 impl HeatingDemand {
     pub fn new(ledger: &Ledger<'_>, household: u32) -> Self {
-        let config = ledger.config;
         HeatingDemand {
             household,
             comfort: ledger.number(Field::HeatingNeed, household),
-            freezing: ledger.number(Field::LivingMembers, household)
-                * (max(config.heating_per_person, 2) - 2),
+            freezing: freezing_need(
+                ledger.config,
+                ledger.number(Field::LivingMembers, household),
+            ),
         }
     }
 
@@ -67,19 +73,15 @@ impl HeatingDemand {
     pub fn serve(&self, ledger: &mut Ledger<'_>, control: &mut [u32]) {
         let household = self.household;
         let config = ledger.config;
+        let coal_stock = ledger.value(Field::Coal, household);
+        let wood_stock = ledger.value(Field::Wood, household);
         let mut need = self.comfort;
         if comptime!(config.food.income == FoodIncome::PurchasingPower) {
             let freezing = self.freezing;
             let reserve = times32(freezing, food::HouseholdRation::shopping_days(config) - 1);
             let limit = plus(reserve, ticks(need, 0)).record(control);
-            let coal = minimum(
-                ledger.good_value(GoodAccount::Inventory, good_word(Good::Coal), household),
-                limit,
-            );
-            let wood = minimum(
-                ledger.good_value(GoodAccount::Inventory, good_word(Good::Wood), household),
-                limit,
-            );
+            let coal = minimum(coal_stock, limit);
+            let wood = minimum(wood_stock, limit);
             let available = plus(times(coal, 2).record(control), wood).record(control);
             need = minimum(
                 ticks(need, 0),
@@ -89,42 +91,20 @@ impl HeatingDemand {
         }
         let mut served = 0u32;
         if need > 0 {
-            let coal_stock =
-                ledger.good_value(GoodAccount::Inventory, good_word(Good::Coal), household);
-            let wood_stock =
-                ledger.good_value(GoodAccount::Inventory, good_word(Good::Wood), household);
             let coal = minimum(coal_stock, ticks(need / 2, 0));
             let remaining = need - coal.extract(LOW_WORD) * 2;
             let wood = minimum(wood_stock, ticks(remaining, 0));
             let unmet = remaining - wood.extract(LOW_WORD);
             let additional = minimum(minus(coal_stock, coal), ticks(unmet.div_ceil(2), 0));
             let burned_coal = plus(coal, additional).record(control);
-            ledger.set_good(
-                GoodAccount::Inventory,
-                good_word(Good::Coal),
-                household,
-                minus(coal_stock, burned_coal),
-            );
-            ledger.set_good(
-                GoodAccount::Inventory,
-                good_word(Good::Wood),
-                household,
-                minus(wood_stock, wood),
-            );
-            ledger.increase_good(
+            ledger.consume_final(
                 control,
-                GoodAccount::Consumption,
                 good_word(Good::Coal),
                 household,
+                coal_stock,
                 burned_coal,
             );
-            ledger.increase_good(
-                control,
-                GoodAccount::Consumption,
-                good_word(Good::Wood),
-                household,
-                wood,
-            );
+            ledger.consume_final(control, good_word(Good::Wood), household, wood_stock, wood);
             served = min(
                 need,
                 burned_coal.extract(LOW_WORD) * 2 + wood.extract(LOW_WORD),

@@ -1,4 +1,7 @@
-use super::segments::{SegmentBuffers, Segments};
+use super::{
+    clearing::{Side, Sorted},
+    segments::{SegmentBuffers, Segments},
+};
 use crate::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, FaultId, FaultKinds, Faults, FaultsLaunch},
     stream::{Counts, FieldSpan, StreamStore},
@@ -85,7 +88,17 @@ impl Scatter {
         faults: &CubeTensor,
         kinds: &FaultKinds,
     ) {
-        let segments = SegmentBuffers::new(device, counts, sorted, self.target, self.value);
+        let segments = SegmentBuffers::new(
+            device,
+            Sorted {
+                counts,
+                rows: sorted,
+            },
+            Side {
+                group: self.target,
+                quantity: self.value,
+            },
+        );
         dispatch::<_, ScatterInput>(
             device,
             scatter_amounts,

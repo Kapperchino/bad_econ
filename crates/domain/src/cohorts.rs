@@ -6,6 +6,7 @@ use super::{
     property::RegionIndex,
     scenario::{ScenarioBasis, SourceIndex},
 };
+use crate::arithmetic::accumulate;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,16 +118,15 @@ impl CohortRows {
     fn insert(mut self, plan: &CohortPlan, source: u32, weight: u32) -> Result<Self> {
         let basis = plan.basis;
         let config = &basis.config;
-        let actor = basis.source_actor(SourceIndex(source as usize));
+        let index = SourceIndex(source as usize);
+        let actor = basis.source_actor(index);
+        let settled_farmer = plan.settlement.worker(index).is_none();
         let farmer = match &plan.grants {
             Some(grants) => grants.contains(&actor.identity),
             None => {
                 config.population.is_none()
                     && config.household_production != HouseholdProduction::Unavailable
-                    && plan
-                        .settlement
-                        .worker(SourceIndex(source as usize))
-                        .is_none()
+                    && settled_farmer
             }
         };
         let role = if farmer { Role::Farmer } else { Role::Worker };
@@ -135,12 +135,7 @@ impl CohortRows {
             Role::Worker => plan.sizes.workers,
         }
         .get();
-        let region = config
-            .property
-            .as_ref()
-            .map(|property| property.region(actor.position))
-            .transpose()?
-            .unwrap_or(RegionIndex(0));
+        let region = config.region(actor.position)?;
         let tenant = self.tenants.entry(region).or_default();
         let rental_site = config.rent.is_some()
             && !plan.housing.contains(&region)
@@ -153,9 +148,7 @@ impl CohortRows {
                 x: actor.position.x / config.search_radius,
                 y: actor.position.y / config.search_radius,
             },
-            employer: basis
-                .initial_employment
-                .employer(SourceIndex(source as usize)),
+            employer: basis.initial_employment.employer(index),
         };
         let row = if rental_site || plan.individuals.contains(&actor.identity) || weight > 1 {
             self.rows.len()
@@ -179,18 +172,11 @@ impl CohortRows {
             .cohort_band((20 + source % 25) * DAYS_PER_YEAR);
         cohort.ages[band] += weight;
         cohort.female[band] += weight / 2 + (weight % 2) * u32::from(source.is_multiple_of(2));
-        cohort.farmers += weight
-            * u32::from(
-                plan.settlement
-                    .worker(SourceIndex(source as usize))
-                    .is_none(),
-            );
+        cohort.farmers += weight * u32::from(settled_farmer);
         if config.population.is_none() {
-            let cash = basis
-                .initial_employment
-                .cash(config, SourceIndex(source as usize))?;
-            cohort.cash = crate::arithmetic::add(
-                cohort.cash,
+            let cash = basis.initial_employment.cash(config, index)?;
+            accumulate(
+                &mut cohort.cash,
                 cash.checked_mul(u64::from(weight))
                     .context("cohort opening cash overflow")?,
             )?;
@@ -211,12 +197,12 @@ impl CohortRows {
     }
 
     fn insert_span(self, plan: &CohortPlan, span: Span) -> Result<Self> {
-        let grouped = generated_groups(plan.basis, span.start, span.stop)
+        let grouped = generated_groups(plan, span)
             .into_iter()
             .try_fold(self, |rows, group| {
                 rows.insert(plan, group.first, group.count)
             })?;
-        if span.stop < span.population {
+        if span.stop < plan.basis.config.population_size() {
             grouped.insert(plan, span.stop, 1)
         } else {
             Ok(grouped)
@@ -228,7 +214,6 @@ impl CohortRows {
 struct Span {
     start: u32,
     stop: u32,
-    population: u32,
 }
 
 impl CohortLayout {
@@ -245,14 +230,7 @@ impl CohortLayout {
         let housing = sites
             .iter()
             .filter(|site| site.kind == super::ActorKind::Firm(super::Good::Housing))
-            .map(|site| {
-                config
-                    .property
-                    .as_ref()
-                    .map(|property| property.region(site.position))
-                    .transpose()
-                    .map(|region| region.unwrap_or(RegionIndex(0)))
-            })
+            .map(|site| config.region(site.position))
             .collect::<Result<BTreeSet<_>>>()?;
         let individuals = sites
             .iter()
@@ -307,11 +285,6 @@ impl CohortLayout {
             .iter()
             .flat_map(|land| land.allocations.iter().map(|grant| grant.household))
             .collect();
-        let boundaries = individuals
-            .iter()
-            .chain(&grant_ids)
-            .copied()
-            .collect::<BTreeSet<_>>();
         let stride = StateLayout::ring_end_for(config.ring()) * 2;
         let farmers = match (config.household_production, &grants) {
             (_, Some(grants)) => grants.len() as u32,
@@ -342,8 +315,9 @@ impl CohortLayout {
                 .try_fold(CohortRows::default(), |rows, source| {
                     rows.insert(&plan, source, 1)
                 })?,
-            _ => boundaries
-                .iter()
+            _ => plan
+                .individuals
+                .union(&plan.grant_ids)
                 .filter_map(|id| u32::try_from(id.0).ok())
                 .filter(|&id| (1..=count).contains(&id))
                 .chain(std::iter::once(count + 1))
@@ -351,7 +325,6 @@ impl CohortLayout {
                     let span = Span {
                         start: *start,
                         stop: end - 1,
-                        population: count,
                     };
                     *start = end;
                     Some(span)
@@ -426,11 +399,9 @@ impl CohortLayout {
                         && identities.insert(seed.identity.0)
                         && households.insert(seed.household)
                         && seed.age_days <= 150 * DAYS_PER_YEAR;
-                    if !valid {
-                        Err(anyhow!(
-                            "invalid demographic age, identity, or duplicate cohort member"
-                        ))?;
-                    }
+                    valid
+                        .then_some(())
+                        .context("invalid demographic age, identity, or duplicate cohort member")?;
                     let band = policy.cohort_band(seed.age_days);
                     let field = fields[band];
                     if seed.sex == super::demography::Sex::Female {
@@ -438,11 +409,11 @@ impl CohortLayout {
                     }
                     state.set(field, row, state.get(field, row) + 1);
                 }
-                if households.len() != self.population as usize {
-                    Err(anyhow!(
-                        "a person-based population requires one demographic seed per starting person"
-                    ))?;
-                }
+                (households.len() == self.population as usize)
+                    .then_some(())
+                    .context(
+                        "a person-based population requires one demographic seed per starting person",
+                    )?;
             }
         }
         for (row, cohort) in self.rows.iter().enumerate() {
@@ -463,10 +434,11 @@ impl CohortLayout {
     }
 }
 
-fn generated_groups(basis: &ScenarioBasis, start: u32, end: u32) -> Vec<Group> {
+fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<Group> {
+    let basis = plan.basis;
     let config = &basis.config;
-    let sizes = config.cohort_sizes;
-    let spacing = InitialSettlement::new(config).spacing() as u32;
+    let sizes = plan.sizes;
+    let spacing = plan.settlement.spacing() as u32;
     match config.household_production {
         HouseholdProduction::Unavailable => (start..end)
             .step_by(sizes.workers.get() as usize)

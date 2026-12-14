@@ -2,9 +2,9 @@ use super::market::MarketStart;
 use super::*;
 use bad_econ_compute::storage::flags::CONTROL_WORDS;
 use bad_econ_compute::storage::flags::{FAULT_KINDS, FAULT_WORD, FaultFlags};
-use bad_econ_compute::system::Tiling;
 use bad_econ_domain::StateColumn;
-use bad_econ_economy::{flags, scratch};
+use bad_econ_economy::flags;
+use bad_econ_economy::scratch::{ScratchRegion, scratch_words};
 
 #[derive(Debug, PartialEq, Eq)]
 struct PreparedRequests {
@@ -18,15 +18,19 @@ struct PreparedRequests {
 #[test]
 fn inactive_household_input_preparation_preserves_inventory_faults_on_gpu() -> Result<()> {
     for good in Good::ALL {
-        let mut probe = SearchProbe::new(SupplyCase::Capped, 0, Market::Input(Good::Linen))?;
+        let mut probe = SearchProbe::new(Market::Input(Good::Linen), 385)?;
         probe.parameters.good = good as u32;
         probe.state.set(Field::LivingMembers, 0, 0);
         for inventory in [0, u64::MAX] {
             probe.state.set(Field::inventory(good), 0, inventory);
             probe.state.set(StateColumn::Transit(good), 0, 1);
-            let outcome = probe.outcome(SearchExecution::Prepare)?;
+            probe.clear_preparation();
+            let prepared = probe.prepared_inputs(
+                MarketStart::ResetCandidatesAndOrders,
+                PreparationRound::First,
+            )?;
             assert_eq!(
-                outcome.faults == 0,
+                prepared.faults == 0,
                 inventory == 0,
                 "{good:?}, inventory {inventory}"
             );
@@ -93,63 +97,29 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
             device.write(&simulation.world.economy.control, &[0; CONTROL_WORDS + 4]);
             device.write(
                 &simulation.subsystems.economy.market.searches.requests,
-                &vec![37; 6 * count],
+                &vec![37; SearchColumn::COUNT * count],
             );
             device.write(
                 &simulation.subsystems.economy.market.work.scratch,
-                &vec![u32::MAX; scratch::scratch_words(count)],
+                &vec![u32::MAX; scratch_words(count)],
             );
             let mut observations = Vec::new();
-            for stage in [
-                SearchStage::Prepare(PreparationRound::Capture),
-                SearchStage::Prepare(PreparationRound::Selected),
-            ] {
-                let workgroup = device.workgroup();
-                let dispatch = match stage {
-                    SearchStage::Prepare(PreparationRound::Selected) => {
-                        orders::prepare_dispatch(
-                            &device,
-                            &simulation.world.economy.control,
-                            &simulation.subsystems.economy.market.searches.dispatches,
-                            count,
-                        );
-                        Tiling::whole(
-                            ITEMS,
-                            count.div_ceil(workgroup as usize) * workgroup as usize,
-                            workgroup,
-                        )
-                        .indirect(
-                            &simulation.subsystems.economy.market.searches.dispatches,
-                            orders::PREPARATION_DISPATCH,
-                        )
-                    }
-                    _ => Tiling::whole(ITEMS, count, workgroup),
-                };
+            for round in [PreparationRound::Capture, PreparationRound::Selected] {
                 let resets = orders::search_counts_offset(count) + orders::search_blocks(count);
                 device.write(
                     &simulation.subsystems.economy.market.searches.successes,
                     &vec![37; resets],
                 );
-                let mut program = stage.program(&simulation.world.economy.config);
-                program.options.consumer_reserves = match (stage, reserves) {
-                    (
-                        SearchStage::Prepare(PreparationRound::Selected),
-                        ConsumerReserves::Capture,
-                    ) => ConsumerReserves::Cached,
-                    _ => reserves,
-                };
-                SearchLaunch::new(&simulation)
-                    .search_input(
-                        simulation.world.economy.config.tables(),
-                        parameters,
-                        StatusReset::Full,
-                        program,
-                    )
-                    .launch(&simulation.world.hosted()?, dispatch);
-                SearchLaunch::new(&simulation).search_followups(
+                SearchLaunch::new(&simulation).prepare(
+                    round,
+                    match (round, reserves) {
+                        (PreparationRound::Selected, ConsumerReserves::Capture) => {
+                            ConsumerReserves::Cached
+                        }
+                        _ => reserves,
+                    },
                     parameters,
                     StatusReset::Full,
-                    program,
                 );
                 assert_eq!(
                     device.read_range(
@@ -160,15 +130,11 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     vec![0; resets],
                 );
                 let mut control = device.read(&simulation.world.economy.control)?;
-                assert_eq!(control[LATCH_WORD], 0);
+                let faults = FaultFlags::read(&control)?.bits();
+                assert_eq!(control[LATCH_WORD], faults);
                 let requests =
                     device.read(&simulation.subsystems.economy.market.searches.requests)?;
-                let mut actors = requests[..control[SEARCHES_WORD] as usize].to_vec();
-                let mut candidates = requests
-                    [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
-                    .to_vec();
-                actors.sort_unstable();
-                candidates.sort_unstable();
+                let actors = sorted(&requests[..control[SEARCHES_WORD] as usize]);
                 for actor in 0..count {
                     match actors.binary_search(&(actor as u32)) {
                         Ok(_) => assert!(requests[count + actor] > 0),
@@ -180,16 +146,17 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 }
                 observations.push(PreparedRequests {
                     actors,
-                    demand: requests[count..5 * count].to_vec(),
-                    candidates,
+                    demand: requests[demand_columns(count)].to_vec(),
+                    candidates: captured_buyers(&requests, &control, count),
                     statuses: device.read_range(
                         &simulation.subsystems.economy.market.work.scratch,
-                        4 * count,
+                        ScratchRegion::Statuses.start(count),
                         count,
                     )?,
-                    faults: FaultFlags::read(&control)?.bits(),
+                    faults,
                 });
                 control[SEARCHES_WORD] = 0;
+                control[LATCH_WORD] = 0;
                 control[FAULT_WORD..FAULT_WORD + FAULT_KINDS].fill(0);
                 device.write(&simulation.world.economy.control, &control);
                 simulation.world.write_state(&remaining.values);
@@ -229,10 +196,8 @@ fn sparse_input_preparation_preserves_stable_eligibility_and_all_round_requests_
         PreparationEligibility::Building,
         PreparationEligibility::Distributor,
     ] {
-        let mut dense =
-            SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Linen), 65)?;
-        let mut sparse =
-            SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Linen), 65)?;
+        let mut dense = SearchProbe::new(Market::Input(Good::Linen), 65)?;
+        let mut sparse = SearchProbe::new(Market::Input(Good::Linen), 65)?;
         let good = match case {
             PreparationEligibility::InactiveSeller => Good::Bread,
             PreparationEligibility::GrainCashless | PreparationEligibility::GrainStocked => {
@@ -323,10 +288,8 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
             HouseholdDemand::Cashless,
             HouseholdDemand::Searching,
         ] {
-            let mut dense =
-                SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Grain), 65)?;
-            let mut sparse =
-                SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Grain), 65)?;
+            let mut dense = SearchProbe::new(Market::Input(Good::Grain), 65)?;
+            let mut sparse = SearchProbe::new(Market::Input(Good::Grain), 65)?;
             for probe in [&mut dense, &mut sparse] {
                 probe.simulation.world.device.set_workgroup(workgroup)?;
                 probe.simulation.world.economy.config.firm_rent = 0;
@@ -401,8 +364,7 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
 #[test]
 fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> Result<()> {
     let workgroup = 64;
-    let mut probe =
-        SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Linen), 65)?;
+    let mut probe = SearchProbe::new(Market::Input(Good::Linen), 65)?;
     probe.simulation.world.device.set_workgroup(workgroup)?;
     probe.state.set(Field::LivingMembers, 0, 0);
     probe.state.set(Field::Linen, 0, u64::MAX);
@@ -411,7 +373,7 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
     probe.clear_preparation();
     let first = probe.prepared_inputs(
         MarketStart::ResetCandidatesAndOrders,
-        SearchStage::Prepare(PreparationRound::Capture),
+        PreparationRound::Capture,
     )?;
     assert_ne!(first.faults, 0);
     let sentinel = 0x1234_5678;
@@ -430,10 +392,7 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
                 .num_elements()
         ],
     );
-    let repeated = probe.prepared_inputs(
-        MarketStart::ResetOrders,
-        SearchStage::Prepare(PreparationRound::Selected),
-    )?;
+    let repeated = probe.prepared_inputs(MarketStart::ResetOrders, PreparationRound::Selected)?;
     assert_eq!(repeated.faults, first.faults);
     assert_eq!(repeated.statuses, vec![sentinel; count]);
     assert!(repeated.queue.is_empty());
@@ -443,10 +402,8 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
 #[test]
 fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> Result<()> {
     for good in [Good::Coal, Good::Wood] {
-        let mut dense =
-            SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Consumer(good), 65)?;
-        let mut selected =
-            SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Consumer(good), 65)?;
+        let mut dense = SearchProbe::new(Market::Consumer(good), 65)?;
+        let mut selected = SearchProbe::new(Market::Consumer(good), 65)?;
         let units = match good {
             Good::Coal => 2,
             _ => 1,
@@ -491,7 +448,7 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
                     .market
                     .searches
                     .requests,
-                5 * count,
+                SearchColumn::Prepared as usize * count,
                 1,
             )?,
             [0],
@@ -656,37 +613,6 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
                 vec![0; resets],
             );
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn every_preparation_round_keeps_the_staple_and_reserve_options_it_reads_on_gpu() -> Result<()> {
-    let probe = SearchProbe::new(SupplyCase::Capped, 0, Market::Input(Good::Flour))?;
-    let options = ProgramOptions {
-        local_shops: StapleShops::Indexed,
-        consumer_reserves: ConsumerReserves::Capture,
-        ..ProgramOptions::default()
-    };
-    for round in [
-        PreparationRound::First,
-        PreparationRound::Continue,
-        PreparationRound::Capture,
-        PreparationRound::Selected,
-    ] {
-        let program = SearchStage::Prepare(round).configured(
-            &probe.simulation.world.economy.config,
-            options,
-            BrokerLanes::Serial,
-        );
-        assert_eq!(
-            (
-                program.options.local_shops,
-                program.options.consumer_reserves
-            ),
-            (StapleShops::Indexed, ConsumerReserves::Capture),
-            "{round:?}"
-        );
     }
     Ok(())
 }

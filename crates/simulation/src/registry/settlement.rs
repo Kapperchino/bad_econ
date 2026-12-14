@@ -1,18 +1,16 @@
-use super::staging::{LivingRows, StagedRows, Staging, Transfer, transfer};
+use super::staging::{LivingRows, StagedRows, Transfer, transfer};
 use super::{
-    MigrationRegistry,
+    MigrationRegistry, RegistrySource,
     records::PendingRecord,
-    request::{Request, RequestWord},
+    request::{Request, RequestKind, RequestWord},
+    staged_state,
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::{
-    Device,
-    storage::layout::{NO_ACTOR, encode},
-};
+use bad_econ_compute::storage::layout::{NO_ACTOR, encode};
 use bad_econ_domain::{
-    ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, enterprise::Ownership,
+    ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, company::Company, enterprise::Ownership,
 };
-use bad_econ_economy::shape::LedgerShape;
+use bad_econ_economy::buffers::DeviceEconomy;
 use burn_wgpu::CubeTensor;
 use std::collections::{BTreeMap, BTreeSet};
 mod moves;
@@ -23,17 +21,11 @@ enum SettlementValues {
     Changes(tiles::TileChanges),
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum SettlementNeed {
-    Required,
-    Absent,
-}
-
 pub(crate) struct SettlementBatch {
     pub ownership: Option<Vec<Ownership>>,
-    pub companies: Option<Vec<bad_econ_domain::company::Company>>,
+    pub companies: Option<Vec<Company>>,
     pub owners: Vec<OwnerChange>,
-    indices: CubeTensor,
+    pub indices: CubeTensor,
     values: SettlementValues,
     moves: moves::IndependentMoves,
 }
@@ -44,50 +36,41 @@ pub(crate) struct OwnerChange {
 }
 
 impl SettlementBatch {
-    pub fn need(requests: &[PendingRecord]) -> SettlementNeed {
-        requests
-            .iter()
-            .find_map(|record| match record.request.decode() {
-                Request::Close | Request::Estate | Request::Invest(_) | Request::Purchase(_) => {
-                    Some(SettlementNeed::Required)
-                }
-                _ => None,
-            })
-            .unwrap_or(SettlementNeed::Absent)
+    pub fn required(requests: &[PendingRecord]) -> bool {
+        requests.iter().any(|record| {
+            matches!(
+                record.request.decode(),
+                Request::Close | Request::Estate | Request::Invest(_) | Request::Purchase(_)
+            )
+        })
     }
 
     pub fn new(
-        device: &Device,
-        scenario: &Scenario,
-        metadata: &State,
-        state: &CubeTensor,
-        shape: LedgerShape,
+        source: RegistrySource<'_>,
         requests: &[PendingRecord],
         day: u64,
         migrations: &MigrationRegistry,
     ) -> Result<Option<Self>> {
-        match Self::need(requests) {
-            SettlementNeed::Required => Self::prepare(
-                device, scenario, metadata, state, shape, requests, day, migrations,
-            )
-            .map(Some),
-            SettlementNeed::Absent => Ok(None),
-        }
+        Self::required(requests)
+            .then(|| Self::prepare(source, requests, day, migrations))
+            .transpose()
     }
 
     fn prepare(
-        device: &Device,
-        scenario: &Scenario,
-        metadata: &State,
-        state: &CubeTensor,
-        shape: LedgerShape,
+        source: RegistrySource<'_>,
         requests: &[PendingRecord],
         day: u64,
         migrations: &MigrationRegistry,
     ) -> Result<Self> {
-        let living = requests
-            .iter()
-            .any(|record| matches!(record.request.decode(), Request::Estate))
+        let RegistrySource {
+            device,
+            scenario,
+            metadata,
+            state,
+            shape,
+        } = source;
+        let requested = |kind: RequestKind| requests.iter().any(|record| record.request.is(kind));
+        let living = requested(RequestKind::Estate)
             .then(|| LivingRows::read(device, state, shape, metadata.actors.len()))
             .transpose()?
             .unwrap_or_default();
@@ -115,14 +98,11 @@ impl SettlementBatch {
             .collect::<BTreeSet<_>>();
         let moves = moves::IndependentMoves::new(device, requests, &mut selected);
         let selected = selected.into_iter().collect::<Vec<_>>();
-        let fields = requests
-            .iter()
-            .find_map(|record| match record.request.decode() {
-                Request::Close | Request::Estate => Some(scenario.layout().ring_end()),
-                _ => None,
-            })
-            .unwrap_or(BASE_FIELDS);
-        let staged = StagedRows::new(device, shape, &selected, Staging::Settlement { fields })?;
+        let fields = match requested(RequestKind::Close) || requested(RequestKind::Estate) {
+            true => scenario.layout().ring_end(),
+            false => BASE_FIELDS,
+        };
+        let staged = StagedRows::new(device, shape, &selected, "settlement staging", fields)?;
         let tiles = tiles::GatheredTiles::supported(device, staged.elements)
             .then(|| {
                 tiles::GatheredTiles::read(
@@ -142,7 +122,7 @@ impl SettlementBatch {
             day,
             ownership: issued.ownership,
             companies: metadata.companies.clone(),
-            ..super::staged_state(
+            ..staged_state(
                 metadata,
                 selected
                     .iter()
@@ -228,13 +208,18 @@ impl SettlementBatch {
         }
     }
 
-    pub fn indices(&self) -> &CubeTensor {
-        &self.indices
+    pub fn update_shares(&mut self, metadata: &mut State) {
+        if let Some(companies) = self.companies.take() {
+            metadata.companies = companies;
+        }
+        if let Some(ownership) = self.ownership.take() {
+            metadata.ownership = ownership;
+        }
     }
 
     pub fn apply(
         &self,
-        gpu: bad_econ_economy::buffers::DeviceEconomy<'_>,
+        gpu: DeviceEconomy<'_>,
         requests: &CubeTensor,
         control: &CubeTensor,
         day: u32,
@@ -431,33 +416,28 @@ fn shareholder_rows(
     shareholders: BTreeSet<Identity>,
 ) -> Result<BTreeSet<usize>> {
     let identities = metadata.actors.identities();
-    let (indexed, unindexed) = shareholders.into_iter().fold(
-        (BTreeSet::new(), BTreeSet::new()),
-        |(mut indexed, mut unindexed), identity| {
-            match scenario
-                .row_of(identity)
-                .filter(|&Row(row)| identities.get(row) == Some(&identity))
-            {
-                Some(Row(row)) => indexed.insert(row),
-                None => unindexed.insert(identity),
-            };
-            (indexed, unindexed)
-        },
-    );
-    let (scanned, missing) = match unindexed.is_empty() {
-        true => (BTreeSet::new(), unindexed),
-        false => identities.iter().enumerate().fold(
-            (BTreeSet::new(), unindexed),
-            |(mut scanned, mut missing), (index, identity)| {
-                if missing.remove(identity) {
-                    scanned.insert(index);
-                }
-                (scanned, missing)
-            },
-        ),
-    };
+    let mut rows = BTreeSet::new();
+    let mut missing = BTreeSet::new();
+    for identity in shareholders {
+        match scenario
+            .row_of(identity)
+            .filter(|&Row(row)| identities.get(row) == Some(&identity))
+        {
+            Some(Row(row)) => rows.insert(row),
+            None => missing.insert(identity),
+        };
+    }
+    if !missing.is_empty() {
+        rows.extend(
+            identities
+                .iter()
+                .enumerate()
+                .filter(|(_, identity)| missing.remove(*identity))
+                .map(|(row, _)| row),
+        );
+    }
     missing
         .is_empty()
-        .then(|| indexed.into_iter().chain(scanned).collect())
+        .then_some(rows)
         .context("settlement shareholder is missing")
 }

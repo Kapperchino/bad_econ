@@ -22,6 +22,10 @@ impl ColumnSpan {
         self.keys() * self.words
     }
 
+    pub fn starts(self, stride: usize) -> impl Iterator<Item = usize> {
+        (0..self.keys() as usize).map(move |key| self.word(stride, 0, [0, key]))
+    }
+
     pub fn word(&self, stride: usize, row: usize, [outer, inner]: [usize; 2]) -> usize {
         let key = outer * self.inner as usize + inner;
         (self.start as usize + key * self.words as usize) * stride + row * self.words as usize

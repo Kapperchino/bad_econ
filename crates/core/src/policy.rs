@@ -1,4 +1,4 @@
-use crate::table::ColumnId;
+use crate::table::{ColumnId, TableSchema};
 use std::{any::type_name, collections::BTreeMap};
 
 pub trait Period: 'static {
@@ -6,14 +6,8 @@ pub trait Period: 'static {
 }
 
 pub struct Daily;
-pub struct Weekly;
-
 impl Period for Daily {
     const DAYS: u32 = 1;
-}
-
-impl Period for Weekly {
-    const DAYS: u32 = 7;
 }
 
 pub trait Quantity: 'static {
@@ -73,6 +67,22 @@ pub struct PolicyPlan {
     pub conserved: BTreeMap<&'static str, QuantityColumns>,
     pub observed: BTreeMap<&'static str, ColumnId>,
     pub transient: Vec<ColumnId>,
+}
+
+impl PolicyPlan {
+    pub fn of<'a>(schemas: impl IntoIterator<Item = &'a TableSchema>) -> Self {
+        let mut plan = Self::default();
+        schemas
+            .into_iter()
+            .flat_map(|schema| &schema.columns)
+            .for_each(|column| {
+                column
+                    .policies
+                    .iter()
+                    .for_each(|policy| policy.apply(column.id, &mut plan))
+            });
+        plan
+    }
 }
 
 impl<P: Period> Policy for Reset<P> {

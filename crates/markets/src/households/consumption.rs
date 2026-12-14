@@ -203,11 +203,10 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             #[unroll]
             for output in [Good::Coal as u32, Good::Wood as u32] {
                 let price = match comptime!(quotes) {
-                    QuoteSource::Indexed | QuoteSource::Masked => WordWindow::at(
-                        spatial,
-                        FirmQuotes::new(sites.cells(), length).offer(rotated),
-                    )
-                    .get(u32::cast_from(output == Good::Wood as u32)),
+                    QuoteSource::Indexed | QuoteSource::Masked => {
+                        WordWindow::at(spatial, FirmQuotes::new(length).offer(rotated))
+                            .get(u32::cast_from(output == Good::Wood as u32))
+                    }
                     QuoteSource::FromLedger => {
                         pricing::offer_price(tables, economy, seller, output)
                     }

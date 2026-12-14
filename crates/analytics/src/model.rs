@@ -104,16 +104,16 @@ impl SparseMatrix {
         &self.entries
     }
 
+    fn transposed(&self, row: usize, column: usize) -> impl Iterator<Item = Coefficient> + '_ {
+        self.entries.iter().map(move |entry| Coefficient {
+            row: row + entry.column,
+            column: column + entry.row,
+            ..*entry
+        })
+    }
+
     pub fn transpose(&self) -> Self {
-        let mut entries = self
-            .entries
-            .iter()
-            .map(|entry| Coefficient {
-                row: entry.column,
-                column: entry.row,
-                ..*entry
-            })
-            .collect::<Vec<_>>();
+        let mut entries = self.transposed(0, 0).collect::<Vec<_>>();
         entries.sort_by_key(|entry| (entry.row, entry.column));
         Self {
             rows: self.columns,
@@ -140,28 +140,10 @@ impl SparseMatrix {
             .then_some(())
             .context("coupled account block dimensions disagree")?;
         let entries = goods
-            .entries
-            .iter()
-            .map(|entry| Coefficient {
-                row: entry.column,
-                column: entry.row,
-                ..*entry
-            })
-            .chain(labor.entries.iter().map(|entry| Coefficient {
-                row: entry.column,
-                column: n + entry.row,
-                ..*entry
-            }))
-            .chain(reproduction.entries.iter().map(|entry| Coefficient {
-                row: n + entry.column,
-                column: entry.row,
-                ..*entry
-            }))
-            .chain(training.entries.iter().map(|entry| Coefficient {
-                row: n + entry.column,
-                column: n + entry.row,
-                ..*entry
-            }))
+            .transposed(0, 0)
+            .chain(labor.transposed(0, n))
+            .chain(reproduction.transposed(n, 0))
+            .chain(training.transposed(n, n))
             .collect();
         Self::new(n + m, n + m, entries)
     }
@@ -232,14 +214,11 @@ pub struct Estimate {
 pub(super) struct TickEstimate(pub(super) f32);
 
 impl TickEstimate {
-    pub(super) fn new(value: f32) -> Result<Self> {
-        (value.is_finite() && (0.0..u64::MAX as f32).contains(&value))
+    pub(super) fn new(ticks: u64) -> Result<Self> {
+        let value = ticks as f32;
+        (value < u64::MAX as f32)
             .then_some(Self(value))
             .context("analytical estimate is outside the finite tick range")
-    }
-
-    pub fn admit(ticks: u64) -> Result<u64> {
-        Self::new(ticks as f32).map(|_| ticks)
     }
 }
 

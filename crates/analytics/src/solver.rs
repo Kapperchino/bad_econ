@@ -2,6 +2,7 @@ use super::control::{AnalyticControl, intervals, items};
 use super::device::{DeviceOperator, DeviceVector};
 use super::kernels::{BOUNDS, IntervalCell, IntervalCellMut, RangeCheck};
 use super::model::Scale;
+use super::systems::rescale_cells;
 use anyhow::Result;
 use bad_econ_compute::system::ITEM;
 use bad_econ_compute::{
@@ -80,28 +81,14 @@ struct IterationTiles {
 
 #[system(raw)]
 fn update_iteration(input: Config<IterationTiles>, space: &Partitioning) {
-    let input = input.value;
-    add_forcing(rescale_iterate(input, space), space);
-}
-
-#[cube]
-fn rescale_iterate(mut input: IterationTiles, space: &Partitioning) -> IterationTiles {
-    let values = input.values.tile_mut(space);
-    let overflow = input.overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ITEM) as u32) < input.count {
-                let range = RangeCheck::of(overflow.at(&unit));
-                let value = IntervalCell::of(&values.at(&unit)).read();
-                IntervalCellMut::of(values.at(&unit)).store(value.divided(input.scale, &range));
-            }
-        }
-    }
-    input
-}
-
-#[cube]
-fn add_forcing(mut input: IterationTiles, space: &Partitioning) {
+    let mut input = input.value;
+    rescale_cells(
+        &mut input.values,
+        &mut input.overflow,
+        input.scale,
+        input.count,
+        space,
+    );
     let values = input.values.tile_mut(space);
     let rhs = input.rhs.tile(space);
     let overflow = input.overflow.tile_mut(space);

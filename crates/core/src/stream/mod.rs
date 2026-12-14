@@ -34,7 +34,7 @@ pub struct FieldSpan {
 }
 
 impl FieldSpan {
-    pub fn of<F: FieldMarker>() -> Self {
+    pub const fn of<F: FieldMarker>() -> Self {
         Self {
             start: F::START as u32,
             words: F::Value::WORDS as u32,

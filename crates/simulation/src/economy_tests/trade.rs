@@ -1,5 +1,3 @@
-use bad_econ_economy::trade::*;
-
 pub(crate) mod tests {
     use crate::{Simulation, Trace};
     use anyhow::Result;
@@ -208,18 +206,5 @@ pub(crate) mod tests {
             assert_eq!(actual.checkpoint()?, expected.checkpoint()?);
         }
         Ok(())
-    }
-
-    #[test]
-    fn regional_market_paths_start_exactly_where_lane_batching_stops() {
-        use super::{LargeTier, MarketScale};
-        assert!(matches!(
-            MarketScale::of(MarketScale::REGIONAL - 1),
-            MarketScale::Large(LargeTier::Batchable)
-        ));
-        assert!(matches!(
-            MarketScale::of(MarketScale::REGIONAL),
-            MarketScale::Large(LargeTier::Regional)
-        ));
     }
 }

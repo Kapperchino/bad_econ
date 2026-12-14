@@ -22,13 +22,8 @@ pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
 pub use unit::{Place, PlaceExpand, RowId, Spread, SystemParam, Unit};
 
-use std::{
-    any::TypeId,
-    collections::BTreeMap,
-    fmt::Debug,
-    hash::Hash,
-    sync::{Arc, RwLock},
-};
+use crate::memo::Memo;
+use std::{any::TypeId, fmt::Debug, hash::Hash, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Form {
@@ -69,18 +64,9 @@ pub struct SystemSpec {
 
 impl SystemSpec {
     pub fn shared<S: System>(system: &S) -> Arc<Self> {
-        static SPECS: RwLock<BTreeMap<TypeId, Arc<SystemSpec>>> = RwLock::new(BTreeMap::new());
+        static SPECS: Memo<TypeId, SystemSpec> = Memo::new();
         const { assert!(size_of::<S>() == 0, "a system carries no state") };
-        let kind = TypeId::of::<S>();
-        let known = SPECS.read().expect("system specs").get(&kind).cloned();
-        known.unwrap_or_else(|| {
-            SPECS
-                .write()
-                .expect("system specs")
-                .entry(kind)
-                .or_insert_with(|| Arc::new(system.spec()))
-                .clone()
-        })
+        SPECS.get(TypeId::of::<S>(), || system.spec())
     }
 
     pub fn observed(&self) -> Vec<Touch> {

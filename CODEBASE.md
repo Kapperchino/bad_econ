@@ -74,7 +74,7 @@ Each crate depends only on crates above it in this table. Every crate below `cor
 | `freight` | cartage, world | The rail mode, `Railways`. | `transport/railway/mod.rs` |
 | `routing` | cartage, freight, world | Composes the modes into `Modes` and builds their networks. | `modes.rs` |
 | `agents` | world | What one actor does on its own: household food, heating and home production; firm production; property. | `households/`, `production/`, `property/` |
-| `markets` | agents, routing, world | How actors meet: search, orders, pricing, settlement and accounting, plus consumption, employment and mobility. | `market/mod.rs`, `market/search/mod.rs`, `settlement/` |
+| `markets` | agents, routing, world | How actors meet: assignment, orders, pricing, settlement and accounting, plus consumption, employment and mobility. | `market/assignment.rs`, `market/mod.rs`, `settlement/` |
 | `economy` | markets, agents, world | The economy subsystem: its systems and schedule, daily phases and market rounds. | `runtime.rs`, `systems.rs`, `phases/mod.rs`, `trade/` |
 | `demography` | agents, world | Births, aging, food needs and deaths. | `runtime.rs`, `kernels.rs` |
 | `enterprise` | markets, agents, world | Firm formation, management, ownership, dividends, estates and acquisitions. | `runtime.rs`, `lib.rs` |
@@ -84,7 +84,7 @@ Each crate depends only on crates above it in this table. Every crate below `cor
 | `viewer` | simulation | The Bevy viewer. | `lib.rs`, `worker.rs`, `model.rs` |
 | `bad_econ` (root) | simulation, analytics, optionally viewer | The command-line binary, examples and integration tests. | `src/main.rs` |
 
-Lower crates are re-exported upward so that kernel code can use short paths. `agents` re-exports the `world` modules, `markets` re-exports `agents` and `world`, and `economy` re-exports `markets`. When `crate::market::...` does not exist in the crate you are reading, check its `lib.rs`: inside `economy`, `crate::market` is `crates/markets/src/market`.
+Lower crates are re-exported upward so that kernel code can use short paths. `agents` re-exports the `world` modules it uses, `markets` re-exports `agents` and most of `world`, and `economy` re-exports `markets`. When `crate::market::...` does not exist in the crate you are reading, check its `lib.rs`: inside `economy`, `crate::market` is `crates/markets/src/market`.
 
 ## Core concepts
 
@@ -198,11 +198,11 @@ Goods markets run in `economy/src/trade/`. A `MarketTurn` names the market, phas
 
 Distributors buy from producers through `markets/src/market/producer_bids.rs`. Grain dealers restock before the mills buy. For other goods, the dealers restock last. Hiring is in `markets/src/market/hiring.rs`. A worker whose contract has ended stays with the old employer unless the ladder finds a better offer.
 
-The labor and payroll markets still settle through `MarketClearing::run_market`. The earlier seller search in `markets/src/market/search/` also runs behind that call. Goods markets no longer use it, apart from the seller index and the quote summaries, but tests do.
+Labor and payroll go through `MarketClearing::clear_employment`. Retained workers and payroll propose directly, other workers are hired through the ladder, and both settle like any other order.
 
 `ProvisionMarket::provision` in `economy/src/trade/provision.rs` runs the `ProvisionPurchase` phase:
 
-1. Start the commercial exchange day, quote transport and publish the wholesale price map.
+1. Open the brokers' desks and quote transport.
 2. Open a freight booking session with `Modes::open_trade`.
 3. Clear the markets from `Scenario::goods_markets()`: one input market per good for firms, then the household bread market, then coal and wood, then the other consumer goods in industrial economies.
 4. Close the booking session, apply seller feedback and haul freight with `Modes::haul`.
@@ -376,7 +376,7 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 | `spatial.rs`, `regions.rs` | The spatial index and the 16×16 regional directory. |
 | `towns.rs` | Groups occupied ground into towns and joins nearby towns into two wider levels. `TownIndex::markets` lists the levels the market ladder climbs and `TownIndex::nationwide` adds the whole map. Towns are regrouped every 30 days and saved in `State::ground`. |
 | `firms.rs`, `fatigue.rs`, `bargaining.rs`, `dispatch.rs` | Shared firm helpers such as `ShiftBudget`, fatigue, bargaining tables. |
-| `commerce/` | The commercial exchange layout: bids, directory, listings. |
+| `commerce/` | The tables behind producer bids and commercial networks: the broker list and the record of sellers who ran short. |
 | `registry/` | Request and record formats for registry changes. |
 | `transport/` | The transport contract. See [Transport](#transport). |
 
@@ -388,9 +388,9 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 
 ### markets
 
-- `market/`: `assignment.rs` (who buys from whom), `posting.rs` (bulk payments), `hiring.rs` (jobs), `proposals.rs`, `producer_bids.rs`, `orders/`, `sorting/`, `pricing.rs`, `distribution.rs` (merchants), `demand.rs`, `feedback.rs` (seller demand signals), `construction.rs`, `eligibility.rs`, `indexing.rs`, `work.rs` (`MarketWork`, the market scratch buffers).
-- `market/search/`: `prepare.rs` works out each buyer's order. The rest is the earlier seller search, which goods markets no longer run. `local.rs`, `candidates.rs`, `matching.rs` and `ranking.rs` are the general search. `bread.rs`, `allotment.rs`, `knowledge.rs` and `retail.rs` handle shops. `grain.rs`, `wholesale.rs` and `price_lists.rs` handle dealers and the wholesale price map. `road.rs` prices road delivery.
-- `market/search/exchange/`: commercial networks. `brokerage.rs` finds brokers for trades between strangers, `commissions.rs` sets their rates and `relationships.rs` keeps the portfolios. Listings, routes, requests, reservation and allocation belong to the earlier search.
+- `market/`: `assignment.rs` (who buys from whom), `posting.rs` (bulk payments), `hiring.rs` (jobs), `proposals.rs`, `producer_bids.rs`, `orders/`, `sorting/`, `pricing.rs`, `distribution.rs` (merchants), `demand.rs`, `feedback.rs` (seller demand signals), `construction.rs`, `eligibility.rs`, `work.rs` (`MarketWork`, the market scratch buffers).
+- `market/search/`: each buyer's order (`prepare.rs`), the buyer queues and success bitmap that keep orders in settlement order (`append.rs`, `success.rs`), and the sampled shop prices that households compare (`quotes.rs`).
+- `market/exchange/`: commercial networks. `brokerage.rs` finds brokers for trades between strangers, `desks.rs` sets their rates and staffing, `relationships.rs` keeps the portfolios, `shortage.rs` remembers sellers who ran short during a trade, and `flows.rs` records what each supplier was asked for and shipped.
 - `households/`: `consumption.rs`, `employment.rs`, `mobility.rs`.
 - `settlement/`: grouped execution of orders, labor and payroll batches, events and tax withholding.
 - `accounting/`: the audit and summary kernels behind the daily observation.
@@ -401,7 +401,7 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 - `runtime.rs`: `EconomyRuntime`, its `Subsystem` implementation and the stages it registers.
 - `systems.rs`: the market systems, and which one each `EconomyStage` launches.
 - `phases/`: `ActorDay` and the per-actor systems of each phase.
-- `trade/`: `Markets`, `MarketContext`, `MarketClearing`, `MarketRound`, preparation, submission, sellers, settlement, `ProvisionMarket` and feedback.
+- `trade/`: `Markets`, `MarketContext`, `MarketClearing`, `MarketRound`, preparation, settlement, `ProvisionMarket` and feedback.
 - `buffers.rs`: binds the economy buffers to a stage launch.
 
 ### demography, enterprise, finance, research
@@ -424,7 +424,7 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 The contract is in `world/src/transport/`, so markets and the economy never name a concrete mode.
 
 - `route.rs` has the vocabulary: `Mode`, `Delivery { buyer, seller, trip }` and `Route { mode, operator, days, fee }`.
-- `TransportMode` is the GPU side, a `#[cube]` trait: `networked`, `access`, `bound_days`, `offer`, `may_book`, `demand`, `crews` and `revenue`.
+- `TransportMode` is the GPU side, a `#[cube]` trait: `networked`, `offer`, `demand`, `crews` and `revenue`.
 - `TransportRuntime` is the daily lifecycle on the CPU: `run(stage)` for quotes, operations and close, `open_trade` and `close_trade` around the goods markets, `plan`, `snapshot`, `book` and `finish` for capacity booking during trade, `haul` after the market, and `reserve` to grow booking storage.
 - `Transport` builds each mode's network data from a scenario and a state.
 
@@ -617,14 +617,14 @@ Sources: [Historical farm hiring](https://doi.org/10.1093/ehr/cep178) · [Indust
 
 ### Food and fuel
 
-Code: `agents/src/households/` (food, heating, home production), `markets/src/households/consumption.rs`, `markets/src/market/search/` (`bread.rs`, `allotment.rs`, `knowledge.rs`, `retail.rs`, `grain.rs`, `wholesale.rs`, `price_lists.rs`), `markets/src/market/distribution.rs`, `agents/src/production/farming.rs`, `world/src/regions.rs`, `domain/src/calendar.rs`, `domain/src/food.rs`.
+Code: `agents/src/households/` (food, heating, home production), `markets/src/households/consumption.rs`, `markets/src/market/assignment.rs`, `markets/src/market/distribution.rs`, `agents/src/production/farming.rs`, `domain/src/calendar.rs`, `domain/src/food.rs`.
 
 - **Household shopping.** Households buy bread and heating fuel before discretionary goods. They compare fuels by price per unit of heat at the posted prices within their market. For bread, each household remembers the shop where it last bought and each day notices every other reachable bread seller with probability `behavior.shop_discovery` per mille (1000 by default, meaning full local information). It buys at the cheapest shop it knows and asks around for the cheapest reachable offer only when none of those can serve it. The discovery rate is simulation state: `Simulation::set_shop_discovery` changes it between days and checkpoints keep it. Their pantry target covers two shopping cycles at the configured coverage. When bread is short, the families who could buy it share it in proportion to their orders, and a daily draw from the scenario seed decides who gets the odd loaves. A family can take a partial order and buy the rest at another affordable shop.
 - **Luxury goods.** In the industrial economy, households with cash beyond 30 days of food and rent shop for luxury clothes and furniture every day. Their target holding is what 1/180 of that spare cash per day buys over the good's use cycle, so the richest households, mostly firm owners, buy the most.
 - **Flour and bread.** Only mills turn grain into flour. Farmers buy flour to bake at home. Landless households buy finished bread.
 - **Farms and grain sales.** Crop farms sell stored harvests year-round. Farming households keep seed grain and adjust planting to their food budget, stored grain, recent sales and paid work. In the generated industrial economy, farmers live at village grain markets served by mills and bakeries. Farm households and commercial wheat farms offer surplus wheat to distributors through the market ladder, which starts on their own spot and widens to the nearest distributor that can cover the delivered price. At their monthly price review, farming households compare unsold grain with expected sales. The markdown floor uses gross wages and cartage earnings per paid minute over the review period, or the scenario minimum for households with no paid work. Farmers spread sales over the days until the next harvest and can offer more wheat to pay for food. Households short of food money sell first at every level. Within each group, sales are shared in proportion to the grain offered.
 - **Grain dealers and mills.** Grain dealers start with working cash for a year of grain purchases and enough handling capacity to buy during harvest. They hire workers to handle wheat bought from households and resell it to mills. Mills can also buy directly from commercial wheat farms with at least 100 hectares, counting occupied farmland. Grain dealers specialize in farm procurement.
-- **Distributors and the wholesale price map.** Distributors buy from producers and other distributors, warehouse goods, and deliver to stores and businesses. For each good, the 16×16 wholesale price map ranks regions by their cheapest stocked offer plus the minimum cartage from the buyer’s region. It caches cartage by distance and region pair. Dealers check warehouses at their own location separately because collection there is free. For other locations they search in asking-price order, skip warehouses that sell out or exhaust their handling capacity, and stop when the next offer cannot beat the best delivered price. When every stocked warehouse in a region falls in the same cartage band, one fare covers the entire region. Equal delivered prices favor the lower warehouse ID. In later rounds they reuse the best delivered quote while that warehouse can still sell. An unsuccessful search is also reusable while the buyer’s budget and resale ceiling still rule out the remaining offers. A distributor buys from another warehouse when its local resale price covers the purchase, collection freight and handling with a profit. Cheaper shipments bring down wholesale asking prices as they move through connected markets.
+- **Distributors.** Distributors buy from producers and other distributors, warehouse goods, and deliver to stores and businesses. Buyers compare sellers by asking price plus cartage, and the ladder serves the nearest markets first. A distributor buys from another warehouse when its local resale price covers the purchase, collection freight and handling with a profit. Cheaper shipments bring down wholesale asking prices as they move through connected markets.
 - **Stores and merchants.** In new industrial economies, households buy bread, flour, heating fuel, clothing and other household goods at stores. Stores with fewer than 50 installed worker slots buy their merchandise from distributors. At 50 slots a store can also buy directly from producers. Stores and distributors each keep their own inventory, product quotes, cash, and paid handling capacity. Generated stores and general wholesalers open with stocks of household goods based on expected demand. Wholesalers can carry a clearance price for surplus flour into the next day. Merchants can sell that surplus below its booked acquisition cost. A seller-paid clearance delivery must cover handling and freight. Replacement orders still follow ordinary purchase and margin rules. Workers can handle successive batches in one paid shift, up to the available workday. Merchants count funded household bread and flour requests at the seller that received them, including the unfilled part of a partial sale. A retry at the same seller updates its outstanding request. Stores count unfilled fuel orders after households finish shopping for the day. Merchants price goods other than their main product at replacement cost plus handling, freight and a margin, starting at 25% for generated sites. Wholesalers also pull their main product's price toward that margin when new stock arrives, and brokers base their commission markup on it. Merchants chase profit with their margin. Every seven days, on a day set by their row, each merchant totals its operating profit for the week: revenue minus goods at replacement cost, payroll, outbound freight and rent. It draws a rival at random: an open merchant with the same main good and business model that is not reviewing that day. If the rival earned more last week, the merchant moves its margin halfway to the rival's. Otherwise it moves one percentage point, keeping its last direction if its profit did not fall and reversing it if it did. Margins stay between 0% and 50%.
 - **Harvest and reserves.** The default harvest runs from 28 September to 27 October. When the gap between harvests exceeds the delivery window, distributors forecast wheat, flax, cotton and dye stocks for the date an order can arrive. They build their off-season reserves over the harvest, up to their configured stock coverage. Industrial wheat farms use the Norfolk four-course rotation and reserve enough payroll to reap what they plant.
 
@@ -632,14 +632,12 @@ Source: [Historical wheat yields](https://www.gutenberg.org/ebooks/16594)
 
 ### Commercial networks
 
-Code: `markets/src/market/search/exchange/`, `world/src/commerce/`, `domain/src/commerce.rs`.
+Code: `markets/src/market/exchange/`, `world/src/commerce/`, `domain/src/commerce.rs`.
 
 - **Relationships.** New industrial scenarios enable commercial networks. Firms keep up to four suppliers and four broker memberships per input within a 32-entry portfolio. The recorded value of trades determines which relationships firms retain when their portfolios are full and decays over 90 days. Every firm trade that clears is remembered.
 - **Introductions.** The ladder decides who buys from whom. A trade between firms in different towns that do not know each other needs a broker. Each such trade looks for a distributor with desk time left, and the cheapest commission wins. The supplier ships directly to the buyer. A trade that finds no broker still goes ahead without a fee.
-- **Commission and desk labor.** Each broker starts at a 2.5% commission and moves one quarter of the way toward its target after each trading day, rounding the step up to a whole per-mille point. The buyer pays commission on the transaction total. Brokerage draws on the distributor’s paid handling labor. The first settled order opens the desk for 15 minutes, each order takes one administrative minute, and each unit takes handling time from the distributor’s production method. Setup and rounding are shared across goods and rounds within a day. Failed orders release their reserved labor. The target covers labor at the broker’s wage and upstream referral fees on settled turnover, with the distributor’s markup adjusted for capacity use and repeat business. Rates range from 0.5% to 15%. An experienced desk with no turnover experiments with a lower rate every seven idle days. After fourteen consecutive idle days or days of losses at the rate cap, it offers service once a week. Distributors forecast service work from first-round requests, recent receipts, and wages. They discount expected fees net of referrals by the underlying supplier’s predicted fulfillment fraction. They add that work to merchandise staffing within their cash and installed capacity. The quoted rate also applies at settlement.
-- **Configuration.** Scenario files can set `commercial_networks` to `"disabled"` for baseline search, `"relationships"` for direct supplier memory, `"information"` to add shared listings and free introductions, or `"enabled"` for paid brokerage.
-
-Referral chains, forwarded listings and broker exploration belonged to the earlier search and no longer take part in trade. Their code is still in `markets/src/market/search/exchange/`.
+- **Commission and desk labor.** Each broker starts at a 2.5% commission and moves one quarter of the way toward its target after each trading day, rounding the step up to a whole per-mille point. The buyer pays commission on the transaction total. Brokerage draws on the distributor’s paid handling labor. The first settled order opens the desk for 15 minutes, each order takes one administrative minute, and each unit takes handling time from the distributor’s production method. Setup and rounding are shared across goods and rounds within a day. The target covers labor at the broker’s wage on settled turnover, with the distributor’s markup adjusted for capacity use and repeat business. Rates range from 0.5% to 15%. An experienced desk with no turnover experiments with a lower rate every seven idle days. After fourteen consecutive idle days or days of losses at the rate cap, it offers service once a week. Distributors forecast service work from the introductions they made and their share of those that nobody could serve. They add that work to merchandise staffing within their cash and installed capacity. The quoted rate also applies at settlement.
+- **Configuration.** Scenario files can set `commercial_networks` to `"disabled"`, `"relationships"` for supplier memory, or `"enabled"` for supplier memory with paid brokerage. `"information"` is still accepted and keeps supplier memory without brokers.
 
 ### Flour mills
 

@@ -1,3 +1,4 @@
+use super::{bind_words, over_words};
 use bad_econ_compute::system::{ITEM, ITEM_WORD, WORD};
 use bad_econ_compute::{
     Device,
@@ -42,16 +43,18 @@ pub(crate) fn patch_actors(
     dispatch::<_, PatchInput>(
         device,
         patch_metadata,
-        Tiling::over(ITEM, patches.len(), device.workgroup())
-            .axis(ITEM_WORD, ActorPatch::WORDS)
-            .axis(WORD, words),
+        over_words(
+            Tiling::over(ITEM, patches.len(), device.workgroup())
+                .axis(ITEM_WORD, ActorPatch::WORDS),
+            [&output],
+        ),
         |binder| PatchInputLaunch {
             patches: binder.bind(
                 &records,
                 &[ITEM, ITEM_WORD],
                 &[patches.len(), ActorPatch::WORDS],
             ),
-            actors: binder.bind(&output, &[WORD], &[words]),
+            actors: bind_words(binder, &output),
             count: patches.len() as u32,
             stride: (words / ActorLayout::WORDS) as u32,
         },

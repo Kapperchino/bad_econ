@@ -1,12 +1,9 @@
 use super::super::views::SelectedWords;
-use super::super::{Device, Ticks, Words, zero};
+use super::super::{Device, Ticks, Words, bind_words, over_words, zero};
 use anyhow::Result;
 use bad_econ_compute::capabilities::PlaneWidth;
 use bad_econ_compute::parallel::{self, ScanHierarchy, ScanMode};
-use bad_econ_compute::storage::layout::TICK_WORDS;
-#[cfg(test)]
-use bad_econ_compute::storage::layout::decode;
-use bad_econ_compute::storage::layout::encode;
+use bad_econ_compute::storage::layout::{TICK_WORDS, encode};
 use bad_econ_compute::system::{ITEM, Members, Partitioning, Tiling, WORD};
 use bad_econ_core::{
     system,
@@ -45,34 +42,32 @@ impl GatheredTiles {
         let packed = device.empty(tiles * RECORD * 2);
         let halves = tiles * 2;
         let flags = device.empty(ScanHierarchy::new(0, halves, device.workgroup(), 1).end);
-        let [state_words, rows, packed_words, flag_words] =
-            [state, indices, &packed, &flags].map(|tensor| tensor.meta.num_elements());
         let tiling = || {
-            Tiling::over(ITEM, elements, WIDTH as u32).axis(
-                WORD,
-                state_words.max(rows).max(packed_words).max(flag_words),
+            over_words(
+                Tiling::over(ITEM, elements, WIDTH as u32),
+                [state, indices, &packed, &flags],
             )
         };
         let selection = || GatheredRowsLaunch {
-            rows: rows as u32,
+            rows: indices.meta.num_elements() as u32,
             shape: shape.launch(),
             elements: elements as u32,
             halves: halves as u32,
         };
         dispatch::<_, FlagInput>(device, flag_tiles, tiling(), |binder| FlagInputLaunch {
-            state: binder.bind(state, &[WORD], &[state_words]),
-            indices: binder.bind(indices, &[WORD], &[rows]),
-            flags: binder.bind(&flags, &[WORD], &[flag_words]),
+            state: bind_words(binder, state),
+            indices: bind_words(binder, indices),
+            flags: bind_words(binder, &flags),
             selection: selection(),
             scan: ScanMode::new(device),
         });
         parallel::scan(device, &flags, 0, halves);
         dispatch::<_, GatherInput>(device, gather_tiles, tiling(), |binder| GatherInputLaunch {
-            state: binder.bind(state, &[WORD], &[state_words]),
-            indices: binder.bind(indices, &[WORD], &[rows]),
-            flags: binder.bind(&flags, &[WORD], &[flag_words]),
-            packed: binder.bind(&packed, &[WORD], &[packed_words]),
-            written: binder.bind(&written, &[WORD], &[1]),
+            state: bind_words(binder, state),
+            indices: bind_words(binder, indices),
+            flags: bind_words(binder, &flags),
+            packed: bind_words(binder, &packed),
+            written: bind_words(binder, &written),
             selection: selection(),
         });
         let count = device.read(&written)?[0] as usize;
@@ -146,18 +141,18 @@ impl TileChanges {
         shape: LedgerShape,
     ) {
         if let Some(records) = &self.records {
-            let [packed_words, state_words, rows] =
-                [records, state, indices].map(|tensor| tensor.meta.num_elements());
             dispatch::<_, ScatterInput>(
                 device,
                 scatter_tiles,
-                Tiling::over(ITEM, self.tiles * WIDTH, WIDTH as u32)
-                    .axis(WORD, packed_words.max(state_words).max(rows)),
+                over_words(
+                    Tiling::over(ITEM, self.tiles * WIDTH, WIDTH as u32),
+                    [records, state, indices],
+                ),
                 |binder| ScatterInputLaunch {
-                    packed: binder.bind(records, &[WORD], &[packed_words]),
-                    state: binder.bind(state, &[WORD], &[state_words]),
-                    indices: binder.bind(indices, &[WORD], &[rows]),
-                    rows: rows as u32,
+                    packed: bind_words(binder, records),
+                    state: bind_words(binder, state),
+                    indices: bind_words(binder, indices),
+                    rows: indices.meta.num_elements() as u32,
                     shape: shape.launch(),
                     elements: self.elements as u32,
                     tiles: self.tiles as u32,
@@ -305,6 +300,7 @@ fn scatter_tiles(input: Config<ScatterInput>, space: &Partitioning) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bad_econ_compute::storage::layout::decode;
 
     #[test]
     fn sparse_settlement_tiles_preserve_field_boundaries_and_zeroed_rows_on_gpu() -> Result<()> {

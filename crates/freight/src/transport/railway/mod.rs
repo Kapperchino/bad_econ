@@ -35,6 +35,7 @@ pub mod routing;
 
 use layout::*;
 use operations::{close, dormant_demand, infrastructure, record_use};
+use rail_network::RouteSweep;
 use regional::RegionalCapacity;
 
 pub use bad_econ_world::transport::RouteAvailability;
@@ -126,14 +127,24 @@ fn prepare_carrier_routes(mut books: Books, members: Members) {
 #[access(reads(Actor::rail_operating))]
 fn rebuild_carrier_routes(mut books: Books, members: Members) {
     let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
-    rail_network::rebuild_routes(&mut books.config.transport.rail, &levels, &members);
+    rail_network::rebuild_routes(
+        &mut books.config.transport.rail,
+        &levels,
+        &members,
+        RouteSweep::Serial,
+    );
 }
 
 #[system(threads)]
 #[access(reads(Actor::rail_operating))]
 fn rebuild_carrier_routes_in_planes(mut books: Books, members: Members) {
     let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
-    rail_network::rebuild_routes_plane(&mut books.config.transport.rail, &levels, &members);
+    rail_network::rebuild_routes(
+        &mut books.config.transport.rail,
+        &levels,
+        &members,
+        RouteSweep::Planes,
+    );
 }
 
 #[system(threads)]
@@ -142,15 +153,6 @@ fn quote_rail_routes(mut books: Books, members: Members) {
         &mut books.config.transport.rail,
         books.config.ring,
         books.config.shipment_speed,
-        &members,
-    );
-}
-
-#[system(threads)]
-fn mark_inbound_stations(mut books: Books, members: Members) {
-    rail_network::refresh_inbound(
-        &mut books.config.transport.rail,
-        books.config.ring,
         &members,
     );
 }
@@ -215,12 +217,6 @@ pub fn launch(host: &EconomyHost<'_>, stage: RailStage) {
                     quote_rail_routes,
                     tiled(topology.nodes * topology.nodes * config.ring),
                 );
-                match topology.indexing {
-                    RouteStorage::Indexed => {
-                        host.run_tiled(mark_inbound_stations, tiled(topology.nodes))
-                    }
-                    RouteStorage::Dense => (),
-                }
                 host.run_tiled(complete_rail_quotes, tiled(1));
             }
             RailStage::Close => host.run_tiled(close_railways, tiled(topology.company_count)),

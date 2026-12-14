@@ -163,15 +163,11 @@ pub(crate) fn compile(scenario: &Scenario, world: &CoreWorld) -> Result<DaySched
     EconomyRuntime::schedule(&mut schedule, scenario);
     DemographyRuntime::schedule(&mut schedule, scenario);
     EnterpriseRuntime::schedule(&mut schedule);
-    scenario
-        .config()
-        .research
-        .iter()
-        .for_each(|_| ResearchRuntime::schedule(&mut schedule));
-    scenario
-        .config()
-        .finance
-        .iter()
-        .for_each(|_| FinanceRuntime::schedule(&mut schedule));
+    if scenario.config().research.is_some() {
+        ResearchRuntime::schedule(&mut schedule);
+    }
+    if scenario.config().finance.is_some() {
+        FinanceRuntime::schedule(&mut schedule);
+    }
     schedule.compile(world).map(Arc::new)
 }

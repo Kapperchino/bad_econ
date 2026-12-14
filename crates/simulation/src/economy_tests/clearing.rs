@@ -7,12 +7,13 @@ use bad_econ_economy::settlement::clearing::*;
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
+    use crate::economy_tests::search::tests::fixture::SearchLaunch;
     use anyhow::Result;
     use bad_econ_compute::storage::flags::CONTROL_WORDS;
-    use bad_econ_compute::storage::layout::encode;
     use bad_econ_compute::system::{Config, Tiling, dispatch};
     use bad_econ_domain::{Experiment, Market, Scenario};
     use bad_econ_economy::flags;
+    use bad_econ_economy::scratch::ScratchRegion;
     use bad_econ_world::tables::{actor, firm};
 
     #[derive(CubeType, CubeLaunch)]
@@ -25,13 +26,6 @@ pub(crate) mod tests {
         control: Box<[u32]>,
         statuses: Words,
         parameters: EconomyParameters,
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    struct BuyerOutcome {
-        state: Vec<u32>,
-        control: Vec<u32>,
-        statuses: Vec<u32>,
     }
 
     #[system(threads)]
@@ -78,210 +72,6 @@ pub(crate) mod tests {
             )
             .store(&mut input.statuses, actor);
         }
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    enum EmptySellerExecution {
-        Direct,
-        Peer,
-    }
-
-    #[derive(CubeType, CubeLaunch)]
-    struct EmptySellerProbeInput {
-        state: Words,
-        actors: ActorTable,
-        config: EconomyConfig,
-        tables: MarketTables,
-        proposals: Words,
-        control: Box<[u32]>,
-        statuses: Words,
-        parameters: EconomyParameters,
-        #[cube(comptime)]
-        execution: EmptySellerExecution,
-    }
-
-    #[system(threads)]
-    #[access(
-        reads(
-            Actor::basic_output_ticks,
-            Actor::enterprise_model,
-            Actor::enterprise_status,
-            Actor::food_need,
-            Actor::grain_quote,
-            Actor::grain_reserve,
-            Actor::labor_minutes,
-            Actor::output_ticks,
-            Actor::price,
-            Actor::replacement_cost,
-            Actor::retail_open,
-            Actor::stock_coverage,
-            Actor::wage,
-            Firm::brokerage,
-            Firm::retail_cost,
-            Firm::retail_demand,
-            Firm::retail_quote
-        ),
-        writes(
-            Actor::cash,
-            Actor::grain_sales,
-            Actor::inventory,
-            Actor::pipeline,
-            Actor::retail_sold_final,
-            Actor::sales
-        )
-    )]
-    fn empty_seller_probe(input: Config<EmptySellerProbeInput>, members: Members) {
-        let mut input = input.value;
-        let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-        let actor = members.item;
-        if actor < input.parameters.count {
-            let peer = input
-                .proposals
-                .get(proposal_word(actor, ProposalLayout::ACTOR));
-            let prior = KernelEventStatus::load(&input.statuses, actor);
-            let status = match comptime!(input.execution) {
-                EmptySellerExecution::Direct => empty_seller_settlement(
-                    &mut economy,
-                    &input.proposals,
-                    &mut input.control,
-                    &input.parameters,
-                    actor,
-                    peer,
-                    &prior,
-                ),
-                EmptySellerExecution::Peer => {
-                    let mut balances =
-                        PeerBalances::new(&input.tables, &mut economy, &input.parameters, peer);
-                    let status = balances.offer(
-                        &mut input.tables,
-                        &mut economy,
-                        &mut input.proposals,
-                        &mut input.control,
-                        &input.parameters,
-                        PeerOffer {
-                            actor,
-                            peer,
-                            status: prior,
-                        },
-                    );
-                    balances.store(&mut economy, &input.parameters, peer);
-                    status
-                }
-            };
-            status.store(&mut input.statuses, actor);
-        }
-    }
-
-    #[test]
-    fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
-        let scenario = Scenario::industrial(513, 42, Experiment::Concentrated)?;
-        let simulation = Simulation::new(scenario.clone(), device.clone())?;
-        for good in [
-            Good::Coal,
-            Good::Wood,
-            Good::LuxuryClothes,
-            Good::LuxuryFurniture,
-            Good::Linen,
-            Good::Furniture,
-        ] {
-            let mut state = scenario.initial()?;
-            let mut proposals = vec![0; scenario.actors() * ProposalLayout::WORDS];
-            let mut priors = vec![0; 64];
-            for (actor, prior) in priors.iter_mut().enumerate() {
-                let peer = scenario.config().households as usize + actor;
-                let case = actor % 10;
-                let cash = match case {
-                    1 | 8 | 9 => u64::MAX,
-                    4 => u64::MAX - 2,
-                    6 => u64::MAX - 7,
-                    7 => 1,
-                    _ => 0,
-                };
-                let sales = match case {
-                    2 | 8 => u64::MAX,
-                    4 => u64::MAX - 1,
-                    6 => u64::MAX - 7,
-                    7 => 1,
-                    _ => 0,
-                };
-                let quote = match case {
-                    2 | 7 | 8 | 9 => 0,
-                    3 => u32::MAX,
-                    4 | 6 => 1,
-                    _ => 3,
-                };
-                let quantity = match case {
-                    3 | 7 => u64::MAX,
-                    0 | 1 | 6 => 7,
-                    4 => 3,
-                    5 => 5,
-                    _ => 1,
-                };
-                *prior = u32::from(match case {
-                    4 | 7 | 9 => EventStatus::Rejected,
-                    5 | 8 => EventStatus::Faulted,
-                    _ => EventStatus::Accepted,
-                });
-                state.set(Field::Cash, peer, cash);
-                state.set(Field::Sales, peer, sales);
-                state.set(Field::Price, peer, (1u64 << 40) + u64::from(quote));
-                state.set(Field::EnterpriseModel, peer, 0);
-                state.set(Field::inventory(good), peer, 0);
-                proposals[actor * ProposalLayout::WORDS + ProposalLayout::ACTOR] = peer as u32;
-                proposals[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] =
-                    quantity as u32;
-                proposals[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] =
-                    (quantity >> 32) as u32;
-            }
-            let parameters = simulation.markets_ref().context().first_round_parameters(
-                Phase::ProvisionPurchase,
-                Market::Consumer(good),
-                64,
-            )?;
-            let mut outcomes = Vec::new();
-            for execution in [EmptySellerExecution::Direct, EmptySellerExecution::Peer] {
-                let mut requests = proposals.clone();
-                if matches!(execution, EmptySellerExecution::Peer)
-                    && !matches!(
-                        good,
-                        Good::Coal | Good::Wood | Good::LuxuryClothes | Good::LuxuryFurniture
-                    )
-                {
-                    for actor in 0..64 {
-                        requests[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 1;
-                        requests[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] = 0;
-                    }
-                }
-                let state = device.tensor(bytemuck::cast_slice(&encode(&state.values)));
-                let control = device.tensor(&[0; CONTROL_WORDS]);
-                let statuses = device.tensor(&priors);
-                let proposals = device.tensor(&requests);
-                dispatch::<_, EmptySellerProbeInput>(
-                    &device,
-                    empty_seller_probe,
-                    Tiling::whole(ITEMS, 64, device.workgroup()),
-                    |_| EmptySellerProbeInputLaunch {
-                        state: state.buffer_arg(),
-                        actors: simulation.world.economy.actors.buffer_arg(),
-                        config: simulation.world.economy.config.launch(),
-                        tables: simulation.world.economy.config.tables(),
-                        proposals: proposals.buffer_arg(),
-                        control: control.buffer_arg(),
-                        statuses: statuses.buffer_arg(),
-                        parameters: parameters.launch(),
-                        execution,
-                    },
-                );
-                outcomes.push(BuyerOutcome {
-                    state: device.read(&state)?,
-                    control: device.read(&control)?,
-                    statuses: device.read(&statuses)?,
-                });
-            }
-            assert_eq!(outcomes[0], outcomes[1], "{good:?}");
-        }
-        Ok(())
     }
 
     struct CompactedBuyerCase {
@@ -364,7 +154,7 @@ pub(crate) mod tests {
                         .meta
                         .num_elements()
                 ];
-                requests[search::BreadColumn::Priority as usize * count] = (position + 1) as u32;
+                requests[search::SearchColumn::Priority as usize * count] = (position + 1) as u32;
                 device.write(
                     &simulation.subsystems.economy.market.searches.requests,
                     &requests,
@@ -389,45 +179,16 @@ pub(crate) mod tests {
                     &simulation.subsystems.economy.market.searches.successes,
                     &successes,
                 );
-                search::SearchInputLaunch {
-                    tables: simulation.world.economy.config.tables(),
-                    spatial: simulation.world.economy.spatial.buffer_arg(),
-                    proposals: simulation
-                        .subsystems
-                        .economy
-                        .market
-                        .work
-                        .proposals
-                        .buffer_arg(),
-                    searches: simulation
-                        .subsystems
-                        .economy
-                        .market
-                        .searches
-                        .requests
-                        .buffer_arg(),
-                    successes: simulation
-                        .subsystems
-                        .economy
-                        .market
-                        .searches
-                        .successes
-                        .buffer_arg(),
-                    scratch: simulation
-                        .subsystems
-                        .economy
-                        .market
-                        .work
-                        .scratch
-                        .buffer_arg(),
-                    parameters: parameters.launch(),
-                    status_reset: search::StatusReset::Active,
-                    program: search::SearchStage::Compact.program(&simulation.world.economy.config),
-                }
-                .launch(
-                    &simulation.world.hosted()?,
-                    Tiling::whole(ITEMS, 1, device.workgroup()),
-                );
+                SearchLaunch::new(&simulation)
+                    .input(
+                        search::SearchStage::Compact,
+                        parameters,
+                        search::StatusReset::Active,
+                    )
+                    .launch(
+                        &simulation.world.hosted()?,
+                        Tiling::whole(ITEMS, 1, device.workgroup()),
+                    );
                 let expected_control = device.tensor(&[0; CONTROL_WORDS]);
                 let expected_status = device.empty(1);
                 dispatch::<_, BuyerProbeInput>(
@@ -462,7 +223,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     device.read_range(
                         &simulation.subsystems.economy.market.work.scratch,
-                        4 * count,
+                        ScratchRegion::Statuses.start(count),
                         1
                     )?,
                     device.read(&expected_status)?,
@@ -474,13 +235,17 @@ pub(crate) mod tests {
                 );
                 assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 1);
                 assert_eq!(
-                    device.read_range(&simulation.subsystems.economy.market.work.scratch, 0, 1)?,
+                    device.read_range(
+                        &simulation.subsystems.economy.market.work.scratch,
+                        ScratchRegion::Peers.start(count),
+                        1
+                    )?,
                     [peer as u32]
                 );
                 assert_eq!(
                     device.read_range(
                         &simulation.subsystems.economy.market.work.scratch,
-                        count,
+                        ScratchRegion::Buyers.start(count),
                         1
                     )?,
                     [0]

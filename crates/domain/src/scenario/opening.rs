@@ -1,33 +1,61 @@
-use super::Scenario;
+use super::{Scenario, ScenarioBasis, ScenarioConfig};
 use crate::{
-    ActorKind, AssignedRow, Economy, Field, Good, HiringTerm, LayoutColumn, NextIdentity,
-    RetailAccount, Row, State, StoreNetwork, Technique, arithmetic::add, codes::WordCode, company,
-    employment, enterprise, food, industry, landlords, supply,
+    ActorKind, Economy, Field, Good, HiringTerm, LayoutColumn, NextIdentity, RetailAccount, Row,
+    State, StoreNetwork, Technique,
+    arithmetic::{accumulate, add},
+    codes::WordCode,
+    company, employment, enterprise, industry, landlords,
+    position::PositionState,
+    supply,
 };
 use anyhow::{Context, Result};
 
 pub(super) struct Opening<'a> {
     scenario: &'a Scenario,
+    basis: &'a ScenarioBasis,
+    config: &'a ScenarioConfig,
 }
 
 impl<'a> Opening<'a> {
     pub(super) fn new(scenario: &'a Scenario) -> Self {
-        Self { scenario }
+        Self {
+            scenario,
+            basis: &scenario.basis,
+            config: &scenario.basis.config,
+        }
     }
 
     pub(super) fn state(&self) -> Result<State> {
-        let state = match &self.scenario.basis.config.population {
+        let state = match &self.config.population {
             Some(population) => population.initial(self.scenario),
             None => self.generated(),
         }?;
-        OpeningStep::ALL
-            .into_iter()
-            .try_fold(state, |state, step| self.open(step, state))
+        [
+            Self::open_finance,
+            Self::open_production_recipes,
+            Self::open_ownership,
+            Self::open_companies,
+            Self::audit_railway_companies,
+            Self::open_enterprises,
+            Self::open_merchants,
+            Self::open_input_costs,
+            Self::open_land_access,
+            Self::open_demography,
+            Self::open_workplaces,
+            Self::open_working_conditions,
+            Self::open_identities,
+            Self::open_property,
+            Self::open_landlords,
+            Self::open_farm_land,
+            Self::retire_construction_stock,
+        ]
+        .into_iter()
+        .try_fold(state, |state, step| step(self, state))
     }
 
     fn generated(&self) -> Result<State> {
         let actors = self.scenario.actors();
-        let config = &self.scenario.basis.config;
+        let config = self.config;
         let food_reserve = supply::StartingReserves::new(config);
         let settlement = employment::InitialSettlement::new(config);
         let mut state = self.scenario.empty_opening_state(
@@ -43,16 +71,11 @@ impl<'a> Opening<'a> {
                 ActorKind::Household => match &self.scenario.cohorts {
                     Some(layout) => layout.rows[actor].cash,
                     None => self
-                        .scenario
                         .basis
                         .initial_employment
                         .cash(config, self.scenario.source(Row(actor)))?,
                 },
-                ActorKind::Firm(_) => self
-                    .scenario
-                    .basis
-                    .production
-                    .working_cash(config, merchant)?,
+                ActorKind::Firm(_) => self.basis.production.working_cash(config, merchant)?,
             };
             state.set(Field::Cash, actor, cash);
             let farmers = match (kind, &self.scenario.cohorts) {
@@ -76,27 +99,23 @@ impl<'a> Opening<'a> {
             state.set(Field::Wage, actor, u64::from(config.wage));
             match kind {
                 ActorKind::Household => {
-                    state.set(Field::Price, actor, config.prices[2].into());
                     for stock in food_reserve.household(u64::from(entry.capacity)) {
                         stock.seed(&mut state, actor)?;
                     }
                 }
                 ActorKind::Firm(output) => {
-                    for stock in self.scenario.basis.production.inventory(
-                        config,
-                        &food_reserve,
-                        output,
-                        merchant,
-                    ) {
+                    for stock in
+                        self.basis
+                            .production
+                            .inventory(config, &food_reserve, output, merchant)
+                    {
                         stock.seed(&mut state, actor)?;
                     }
                     state.set(
                         Field::Price,
                         actor,
                         u64::from(match merchant {
-                            Some(store) => {
-                                self.scenario.basis.starting_prices.retail(store, config)
-                            }
+                            Some(store) => self.basis.starting_prices.retail(store, config),
                             None => self.scenario.initial_price(output),
                         }),
                     );
@@ -107,45 +126,20 @@ impl<'a> Opening<'a> {
                             Economy::Agrarian => {
                                 u64::from(entry.capacity) * u64::from(config.packet_output)
                             }
-                            Economy::Industrial => {
-                                self.scenario.basis.production.daily(output, merchant)
-                            }
+                            Economy::Industrial => self.basis.production.daily(output, merchant),
                         },
                     );
                 }
             }
-            state.initial_cash = add(state.initial_cash, cash)?;
-            Ok(())
+            accumulate(&mut state.initial_cash, cash)
         })?;
         Ok(state)
     }
 
-    fn open(&self, step: OpeningStep, state: State) -> Result<State> {
-        match step {
-            OpeningStep::Finance => self.open_finance(state),
-            OpeningStep::ProductionRecipes => self.open_production_recipes(state),
-            OpeningStep::Ownership => self.open_ownership(state),
-            OpeningStep::Companies => self.open_companies(state),
-            OpeningStep::RailwayCompanies => self.audit_railway_companies(state),
-            OpeningStep::Enterprises => self.open_enterprises(state),
-            OpeningStep::Merchants => self.open_merchants(state),
-            OpeningStep::InputCosts => self.open_input_costs(state),
-            OpeningStep::LandAccess => self.open_land_access(state),
-            OpeningStep::Demography => self.open_demography(state),
-            OpeningStep::Workplaces => self.open_workplaces(state),
-            OpeningStep::WorkingConditions => self.open_working_conditions(state),
-            OpeningStep::Identities => self.open_identities(state),
-            OpeningStep::Property => self.open_property(state),
-            OpeningStep::Landlords => self.open_landlords(state),
-            OpeningStep::FarmLand => self.open_farm_land(state),
-            OpeningStep::ConstructionStock => self.open_construction_stock(state),
-        }
-    }
-
     fn open_finance(&self, mut state: State) -> Result<State> {
-        if let Some(finance) = &self.scenario.basis.config.finance {
+        if let Some(finance) = &self.config.finance {
             state.values.extend(finance.initial_values());
-            state.initial_cash = add(state.initial_cash, finance.initial_cash()?)?;
+            accumulate(&mut state.initial_cash, finance.initial_cash()?)?;
         }
         Ok(state)
     }
@@ -161,15 +155,12 @@ impl<'a> Opening<'a> {
         state.ownership = state
             .actors
             .firm_actors()
-            .map(|actor| enterprise::Ownership {
-                firm: actor.identity,
-                shares: vec![enterprise::OwnershipShare {
-                    household: state.actors.at(actor.owner.0).identity,
-                    units: 1_000_000,
-                }],
+            .map(|actor| {
+                let owner = state.actors.at(actor.owner.0).identity;
+                enterprise::Ownership::sole(actor.identity, owner)
             })
             .collect();
-        for ownership in &self.scenario.basis.config.ownership {
+        for ownership in &self.config.ownership {
             let index = state
                 .ownership
                 .iter()
@@ -188,8 +179,8 @@ impl<'a> Opening<'a> {
     }
 
     fn open_companies(&self, mut state: State) -> Result<State> {
-        state.companies = self.scenario.basis.config.companies.clone();
-        for company in &self.scenario.basis.config.companies {
+        state.companies = self.config.companies.clone();
+        for company in &self.config.companies {
             company.initialize(&mut state)?;
         }
         company::CompanyRegistry::new(&state)?;
@@ -197,7 +188,7 @@ impl<'a> Opening<'a> {
     }
 
     fn audit_railway_companies(&self, state: State) -> Result<State> {
-        self.scenario.basis.config.railway.audit(&state)?;
+        self.config.railway.audit(&state)?;
         Ok(state)
     }
 
@@ -205,32 +196,23 @@ impl<'a> Opening<'a> {
         for actor in self.scenario.population_rows()..self.scenario.actors() {
             state.set_code(actor, enterprise::EnterpriseState::Operating);
             let Row(owner) = state.actors.at(actor).owner;
-            state.set(
-                Field::InvestmentFirm,
-                owner,
-                AssignedRow::from(Some(actor)).word(),
-            );
+            state.assign(Field::InvestmentFirm, owner, actor);
         }
         Ok(state)
     }
 
     fn open_merchants(&self, mut state: State) -> Result<State> {
-        for (model, merchant) in self
-            .scenario
-            .basis
+        let distributors = self
             .config
             .distributors
             .iter()
-            .map(|site| (enterprise::EnterpriseModel::Distributor, site))
-            .chain(
-                self.scenario
-                    .basis
-                    .config
-                    .stores
-                    .iter()
-                    .map(|site| (enterprise::EnterpriseModel::Store, site)),
-            )
-        {
+            .map(|site| (enterprise::EnterpriseModel::Distributor, site));
+        let stores = self
+            .config
+            .stores
+            .iter()
+            .map(|site| (enterprise::EnterpriseModel::Store, site));
+        for (model, merchant) in distributors.chain(stores) {
             let Row(firm) = self
                 .scenario
                 .row_of(merchant.firm)
@@ -249,52 +231,34 @@ impl<'a> Opening<'a> {
             state.set(
                 Field::Demand,
                 firm,
-                match &self.scenario.basis.config.population {
-                    None => self
-                        .scenario
-                        .basis
-                        .production
-                        .daily(merchant.good, Some(merchant)),
+                match &self.config.population {
+                    None => self.basis.production.daily(merchant.good, Some(merchant)),
                     Some(_) => {
                         u64::from(state.actors.at(firm).capacity)
                             * u64::from(merchant.units_per_shift)
                     }
                 },
             );
-            if self.scenario.basis.config.population.is_none()
-                && self.scenario.basis.config.store_network() == StoreNetwork::Separate
+            if self.config.population.is_none()
+                && self.config.store_network() == StoreNetwork::Separate
             {
-                let demand = self
-                    .scenario
-                    .basis
-                    .production
-                    .shelf_demand(&self.scenario.basis.config, merchant);
+                let demand = self.basis.production.shelf_demand(self.config, merchant);
                 let layout = self.scenario.layout();
                 for (good, &daily) in demand.iter() {
-                    let shelf = layout.column(LayoutColumn::Retail {
-                        account: RetailAccount::Demand,
-                        good,
-                    });
-                    state.set(shelf, firm, daily);
-                    let position = layout.column(LayoutColumn::Retail {
-                        account: RetailAccount::Position,
-                        good,
-                    });
+                    let shelf = |account| layout.column(LayoutColumn::Retail { account, good });
+                    let position = match daily > 0 && good != merchant.good {
+                        true => PositionState::Trading,
+                        false => PositionState::Absent,
+                    };
+                    state.set(shelf(RetailAccount::Demand), firm, daily);
                     state.set(
-                        position,
+                        shelf(RetailAccount::Position),
                         firm,
-                        match daily > 0 && good != merchant.good {
-                            true => crate::position::PositionState::Trading.opening_word(),
-                            false => crate::position::PositionState::Absent.opening_word(),
-                        },
+                        position.opening_word(),
                     );
                     if model == enterprise::EnterpriseModel::Store {
-                        let cost = u64::from(self.scenario.basis.starting_prices.wholesale(good));
-                        let account = layout.column(LayoutColumn::Retail {
-                            account: RetailAccount::Cost,
-                            good,
-                        });
-                        state.set(account, firm, cost);
+                        let cost = u64::from(self.basis.starting_prices.wholesale(good));
+                        state.set(shelf(RetailAccount::Cost), firm, cost);
                         if good == merchant.good {
                             state.set(Field::ReplacementCost, firm, cost);
                         }
@@ -333,7 +297,7 @@ impl<'a> Opening<'a> {
     }
 
     fn open_land_access(&self, mut state: State) -> Result<State> {
-        if let Some(land) = &self.scenario.basis.config.land_access {
+        if let Some(land) = &self.config.land_access {
             for index in 0..state.actors.len() {
                 state.set(Field::LandPlots, index, 0);
             }
@@ -357,7 +321,7 @@ impl<'a> Opening<'a> {
         match &self.scenario.cohorts {
             Some(layout) => layout.initialize(self.scenario, &mut state)?,
             None => {
-                state.people = self.scenario.basis.config.demography.initial(&state)?;
+                state.people = self.config.demography.initial(&state)?;
                 state.initial_population = state.people.len() as u64;
             }
         }
@@ -368,7 +332,6 @@ impl<'a> Opening<'a> {
         for actor in 0..state.actors.len() {
             state.set(Field::EquipmentCondition, actor, 1000);
             if let Some(Row(firm)) = self
-                .scenario
                 .basis
                 .initial_employment
                 .employer(self.scenario.source(Row(actor)))
@@ -376,31 +339,24 @@ impl<'a> Opening<'a> {
             {
                 let employer = state.actors.at(firm);
                 let term = HiringTerm::at_firm(&state, firm, state.get(Field::LandPlots, actor))?;
-                state.set(Field::Job, actor, AssignedRow::from(Some(firm)).word());
+                state.assign(Field::Job, actor, firm);
                 state.set(
                     Field::JobDaysRemaining,
                     actor,
-                    term.opening_days(self.scenario.basis.config.seed, employer.identity),
+                    term.opening_days(self.config.seed, employer.identity),
                 );
             }
             if state.actors.kind(actor).is_household() {
-                state.set(
-                    Field::Price,
-                    actor,
-                    self.scenario.basis.config.prices[2].into(),
-                );
-                state.set(
-                    Field::FoodPrice,
-                    actor,
-                    self.scenario.basis.config.prices[2].into(),
-                );
+                let bread_price = self.config.prices[2].into();
+                state.set(Field::Price, actor, bread_price);
+                state.set(Field::FoodPrice, actor, bread_price);
             }
         }
         Ok(state)
     }
 
     fn open_working_conditions(&self, mut state: State) -> Result<State> {
-        for setting in &self.scenario.basis.config.working_conditions {
+        for setting in &self.config.working_conditions {
             let Row(firm) = self
                 .scenario
                 .row_of(setting.firm)
@@ -435,7 +391,7 @@ impl<'a> Opening<'a> {
     }
 
     fn open_property(&self, mut state: State) -> Result<State> {
-        if let Some(property) = &self.scenario.basis.config.property {
+        if let Some(property) = &self.config.property {
             property.initialize(&mut state)?;
         }
         Ok(state)
@@ -447,53 +403,33 @@ impl<'a> Opening<'a> {
     }
 
     fn open_farm_land(&self, mut state: State) -> Result<State> {
-        if let (Some(food), None) = (
-            self.scenario.basis.config.food,
-            &self.scenario.basis.config.property,
-        ) {
-            let mut land = food::FarmLand::new(self.scenario.basis.config.land_access.as_ref());
+        if let (Some(food), None) = (self.config.food, &self.config.property) {
+            let mut unallocated = self
+                .config
+                .land_access
+                .as_ref()
+                .map(|land| u64::from(land.total_plots) - land.allocated());
             let farms = (self.scenario.population_rows()..state.actors.len())
                 .filter(|&actor| {
                     state.actors.kind(actor) == ActorKind::Firm(Good::Grain)
-                        && state.get(Field::EnterpriseModel, actor) == 0
+                        && !enterprise::EnterpriseModel::at(&state, actor).is_merchant()
                 })
                 .collect::<Vec<_>>();
             for actor in farms {
-                let hectares = land.allocate(food.hectares(
+                let wanted = food.hectares(
                     state.actors.at(actor).capacity,
                     self.scenario.technique(actor),
-                ));
+                );
+                let hectares = unallocated.map_or(wanted, |plots| wanted.min(plots));
+                unallocated = unallocated.map(|plots| plots - hectares);
                 state.set(Field::FarmHectares, actor, hectares);
             }
         }
         Ok(state)
     }
 
-    fn open_construction_stock(&self, mut state: State) -> Result<State> {
-        state.retire_construction_stock(self.scenario.layout(), self.scenario.basis.config.wage)?;
+    fn retire_construction_stock(&self, mut state: State) -> Result<State> {
+        state.retire_construction_stock(self.scenario.layout(), self.config.wage)?;
         Ok(state)
-    }
-}
-
-enumerated! {
-    #[derive(Clone, Copy, Debug)]
-    enum OpeningStep {
-        Finance,
-        ProductionRecipes,
-        Ownership,
-        Companies,
-        RailwayCompanies,
-        Enterprises,
-        Merchants,
-        InputCosts,
-        LandAccess,
-        Demography,
-        Workplaces,
-        WorkingConditions,
-        Identities,
-        Property,
-        Landlords,
-        FarmLand,
-        ConstructionStock,
     }
 }

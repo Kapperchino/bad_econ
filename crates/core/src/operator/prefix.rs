@@ -104,10 +104,7 @@ pub fn tick_prefix(device: &Device, words: &CubeTensor, count: usize) {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::{
-        storage::layout::{decode, encode},
-        testing::device,
-    };
+    use bad_econ_compute::{storage::layout::decode, testing::device};
 
     #[test]
     fn tick_prefixes_carry_across_every_level_on_gpu() -> Result<()> {
@@ -116,7 +113,10 @@ mod tests {
             let values = (0..count)
                 .map(|at| (at as u64 * 7919) % 1000 + (1 << 31))
                 .collect::<Vec<_>>();
-            let mut words = bytemuck_words(&values);
+            let mut words = values
+                .iter()
+                .flat_map(|&value| [value as u32, (value >> 32) as u32])
+                .collect::<Vec<_>>();
             words.resize(prefix_words(&device, count), 0);
             let buffer = device.tensor(&words);
             tick_prefix(&device, &buffer, count);
@@ -134,13 +134,5 @@ mod tests {
             );
         }
         Ok(())
-    }
-
-    fn bytemuck_words(values: &[u64]) -> Vec<u32> {
-        encode(values)
-            .into_iter()
-            .map(u64::from)
-            .flat_map(|value| [value as u32, (value >> 32) as u32])
-            .collect()
     }
 }

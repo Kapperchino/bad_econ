@@ -84,9 +84,7 @@ impl SiteBook {
     }
 
     pub fn acquisition_assets(&self, capacity: i128) -> i128 {
-        i128::from(self.cash)
-            + i128::from(self.stock) * i128::from(self.price)
-            + 100 * (capacity + i128::from(self.installed))
+        self.book_value() as i128 + 100 * capacity
     }
 
     pub fn book_value(&self) -> u128 {

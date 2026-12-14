@@ -1,6 +1,7 @@
 extern crate self as bad_econ_compute;
 
 pub mod gpu;
+pub mod memo;
 pub mod parallel;
 pub mod storage;
 pub mod system;

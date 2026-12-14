@@ -1,8 +1,6 @@
 use crate::layout::SummaryLayout;
 use anyhow::{Result, anyhow};
-use bad_econ_compute::storage::flags::{
-    CONTROL_WORDS, ControlLayout, FAULT_WORD, FaultWords, KernelFaults, LATCH_WORD,
-};
+use bad_econ_compute::storage::flags::{ControlLayout, KernelFaults, LATCH_WORD};
 use bad_econ_compute::storage::rows::word_layout;
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::words::{Ticks, equal, lt};
@@ -18,46 +16,19 @@ word_layout!(
         range_slots: u32 => RANGE_SLOTS,
         searches: u32 => SEARCHES,
         preparation_actors: u32 => PREPARATION_ACTORS,
-        wide_orders: u32 => WIDE_ORDERS,
-        empty_orders: u32 => EMPTY_ORDERS,
         claim_capacity: TickLayout => CLAIM_CAPACITY,
-        minimum_quote: u32 => MINIMUM_QUOTE,
-        grain_firms: u32 => GRAIN_FIRMS,
-        unmatched: u32 => UNMATCHED,
-        bread_filled: u32 => BREAD_FILLED,
     }
 );
 pub const RANGE_SLOTS_WORD: usize = MarketControlLayout::RANGE_SLOTS;
 pub const SEARCHES_WORD: usize = MarketControlLayout::SEARCHES;
 pub const PREPARATION_ACTORS_WORD: usize = MarketControlLayout::PREPARATION_ACTORS;
-pub const WIDE_ORDERS_WORD: usize = MarketControlLayout::WIDE_ORDERS;
-pub const NETWORK_BOOKING_WORD: usize = WIDE_ORDERS_WORD;
-pub const EMPTY_ORDERS_WORD: usize = MarketControlLayout::EMPTY_ORDERS;
 pub const CLAIM_CAPACITY_LOW_WORD: usize = MarketControlLayout::CLAIM_CAPACITY + TickLayout::LOW;
 pub const CLAIM_CAPACITY_HIGH_WORD: usize = MarketControlLayout::CLAIM_CAPACITY + TickLayout::HIGH;
-pub const MINIMUM_QUOTE_WORD: usize = MarketControlLayout::MINIMUM_QUOTE;
-pub const GRAIN_FIRMS_WORD: usize = MarketControlLayout::GRAIN_FIRMS;
-pub const UNMATCHED_WORD: usize = MarketControlLayout::UNMATCHED;
-pub const BREAD_FILLED_WORD: usize = MarketControlLayout::BREAD_FILLED;
 const _: () = assert!(
     MarketControlLayout::COUNTERS == 0
         && MarketControlLayout::LATCH == LATCH_WORD
         && MarketControlLayout::WORDS <= SummaryLayout::WEALTH_START + SummaryLayout::WEALTH_BINS
 );
-
-word_layout!(
-    pub struct FeedbackHeader {
-        events: u32 => EVENTS,
-        faults: FaultWords => FAULTS,
-        source: u32 => SOURCE,
-        latched_faults: u32 => LATCHED_FAULTS,
-    }
-);
-pub const FEEDBACK_EVENTS_WORD: usize = FeedbackHeader::EVENTS;
-pub const FEEDBACK_SOURCE_WORD: usize = FeedbackHeader::SOURCE;
-pub const FEEDBACK_LATCHED_FAULTS_WORD: usize = FeedbackHeader::LATCHED_FAULTS;
-const _: () =
-    assert!(FeedbackHeader::FAULTS == FAULT_WORD && FeedbackHeader::WORDS == CONTROL_WORDS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputMarket {
@@ -151,6 +122,31 @@ impl KernelEventStatus {
     pub fn replace(&mut self, status: KernelEventStatus) {
         self.bits = status.bits;
     }
+
+    pub fn decide(valid: bool, faults: KernelFaults, control: &mut [u32]) -> KernelEventStatus {
+        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+        if valid {
+            status.set(comptime!(EventStatus::Accepted));
+        }
+        if !faults.is_empty() {
+            faults.record(control);
+            status.set(comptime!(EventStatus::Faulted));
+        }
+        status
+    }
+
+    pub fn decide_after(
+        prior: &KernelEventStatus,
+        valid: bool,
+        faults: KernelFaults,
+        control: &mut [u32],
+    ) -> KernelEventStatus {
+        let mut status = KernelEventStatus::decide(valid, faults, control);
+        if prior.contains(comptime!(EventStatus::Faulted)) {
+            status.set(comptime!(EventStatus::Faulted));
+        }
+        status
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -176,33 +172,5 @@ impl KernelAuthorization {
         let exact = self.bits & comptime!(AuthorizationFlags::EQUAL.bits()) != 0;
         let minimum = self.bits & comptime!(AuthorizationFlags::AT_LEAST.bits()) != 0;
         known && (!exact || equal(balance, guard)) && (!minimum || !lt(balance, guard))
-    }
-}
-
-#[cube]
-impl KernelEventStatus {
-    pub fn decide(valid: bool, faults: KernelFaults, control: &mut [u32]) -> KernelEventStatus {
-        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-        if valid {
-            status.set(comptime!(EventStatus::Accepted));
-        }
-        if !faults.is_empty() {
-            faults.record(control);
-            status.set(comptime!(EventStatus::Faulted));
-        }
-        status
-    }
-
-    pub fn decide_after(
-        prior: &KernelEventStatus,
-        valid: bool,
-        faults: KernelFaults,
-        control: &mut [u32],
-    ) -> KernelEventStatus {
-        let mut status = KernelEventStatus::decide(valid, faults, control);
-        if prior.contains(comptime!(EventStatus::Faulted)) {
-            status.set(comptime!(EventStatus::Faulted));
-        }
-        status
     }
 }

@@ -494,10 +494,10 @@ fn consolidate_farm(
 }
 
 #[cube]
-fn property_region(config: &EconomyConfig, region: usize) -> RecordView {
+fn property_region(config: &EconomyConfig, region: u32) -> RecordView {
     RecordView::at(
         &config.property_regions,
-        region * PropertyRegionRecord::WORDS,
+        region as usize * PropertyRegionRecord::WORDS,
     )
 }
 
@@ -508,7 +508,7 @@ fn region_count(config: &EconomyConfig) -> u32 {
 
 #[cube]
 fn contains(actors: &ActorTable, config: &EconomyConfig, region: u32, actor: u32) -> bool {
-    let bounds = property_region(config, region as usize);
+    let bounds = property_region(config, region);
     let x = actors.x(actor);
     let y = actors.y(actor);
     x >= bounds.number(PropertyRegionRecord::LOWER_X)
@@ -522,7 +522,7 @@ fn allocate(economy: &mut EconomyView<'_>, control: &mut [u32], region: u32) {
     let config = economy.ledger.config;
     if region < region_count(config) {
         let capacity = ticks(
-            property_region(config, region as usize).number(PropertyRegionRecord::PLOTS),
+            property_region(config, region).number(PropertyRegionRecord::PLOTS),
             0,
         );
         let mut occupied = zero();
@@ -564,21 +564,9 @@ impl PropertySite {
         PropertySite { actor }
     }
 
-    pub(crate) fn consume(
-        &self,
-        ledger: &mut Ledger<'_>,
-        control: &mut [u32],
-        good: u32,
-        amount: Ticks,
-    ) {
-        let actor = self.actor;
-        let stock = ledger.good_value(GoodAccount::Inventory, good, actor);
-        ledger.use_input(control, good, actor, stock, amount);
-    }
-
     fn discard_grain(&self, ledger: &mut Ledger<'_>, control: &mut [u32]) {
         let grain = ledger.value(Field::Grain, self.actor);
-        self.consume(ledger, control, good_word(Good::Grain), grain);
+        ledger.use_input(control, good_word(Good::Grain), self.actor, grain, grain);
     }
 
     pub fn scale_output(
@@ -621,7 +609,7 @@ impl PropertySite {
         let config = economy.ledger.config;
         let current = economy.ledger.number(Field::PropertyRegion, actor);
         let mut selected = current;
-        for region in 0..config.property_regions.len() / PropertyRegionRecord::WORDS as u32 {
+        for region in 0..region_count(config) {
             selected = select(
                 current == 0 && contains(&economy.actors, config, region, actor),
                 region + 1,
@@ -729,7 +717,7 @@ impl PropertySite {
             let region = ledger.number(Field::PropertyRegion, self.actor);
             allowed = false;
             if region > 0 {
-                allowed = property_region(config, region as usize - 1)
+                allowed = property_region(config, region - 1)
                     .number(PropertyRegionRecord::LANDOWNER)
                     == owner;
             }
@@ -803,12 +791,11 @@ impl PropertySite {
         };
         let unused = minus(stock, work);
         if !equal(unused, zero()) {
-            economy.ledger.set(Field::Construction, actor, zero());
-            economy.ledger.increase_good(
+            economy.ledger.consume_final(
                 control,
-                GoodAccount::Consumption,
                 good_word(Good::Construction),
                 actor,
+                unused,
                 unused,
             );
         }
@@ -825,7 +812,7 @@ impl PropertySite {
         let remaining = ledger.value(Field::ConstructionRemaining, actor);
         let work = minimum(stock, remaining);
         if !equal(work, zero()) {
-            self.consume(ledger, control, good_word(Good::Construction), work);
+            ledger.use_input(control, good_word(Good::Construction), actor, stock, work);
             ledger.set(Field::ConstructionRemaining, actor, minus(remaining, work));
             ledger.increase(control, Field::InstalledCapital, actor, work);
         }

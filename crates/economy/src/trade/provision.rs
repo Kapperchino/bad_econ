@@ -5,7 +5,7 @@ use crate::trade::FoodIncome;
 use crate::{
     EconomyStage,
     faults::StapleCapacityDemand,
-    market::{assignment::Assignment, feedback::StapleRequests, search::exchange},
+    market::{assignment::Assignment, exchange, feedback::StapleRequests},
     routing::Modes,
     subsystem::Trace,
     transport::{TradeSession, TransportRuntime, TransportStage},
@@ -29,9 +29,8 @@ impl ProvisionMarket {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        exchange::begin_day(&markets.world.hosted()?);
+        exchange::open_desks(&markets.world.hosted()?);
         Modes::run(markets.world, TransportStage::Quotes)?;
-        crate::market::search::wholesale::publish(&markets.world.hosted()?);
         let session = TradeSession {
             execution: markets.runtime.modes.booking_execution,
             trace,

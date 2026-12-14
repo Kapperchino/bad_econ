@@ -1,10 +1,10 @@
-use super::Good;
 use super::codes::{StateCode, word_codes};
 use super::policy::policy_document;
-use super::{Field, Identity, PerMille, State};
+use super::{Field, Good, Identity, PerMille, State};
 use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 word_codes! {
 #[derive(Clone, Copy)]
@@ -53,12 +53,8 @@ impl BusinessScale {
             {
                 Self::Industrial
             }
-            _ => Self::from_workers(actor.capacity),
+            _ => Self::from_capacity(u64::from(actor.capacity)),
         }
-    }
-
-    pub fn from_workers(workers: u32) -> Self {
-        Self::from_capacity(u64::from(workers))
     }
 
     fn from_capacity(capacity: u64) -> Self {
@@ -239,6 +235,18 @@ pub struct Ownership {
     pub shares: Vec<OwnershipShare>,
 }
 impl Ownership {
+    const UNITS: u32 = 1_000_000;
+
+    pub(super) fn sole(firm: Identity, household: Identity) -> Self {
+        Self {
+            firm,
+            shares: vec![OwnershipShare {
+                household,
+                units: Self::UNITS,
+            }],
+        }
+    }
+
     pub fn new(ownership: Self) -> Result<Self> {
         let total = ownership
             .shares
@@ -249,8 +257,8 @@ impl Ownership {
             .shares
             .iter()
             .map(|share| share.household)
-            .collect::<std::collections::BTreeSet<_>>();
-        (total == 1_000_000
+            .collect::<BTreeSet<_>>();
+        (total == u64::from(Self::UNITS)
             && unique.len() == ownership.shares.len()
             && ownership.shares.iter().all(|share| share.units > 0))
         .then_some(ownership)
@@ -271,22 +279,25 @@ pub struct LandGrant {
     pub household: Identity,
     pub plots: u32,
 }
+impl LandAccess {
+    pub(super) fn allocated(&self) -> u64 {
+        self.allocations
+            .iter()
+            .map(|grant| u64::from(grant.plots))
+            .sum()
+    }
+}
 impl TryFrom<LandDocument> for LandAccess {
     type Error = anyhow::Error;
 
     fn try_from(document: LandDocument) -> Result<Self> {
         let land = document.policy();
-        let allocated = land
-            .allocations
-            .iter()
-            .map(|grant| u64::from(grant.plots))
-            .sum::<u64>();
         let unique = land
             .allocations
             .iter()
             .map(|grant| grant.household)
-            .collect::<std::collections::BTreeSet<_>>();
-        (allocated <= u64::from(land.total_plots)
+            .collect::<BTreeSet<_>>();
+        (land.allocated() <= u64::from(land.total_plots)
             && unique.len() == land.allocations.len()
             && land
                 .allocations
@@ -439,17 +450,16 @@ impl StateCode for FoodAccess {
     const FIELD: Field = Field::FoodAccess;
 }
 
-pub struct OwnershipRegistry<'a> {
-    pub ownership: &'a [Ownership],
-}
-impl<'a> OwnershipRegistry<'a> {
-    pub fn new(state: &'a super::State) -> Result<Self> {
+pub struct OwnershipRegistry;
+
+impl OwnershipRegistry {
+    pub fn new(state: &State) -> Result<Self> {
         let actors = state
             .actors
             .iter()
             .map(|actor| (actor.identity, actor.kind))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let mut firms = std::collections::BTreeSet::new();
+            .collect::<BTreeMap<_, _>>();
+        let mut firms = BTreeSet::new();
         for ownership in &state.ownership {
             Ownership::new(ownership.clone())?;
             let valid = firms.insert(ownership.firm)
@@ -465,15 +475,8 @@ impl<'a> OwnershipRegistry<'a> {
                 .then_some(())
                 .context("invalid ownership registry membership")?;
         }
-        (firms.len()
-            == state
-                .actors
-                .iter()
-                .filter(|actor| actor.kind.is_firm())
-                .count())
-        .then_some(Self {
-            ownership: &state.ownership,
-        })
-        .context("every firm requires one ownership record")
+        (firms.len() == state.actors.firms())
+            .then_some(Self)
+            .context("every firm requires one ownership record")
     }
 }

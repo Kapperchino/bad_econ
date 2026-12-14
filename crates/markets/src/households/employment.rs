@@ -53,65 +53,152 @@ impl StandingJob {
 }
 
 #[derive(CubeType)]
-pub(crate) struct LaborSearch {
-    pub peer: u32,
+pub(crate) struct LaborOffer {
+    pub eligible: bool,
     pub quantity: Ticks,
+    pub score: Ticks,
     pub trip: u32,
-    pub vacancies: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LaborRound {
-    Retained,
-    Vacancies,
 }
 
 #[cube]
-impl LaborSearch {
-    pub fn new(
-        tables: &MarketTables,
-        economy: &EconomyView<'_>,
-        control: &mut [u32],
-        parameters: &EconomyParameters,
-        actor: u32,
-        #[comptime] round: LaborRound,
-    ) -> Self {
-        let config = economy.ledger.config;
-        let retained = match comptime!(round) {
-            LaborRound::Retained => true,
-            LaborRound::Vacancies => false,
-        };
-        let job = StandingJob::load(&economy.ledger, actor);
-        let available = economy.actors.kind(actor).is_household()
-            && economy.ledger.number(Field::Employed, actor) == 0
-            && economy.ledger.number(Field::Time, actor) > 0;
-        let rural = economy.ledger.number(Field::LandPlots, actor) > 0;
-        let industrial = comptime!(config.economy == Economy::Industrial);
-        let open = available
-            && !retained
-            && (!industrial || !rural || parameters.matching_round + 1 == MATCHING_ROUNDS as u32);
-        let firm = assigned_row(job.employer);
-        let vacancies = if open {
-            job.outside_work(economy, control)
-                .is_not(OutsideWork::Unavailable)
-        } else {
-            false
-        };
-        let mut result = LaborSearch {
-            peer: no_actor(),
+impl LaborOffer {
+    pub fn new(economy: &EconomyView<'_>, control: &mut [u32], worker: u32, firm: u32) -> Self {
+        let trip = economy.actors.distance(worker, firm);
+        let mut offer = LaborOffer {
+            eligible: false,
             quantity: zero(),
-            trip: 0,
-            vacancies,
+            score: zero(),
+            trip,
         };
-        if retained && available && job.active && economy.ledger.number(Field::Slots, firm) > 0 {
-            let offer = search::OfferRequest::labor(economy, actor, firm)
-                .evaluate(tables, economy, control, parameters);
-            result.peer = select(offer.eligible, firm, result.peer);
-            result.quantity = offer.quantity;
-            result.trip = offer.trip;
+        if trip <= economy.ledger.config.search_radius {
+            offer.evaluate(economy, control, worker, firm);
         }
-        result
+        offer
     }
+
+    fn evaluate(&mut self, economy: &EconomyView<'_>, control: &mut [u32], id: u32, firm: u32) {
+        let config = economy.ledger.config;
+        let mut eligible = true;
+        let mut amount = ticks(1u32, 0u32);
+        let mut wage = economy.ledger.number(Field::Wage, firm);
+        if comptime!(config.bargaining.wages == WageSetting::Bargained) {
+            let members = payroll_members(&economy.actors, config, id);
+            let negotiation = negotiate(
+                NegotiationRequest {
+                    prior_gross: divide(economy.ledger.value(Field::GrossIncome, id), members),
+                    household_cash: divide(economy.ledger.value(Field::Cash, id), members),
+                    funded_per_packet: divide(
+                        economy.ledger.value(Field::Cash, firm),
+                        max(economy.ledger.number(Field::Slots, firm), 1),
+                    ),
+                    candidate_wage: wage,
+                    payable_minutes: economy.ledger.number(Field::LaborMinutes, firm),
+                },
+                config,
+                control,
+            );
+            eligible = eligible && negotiation.status.is(NegotiationStatus::Agreed);
+            wage = negotiation.wage.extract(LOW_WORD);
+            amount = negotiation.wage;
+        }
+        let crew = team(&economy.ledger, id);
+        let slots = economy.ledger.number(Field::Slots, firm);
+        let shifts = min(slots, crew);
+        if comptime!(config.household_members == HouseholdMembers::Multiple) {
+            amount = ticks(amount.extract(LOW_WORD), shifts);
+        }
+        let duration = economy.ledger.number(Field::LaborMinutes, firm)
+            + ceildiv(self.trip, config.commute_speed) * COMMUTE_LEGS;
+        eligible =
+            eligible && slots > 0 && economy.ledger.number(Field::Time, id) / crew >= duration;
+        let mut score = divide(
+            times32(
+                wage * economy.ledger.number(Field::LaborMinutes, firm),
+                POLICY_SCALE,
+            ),
+            duration,
+        );
+        if comptime!(config.home_production == HomeProduction::Available) {
+            let conditions = 500
+                + economy.ledger.number(Field::EquipmentCondition, firm) / 2
+                + economy.ledger.number(Field::SafetyProvision, firm) / 4;
+            score = ratio(score, conditions, 1000).record(control);
+            let need = economy.ledger.number(Field::FoodNeed, id);
+            let bread = economy.ledger.number(Field::Bread, id);
+            let missing = max(need, bread) - bread;
+            let flour = food::HomeKitchen::new(&economy.ledger, id)
+                .flour_for_bread(control, ticks(missing, 0));
+            let minutes = times(flour, config.home.baking_minutes).record(control);
+            let time = economy.ledger.number(Field::Time, id);
+            let committed = duration * shifts;
+            let remaining =
+                max(time, committed) - committed + economy.ledger.number(Field::HomeTime, id);
+            let self_provision = food::HomeKitchen::available(&economy.ledger, id)
+                && missing > 0
+                && !lt(economy.ledger.value(Field::Flour, id), flour);
+            let paid = times32(
+                wage,
+                economy.ledger.number(Field::LaborMinutes, firm) * shifts,
+            );
+            let food_cost = times32(missing, economy.ledger.number(Field::FoodPrice, id));
+            eligible = eligible
+                && !(self_provision && lt(ticks(remaining, 0), minutes) && lt(paid, food_cost));
+        }
+        let incumbent = economy.ledger.number(Field::Job, id) == firm + 1;
+        let doubled = plus(score, score).record(control);
+        score = ticks(
+            doubled.extract(LOW_WORD) | u32::cast_from(incumbent),
+            doubled.extract(HIGH_WORD),
+        );
+        self.eligible = eligible;
+        self.quantity = amount;
+        self.score = score;
+    }
+}
+
+#[cube]
+pub(crate) fn seeks_work(
+    economy: &EconomyView<'_>,
+    control: &mut [u32],
+    parameters: &EconomyParameters,
+    actor: u32,
+) -> bool {
+    let config = economy.ledger.config;
+    let rural = economy.ledger.number(Field::LandPlots, actor) > 0;
+    let industrial = comptime!(config.economy == Economy::Industrial);
+    let mut seeking = false;
+    if available_worker(economy, actor)
+        && (!industrial || !rural || parameters.matching_round + 1 == MATCHING_ROUNDS as u32)
+    {
+        seeking = StandingJob::load(&economy.ledger, actor)
+            .outside_work(economy, control)
+            .is_not(OutsideWork::Unavailable);
+    }
+    seeking
+}
+
+#[cube]
+pub fn retained_job(economy: &EconomyView<'_>, control: &mut [u32], actor: u32) -> MarketProposal {
+    let job = StandingJob::load(&economy.ledger, actor);
+    let firm = assigned_row(job.employer);
+    let mut proposal = MarketProposal::none();
+    if available_worker(economy, actor)
+        && job.active
+        && economy.ledger.number(Field::Slots, firm) > 0
+    {
+        let offer = LaborOffer::new(economy, control, actor, firm);
+        proposal.peer = select(offer.eligible, firm, proposal.peer);
+        proposal.quantity = offer.quantity;
+        proposal.trip = offer.trip;
+    }
+    proposal
+}
+
+#[cube]
+fn available_worker(economy: &EconomyView<'_>, actor: u32) -> bool {
+    economy.actors.kind(actor).is_household()
+        && economy.ledger.number(Field::Employed, actor) == 0
+        && economy.ledger.number(Field::Time, actor) > 0
 }
 
 #[cube]

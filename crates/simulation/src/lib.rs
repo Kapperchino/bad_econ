@@ -14,31 +14,33 @@ use bad_econ_compute::gpu::profiling::DeviceTimer;
 use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
 use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_domain::{
-    ActorRows, Checkpoint, Field, Inspection, InspectionRequest, Market, ObservationSnapshot,
-    Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
+    ActorKind, ActorRows, Checkpoint, Field, Good, Inspection, InspectionRequest, Market,
+    ObservationSnapshot, Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
+    property::PropertySnapshot,
 };
-use bad_econ_economy::buffers::{DeviceEconomy, EconomyTensors, PhaseBuffers};
-use bad_econ_economy::layout::{ActorMetadataRows, ObservationControlLayout, SummaryLayout};
-use bad_econ_economy::shape::LedgerShape;
-use bad_econ_economy::spatial::SpatialIndex;
 pub use bad_econ_economy::subsystem::Trace;
-use bad_econ_economy::trade::{MarketWork, MarketsRef};
 pub(crate) use bad_econ_economy::world::World;
 use bad_econ_economy::{
-    EconomyStage, configuration, market::orders, parameters::EconomyParameters,
-};
-use bad_econ_economy::{
-    accounting::audit::ObservationBuffers,
+    EconomyStage,
+    accounting::audit::{AuditBuffers, ObservationBuffers},
+    buffers::{DeviceEconomy, EconomyTensors, PhaseBuffers},
     clock::Clock,
+    configuration,
+    layout::{ActorMetadataRows, ObservationControlLayout, SummaryLayout},
+    market::orders,
+    parameters::EconomyParameters,
     recovery::{CopyDirection, Recovery},
-};
-use bad_econ_economy::{
     runtime::{EconomyRuntime, ExecutionModes},
+    shape::LedgerShape,
+    spatial::SpatialIndex,
     subsystem::Subsystem,
+    trade::{MarketWork, MarketsRef},
 };
 use bad_econ_enterprise::{
     management::EnterpriseManagement, ownership::OwnershipRuntime, runtime::EnterpriseRuntime,
 };
+use bad_econ_finance::{FinanceRuntime, FinancialActor, FinancialActorKind};
+use bad_econ_research::ResearchRuntime;
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
 use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
@@ -65,8 +67,8 @@ pub(crate) struct Subsystems {
     pub(crate) economy: EconomyRuntime,
     pub(crate) demography: bad_econ_demography::DemographyRuntime,
     pub(crate) enterprise: EnterpriseRuntime,
-    pub(crate) research: Option<bad_econ_research::ResearchRuntime>,
-    pub(crate) finance: Option<bad_econ_finance::FinanceRuntime>,
+    pub(crate) research: Option<ResearchRuntime>,
+    pub(crate) finance: Option<FinanceRuntime>,
 }
 
 impl Subsystems {
@@ -153,12 +155,10 @@ impl Simulation {
             .research
             .as_ref()
             .map(|config| match &initial.research {
-                Some(snapshot) => bad_econ_research::ResearchRuntime::restore(
-                    economy, config, &scenario, &initial, snapshot,
-                ),
-                None => {
-                    bad_econ_research::ResearchRuntime::new(&device, config, &scenario, &initial)
+                Some(snapshot) => {
+                    ResearchRuntime::restore(economy, config, &scenario, &initial, snapshot)
                 }
+                None => ResearchRuntime::new(&device, config, &scenario, &initial),
             })
             .transpose()?
             .map(|research| research.with_actors(&initial.actors))
@@ -172,41 +172,29 @@ impl Simulation {
                     .actors
                     .iter()
                     .enumerate()
-                    .map(|(index, actor)| bad_econ_finance::FinancialActor {
+                    .map(|(index, actor)| FinancialActor {
                         identity: actor.identity,
                         cash: initial.coordinate(Field::Cash, index),
                         kind: match actor.kind {
-                            bad_econ_domain::ActorKind::Household => {
-                                bad_econ_finance::FinancialActorKind::Household
-                            }
-                            bad_econ_domain::ActorKind::Firm(_) => {
-                                bad_econ_finance::FinancialActorKind::Firm
-                            }
+                            ActorKind::Household => FinancialActorKind::Household,
+                            ActorKind::Firm(_) => FinancialActorKind::Firm,
                         },
                     })
                     .collect::<Vec<_>>();
-                bad_econ_finance::FinanceRuntime::new(
-                    &device,
-                    config,
-                    config.layout(shape.cells())?,
-                    &actors,
-                )
+                FinanceRuntime::new(&device, config, config.layout(shape.cells())?, &actors)
             })
             .transpose()?;
         let migrations = registry::MigrationRegistry::new(&initial);
         let management = EnterpriseManagement::new(&device, &initial);
-        initial.values.clear();
-        initial.values.shrink_to_fit();
+        initial.values = Vec::new();
         initial.research = None;
-        initial.people.clear();
-        initial.people.shrink_to_fit();
+        initial.people = Vec::new();
         let work = PhaseBuffers::new(&device, count, config.store_network);
         let control = device.tensor(bytemuck::cast_slice(&[ObservationControlLayout::zeroed()]));
         let summary = device.empty((scenario.fields() * TICK_WORDS).max(SummaryLayout::WORDS));
         let ownership = OwnershipRuntime::new(&device, &initial)?;
         let enterprise_requests = device.tensor(&vec![0; initial.actors.len()]);
-        let audit =
-            bad_econ_economy::accounting::audit::AuditBuffers::new(&device, &initial.actors);
+        let audit = AuditBuffers::new(&device, &initial.actors);
         let searches = orders::SearchBuffers::new(&device, &initial.actors);
         let world = World {
             scenario,
@@ -293,11 +281,13 @@ impl Simulation {
             let elapsed = span
                 .elapsed()
                 .ok_or_else(|| anyhow::anyhow!("benchmark day timing unavailable"))?;
-            let mut output = 0u128;
-            for good in bad_econ_domain::Good::ALL {
-                output += u128::from(self.snapshot.produced[good].saturating_sub(previous[good]))
-                    * u128::from(self.world.scenario.initial_price(good));
-            }
+            let output = Good::ALL
+                .into_iter()
+                .map(|good| {
+                    u128::from(self.snapshot.produced[good].saturating_sub(previous[good]))
+                        * u128::from(self.world.scenario.initial_price(good))
+                })
+                .sum::<u128>();
             eprintln!(
                 "DAY_SPAN day={} timing={method} ns={} output={output}",
                 self.snapshot.day,
@@ -319,47 +309,33 @@ impl Simulation {
         self.observer().observe()
     }
 
-    pub fn property_snapshot(
-        &mut self,
-    ) -> Result<Option<bad_econ_domain::property::PropertySnapshot>> {
+    pub fn property_snapshot(&mut self) -> Result<Option<PropertySnapshot>> {
         match self.world.scenario.config().property {
             None => Ok(None),
             Some(_) => {
                 let state = self.download()?;
-                bad_econ_domain::property::PropertySnapshot::from_state(
-                    &self.world.scenario,
-                    &state,
-                )
+                PropertySnapshot::from_state(&self.world.scenario, &state)
             }
         }
     }
 
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
-        let row = request.row(&self.world.metadata.actors)?;
-        let index = row.0;
+        let world = &self.world;
+        let row = request.row(&world.metadata.actors)?;
+        let fields = world.scenario.fields();
+        let summary = &self.subsystems.economy.observation.summary;
+        let context = self.markets_ref().context();
         let parameters = EconomyParameters {
             offset: row.word(),
-            ..self
-                .markets_ref()
-                .context()
-                .phase_parameters(Phase::Audit, Market::Labor, 1)?
+            ..context.phase_parameters(Phase::Audit, Market::Labor, 1)?
         };
-        self.markets_ref().context().run_stage(
-            EconomyStage::Inspect,
-            self.world.scenario.fields(),
-            &parameters,
-            &self.subsystems.economy.observation.summary,
-        );
-        let values = decode(&self.world.device.read_range(
-            &self.subsystems.economy.observation.summary,
-            0,
-            self.world.scenario.fields() * TICK_WORDS,
-        )?);
+        context.run_stage(EconomyStage::Inspect, fields, &parameters, summary);
+        let values = decode(&world.device.read_range(summary, 0, fields * TICK_WORDS)?);
         Inspection::from_fields(
-            &self.world.scenario,
-            &self.world.metadata,
-            self.world.clock.day,
-            self.world.metadata.actors.at(index),
+            &world.scenario,
+            &world.metadata,
+            world.clock.day,
+            world.metadata.actors.at(row.0),
             |field| values[field as usize],
         )
     }
@@ -405,7 +381,7 @@ impl Simulation {
         self.world.device.memory_budget = budget;
     }
 
-    pub(crate) fn transfer(&mut self) -> StateTransfer<'_> {
+    pub(crate) fn transfer(&self) -> StateTransfer<'_> {
         StateTransfer::new(self)
     }
 

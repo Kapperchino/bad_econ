@@ -1,6 +1,5 @@
 use bad_econ_domain::{DemographicRecords, Scenario, commerce, enterprise, finance, research};
 use bad_econ_economy::configuration::Configuration;
-use bad_econ_economy::market::search::{empty::SupplierCacheLayout, exchange};
 use bad_econ_economy::shape::LedgerShape;
 use bad_econ_economy::towns::TownIndex;
 use bad_econ_economy::transport::TransportRuntime;
@@ -83,9 +82,9 @@ impl<'a> MemoryEstimate<'a> {
             enterprise::CommercialNetworks::Relationships
             | enterprise::CommercialNetworks::Disabled => 0,
         };
-        Configuration::market_table_words(self.scenario.actors(), firms)
+        Configuration::market_table_words(self.scenario.actors())
             + Configuration::price_table_words(self.scenario, firms)
-            + exchange::broker_words(firms, brokers)
+            + brokers.max(1)
     }
 
     fn market_bytes(&self) -> u64 {
@@ -98,11 +97,8 @@ impl<'a> MemoryEstimate<'a> {
                     + self.scenario.population_rows() as u64 * commerce::HOUSEHOLD_FLOW_WORDS as u64
             }
         };
-        let cache_words = SupplierCacheLayout::new(self.scenario.initial_actors()).extra_words
-            as u64
-            * self.scenario.actors() as u64;
         let shard_words = TownIndex::words(config.map_size);
-        (self.market_words() as u64 + cache_words + shard_words as u64) * WORD_BYTES
+        (self.market_words() as u64 + shard_words as u64) * WORD_BYTES
             + portfolio_ticks * TICK_BYTES
     }
 }
@@ -114,8 +110,7 @@ mod tests {
     use bad_econ_compute::testing::device;
     use bad_econ_domain::{CohortSizes, Economy, Experiment, Scenario};
 
-    #[test]
-    fn memory_estimate_counts_the_stored_state_on_gpu() -> Result<()> {
+    fn industrial_simulation() -> Result<Simulation> {
         let scenario = Scenario::for_people(
             2_000,
             CohortSizes::default(),
@@ -123,9 +118,14 @@ mod tests {
             11,
             Experiment::Baseline,
         )?;
-        let simulation = Simulation::new(scenario.clone(), device(64)?)?;
+        Simulation::new(scenario, device(64)?)
+    }
+
+    #[test]
+    fn memory_estimate_counts_the_stored_state_on_gpu() -> Result<()> {
+        let simulation = industrial_simulation()?;
         assert_eq!(
-            super::MemoryEstimate::of(&scenario).state_cells(),
+            super::MemoryEstimate::of(simulation.scenario()).state_cells(),
             simulation.world.economy.config.shape().cells()
         );
         Ok(())
@@ -133,18 +133,11 @@ mod tests {
 
     #[test]
     fn memory_estimate_counts_the_allocated_market_tables_on_gpu() -> Result<()> {
-        let scenario = Scenario::for_people(
-            2_000,
-            CohortSizes::default(),
-            Economy::Industrial,
-            11,
-            Experiment::Baseline,
-        )?;
-        let simulation = Simulation::new(scenario.clone(), device(64)?)?;
+        let simulation = industrial_simulation()?;
         let config = &simulation.world.economy.config;
         assert!(config.broker_directory.len() > 0);
         assert_eq!(
-            super::MemoryEstimate::of(&scenario).market_words(),
+            super::MemoryEstimate::of(simulation.scenario()).market_words(),
             [
                 &config.market_table,
                 &config.price_table,

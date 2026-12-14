@@ -413,11 +413,6 @@ fn merge_claim_runs(control: Control, runs: Config<ClaimRuns>, members: Members)
     }
 }
 
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PrefixState { Available = 0, Exceeded = 1 }
-}
-
 #[derive(CubeType)]
 pub(super) struct ClaimLog {
     claims: Words,
@@ -544,15 +539,11 @@ impl<'a> Resolution<'a> {
             let start = self.log.first(resource);
             let end = self.log.first(resource + 1);
             let mut remaining = self.resources.budget(resource);
-            let mut state = code_word::<PrefixState>(PrefixState::Available);
+            let mut available = true;
             for position in start..end {
                 let claim = self.log.at(position);
-                state = select(
-                    lt(remaining, claim.amount),
-                    code_word::<PrefixState>(PrefixState::Exceeded),
-                    state,
-                );
-                if state == code_word::<PrefixState>(PrefixState::Available) {
+                available = available && !lt(remaining, claim.amount);
+                if available {
                     remaining = minus(remaining, claim.amount);
                 } else {
                     self.accounts.deny(claim.buyer);
@@ -577,8 +568,6 @@ pub struct ClaimEmission<'a> {
     log: ClaimLog,
     #[cube(comptime)]
     fusion: DispatchFusion,
-    #[cube(comptime)]
-    resource_selection: ResourceSelection,
 }
 
 #[cube]
@@ -597,7 +586,6 @@ impl<'a> ClaimEmission<'a> {
             staging: Staging::of(input),
             log: ClaimLog::of(input),
             fusion: comptime!(input.market.fusion),
-            resource_selection: comptime!(input.market.resource_selection),
         }
     }
 
@@ -621,13 +609,8 @@ impl<'a> ClaimEmission<'a> {
     fn total(&mut self, members: &Members) {
         if members.group == 0 {
             let active = self.parameters.active(&self.control);
-            let layout = FreightParticipants::new(
-                self.config,
-                &self.spatial,
-                self.parameters.good,
-                active,
-                comptime!(self.resource_selection),
-            );
+            let layout =
+                FreightParticipants::new(self.config, &self.spatial, self.parameters.good, active);
             let resources =
                 layout.sellers + layout.carriers + self.config.transport.rail.region_count;
             let groups = ceildiv(max(resources, 1), members.width);

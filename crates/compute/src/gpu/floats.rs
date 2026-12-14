@@ -21,13 +21,7 @@ pub fn upload(device: &Device, shape: impl Into<Shape>, values: &[f32]) -> CubeT
             .client
             .create_from_slice(bytemuck::cast_slice(values)),
     };
-    CubeTensor::new_contiguous(
-        device.client.clone(),
-        device.cube.clone(),
-        shape,
-        handle,
-        DType::F32,
-    )
+    device.contiguous(shape, handle, DType::F32)
 }
 
 pub fn empty(device: &Device, shape: impl Into<Shape>) -> CubeTensor {
@@ -35,13 +29,7 @@ pub fn empty(device: &Device, shape: impl Into<Shape>) -> CubeTensor {
     let handle = device
         .client
         .empty(shape.num_elements().max(1) * size_of::<f32>());
-    CubeTensor::new_contiguous(
-        device.client.clone(),
-        device.cube.clone(),
-        shape,
-        handle,
-        DType::F32,
-    )
+    device.contiguous(shape, handle, DType::F32)
 }
 
 pub fn reshape(tensor: &CubeTensor, shape: impl Into<Shape>) -> CubeTensor {

@@ -1,6 +1,7 @@
 use super::ENTRY_CAPITAL;
 use crate::placement::MerchantMarket;
 use anyhow::{Context, anyhow};
+use bad_econ_agents::production::farming::{CropCalendar, harvested_crop};
 use bad_econ_compute::storage::codes::good_word;
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::words::*;
@@ -42,16 +43,15 @@ impl EntryPlan {
         owner: usize,
         request: RequestWord,
     ) -> anyhow::Result<Self> {
-        let plan = match request.kind() {
-            Some(RequestKind::Produce) => Self::producing(state, scenario, owner, request)?,
-            Some(
-                kind @ (RequestKind::ProducerEntry
-                | RequestKind::DistributorEntry
-                | RequestKind::StoreEntry),
-            ) => Self::sourced(state, scenario, owner, request, sourced_model(kind))?,
-            _ => Err(anyhow!("unsupported enterprise entry request"))?,
-        };
-        plan.admitted(state, scenario)
+        let sourced = |model| Self::sourced(state, scenario, owner, request, model);
+        match request.kind() {
+            Some(RequestKind::Produce) => Self::producing(state, scenario, owner, request),
+            Some(RequestKind::ProducerEntry) => sourced(EnterpriseModel::Producer),
+            Some(RequestKind::DistributorEntry) => sourced(EnterpriseModel::Distributor),
+            Some(RequestKind::StoreEntry) => sourced(EnterpriseModel::Store),
+            _ => Err(anyhow!("unsupported enterprise entry request")),
+        }?
+        .admitted(state, scenario)
     }
 
     fn producing(
@@ -202,14 +202,6 @@ impl EntryPlan {
     }
 }
 
-fn sourced_model(kind: RequestKind) -> EnterpriseModel {
-    match kind {
-        RequestKind::ProducerEntry => EnterpriseModel::Producer,
-        RequestKind::DistributorEntry => EnterpriseModel::Distributor,
-        _ => EnterpriseModel::Store,
-    }
-}
-
 #[cube]
 fn firm_at(firms: &SpatialView, offset: u32) -> u32 {
     firms.firm(offset % max(firms.firm_count(), 1))
@@ -314,9 +306,10 @@ pub(super) fn prepare_quotes(
         let inputs = economy.ledger.number(Field::BasicInputTicks, source);
         #[unroll]
         for slot in 0..2u32 {
-            let good = economy
-                .ledger
-                .number_at(LedgerField::member(config, Field::BasicFirstInput, slot), source);
+            let good = economy.ledger.number_at(
+                LedgerField::member(config, Field::BasicFirstInput, slot),
+                source,
+            );
             quotes.set(
                 cached_quote(config, source, slot),
                 input_price(economy, spatial, source, good, inputs, day),
@@ -363,10 +356,7 @@ pub(crate) fn discover(
             && active
             && (producer
                 || (comptime!(config.store_network == StoreNetwork::Separate)
-                    && economy
-                        .ledger
-                        .code::<EnterpriseModel>(source)
-                        .is(EnterpriseModel::Distributor)))
+                    && bad_econ_world::firms::distributor(&economy.ledger, source)))
             && economy.actors.distance(owner, source) <= config.search_radius
         {
             let price = economy.ledger.number(Field::Price, source);
@@ -377,15 +367,9 @@ pub(crate) fn discover(
                 if first < NO_QUOTE && second < NO_QUOTE {
                     let labor = economy.ledger.number(Field::BasicLaborMinutes, source);
                     let output = economy.ledger.number(Field::BasicOutputTicks, source);
-                    let seasonal = config.home.seasonal()
-                        && (kind == good_word(Good::Grain)
-                            || kind == good_word(Good::Flax)
-                            || kind == good_word(Good::Cotton)
-                            || kind == good_word(Good::Dye));
                     let work_days = select(
-                        seasonal,
-                        bad_econ_agents::production::farming::CropCalendar::new(config)
-                            .paid_days(kind),
+                        config.home.seasonal() && harvested_crop(kind),
+                        CropCalendar::new(config).paid_days(kind),
                         365u32,
                     );
                     let payroll = divide(times32(labor * wage, work_days), 365);

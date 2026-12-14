@@ -58,21 +58,6 @@ impl BookingPlan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BookingProgress {
-    Searching,
-    Exhausted,
-}
-
-impl BookingProgress {
-    pub fn either(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Exhausted, Self::Exhausted) => Self::Exhausted,
-            _ => Self::Searching,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BookingStorage {
     Allocated,
     Unallocated,
@@ -87,13 +72,6 @@ impl BookingStorage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ResourceSelection {
-    AllFirms,
-    MarketSuppliers,
-    RoutedInputs,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct TradeSession {
     pub execution: BookingExecution,
@@ -106,8 +84,6 @@ pub struct TradeBooking<'a> {
     pub scratch: &'a CubeTensor,
     pub parameters: EconomyParameters,
     pub session: TradeSession,
-    pub resources: ResourceSelection,
-    pub routes: Option<RouteAvailability>,
 }
 
 pub trait TransportRuntime {
@@ -143,8 +119,8 @@ pub trait TransportRuntime {
         Ok(())
     }
 
-    fn finish(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<BookingProgress> {
-        Ok(BookingProgress::Exhausted)
+    fn finish(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<()> {
+        Ok(())
     }
 
     fn storage(_config: &Configuration) -> BookingStorage {

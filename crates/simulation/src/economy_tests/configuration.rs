@@ -92,33 +92,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn price_table_is_rebuilt_when_population_rows_change_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
-        let mut config = Scenario::baseline(4, 42, Experiment::Baseline)?
-            .config()
-            .clone();
-        config.commercial_networks = CommercialNetworks::Enabled;
-        let before = Scenario::new(config.clone())?;
-        config.households += 2;
-        let after = Scenario::new(config)?;
-        let state = before.initial()?;
-        let grown = after.initial()?;
-        let firms = grown.actors.len() - after.population_rows();
-        assert_eq!(firms, state.actors.len() - before.population_rows());
-        let cached = Configuration::new(&device, &before, &state, &bad_econ_routing::Transports);
-        let updated = cached.updated(&device, &after, &state.actors, &grown);
-        assert!(
-            Configuration::price_table_words(&after, firms)
-                > Configuration::price_table_words(&before, firms)
-        );
-        assert_eq!(
-            updated.price_table.meta.num_elements(),
-            Configuration::price_table_words(&after, firms)
-        );
-        Ok(())
-    }
-
-    #[test]
     fn grown_portfolios_keep_household_rows_when_population_rows_change_on_gpu() -> Result<()> {
         use bad_econ_domain::commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS};
         let device = bad_econ_compute::testing::device(64)?;

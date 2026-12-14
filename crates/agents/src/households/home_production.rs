@@ -23,6 +23,14 @@ pub fn seed_reserve(ledger: &Ledger<'_>, control: &mut [u32], actor: u32) -> Tic
     )
 }
 
+#[cube]
+pub fn wages_earned(ledger: &Ledger<'_>, actor: u32) -> Ticks {
+    positive(
+        ledger.value(Field::GrossIncome, actor),
+        ledger.value(Field::OpeningGrossIncome, actor),
+    )
+}
+
 #[derive(CubeType)]
 pub struct PaidWork {
     pub earnings: Ticks,
@@ -32,12 +40,12 @@ pub struct PaidWork {
 #[cube]
 impl PaidWork {
     pub fn load(ledger: &Ledger<'_>, control: &mut [u32], actor: u32) -> Self {
-        let wages = positive(
-            ledger.value(Field::GrossIncome, actor),
-            ledger.value(Field::OpeningGrossIncome, actor),
-        );
         PaidWork {
-            earnings: plus(wages, ledger.value(Field::CartageIncome, actor)).record(control),
+            earnings: plus(
+                wages_earned(ledger, actor),
+                ledger.value(Field::CartageIncome, actor),
+            )
+            .record(control),
             minutes: ledger.number(Field::Hours, actor)
                 + ledger.number(Field::CartageMinutes, actor),
         }
@@ -116,6 +124,13 @@ impl<'a> HouseholdFarm<'a> {
     fn output(&mut self, control: &mut [u32], good: u32, amount: Ticks) {
         self.ledger
             .produce_at_home(control, good, self.actor, amount);
+    }
+
+    fn daily_meals(&self) -> u32 {
+        max(
+            self.ledger.number(Field::FoodNeed, self.actor),
+            self.ledger.number(Field::NutritionNeed, self.actor),
+        )
     }
 
     pub fn grain_to_fund_meals(&self, control: &mut [u32], target: Ticks) -> Ticks {
@@ -208,13 +223,9 @@ impl<'a> HouseholdFarm<'a> {
             );
             let days = self.date.days_to_harvest();
             let expected = ratio(forecast, days, 365).record(control);
-            let daily = max(
-                self.ledger.number(Field::FoodNeed, actor),
-                self.ledger.number(Field::NutritionNeed, actor),
-            );
             let for_sale = minimum(
                 surplus,
-                self.grain_to_fund_meals(control, times32(daily, days)),
+                self.grain_to_fund_meals(control, times32(self.daily_meals(), days)),
             );
             let step = max(ceildiv(quote * config.price_response, 20 * POLICY_SCALE), 1);
             let offered = positive(
@@ -243,11 +254,7 @@ impl<'a> HouseholdFarm<'a> {
         let grain = self.ledger.value(Field::Grain, actor);
         let paid_minutes =
             self.ledger.number(Field::Hours, actor) + self.ledger.number(Field::HomeMinutes, actor);
-        let earnings = positive(
-            self.ledger.value(Field::GrossIncome, actor),
-            self.ledger.value(Field::OpeningGrossIncome, actor),
-        );
-        let wage = divide(earnings, max(paid_minutes, 1));
+        let wage = divide(wages_earned(&self.ledger, actor), max(paid_minutes, 1));
         let price = self.ledger.number(Field::GrainQuote, actor);
         let profitable = paid_minutes == 0
             || !lt(
@@ -256,12 +263,8 @@ impl<'a> HouseholdFarm<'a> {
             );
         let sales = self.ledger.value(Field::ExpectedGrainSales, actor);
         let horizon = self.date.days_to_harvest() + 365;
-        let daily = max(
-            self.ledger.number(Field::FoodNeed, actor),
-            self.ledger.number(Field::NutritionNeed, actor),
-        );
         let demand = maximum(
-            self.grain_to_fund_meals(control, times32(daily, horizon)),
+            self.grain_to_fund_meals(control, times32(self.daily_meals(), horizon)),
             select(
                 profitable,
                 ratio(maximum(sales, ticks(plots, 0)), horizon, 365).record(control),

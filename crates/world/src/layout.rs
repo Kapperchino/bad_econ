@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 use bad_econ_compute::storage::flags::ControlLayout;
-use bad_econ_compute::storage::layout::{HIGH_WORD, LOW_WORD, WORD_BYTES};
+use bad_econ_compute::storage::layout::WORD_BYTES;
 use bad_econ_compute::storage::rows::{row_layout, tick_layout, word_layout};
 use bad_econ_compute::storage::tiles::Words;
-use bad_econ_compute::storage::words::{Ticks, ticks};
+use bad_econ_compute::storage::words::Ticks;
 use bad_econ_domain::{
     ActorRows, Good, Scenario,
     ledger::{LEG_WORDS, MAX_LEGS, TickLayout},
@@ -78,22 +78,12 @@ pub fn proposal_word(actor: u32, #[comptime] field: usize) -> u32 {
 
 #[cube]
 pub fn proposal_quantity(proposals: &Words, actor: u32) -> Ticks {
-    ticks(
-        proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_LOW)),
-        proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_HIGH)),
-    )
+    proposals.amount(proposal_word(actor, ProposalLayout::QUANTITY))
 }
 
 #[cube]
 pub fn set_proposal_quantity(proposals: &mut Words, actor: u32, quantity: Ticks) {
-    proposals.set(
-        proposal_word(actor, ProposalLayout::QUANTITY_LOW),
-        quantity.extract(LOW_WORD),
-    );
-    proposals.set(
-        proposal_word(actor, ProposalLayout::QUANTITY_HIGH),
-        quantity.extract(HIGH_WORD),
-    );
+    proposals.set_amount(proposal_word(actor, ProposalLayout::QUANTITY), quantity);
 }
 
 tick_layout!(
@@ -152,7 +142,7 @@ impl SummaryLayout {
     pub const METRICS: usize = Self::TICKS;
     pub const WEALTH_BINS: usize = u64::BITS as usize;
     pub const REGION_SIDE: usize = crate::regions::SIDE;
-    pub const REGIONS: usize = Self::REGION_SIDE * Self::REGION_SIDE;
+    pub const REGIONS: usize = crate::regions::REGIONS;
     pub const WEALTH_START: usize = offset_of!(ObservationControlLayout, wealth_bins) / WORD_BYTES;
     pub const REGIONS_START: usize = offset_of!(ObservationControlLayout, regions) / WORD_BYTES;
     pub const CONTROL_WORDS: usize = size_of::<ObservationControlLayout>() / WORD_BYTES;

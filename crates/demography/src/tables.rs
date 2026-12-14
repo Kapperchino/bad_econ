@@ -10,7 +10,8 @@ use bad_econ_compute::{
     storage::{tiles::Words, words::*},
     system::{AsBufferArg, Members},
 };
-use bad_econ_domain::Good;
+use bad_econ_domain::{Field, Good};
+use bad_econ_world::state::{ActorTable, Ledger};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
@@ -219,14 +220,6 @@ impl PolicyTables {
         self.background.get(band)
     }
 
-    pub fn occupational(&self, good: u32) -> u32 {
-        self.occupational.get(good)
-    }
-
-    pub fn occupational_good(&self, #[comptime] good: Good) -> u32 {
-        self.occupational.get(comptime!(good.index() as u32))
-    }
-
     pub fn vulnerability(&self, band: u32) -> u32 {
         self.vulnerability.get(band)
     }
@@ -235,18 +228,40 @@ impl PolicyTables {
         self.cold_vulnerability.get(band)
     }
 
-    pub(super) fn household_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
-        OccupationalExposure::unprotected(minutes, fatigue).risk(
-            self.occupational_good(Good::Grain),
+    pub fn workplace_risk(
+        &self,
+        ledger: &Ledger<'_>,
+        actors: &ActorTable,
+        firm: u32,
+        minutes: u32,
+        fatigue: u32,
+    ) -> Ticks {
+        OccupationalExposure {
+            minutes,
+            condition: ledger.number(Field::EquipmentCondition, firm),
+            safety: ledger.number(Field::SafetyProvision, firm),
+            fatigue,
+            method: ledger.number(Field::ActiveMethod, firm),
+        }
+        .risk(
+            self.occupational.get(actors.kind(firm).bits() - 1),
             self.parameters.reference_minutes,
         )
     }
 
-    pub(super) fn cartage_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
+    fn unprotected_risk(&self, #[comptime] good: Good, minutes: u32, fatigue: u32) -> Ticks {
         OccupationalExposure::unprotected(minutes, fatigue).risk(
-            self.occupational_good(Good::Railway),
+            self.occupational.get(comptime!(good.index() as u32)),
             self.parameters.reference_minutes,
         )
+    }
+
+    pub fn household_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
+        self.unprotected_risk(Good::Grain, minutes, fatigue)
+    }
+
+    pub fn cartage_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
+        self.unprotected_risk(Good::Railway, minutes, fatigue)
     }
 }
 

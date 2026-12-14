@@ -1,5 +1,5 @@
 use super::World;
-use crate::{system::Moment, table::TableSchema};
+use crate::system::Moment;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -26,30 +26,22 @@ fn hexadecimal(bytes: &[u8]) -> String {
     })
 }
 
-fn schema_hash<'a>(
-    schemas: impl Iterator<Item = &'a TableSchema>,
-    count: impl Fn(crate::table::KeyCount) -> u32,
-) -> String {
-    let mut columns = schemas
-        .flat_map(|schema| &schema.columns)
-        .map(|column| {
-            let [outer, inner] = column.extents.map(&count);
-            format!(
-                "{}::{}:{}x{outer}x{inner}",
-                column.id.table, column.id.name, column.words
-            )
-        })
-        .collect::<Vec<_>>();
-    columns.sort_unstable();
-    hexadecimal(&Sha256::digest(columns.join("\n")))
-}
-
 impl World {
     fn schema_hash(&self) -> String {
-        schema_hash(
-            self.tables.values().map(|table| table.schema.as_ref()),
-            |key| self.extents.count(key),
-        )
+        let mut columns = self
+            .tables
+            .values()
+            .flat_map(|table| &table.schema.columns)
+            .map(|column| {
+                let [outer, inner] = column.extents.map(|key| self.extents.count(key));
+                format!(
+                    "{}::{}:{}x{outer}x{inner}",
+                    column.id.table, column.id.name, column.words
+                )
+            })
+            .collect::<Vec<_>>();
+        columns.sort_unstable();
+        hexadecimal(&Sha256::digest(columns.join("\n")))
     }
 
     pub fn checkpoint(&self) -> Result<Checkpoint> {
@@ -67,14 +59,10 @@ impl World {
                         .spans()
                         .iter()
                         .map(|span| {
-                            let words = (0..span.outer as usize)
-                                .flat_map(|outer| {
-                                    (0..span.inner as usize).map(move |inner| [outer, inner])
-                                })
-                                .flat_map(|keys| {
-                                    let start = span.word(table.stride, 0, keys);
-                                    &mirror.words[start..start + table.rows * span.words as usize]
-                                })
+                            let cells = table.rows * span.words as usize;
+                            let words = span
+                                .starts(table.stride)
+                                .flat_map(|start| &mirror.words[start..start + cells])
                                 .copied()
                                 .collect();
                             (span.column.name.to_string(), words)
@@ -135,11 +123,9 @@ impl World {
                         )
                     })?;
                 let cells = record.rows * span.words as usize;
-                (0..span.outer as usize)
-                    .flat_map(|outer| (0..span.inner as usize).map(move |inner| [outer, inner]))
+                span.starts(mirror.stride)
                     .enumerate()
-                    .for_each(|(key, keys)| {
-                        let start = span.word(mirror.stride, 0, keys);
+                    .for_each(|(key, start)| {
                         mirror.words[start..start + cells]
                             .copy_from_slice(&words[key * cells..(key + 1) * cells]);
                     });

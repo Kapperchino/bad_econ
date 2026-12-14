@@ -9,6 +9,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::Result;
+    use bad_econ_economy::scratch::ScratchRegion;
 
     use bad_econ_compute::system::Tiling;
     use bad_econ_domain::{Experiment, Market, Scenario};
@@ -94,10 +95,10 @@ pub(crate) mod tests {
                     proposals[base + ProposalLayout::ACTOR] = peer as u32;
                     proposals[base + ProposalLayout::QUANTITY_LOW] = amount as u32;
                     proposals[base + ProposalLayout::QUANTITY_HIGH] = (amount >> 32) as u32;
-                    scratch[actor] = peer as u32;
-                    scratch[count + actor] = actor as u32;
+                    scratch[ScratchRegion::Peers.start(count) + actor] = peer as u32;
+                    scratch[ScratchRegion::Buyers.start(count) + actor] = actor as u32;
                 }
-                scratch[6 * count] = case.amounts.len() as u32;
+                scratch[ScratchRegion::RangeLengths.start(count)] = case.amounts.len() as u32;
                 let mut control = vec![0; actual.world.economy.control.meta.num_elements()];
                 control[CONSTRUCTED_EVENTS_WORD] = case.amounts.len() as u32;
                 control[RANGE_SLOTS_WORD] = 1;

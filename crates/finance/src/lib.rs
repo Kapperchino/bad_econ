@@ -1,6 +1,4 @@
 use bad_econ_core::schedule::{HostStage, Schedule};
-use bad_econ_domain::enumerated;
-use bad_econ_domain::{Phase, ledger::Decision};
 use bad_econ_world::host::EconomyHost;
 use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem, Trace, Turn, hosted_stage};
 mod bank;
@@ -21,7 +19,13 @@ pub use bad_econ_compute::{
     },
     system::{AsBufferArg, ITEM, Tiling},
 };
-use bad_econ_domain::{Identity, codes::word_codes, finance::*, ledger::Coordinate};
+use bad_econ_domain::{
+    Identity, Phase,
+    codes::word_codes,
+    enumerated,
+    finance::*,
+    ledger::{Coordinate, Decision, TickLayout},
+};
 use bank::{
     BankAuditInput, BankAuditInputLaunch, CreditInput, CreditInputLaunch, PortfolioLaunch,
     audit_banks, collect_loans, issue_loans,
@@ -70,23 +74,23 @@ word_layout!(BankMeta {
 word_layout!(LoanMeta {
     state: u32 => STATE,
     cash: u32 => CASH,
-    requested: bad_econ_domain::ledger::TickLayout => REQUESTED,
-    target_cash: bad_econ_domain::ledger::TickLayout => TARGET_CASH,
+    requested: TickLayout => REQUESTED,
+    target_cash: TickLayout => TARGET_CASH,
     first_day: u32 => FIRST_DAY,
     term: u32 => TERM,
     daily_rate: u32 => DAILY_RATE,
-    surplus: bad_econ_domain::ledger::TickLayout => SURPLUS,
-    debt_service: bad_econ_domain::ledger::TickLayout => DEBT_SERVICE,
+    surplus: TickLayout => SURPLUS,
+    debt_service: TickLayout => DEBT_SERVICE,
     service_fraction: u32 => SERVICE_FRACTION,
     advance: u32 => ADVANCE,
-    collateral: bad_econ_domain::ledger::TickLayout => COLLATERAL,
-    secured: bad_econ_domain::ledger::TickLayout => SECURED,
+    collateral: TickLayout => COLLATERAL,
+    secured: TickLayout => SECURED,
     consent: u32 => CONSENT,
 });
 
 word_layout!(SupportMeta {
     cash: u32 => CASH,
-    target: bad_econ_domain::ledger::TickLayout => TARGET,
+    target: TickLayout => TARGET,
     consent: u32 => CONSENT,
 });
 
@@ -94,33 +98,6 @@ word_layout!(PhaseOutcome {
     faults: u32 => FAULTS,
     events: u32 => EVENTS,
 });
-
-struct PhaseTally {
-    faults: u32,
-    events: usize,
-}
-
-impl PhaseTally {
-    fn read(device: &Device, outcomes: &CubeTensor, items: usize) -> Result<Self> {
-        Ok(device
-            .read_range(outcomes, 0, items * PhaseOutcome::WORDS)?
-            .chunks_exact(PhaseOutcome::WORDS)
-            .fold(
-                Self {
-                    faults: 0,
-                    events: 0,
-                },
-                |tally, outcome| Self {
-                    faults: tally.faults | outcome[PhaseOutcome::FAULTS],
-                    events: tally.events + outcome[PhaseOutcome::EVENTS] as usize,
-                },
-            ))
-    }
-
-    fn faults(&self) -> Result<()> {
-        FaultFlags::new(self.faults)?.into_result()
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FinanceStage {
@@ -139,11 +116,11 @@ enum LoanDecision {
 }
 
 impl LoanDecision {
-    fn event(self) -> Option<bad_econ_domain::ledger::Decision> {
+    fn event(self) -> Option<Decision> {
         match self {
             Self::NoEvent => None,
-            Self::Accepted => Some(bad_econ_domain::ledger::Decision::Accepted),
-            Self::Rejected => Some(bad_econ_domain::ledger::Decision::Rejected),
+            Self::Accepted => Some(Decision::Accepted),
+            Self::Rejected => Some(Decision::Rejected),
         }
     }
 }
@@ -174,8 +151,6 @@ pub struct FinanceRuntime {
     output: CubeTensor,
     outcomes: CubeTensor,
     decisions: CubeTensor,
-    bank_count: usize,
-    loan_count: usize,
     layout: FinanceLayout,
 }
 
@@ -223,16 +198,11 @@ impl FinanceRuntime {
             .iter()
             .enumerate()
             .map(|(index, bank)| {
-                let first = admitted
-                    .loans
-                    .partition_point(|loan| loan.bank < bank.identity);
-                let end = admitted
-                    .loans
-                    .partition_point(|loan| loan.bank <= bank.identity);
+                let loans = admitted.loans_of(bank.identity);
                 BankMeta {
                     state: layout.banks + index as u32,
-                    first_loan: first as u32,
-                    loan_count: (end - first) as u32,
+                    first_loan: loans.start as u32,
+                    loan_count: loans.len() as u32,
                     minimum_capital: bank.minimum_capital,
                     risk_weight: bank.risk_weight,
                 }
@@ -293,8 +263,6 @@ impl FinanceRuntime {
                     * PhaseOutcome::WORDS,
             ),
             decisions: device.empty(loans.len().max(1)),
-            bank_count: banks.len(),
-            loan_count: loans.len(),
             layout,
             support,
         })
@@ -311,8 +279,8 @@ impl FinanceRuntime {
             banks: self.banks.buffer_arg(),
             loans: self.loans.buffer_arg(),
             outcomes: self.outcomes.buffer_arg(),
-            count: self.bank_count as u32,
-            loan_count: self.loan_count as u32,
+            count: self.layout.bank_count() as u32,
+            loan_count: self.layout.loan_count() as u32,
         }
     }
 
@@ -326,7 +294,7 @@ impl FinanceRuntime {
     pub fn phase(&self, host: &EconomyHost<'_>, stage: FinanceStage) -> Result<usize> {
         self.check_state(host.economy().state)?;
         let device = host.device();
-        let tiling = Tiling::over(ITEM, self.bank_count, device.workgroup());
+        let tiling = Tiling::over(ITEM, self.layout.bank_count(), device.workgroup());
         match stage {
             FinanceStage::Opening => {
                 host.dispatch::<_, CreditInput>(collect_loans, tiling, |_| self.credit())
@@ -341,9 +309,19 @@ impl FinanceRuntime {
                 })
             }
         }
-        let tally = PhaseTally::read(device, &self.outcomes, self.bank_count)?;
-        tally.faults()?;
-        Ok(tally.events)
+        self.events(device, self.layout.bank_count())
+    }
+
+    fn events(&self, device: &Device, items: usize) -> Result<usize> {
+        let words = device.read_range(&self.outcomes, 0, items * PhaseOutcome::WORDS)?;
+        let outcomes = words.chunks_exact(PhaseOutcome::WORDS);
+        let faults = outcomes
+            .clone()
+            .fold(0, |faults, outcome| faults | outcome[PhaseOutcome::FAULTS]);
+        FaultFlags::new(faults)?.into_result()?;
+        Ok(outcomes
+            .map(|outcome| outcome[PhaseOutcome::EVENTS] as usize)
+            .sum())
     }
 
     pub fn support(&self, host: &EconomyHost<'_>) -> Result<usize> {
@@ -380,8 +358,7 @@ impl FinanceRuntime {
                 treasury: self.layout.treasury,
             },
         );
-        let tally = PhaseTally::read(device, &self.outcomes, groups)?;
-        tally.faults()?;
+        let events = self.events(device, groups)?;
         host.dispatch::<_, SupportPostInput>(
             post_support,
             Tiling::over(ITEM, count + 1, workgroup),
@@ -392,7 +369,7 @@ impl FinanceRuntime {
                 treasury: self.layout.treasury,
             },
         );
-        Ok(tally.events)
+        Ok(events)
     }
 
     fn scan(&self, host: &EconomyHost<'_>, plan: &scan::Scan) -> Result<&CubeTensor> {
@@ -405,7 +382,7 @@ impl FinanceRuntime {
         let device = host.device();
         let state = host.economy().state;
         let totals = self.scan(host, &self.bank_scan)?;
-        let total = |channel: BankTotal| match self.bank_count {
+        let total = |channel: BankTotal| match self.layout.bank_count() {
             0 => Ok(0),
             count => read_tick(device, totals, channel as usize * count + count - 1),
         };
@@ -430,8 +407,8 @@ impl FinanceRuntime {
         })
     }
 
-    pub fn decisions(&self, device: &Device) -> Result<Vec<bad_econ_domain::ledger::Decision>> {
-        match self.loan_count {
+    pub fn decisions(&self, device: &Device) -> Result<Vec<Decision>> {
+        match self.layout.loan_count() {
             0 => Ok(Vec::new()),
             count => device
                 .read_range(&self.decisions, 0, count)?

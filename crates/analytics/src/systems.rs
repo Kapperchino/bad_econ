@@ -51,14 +51,31 @@ pub(super) fn launch_rescaling(
 #[system(raw)]
 pub(super) fn rescale_vector(input: Config<RescaleTiles>, space: &Partitioning) {
     let mut input = input.value;
-    let values = input.values.tile_mut(space);
-    let overflow = input.overflow.tile_mut(space);
+    rescale_cells(
+        &mut input.values,
+        &mut input.overflow,
+        input.scale,
+        input.count,
+        space,
+    );
+}
+
+#[cube]
+pub(super) fn rescale_cells(
+    values: &mut TileTensor<'static>,
+    overflow: &mut TileTensor<'static>,
+    scale: f32,
+    count: u32,
+    space: &Partitioning,
+) {
+    let values = values.tile_mut(space);
+    let overflow = overflow.tile_mut(space);
     for group in space {
         for unit in &group {
-            if (unit.origin(ITEM) as u32) < input.count {
+            if (unit.origin(ITEM) as u32) < count {
                 let range = RangeCheck::of(overflow.at(&unit));
                 let value = IntervalCell::of(&values.at(&unit)).read();
-                IntervalCellMut::of(values.at(&unit)).store(value.divided(input.scale, &range));
+                IntervalCellMut::of(values.at(&unit)).store(value.divided(scale, &range));
             }
         }
     }

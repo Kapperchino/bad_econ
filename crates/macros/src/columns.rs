@@ -1,7 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Attribute, Expr, Field, GenericArgument, Ident, PathArguments, Result, Type, TypePath,
+    Attribute, Expr, Field, GenericArgument, Ident, Path, PathArguments, Result, Type, TypePath,
     parse_quote, spanned::Spanned,
 };
 
@@ -55,27 +55,37 @@ fn generic<'a>(ty: &'a Type, name: &str) -> Option<Vec<&'a Type>> {
     }
 }
 
+pub fn argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
+    generic(ty, name).and_then(|arguments| arguments.first().copied())
+}
+
 pub fn value_type(ty: &Type) -> Type {
-    generic(ty, "Option")
-        .and_then(|inner| inner.first().copied())
-        .and_then(|inner| generic(inner, "Ref"))
-        .and_then(|target| target.first().copied())
+    argument(ty, "Option")
+        .and_then(|inner| argument(inner, "Ref"))
         .map_or_else(
             || ty.clone(),
             |target| parse_quote!(::bad_econ_core::table::Link<#target>),
         )
 }
 
-pub fn is_named(ty: &Type, name: &str) -> bool {
-    matches!(ty, Type::Path(TypePath { path, .. })
-        if path.segments.last().is_some_and(|segment| segment.ident == name))
+pub fn path_name(path: &Path) -> String {
+    path.segments
+        .last()
+        .map(|segment| segment.ident.to_string())
+        .unwrap_or_default()
+}
+
+pub fn type_name(ty: &Type) -> String {
+    match ty {
+        Type::Path(TypePath { path, .. }) => path_name(path),
+        _ => String::new(),
+    }
 }
 
 pub fn link_target(ty: &Type) -> Option<&Type> {
     ["Link", "Ref"]
         .into_iter()
-        .find_map(|name| generic(ty, name))
-        .and_then(|target| target.first().copied())
+        .find_map(|name| argument(ty, name))
 }
 
 fn attribute<T: syn::parse::Parse>(attributes: &[Attribute], name: &str) -> Result<Option<T>> {
@@ -113,9 +123,9 @@ impl ColumnField {
         let underflow = attribute::<Type>(&field.attrs, "underflow")?
             .unwrap_or_else(|| parse_quote!(::bad_econ_core::fault::ArithmeticUnderflow));
         let removal = attribute::<Expr>(&field.attrs, "removed")?;
-        let arithmetic = match is_named(&value, "Ticks") {
-            true => Arithmetic::Checked,
-            false => Arithmetic::Plain,
+        let arithmetic = match type_name(&value).as_str() {
+            "Ticks" => Arithmetic::Checked,
+            _ => Arithmetic::Plain,
         };
         let opening = match field
             .attrs

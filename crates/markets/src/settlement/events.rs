@@ -30,10 +30,7 @@ impl<'a> EventBuilder<'a> {
                 );
             }
         }
-        EventBuilder::<'a> {
-            bundles,
-            position,
-        }
+        EventBuilder::<'a> { bundles, position }
     }
     fn leg(&mut self, leg: KernelLeg) {
         let base = self.position;
@@ -186,7 +183,9 @@ pub fn construct(
                     );
                     let mut total_used = zero;
                     for input in 0u32..INPUT_SLOTS {
-                        let good = economy.ledger.number_at(input_good_field(config, input), other);
+                        let good = economy
+                            .ledger
+                            .number_at(input_good_field(config, input), other);
                         if good > 0 {
                             let amount =
                                 times(economy.ledger.value(Field::InputTicks, other), shifts)
@@ -206,7 +205,12 @@ pub fn construct(
                             total_used = plus(total_used, amount).record(control);
                         }
                     }
-                    event.transfer(LedgerField::of(config, Field::Used), other, zero, total_used);
+                    event.transfer(
+                        LedgerField::of(config, Field::Used),
+                        other,
+                        zero,
+                        total_used,
+                    );
                 }
                 MarketFlag::Payroll => {
                     let mut net = quantity;
@@ -246,7 +250,12 @@ pub fn construct(
                             minus(after.charge, before.charge),
                         );
                     }
-                    event.transfer(LedgerField::of(config, Field::Escrow), other, quantity, zero);
+                    event.transfer(
+                        LedgerField::of(config, Field::Escrow),
+                        other,
+                        quantity,
+                        zero,
+                    );
                     event.transfer(LedgerField::of(config, Field::Due), actor, quantity, zero);
                     event.transfer(LedgerField::of(config, Field::Cash), actor, zero, net);
                     event.guarded(
@@ -263,10 +272,25 @@ pub fn construct(
                     let cost = times(quantity, price).record(control);
                     event.transfer(LedgerField::of(config, Field::Cash), actor, cost, zero);
                     event.transfer(LedgerField::of(config, Field::Cash), other, zero, cost);
-                    event.transfer(LedgerField::of(config, Field::Pipeline), other, quantity, zero);
-                    event.transfer(LedgerField::of(config, Field::Construction), actor, zero, quantity);
+                    event.transfer(
+                        LedgerField::of(config, Field::Pipeline),
+                        other,
+                        quantity,
+                        zero,
+                    );
+                    event.transfer(
+                        LedgerField::of(config, Field::Construction),
+                        actor,
+                        zero,
+                        quantity,
+                    );
                     event.transfer(LedgerField::of(config, Field::Sales), other, zero, quantity);
-                    event.transfer(LedgerField::of(config, Field::Purchased), actor, zero, quantity);
+                    event.transfer(
+                        LedgerField::of(config, Field::Purchased),
+                        actor,
+                        zero,
+                        quantity,
+                    );
                     if economy.actors.kind(actor).produces(Good::Housing) {
                         event.transfer(
                             LedgerField::of(config, Field::FirstInputCost),

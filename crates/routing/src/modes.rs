@@ -1,6 +1,5 @@
 use anyhow::Result;
 use bad_econ_cartage::{Roads, rate};
-use bad_econ_compute::storage::codes::max_word;
 use bad_econ_domain::Scenario;
 use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
@@ -8,8 +7,8 @@ use bad_econ_freight::Railways;
 use bad_econ_world::configuration::Configuration;
 use bad_econ_world::firms::ShiftBudget;
 use bad_econ_world::transport::{
-    BookingPlan, BookingProgress, BookingStorage, Delivery, NetworkActivity, Route, TradeBooking,
-    TradeSession, TransportMode, TransportRuntime, TransportStage, travel_days,
+    BookingPlan, BookingStorage, Delivery, NetworkActivity, Route, TradeBooking, TradeSession,
+    TransportMode, TransportRuntime, TransportStage, travel_days,
 };
 use bad_econ_world::world::World;
 use bad_econ_world::*;
@@ -27,23 +26,11 @@ impl<A: TransportMode, B: TransportMode> TransportMode for Both<A, B> {
         A::networked(config) || B::networked(config)
     }
 
-    fn access(config: &EconomyConfig, actor: u32) -> u32 {
-        min(reachable::<A>(config, actor), reachable::<B>(config, actor))
-    }
-
-    fn bound_days(config: &EconomyConfig, access: u32) -> u32 {
-        min(bounded::<A>(config, access), bounded::<B>(config, access))
-    }
-
     fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route {
         let mut best = Route::road(travel_days(delivery.trip, config.shipment_speed));
         consider::<A>(config, delivery, &mut best);
         consider::<B>(config, delivery, &mut best);
         best
-    }
-
-    fn may_book(config: &EconomyConfig, delivery: &Delivery) -> bool {
-        bookable::<A>(config, delivery) || bookable::<B>(config, delivery)
     }
 
     fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> Ticks {
@@ -110,9 +97,9 @@ where
         B::book(world, trade)
     }
 
-    fn finish(world: &mut World, trade: &TradeBooking<'_>) -> Result<BookingProgress> {
-        let first = A::finish(world, trade)?;
-        Ok(first.either(B::finish(world, trade)?))
+    fn finish(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
+        A::finish(world, trade)?;
+        B::finish(world, trade)
     }
 
     fn storage(config: &Configuration) -> BookingStorage {
@@ -130,33 +117,6 @@ where
 }
 
 #[cube]
-fn reachable<M: TransportMode>(config: &EconomyConfig, actor: u32) -> u32 {
-    let mut access = max_word();
-    if M::networked(config) {
-        access = M::access(config, actor);
-    }
-    access
-}
-
-#[cube]
-fn bounded<M: TransportMode>(config: &EconomyConfig, access: u32) -> u32 {
-    let mut days = max_word();
-    if M::networked(config) {
-        days = M::bound_days(config, access);
-    }
-    days
-}
-
-#[cube]
-fn bookable<M: TransportMode>(config: &EconomyConfig, delivery: &Delivery) -> bool {
-    let mut booked = false;
-    if M::networked(config) {
-        booked = M::may_book(config, delivery);
-    }
-    booked
-}
-
-#[cube]
 fn consider<M: TransportMode>(config: &EconomyConfig, delivery: &Delivery, best: &mut Route) {
     if M::networked(config) {
         let offer = M::offer(config, delivery);
@@ -168,30 +128,8 @@ fn consider<M: TransportMode>(config: &EconomyConfig, delivery: &Delivery, best:
 }
 
 #[cube]
-pub fn networked(config: &EconomyConfig) -> bool {
-    Modes::networked(config)
-}
-
-#[cube]
-pub fn access(config: &EconomyConfig, actor: u32) -> u32 {
-    Modes::access(config, actor)
-}
-
-#[cube]
-pub fn network_days(config: &EconomyConfig, access: u32) -> u32 {
-    Modes::bound_days(config, access)
-}
-
-#[cube]
 pub fn route(config: &EconomyConfig, delivery: &Delivery) -> Route {
-    let mut best = Route::road(travel_days(delivery.trip, config.shipment_speed));
-    consider::<Modes>(config, delivery, &mut best);
-    best
-}
-
-#[cube]
-pub fn may_book(config: &EconomyConfig, delivery: &Delivery) -> bool {
-    bookable::<Modes>(config, delivery)
+    Modes::offer(config, delivery)
 }
 
 #[cube]

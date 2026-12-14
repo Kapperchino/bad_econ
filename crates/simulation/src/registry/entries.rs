@@ -1,7 +1,6 @@
 use super::growth::StateStride;
 use super::request::{Request, RequestWord};
-use super::settlement::{SettlementBatch, SettlementNeed};
-use super::staging::{StagedRows, Staging, Transfer, transfer};
+use super::staging::{StagedRows, Transfer, transfer};
 use super::*;
 use bad_econ_compute::storage::layout::{TICK_WORDS, encode};
 use bad_econ_compute::system::{Partitioning, Tiling};
@@ -9,16 +8,15 @@ use bad_econ_core::{
     system,
     system::{Config, dispatch},
 };
-use bad_econ_domain::Row;
-use bad_econ_economy::buffers::state_capacity;
+use bad_econ_domain::{
+    BASE_FIELDS, NextIdentity, Row,
+    enterprise::{CommercialNetworks, EnterpriseModel},
+};
+use bad_econ_economy::{buffers::state_capacity, registry::HouseholdFormation};
 use cubecl::tile::TileTensor;
 use std::collections::BTreeSet;
 
-pub(crate) fn registry_stride(
-    scenario: &Scenario,
-    actors: &bad_econ_domain::ActorRows,
-    spare_bytes: u64,
-) -> usize {
+pub(crate) fn registry_stride(scenario: &Scenario, actors: &ActorRows, spare_bytes: u64) -> usize {
     let count = actors.len();
     let row_words = scenario.fields() * TICK_WORDS;
     let spare_rows = spare_bytes / (row_words * size_of::<u32>() * 2) as u64;
@@ -45,30 +43,18 @@ pub(crate) struct EntryRequests {
 
 impl EntryRequests {
     pub fn new(scenario: &Scenario, actors: usize, requests: &[PendingRecord]) -> Option<Self> {
-        let entries = requests
+        let (entries, transitions) = requests
             .iter()
             .copied()
-            .filter(|record| Self::is_entry(record.request))
-            .collect::<Vec<_>>();
-        let sources = entries.iter().all(|record| match record.request.decode() {
+            .partition::<Vec<_>, _>(|record| Self::is_entry(record.request));
+        let sourced = entries.iter().all(|record| match record.request.decode() {
             Request::SourcedEntry(source) => source < actors,
             _ => true,
         });
-        match (
-            scenario.config().finance.as_ref(),
-            entries.is_empty(),
-            sources,
-        ) {
-            (None, false, true) => Some(Self {
-                transitions: requests
-                    .iter()
-                    .copied()
-                    .filter(|record| !Self::is_entry(record.request))
-                    .collect(),
-                entries,
-            }),
-            _ => None,
-        }
+        (scenario.config().finance.is_none() && !entries.is_empty() && sourced).then_some(Self {
+            transitions,
+            entries,
+        })
     }
 
     fn is_entry(request: RequestWord) -> bool {
@@ -91,41 +77,42 @@ impl EntryGrowth {
         migrations: &MigrationRegistry,
         requests: &[PendingRecord],
     ) -> Result<Option<Self>> {
-        EntryRequests::new(scenario, metadata.actors.len(), requests)
-            .map(|requests| {
-                RegistryPlan::new(
-                    scenario,
-                    metadata,
-                    migrations,
-                    &requests.transitions,
-                    requests.entries.len(),
-                )
-                .map(|plan| plan.map(|plan| Self { requests, plan }))
-            })
-            .transpose()
-            .map(Option::flatten)
+        match EntryRequests::new(scenario, metadata.actors.len(), requests) {
+            Some(requests) => Ok(RegistryPlan::new(
+                scenario,
+                metadata,
+                migrations,
+                &requests.transitions,
+                requests.entries.len(),
+            )?
+            .map(|plan| Self { requests, plan })),
+            None => Ok(None),
+        }
     }
 }
 
 pub(crate) struct EntryBatch {
     pub metadata: State,
-    pub formations: Vec<bad_econ_economy::registry::HouseholdFormation>,
+    pub formations: Vec<HouseholdFormation>,
     pub brokers: Vec<u32>,
-    indices: CubeTensor,
+    pub indices: CubeTensor,
     values: CubeTensor,
 }
 
 impl EntryBatch {
     pub fn new(
-        device: &Device,
-        scenario: &Scenario,
-        metadata: &State,
-        state: &CubeTensor,
-        shape: LedgerShape,
+        source: RegistrySource<'_>,
         entries: &EntryRequests,
         plan: &mut RegistryPlan,
-        next_identity: bad_econ_domain::NextIdentity,
+        next_identity: NextIdentity,
     ) -> Result<Self> {
+        let RegistrySource {
+            device,
+            scenario,
+            metadata,
+            state,
+            shape,
+        } = source;
         let selected = entries
             .entries
             .iter()
@@ -139,8 +126,7 @@ impl EntryBatch {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let fields = bad_econ_domain::BASE_FIELDS;
-        let staged = StagedRows::new(device, shape, &selected, Staging::Entry)?;
+        let staged = StagedRows::new(device, shape, &selected, "entry staging", BASE_FIELDS)?;
         let gathered = staged.read_entry(device, state)?;
         let owner_row = |record: &PendingRecord| {
             selected
@@ -149,9 +135,7 @@ impl EntryBatch {
         };
         let mut compact = State {
             next_identity,
-            research: metadata.research.clone(),
-            people: metadata.people.clone(),
-            ..super::staged_state(
+            ..staged_state(
                 metadata,
                 selected
                     .iter()
@@ -183,7 +167,7 @@ impl EntryBatch {
         let formations =
             bad_econ_enterprise::form_households(&mut compact, scenario, &compact_requests)?
                 .into_iter()
-                .map(|formation| bad_econ_economy::registry::HouseholdFormation {
+                .map(|formation| HouseholdFormation {
                     parent: selected[formation.parent],
                     household: before + formation.household - selected.len(),
                     person: formation.person,
@@ -191,9 +175,9 @@ impl EntryBatch {
                 .collect::<Vec<_>>();
         plan.migrations
             .extend_households(&metadata.actors, &formations);
-        let prepared_actors = match SettlementBatch::need(&entries.transitions) {
-            SettlementNeed::Required => None,
-            SettlementNeed::Absent => plan.actors.take(),
+        let prepared_actors = match SettlementBatch::required(&entries.transitions) {
+            true => None,
+            false => plan.actors.take(),
         };
         let mut actors = prepared_actors.unwrap_or_else(|| {
             metadata
@@ -206,8 +190,6 @@ impl EntryBatch {
         }));
         let grown = State {
             next_identity: compact.next_identity,
-            research: metadata.research.clone(),
-            people: metadata.people.clone(),
             ownership: metadata
                 .ownership
                 .iter()
@@ -215,7 +197,7 @@ impl EntryBatch {
                 .cloned()
                 .collect(),
             companies: metadata.companies.clone(),
-            ..super::staged_state(metadata, actors, metadata.values.clone())
+            ..staged_state(metadata, actors, Vec::new())
         };
         let owners = entries.entries.iter().map(owner_row);
         let patches = owners
@@ -239,7 +221,7 @@ impl EntryBatch {
             .collect::<Vec<_>>();
         let compact_values = &compact.values;
         let compact_count = compact.actors.len();
-        let values = (0..fields)
+        let values = (0..BASE_FIELDS)
             .flat_map(|field| {
                 patches
                     .iter()
@@ -251,10 +233,9 @@ impl EntryBatch {
                 .filter(|&i| {
                     matches!(
                         scenario.config().commercial_networks,
-                        bad_econ_domain::enterprise::CommercialNetworks::Information
-                            | bad_econ_domain::enterprise::CommercialNetworks::Enabled
+                        CommercialNetworks::Information | CommercialNetworks::Enabled
                     ) && compact.get(Field::EnterpriseModel, i)
-                        == bad_econ_domain::enterprise::EnterpriseModel::Distributor as u64
+                        == EnterpriseModel::Distributor as u64
                 })
                 .map(|i| global_actor(i) as u32)
                 .collect(),
@@ -263,10 +244,6 @@ impl EntryBatch {
             indices: device.tensor(&indices),
             values: device.tensor(bytemuck::cast_slice(&encode(&values))),
         })
-    }
-
-    pub fn indices(&self) -> &CubeTensor {
-        &self.indices
     }
 
     pub(super) fn grow(
@@ -306,17 +283,17 @@ struct StateGrowth<'a> {
 
 impl StateGrowth<'_> {
     fn launch(&self, device: &Device) -> CubeTensor {
-        let words = self.target.words();
-        let grown = device.state_buffer(words);
-        let previous = self.previous.meta.num_elements();
+        let grown = device.state_buffer(self.target.words());
         dispatch::<_, GrowFieldsInput>(
             device,
             grow_fields,
-            Tiling::over(ITEM, self.target.stride, device.workgroup())
-                .axis(WORD, previous.max(words)),
+            over_words(
+                Tiling::over(ITEM, self.target.stride, device.workgroup()),
+                [self.previous, &grown],
+            ),
             |binder| GrowFieldsInputLaunch {
-                source: binder.bind(self.previous, &[WORD], &[previous]),
-                target: binder.bind(&grown, &[WORD], &[words]),
+                source: bind_words(binder, self.previous),
+                target: bind_words(binder, &grown),
                 before: self.source.launch(),
                 after: self.target.launch(),
                 fields: self.target.fields as u32,

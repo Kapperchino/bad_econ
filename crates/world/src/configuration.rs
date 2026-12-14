@@ -6,14 +6,11 @@ use crate::commerce::{
     directory::BrokerDirectory,
 };
 use crate::fatigue::FatigueConfig;
-use crate::field::LedgerField;
-use crate::regions;
 use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
 use crate::transport::{Transport, TransportNetworks, TransportTables};
 use crate::{
     bargaining::BargainingConfig,
     recovery::CopyDirection,
-    spatial::SpatialSegments,
     towns::{TownIndex, TownMap},
 };
 use bad_econ_compute::capabilities::{Backend, PlaneProfile};
@@ -26,6 +23,7 @@ use bad_econ_compute::{
 };
 use bad_econ_domain::{
     ActorKind, ActorRows, Economy, Good, MillModel, RetailAccount, Scenario, State, StoreNetwork,
+    arithmetic::PRICE_TABLE,
     calendar::{self, DAYS_PER_YEAR, Weather},
     commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS},
     enterprise::{CommercialNetworks, HouseholdProduction},
@@ -39,9 +37,7 @@ use cubecl::prelude::*;
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const CONSTRUCTION_QUOTE_WORD: usize = Good::COUNT;
 const OPENING_PRICE_WORDS: usize = (CONSTRUCTION_QUOTE_WORD + 1).next_multiple_of(4);
-pub const CHECKOUT_BATCH_ROUNDS: usize = 4;
-pub const CHECKOUT_CLOCK_START: usize = MarketClockLayout::END;
-pub const HARVEST_CALENDAR_START: usize = CHECKOUT_CLOCK_START + 1 + CHECKOUT_BATCH_ROUNDS;
+pub const HARVEST_CALENDAR_START: usize = MarketClockLayout::END;
 
 #[macro_export]
 macro_rules! scalar_launch {
@@ -69,6 +65,8 @@ macro_rules! launch_copy {
         $launch { $($field: $source.$field,)* $($custom: $value,)* }
     };
 }
+
+pub(crate) use launch_copy;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum HouseholdMembers {
@@ -436,10 +434,6 @@ impl MarketTables {
 
 #[cube]
 impl EconomyConfig {
-    pub fn query_members(&self) -> u32 {
-        SpatialSegments::new(self.spatial_side * self.spatial_side, self.actors).query_members()
-    }
-
     pub fn shape(&self) -> StoredShape {
         StoredShape {
             stride: self.state_stride,
@@ -452,14 +446,6 @@ impl EconomyConfig {
 
     pub fn brokerages(&self) -> u32 {
         self.fields - self.firm_tail - comptime!(RetailAccount::FIELDS as u32)
-    }
-
-    pub fn delivery_column(&self, good_index: u32, slot: u32) -> LedgerField {
-        LedgerField::shipment(self, good_index, slot)
-    }
-
-    pub fn waiting_column(&self, good_index: u32, slot: u32) -> LedgerField {
-        LedgerField::awaiting(self, good_index, slot)
     }
 }
 
@@ -590,15 +576,6 @@ impl Configuration {
         }
     }
 
-    #[cfg(any(test, feature = "testing"))]
-    pub fn portfolio_buffer(&self, direction: CopyDirection) -> Option<CubeTensor> {
-        let layout = PortfolioLayout {
-            firms: (self.actors - self.first_firm) as usize,
-        };
-        self.commercial_buffer(direction)
-            .map(|buffer| tensor::word_slice(&buffer, 0, layout.firm_words()))
-    }
-
     pub fn commercial_buffer(&self, direction: CopyDirection) -> Option<CubeTensor> {
         let size = self.portfolios.meta.num_elements() / 2;
         (size > 0).then(|| {
@@ -698,35 +675,16 @@ impl Configuration {
     }
 
     pub fn price_table_words(scenario: &Scenario, firms: usize) -> usize {
-        let config = scenario.config();
-        regions::TRIP_FARES
-            + regions::fare_words(config.search_radius)
-            + regions::quote_words(firms)
-            + exchange::words(
-                config.commercial_networks,
-                firms,
-                scenario.population_rows(),
-            )
+        PRICE_TABLE.len() + exchange::shortage_words(scenario.config().commercial_networks, firms)
     }
 
-    pub fn market_table_words(actors: usize, firms: usize) -> usize {
-        MAILBOX_START + 2 * actors + regions::words(firms)
+    pub fn market_table_words(actors: usize) -> usize {
+        MAILBOX_START + 2 * actors
     }
 
     fn price_buffer(device: &Device, scenario: &Scenario, firms: usize) -> CubeTensor {
-        let config = scenario.config();
-        let prices = regions::price_table(config);
-        let exchange = exchange::words(
-            config.commercial_networks,
-            firms,
-            scenario.population_rows(),
-        );
-        let start = prices.len() + regions::quote_words(firms);
         let table = device.empty(Self::price_table_words(scenario, firms));
-        device.write(&table, &prices);
-        if exchange > 0 {
-            device.fill(&tensor::word_slice(&table, start, exchange), u32::MAX);
-        }
+        device.write(&table, &PRICE_TABLE);
         table
     }
 
@@ -765,7 +723,7 @@ impl Configuration {
                     state,
                     firms,
                 ),
-                broker_table: directory.buffer(device, scenario.population_rows(), firms),
+                broker_table: directory.buffer(device),
                 broker_directory: directory,
                 towns: TownIndex::new(device, TownMap::of(scenario.config().map_size, state)),
             },
@@ -881,13 +839,8 @@ impl Configuration {
         let firms = state.actors.len() - scenario.population_rows();
         let old_firms = (self.actors - self.first_firm) as usize;
         let config = scenario.config();
-        let same_firm_blocks = exchange::padded_firms(firms) == exchange::padded_firms(old_firms);
-        let same_households = self.first_firm as usize == scenario.population_rows();
-        let same_prices = self.map_size == config.map_size
-            && self.search_radius == config.search_radius
-            && self.shipment_speed == config.shipment_speed
-            && self.starting_wage == config.wage
-            && self.commercial_networks == config.commercial_networks;
+        let same_shortages = exchange::shortage_words(config.commercial_networks, firms)
+            == exchange::shortage_words(self.commercial_networks, old_firms);
         Self::from_tables(
             device,
             scenario,
@@ -898,7 +851,7 @@ impl Configuration {
                 modes: self.modes,
                 cartage,
                 market_opening: self.market_opening.clone(),
-                price_table: match same_prices && same_firm_blocks && same_households {
+                price_table: match same_shortages {
                     true => self.price_table.clone(),
                     false => Self::price_buffer(device, scenario, firms),
                 },
@@ -911,9 +864,9 @@ impl Configuration {
                     ),
                     scenario.population_rows(),
                 ),
-                broker_table: match same_firm_blocks && directory == self.broker_directory {
+                broker_table: match directory == self.broker_directory {
                     true => self.broker_table.clone(),
-                    false => directory.buffer(device, scenario.population_rows(), firms),
+                    false => directory.buffer(device),
                 },
                 broker_directory: directory,
                 towns: self.towns.clone(),
@@ -921,17 +874,12 @@ impl Configuration {
         )
     }
 
-    pub fn relocate_brokers(&mut self, device: &Device, scenario: &Scenario, state: &State) {
+    pub fn relocate_brokers(&mut self, device: &Device, state: &State) {
         let directory = self
             .broker_directory
             .updated(&state.actors, self.map_size, &[]);
         if directory != self.broker_directory {
-            directory.write_members(
-                device,
-                &self.broker_table,
-                scenario.population_rows(),
-                state.actors.len() - scenario.population_rows(),
-            );
+            self.broker_table = directory.buffer(device);
             self.broker_directory = directory;
         }
     }
@@ -1084,12 +1032,8 @@ impl Configuration {
                 let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
                 prefix.resize(HARVEST_CALENDAR_START, 0);
                 prefix.extend(harvest_calendar);
-                let base = prefix.len() + 2 * state.actors.len();
-                let firms = state.actors.len() - scenario.population_rows();
-                let table = device.empty(Self::market_table_words(state.actors.len(), firms));
-                prefix.resize(base + regions::REGIONAL_ASKS, 0);
-                device.write(&table, &prefix);
-                table
+                prefix.resize(Self::market_table_words(state.actors.len()), 0);
+                device.tensor(&prefix)
             },
             work_cap: config.work_cap,
             reserved_minutes: config.reserved_minutes,

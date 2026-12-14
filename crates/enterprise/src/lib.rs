@@ -27,7 +27,7 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::codes::{KernelActorKind, code_word};
 use bad_econ_compute::{
     storage::words::*,
-    system::{AsBufferArg, Binder, ITEMS, Members, Tiling, word_count},
+    system::{AsBufferArg, Binder, ITEM, ITEMS, Members, RECORD_WORD, Tiling, word_count},
 };
 use bad_econ_domain::{
     ActorKind, Field, Good, MOVING_FARE,
@@ -47,8 +47,6 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 const ENTRY_CAPITAL: u32 = 10_000;
-use bad_econ_compute::system::{ITEM, RECORD_WORD};
-
 const FOUNDING_STREAM: u32 = 0x464f_554e;
 
 fn reserve_floor(kind: ActorKind, reserve: u64) -> u64 {
@@ -74,6 +72,12 @@ pub(crate) fn firm_reserve(
     )
 }
 
+#[cube]
+fn pooled(economy: &EconomyView<'_>, household: u32) -> bool {
+    comptime!(economy.ledger.config.household_members == HouseholdMembers::Multiple)
+        && economy.actors.capacity(household) > 1
+}
+
 #[derive(CubeType)]
 struct FoundingInterest {
     founders: u32,
@@ -83,8 +87,7 @@ struct FoundingInterest {
 impl FoundingInterest {
     fn new(economy: &EconomyView<'_>, household: u32, day: u32, per_mille: u32) -> Self {
         let config = economy.ledger.config;
-        let pooled = comptime!(config.household_members == HouseholdMembers::Multiple)
-            && economy.actors.capacity(household) > 1;
+        let pooled = pooled(economy, household);
         let adults = select(
             pooled,
             economy.ledger.number(Field::YoungAdults, household)
@@ -121,11 +124,8 @@ impl FoundingInterest {
 
 #[cube]
 pub(crate) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
-    let config = economy.ledger.config;
-    let pooled = comptime!(config.household_members == HouseholdMembers::Multiple)
-        && economy.actors.capacity(household) > 1;
-    let living = economy.ledger.value(Field::LivingMembers, household);
-    select(pooled, max(living.extract(0usize), 1), 1)
+    let living = economy.ledger.number(Field::LivingMembers, household);
+    select(pooled(economy, household), max(living, 1), 1)
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -317,9 +317,9 @@ fn requests(
     let actor = members.item;
     let mut action = KernelRequest::none();
     if actor < config.actors {
-        if comptime!(config.home_production == HomeProduction::Available)
-            && economy.actors.kind(actor).is_household()
-        {
+        let kind = economy.actors.kind(actor);
+        let household = kind.is_household();
+        if comptime!(config.home_production == HomeProduction::Available) && household {
             bad_econ_markets::households::mobility::plan_move(
                 tables, economy, spatial, quotes, actor, day,
             );
@@ -327,7 +327,6 @@ fn requests(
         let target = economy.ledger.value(Field::InvestmentGood, actor);
         let cash = economy.ledger.value(Field::Cash, actor);
         let arrears = economy.ledger.value(Field::RentArrears, actor);
-        let household = economy.actors.kind(actor).is_household();
         let invested = economy.ledger.value(Field::InvestmentFirm, actor);
         let living = economy.ledger.value(Field::LivingMembers, actor);
         let people = founder_shares(&*economy, actor);
@@ -393,17 +392,16 @@ fn requests(
         if moving > 0 && moving <= day {
             action = KernelRequest::bare(RequestKind::Arrive);
         }
-        let kind = economy.actors.kind(actor);
         let status = economy.ledger.code::<EnterpriseState>(actor);
         let living = economy.ledger.number(Field::LivingMembers, actor);
-        if kind.is_household() && living == 0 && needs_living_household(&action) {
+        if household && living == 0 && needs_living_household(&action) {
             action = KernelRequest::none();
         }
         let estate = economy.ledger.number(Field::EstateSettled, actor);
-        if !kind.is_household() && status.is(EnterpriseState::Liquidating) {
+        if !household && status.is(EnterpriseState::Liquidating) {
             action = KernelRequest::bare(RequestKind::Close);
         }
-        if kind.is_household()
+        if household
             && living == 0
             && (estate == code_word::<EstateStatus>(EstateStatus::Open)
                 || ((estate == code_word::<EstateStatus>(EstateStatus::AwaitingSettlement)
@@ -415,13 +413,12 @@ fn requests(
         let pending = economy.ledger.number(Field::PendingCapacity, actor);
         let building = bad_econ_agents::property::PropertySite::new(actor)
             .has_construction_project(&economy.ledger);
-        if !kind.is_household() && status.is(EnterpriseState::Operating) && pending > 0 && !building
-        {
+        if !household && status.is(EnterpriseState::Operating) && pending > 0 && !building {
             action = KernelRequest::new(RequestKind::Expand, pending);
         }
         let invested = economy.ledger.value(Field::EquityInvested, actor);
         if action.is_none()
-            && kind.is_household()
+            && household
             && living > 0
             && equal(invested, zero())
             && !lt(capital, ticks(20_000, 0))
@@ -468,7 +465,7 @@ fn requests(
         }
         if action.is_none()
             && day.is_multiple_of(REVIEW_DAYS)
-            && !kind.is_household()
+            && !household
             && status.is(EnterpriseState::Operating)
         {
             let reserve = economy.ledger.value(Field::OperatingReserve, actor);

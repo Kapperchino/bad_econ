@@ -1,7 +1,7 @@
 use super::*;
-use crate::flags;
 use bad_econ_compute::gpu::device::WordRange;
 use bad_econ_compute::gpu::tensor::word_slice;
+use bad_econ_compute::storage::flags::{FAULT_KINDS, FAULT_WORD};
 use bad_econ_compute::storage::layout::TICK_WORDS;
 
 const CLAIM_RECORD_WORDS: usize = FREIGHT_CLAIM_WORDS + FREIGHT_CLAIM_SORT_WORDS;
@@ -195,69 +195,39 @@ enum BufferCapacity {
     Exceeded,
 }
 
-#[derive(Clone, Copy)]
-struct ClaimCount(u64);
-
-impl ClaimCount {
-    fn new(words: &[u32]) -> Self {
-        Self(u64::from(words[0]) | (u64::from(words[1]) << 32))
-    }
-
-    fn replayable(self, faults: FaultFlags) -> Option<u64> {
-        (self.0 > 0 && faults.is_empty()).then_some(self.0)
-    }
+fn claim_count(words: &[u32]) -> u64 {
+    u64::from(words[0]) | (u64::from(words[1]) << 32)
 }
 
-enum ClaimReservation {
-    Unneeded,
-    Records(u64),
+struct MarketClaims {
+    count: u64,
+    faults: FaultFlags,
 }
 
-impl ClaimReservation {
-    fn active_market(device: &Device, config: &Configuration) -> anyhow::Result<Self> {
-        let records = u64::from(config.actors) / 8;
-        let crowded = records > config.transport.rail.freight.sorting.tile() as u64;
-        match (crowded, ClaimStorage::new(config)) {
-            (true, ClaimStorage::Unallocated) => {
-                ClaimAllocation::new(records, config).map(|allocation| {
-                    match device.has_room(allocation.bytes()) {
-                        true => Self::Records(records),
-                        false => Self::Unneeded,
-                    }
-                })
-            }
-            _ => Ok(Self::Unneeded),
-        }
-    }
-
-    fn replay(device: &Device, config: &Configuration, count: u64) -> Self {
-        let reserve = config.transport.rail.freight.sorting.tile() as u64;
-        Self::Records(match ClaimAllocation::new(reserve, config) {
-            Ok(allocation)
-                if (1..reserve).contains(&count) && device.has_room(allocation.bytes()) =>
-            {
-                reserve
-            }
-            _ => count,
+impl MarketClaims {
+    fn read(device: &Device, config: &Configuration, control: &CubeTensor) -> anyhow::Result<Self> {
+        let [claims, faults] = device.read_ranges([
+            WordRange {
+                tensor: &config.transport.rail.freight.counters,
+                start: CLAIM_COUNT,
+                words: TICK_WORDS,
+            },
+            WordRange {
+                tensor: control,
+                start: FAULT_WORD,
+                words: FAULT_KINDS,
+            },
+        ])?;
+        Ok(Self {
+            count: claim_count(&claims),
+            faults: FaultFlags::gather(&faults)?,
         })
-    }
-
-    fn reserve(self, device: &Device, config: &mut Configuration) -> anyhow::Result<()> {
-        match self {
-            Self::Unneeded => Ok(()),
-            Self::Records(records) => claim_work(device, config, records).map(|_| ()),
-        }
     }
 }
 
 pub enum ClaimWork {
     Empty,
     Ready,
-}
-
-pub struct ClaimPreparation {
-    pub claims: ClaimWork,
-    pub searches: u32,
 }
 
 pub struct ClaimAllocation {
@@ -304,7 +274,16 @@ pub fn claim_work(
 }
 
 pub fn reserve_active_market(device: &Device, config: &mut Configuration) -> anyhow::Result<()> {
-    ClaimReservation::active_market(device, config)?.reserve(device, config)
+    let records = u64::from(config.actors) / 8;
+    let crowded = records > config.transport.rail.freight.sorting.tile() as u64;
+    match (crowded, ClaimStorage::new(config)) {
+        (true, ClaimStorage::Unallocated)
+            if device.has_room(ClaimAllocation::new(records, config)?.bytes()) =>
+        {
+            claim_work(device, config, records).map(drop)
+        }
+        _ => Ok(()),
+    }
 }
 
 pub fn reserve_claims_for_replay(
@@ -312,7 +291,14 @@ pub fn reserve_claims_for_replay(
     config: &mut Configuration,
     count: u64,
 ) -> anyhow::Result<()> {
-    ClaimReservation::replay(device, config, count).reserve(device, config)
+    let reserve = config.transport.rail.freight.sorting.tile() as u64;
+    let records = match ClaimAllocation::new(reserve, config) {
+        Ok(allocation) if (1..reserve).contains(&count) && device.has_room(allocation.bytes()) => {
+            reserve
+        }
+        _ => count,
+    };
+    claim_work(device, config, records).map(drop)
 }
 
 pub fn reserve_market_claims(
@@ -320,61 +306,31 @@ pub fn reserve_market_claims(
     config: &mut Configuration,
     control: &CubeTensor,
 ) -> anyhow::Result<()> {
-    let [claims, faults] = device.read_ranges([
-        WordRange {
-            tensor: &config.transport.rail.freight.counters,
-            start: CLAIM_COUNT,
-            words: 2,
-        },
-        WordRange {
-            tensor: control,
-            start: bad_econ_compute::storage::flags::FAULT_WORD,
-            words: bad_econ_compute::storage::flags::FAULT_KINDS,
-        },
-    ])?;
-    ClaimCount::new(&claims)
-        .replayable(FaultFlags::gather(&faults)?)
-        .map_or(Ok(()), |count| {
-            reserve_claims_for_replay(device, config, count)
-        })
+    match MarketClaims::read(device, config, control)? {
+        MarketClaims {
+            count: count @ 1..,
+            faults,
+        } if faults.is_empty() => reserve_claims_for_replay(device, config, count),
+        _ => Ok(()),
+    }
 }
 
 pub fn prepare_market_claims(
     device: &Device,
     config: &mut Configuration,
     control: &CubeTensor,
-) -> anyhow::Result<ClaimPreparation> {
-    let [claims, faults, searches] = device.read_ranges([
-        WordRange {
-            tensor: &config.transport.rail.freight.counters,
-            start: CLAIM_COUNT,
-            words: 2,
-        },
-        WordRange {
-            tensor: control,
-            start: bad_econ_compute::storage::flags::FAULT_WORD,
-            words: bad_econ_compute::storage::flags::FAULT_KINDS,
-        },
-        WordRange {
-            tensor: control,
-            start: flags::SEARCHES_WORD,
-            words: 1,
-        },
-    ])?;
-    let ClaimCount(count) = ClaimCount::new(&claims);
-    FaultFlags::gather(&faults)?.into_result()?;
-    Ok(ClaimPreparation {
-        claims: claim_work(device, config, count)?,
-        searches: searches[0],
-    })
+) -> anyhow::Result<ClaimWork> {
+    let claims = MarketClaims::read(device, config, control)?;
+    claims.faults.into_result()?;
+    claim_work(device, config, claims.count)
 }
 
 #[cfg(any(test, feature = "testing"))]
 pub fn prepare_claims(device: &Device, config: &mut Configuration) -> anyhow::Result<ClaimWork> {
-    let ClaimCount(count) = ClaimCount::new(&device.read_range(
+    let claims = device.read_range(
         &config.transport.rail.freight.counters,
         CLAIM_COUNT,
-        2,
-    )?);
-    claim_work(device, config, count)
+        TICK_WORDS,
+    )?;
+    claim_work(device, config, claim_count(&claims))
 }

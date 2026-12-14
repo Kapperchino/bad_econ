@@ -1,16 +1,12 @@
 use crate::Simulation;
 use anyhow::Result;
-use bad_econ_compute::{
-    gpu::device::WordRange,
-    storage::layout::{TICK_WORDS, decode},
-};
 use bad_econ_domain::{
-    Actor, ColumnIndex, Field, Identity,
+    Actor, Field, Identity,
     company::{BusinessLine, CompanySize},
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use bad_econ_enterprise::acquisitions::CompanyFounders;
-use std::{collections::BTreeMap, ops::Range};
+use std::collections::BTreeMap;
 
 pub struct FirmSite {
     pub actor: Actor,
@@ -22,21 +18,15 @@ pub struct FirmSite {
 
 impl FirmSite {
     pub fn read_all(simulation: &Simulation) -> Result<Vec<Self>> {
-        let actors = &simulation.world.metadata.actors;
+        let world = &simulation.world;
+        let actors = &world.metadata.actors;
         let start = actors.firm_indices().next().unwrap_or(actors.len());
-        let read = |field: Field| -> Result<Vec<u64>> {
-            let range = column_words(simulation, field, start..actors.len());
-            Ok(decode(&simulation.world.device.read_range(
-                range.tensor,
-                range.start,
-                range.words,
-            )?))
-        };
+        let read = |field: Field| world.read_column(field, start..actors.len());
         let statuses = read(Field::EnterpriseStatus)?;
         let models = read(Field::EnterpriseModel)?;
         let opening = read(Field::BusinessOpeningCash)?;
         let closing = read(Field::BusinessClosingCash)?;
-        let founders = CompanyFounders::from(simulation.world.metadata.company_founders());
+        let founders = CompanyFounders::from(world.metadata.company_founders());
         actors
             .firm_indices()
             .map(|index| {
@@ -51,25 +41,6 @@ impl FirmSite {
                 })
             })
             .collect()
-    }
-}
-
-fn column_words(
-    simulation: &Simulation,
-    column: impl Into<ColumnIndex>,
-    rows: Range<usize>,
-) -> WordRange<'_> {
-    WordRange {
-        tensor: &simulation.world.economy.state,
-        start: simulation
-            .world
-            .economy
-            .config
-            .shape()
-            .cell(column, rows.start)
-            .expect("every actor holds this column")
-            * TICK_WORDS,
-        words: rows.len() * TICK_WORDS,
     }
 }
 

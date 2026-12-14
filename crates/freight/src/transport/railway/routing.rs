@@ -56,17 +56,7 @@ impl FreightRequest {
         let mut destination = 0u32;
         let mut access_days = 0u32;
         if rail_network::has_routes(&config.transport.rail) {
-            let stations = FreightRequest::between_stations(
-                config,
-                animal_days,
-                buyer,
-                seller,
-                rail_network::station_access(
-                    &config.transport.rail,
-                    buyer,
-                    StationAccess::DISTANCE,
-                ),
-            );
+            let stations = FreightRequest::between_stations(config, animal_days, buyer, seller);
             origin = stations.origin;
             destination = stations.destination;
             access_days = stations.access_days;
@@ -79,31 +69,15 @@ impl FreightRequest {
         }
     }
 
-    fn between_stations(
-        config: &EconomyConfig,
-        animal_days: u32,
-        buyer: u32,
-        seller: u32,
-        buyer_access: u32,
-    ) -> Self {
+    fn between_stations(config: &EconomyConfig, animal_days: u32, buyer: u32, seller: u32) -> Self {
+        let network = &config.transport.rail;
         FreightRequest {
             animal_days,
-            origin: rail_network::station_access(
-                &config.transport.rail,
-                seller,
-                StationAccess::STATION,
-            ),
-            destination: rail_network::station_access(
-                &config.transport.rail,
-                buyer,
-                StationAccess::STATION,
-            ),
+            origin: rail_network::station_access(network, seller, StationAccess::STATION),
+            destination: rail_network::station_access(network, buyer, StationAccess::STATION),
             access_days: ceildiv(
-                rail_network::station_access(
-                    &config.transport.rail,
-                    seller,
-                    StationAccess::DISTANCE,
-                ) + buyer_access,
+                rail_network::station_access(network, seller, StationAccess::DISTANCE)
+                    + rail_network::station_access(network, buyer, StationAccess::DISTANCE),
                 config.shipment_speed,
             ),
         }
@@ -115,26 +89,22 @@ impl FreightRequest {
             travel_days(delivery.trip, config.shipment_speed),
             delivery.buyer,
             delivery.seller,
-            rail_network::station_access(
-                &config.transport.rail,
-                delivery.buyer,
-                StationAccess::DISTANCE,
-            ),
         )
     }
 
     pub fn quoted(&self, config: &EconomyConfig) -> FreightRoute {
+        let network = &config.transport.rail;
         let mut route = self.animal();
         let i = self.quote_index(config);
-        let table = QuoteTable::new(config.transport.rail.nodes, config.ring);
-        let carrier = config.transport.rail.quotes.get(i);
-        if carrier < config.transport.rail.company_count {
-            route.days = self.access_days + config.transport.rail.quotes.get(table.days(i));
-            route.fee = config.transport.rail.quotes.get(table.fee(i));
+        let table = QuoteTable::new(network.nodes, config.ring);
+        let carrier = network.quotes.get(i);
+        if carrier < network.company_count {
+            route.days = self.access_days + network.quotes.get(table.days(i));
+            route.fee = network.quotes.get(table.fee(i));
             route.origin = self.origin;
             route.destination = self.destination;
             route.carrier = carrier;
-            route.foreign_distance = config.transport.rail.quotes.get(table.foreign(i));
+            route.foreign_distance = network.quotes.get(table.foreign(i));
         }
         route
     }
@@ -143,69 +113,33 @@ impl FreightRequest {
         self.quoted(config).route(&config.transport.rail)
     }
 
-    pub fn may_book(&self, config: &EconomyConfig, buyer: u32) -> bool {
-        self.animal_days > config.ring
-            || (rail_network::serves_buyer(&config.transport.rail, buyer, config.ring)
-                && self.quoted_carrier(config) < config.transport.rail.company_count)
-    }
-
     pub(super) fn animal(&self) -> FreightRoute {
         FreightRoute::road(self.animal_days)
     }
 
     pub fn candidate(&self, config: &EconomyConfig, company: u32) -> FreightRoute {
+        let network = &config.transport.rail;
         let mut result = self.animal();
-        if rail_network::has_routes(&config.transport.rail)
-            && company < config.transport.rail.company_count
-        {
-            let base = rail_network::route_cell(
-                &config.transport.rail,
-                company,
-                self.origin,
-                self.destination,
-            );
-            let carrier = config
-                .transport
-                .rail
-                .routes
-                .get(base + RouteCell::CARRIER as u32);
+        if rail_network::has_routes(network) && company < network.company_count {
+            let base = rail_network::route_cell(network, company, self.origin, self.destination);
+            let carrier = network.routes.get(base + RouteCell::CARRIER as u32);
+            let fee = network.routes.get(base + RouteCell::FEE as u32);
             let days = self.access_days
                 + travel_days(
-                    config
-                        .transport
-                        .rail
-                        .routes
-                        .get(base + RouteCell::DISTANCE as u32),
-                    config.shipment_speed * config.transport.rail.speed_multiplier,
+                    network.routes.get(base + RouteCell::DISTANCE as u32),
+                    config.shipment_speed * network.speed_multiplier,
                 );
-            let faster = carrier < config.transport.rail.company_count
+            let faster = carrier < network.company_count
                 && days < self.animal_days
-                && config
-                    .transport
-                    .rail
-                    .routes
-                    .get(base + RouteCell::FEE as u32)
-                    < cartage::rate(config, self.animal_days);
+                && fee < cartage::rate(config, self.animal_days);
             result.days = select(faster, days, self.animal_days);
-            result.fee = select(
-                faster,
-                config
-                    .transport
-                    .rail
-                    .routes
-                    .get(base + RouteCell::FEE as u32),
-                0,
-            );
+            result.fee = select(faster, fee, 0);
             result.origin = self.origin;
             result.destination = self.destination;
             result.carrier = select(faster, carrier, ROAD);
             result.foreign_distance = select(
                 faster,
-                config
-                    .transport
-                    .rail
-                    .routes
-                    .get(base + RouteCell::FOREIGN as u32),
+                network.routes.get(base + RouteCell::FOREIGN as u32),
                 u32::MAX,
             );
         }
@@ -469,10 +403,7 @@ impl FreightRoute {
         }
         total
     }
-}
 
-#[cube]
-impl FreightRoute {
     fn road(days: u32) -> Self {
         FreightRoute {
             days,

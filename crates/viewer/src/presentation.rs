@@ -1,11 +1,11 @@
 use super::{
-    Chart, Dashboard, DashboardPage, Display, Revision, Watch, atlas,
+    Chart, Dashboard, DashboardPage, Display, DisplayState, Revision, Watch, atlas,
     graph::{
-        self, GraphCache, GraphPanel, GraphRenderer, HoverDot, LineHit, LineObservation, LineRun,
-        PLOT_MARGIN,
+        self, ChartLine, GraphCache, GraphPanel, GraphRenderer, HoverDot, LineHit, LineObservation,
+        LineRun, PLOT_MARGIN,
     },
     model::{ChartRange, Menu, Period, Reading, SeriesSelection, ValueFormat},
-    reveal,
+    place, reveal,
     theme::{Theme, Tone},
     ui::{
         self, ActorSelection, ChartTab, ChartTooltip, Crosshair, FirmMarker, Label, Legend,
@@ -13,7 +13,7 @@ use super::{
     },
 };
 use bad_econ_domain::{
-    Good, ObservationSnapshot, calendar::CalendarDate, diagnostics::BusinessType,
+    Good, ObservationSnapshot, PerGood, calendar::CalendarDate, diagnostics::BusinessType,
 };
 use bad_econ_simulation::runtime::RuntimeState;
 use bevy::{
@@ -78,6 +78,10 @@ impl PlotHover {
     fn observation(&self) -> Option<LineObservation> {
         self.hit.as_ref().map(|hit| hit.observation)
     }
+
+    fn line(&self) -> Option<ChartLine> {
+        self.observation().map(|observation| observation.line)
+    }
 }
 
 #[derive(PartialEq)]
@@ -122,114 +126,97 @@ struct LabelVersion {
 }
 
 fn needs_refresh(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     mut previous: Local<Watch<Option<LabelVersion>>>,
 ) -> bool {
-    previous.changed(dashboard.map(|dashboard| LabelVersion {
+    previous.changed(Some(LabelVersion {
         revision: dashboard.data.lock().revisions.display,
         chart: dashboard.chart,
     }))
 }
 
 fn draw(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     mut labels: Query<(&Label, &mut Text)>,
     mut tabs: Query<(&ChartTab, &mut Node)>,
 ) {
-    if let Some(dashboard) = dashboard {
-        let display = dashboard.data.lock();
-        let s = &display.snapshot;
-        let chart = dashboard.chart;
-        let spec = chart.spec();
-        let menu = spec.menu;
-        let metrics = metric_values(menu, s);
-        let prior = display
-            .history
-            .iter()
-            .rev()
-            .find(|point| point.day < s.day)
-            .map(|point| metric_values(menu, point));
-        labels.iter_mut().for_each(|(kind, mut label)| {
-            let value = match kind {
-                Label::Seed => format!("Seed {}", display.seed),
-                Label::Date => format!(
-                    "Day {}   ·   {}   ·   {}°C",
-                    s.day, s.weather.date, s.weather.temperature_celsius
-                ),
-                Label::Status => match &display.status {
-                    super::model::DisplayState::Initializing => "Starting",
-                    super::model::DisplayState::Active(RuntimeState::Paused) => "Paused",
-                    super::model::DisplayState::Active(RuntimeState::Running) => "Running",
-                    super::model::DisplayState::Active(RuntimeState::Advancing(_)) => "Advancing",
-                    _ => "Fault",
-                }
-                .into(),
-                Label::Title => menu.label().into(),
-                Label::Subtitle => menu.description().into(),
-                Label::Summary => summary(menu, s),
-                Label::ChartTitle => spec.label.into(),
-                Label::ChartDescription => spec.description.into(),
-                Label::Comparison => comparison_text(&display),
-                Label::MetricName(index) => metrics[*index].name.into(),
-                Label::MetricValue(index) => {
-                    if display.history.is_empty() {
-                        "—".into()
-                    } else {
-                        number(metrics[*index].value)
-                    }
-                }
-                Label::MetricChange(index) => prior.as_ref().map_or_else(
-                    || metrics[*index].unit.into(),
-                    |prior| {
-                        let change = metrics[*index].value as i128 - prior[*index].value as i128;
-                        format!(
-                            "{}{} vs prior day",
-                            match change.cmp(&0) {
-                                std::cmp::Ordering::Greater => "+",
-                                std::cmp::Ordering::Less => "−",
-                                std::cmp::Ordering::Equal => "",
-                            },
-                            number(change.unsigned_abs())
-                        )
-                    },
-                ),
-                Label::Inspection => inspection_text(&display),
-                Label::MapSummary => format!(
-                    "{} open sites · select a marker to inspect",
-                    number(open_sites(s))
-                ),
-                Label::Error => display
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| match &display.status {
-                        super::model::DisplayState::Unavailable(message) => message.clone(),
-                        _ => String::new(),
-                    }),
-                Label::ToggleRun => match display.status {
-                    super::model::DisplayState::Active(RuntimeState::Running) => "Pause".into(),
-                    _ => "Resume".into(),
-                },
-            };
-            if label.0 != value {
-                label.0 = value;
+    let display = dashboard.data.lock();
+    let s = &display.snapshot;
+    let spec = dashboard.chart.spec();
+    let menu = spec.menu;
+    let metrics = metric_values(menu, s);
+    let prior = display
+        .history
+        .iter()
+        .rev()
+        .find(|point| point.day < s.day)
+        .map(|point| metric_values(menu, point));
+    labels.iter_mut().for_each(|(kind, mut label)| {
+        let value = match kind {
+            Label::Seed => format!("Seed {}", display.seed),
+            Label::Date => format!(
+                "Day {}   ·   {}   ·   {}°C",
+                s.day, s.weather.date, s.weather.temperature_celsius
+            ),
+            Label::Status => match &display.status {
+                DisplayState::Initializing => "Starting",
+                DisplayState::Active(RuntimeState::Paused) => "Paused",
+                DisplayState::Active(RuntimeState::Running) => "Running",
+                DisplayState::Active(RuntimeState::Advancing(_)) => "Advancing",
+                _ => "Fault",
             }
-        });
-        tabs.iter_mut().for_each(|(tab, node)| {
-            let visibility = if tab.0.spec().menu == menu {
-                bevy::ui::Display::Flex
-            } else {
-                bevy::ui::Display::None
-            };
-            reveal(node, visibility);
-        });
-    }
+            .into(),
+            Label::Title => menu.label().into(),
+            Label::Subtitle => menu.description().into(),
+            Label::Summary => summary(menu, s),
+            Label::ChartTitle => spec.label.into(),
+            Label::ChartDescription => spec.description.into(),
+            Label::Comparison => comparison_text(&display),
+            Label::MetricName(index) => metrics[*index].name.into(),
+            Label::MetricValue(_) if display.history.is_empty() => "—".into(),
+            Label::MetricValue(index) => number(metrics[*index].value),
+            Label::MetricChange(index) => prior.as_ref().map_or_else(
+                || metrics[*index].unit.into(),
+                |prior| {
+                    let change = metrics[*index].value as i128 - prior[*index].value as i128;
+                    let sign = match change {
+                        1.. => "+",
+                        0 => "",
+                        _ => "−",
+                    };
+                    format!("{sign}{} vs prior day", number(change.unsigned_abs()))
+                },
+            ),
+            Label::Inspection => inspection_text(&display),
+            Label::MapSummary => format!(
+                "{} open sites · select a marker to inspect",
+                number(open_sites(s))
+            ),
+            Label::Error => match (&display.error, &display.status) {
+                (Some(message), _) | (None, DisplayState::Unavailable(message)) => message.clone(),
+                _ => String::new(),
+            },
+            Label::ToggleRun => match display.status {
+                DisplayState::Active(RuntimeState::Running) => "Pause".into(),
+                _ => "Resume".into(),
+            },
+        };
+        if label.0 != value {
+            label.0 = value;
+        }
+    });
+    tabs.iter_mut().for_each(|(tab, node)| {
+        let visibility = match tab.0.spec().menu == menu {
+            true => bevy::ui::Display::Flex,
+            false => bevy::ui::Display::None,
+        };
+        reveal(node, visibility);
+    });
 }
 
 fn active_chart(plot: Plot, dashboard: &Dashboard) -> Option<Chart> {
     match (dashboard.page, plot) {
-        (DashboardPage::Metrics, Plot::Preview(chart))
-            if chart.spec().menu == dashboard.chart.spec().menu =>
-        {
+        (DashboardPage::Metrics, Plot::Preview(chart)) if chart.spec().menu == dashboard.menu() => {
             Some(chart)
         }
         (DashboardPage::Chart, Plot::Detail) => Some(dashboard.chart),
@@ -237,18 +224,12 @@ fn active_chart(plot: Plot, dashboard: &Dashboard) -> Option<Chart> {
     }
 }
 
-fn chart_changed(
-    dashboard: Option<Res<Dashboard>>,
-    mut previous: Local<Watch<Option<Chart>>>,
-) -> bool {
-    previous.changed(dashboard.map(|dashboard| dashboard.chart))
+fn chart_changed(dashboard: Res<Dashboard>, mut previous: Local<Watch<Option<Chart>>>) -> bool {
+    previous.changed(Some(dashboard.chart))
 }
 
-fn map_changed(
-    dashboard: Option<Res<Dashboard>>,
-    mut previous: Local<Watch<Option<Revision>>>,
-) -> bool {
-    previous.changed(dashboard.map(|dashboard| dashboard.data.lock().revisions.map))
+fn map_changed(dashboard: Res<Dashboard>, mut previous: Local<Watch<Option<Revision>>>) -> bool {
+    previous.changed(Some(dashboard.data.lock().revisions.map))
 }
 
 fn draw_legend(
@@ -275,7 +256,7 @@ fn draw_legend(
 }
 
 fn draw_plot(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     theme: Option<Res<Theme>>,
     plots: Query<(Entity, &Plot, &ComputedNode, &RelativeCursorPosition)>,
     mut renderer: GraphRenderer,
@@ -283,86 +264,77 @@ fn draw_plot(
     mut state: ResMut<PlotState>,
     mut commands: Commands,
 ) {
-    if let Some(dashboard) = dashboard {
-        let mut layouts = plots
-            .iter()
-            .filter_map(|(entity, plot, node, _)| {
-                active_chart(*plot, &dashboard)
-                    .filter(|_| node.size().min_element() > 0.0)
-                    .map(|chart| {
-                        let scale = node.inverse_scale_factor();
-                        let size =
-                            node.size() * scale - Vec2::new(AXIS_WIDTH, DATE_HEIGHT + TOP_PADDING);
-                        PlotLayout {
-                            entity,
-                            chart,
-                            scale,
-                            size: (size / scale).floor().as_uvec2().max(UVec2::ONE),
-                        }
-                    })
-            })
-            .collect::<Vec<_>>();
-        layouts.sort_unstable_by_key(|plot| plot.entity);
-        let display = dashboard.data.lock();
-        let version = PlotVersion {
-            theme: theme.as_deref().copied().unwrap_or_default(),
-            revision: display.revisions.observation,
-            period: dashboard.period,
-            selection: dashboard.series,
-            plots: layouts,
-        };
-        let changed = state.version.as_ref() != Some(&version);
-        if changed {
-            state.atlas = plot_atlas(&display, &version, &mut cache);
-            paint_plots(
-                &display,
-                &version,
-                &state.atlas.panels,
-                renderer.image(),
-                &mut commands,
-            );
-        }
-        let hover = version
-            .plots
-            .iter()
-            .zip(&state.atlas.panels)
-            .find_map(|(layout, panel)| {
-                let (_, _, node, cursor) = plots.get(layout.entity).ok()?;
-                let position = cursor_in_plot(cursor, node)?;
-                let hit = panel.hit(&display, position, layout.scale);
-                let x = hit.as_ref().map_or(position.x, |hit| hit.point.x);
-                Some(PlotHover {
-                    plot: layout.entity,
-                    fraction: layout.fraction_at(x),
-                    hit,
+    let mut layouts = plots
+        .iter()
+        .filter_map(|(entity, plot, node, _)| {
+            active_chart(*plot, &dashboard)
+                .filter(|_| node.size().min_element() > 0.0)
+                .map(|chart| {
+                    let scale = node.inverse_scale_factor();
+                    let size =
+                        node.size() * scale - Vec2::new(AXIS_WIDTH, DATE_HEIGHT + TOP_PADDING);
+                    PlotLayout {
+                        entity,
+                        chart,
+                        scale,
+                        size: (size / scale).floor().as_uvec2().max(UVec2::ONE),
+                    }
                 })
-            });
-        let hovered = hover
-            .as_ref()
-            .and_then(PlotHover::observation)
-            .map(|observation| observation.line);
-        let previous = state
-            .hover
-            .as_ref()
-            .and_then(PlotHover::observation)
-            .map(|observation| observation.line);
-        drop(display);
-        if let Some(layout) = version
-            .plots
-            .first()
-            .filter(|_| changed || hovered != previous)
-        {
-            renderer.update(
-                &state.atlas.panels,
-                state.atlas.pixels,
-                1.0 / layout.scale,
-                version.theme,
-                hovered,
-            );
-        }
-        state.hover = hover;
-        state.version = Some(version);
+        })
+        .collect::<Vec<_>>();
+    layouts.sort_unstable_by_key(|plot| plot.entity);
+    let display = dashboard.data.lock();
+    let version = PlotVersion {
+        theme: theme.as_deref().copied().unwrap_or_default(),
+        revision: display.revisions.observation,
+        period: dashboard.period,
+        selection: dashboard.series,
+        plots: layouts,
+    };
+    let changed = state.version.as_ref() != Some(&version);
+    if changed {
+        state.atlas = plot_atlas(&display, &version, &mut cache);
+        paint_plots(
+            &display,
+            &version,
+            &state.atlas.panels,
+            renderer.image(),
+            &mut commands,
+        );
     }
+    let hover = version
+        .plots
+        .iter()
+        .zip(&state.atlas.panels)
+        .find_map(|(layout, panel)| {
+            let (_, _, node, cursor) = plots.get(layout.entity).ok()?;
+            let position = cursor_in_plot(cursor, node)?;
+            let hit = panel.hit(&display, position, layout.scale);
+            let x = hit.as_ref().map_or(position.x, |hit| hit.point.x);
+            Some(PlotHover {
+                plot: layout.entity,
+                fraction: layout.fraction_at(x),
+                hit,
+            })
+        });
+    let hovered = hover.as_ref().and_then(PlotHover::line);
+    let previous = state.hover.as_ref().and_then(PlotHover::line);
+    drop(display);
+    if let Some(layout) = version
+        .plots
+        .first()
+        .filter(|_| changed || hovered != previous)
+    {
+        renderer.update(
+            &state.atlas.panels,
+            state.atlas.pixels,
+            1.0 / layout.scale,
+            version.theme,
+            hovered,
+        );
+    }
+    state.hover = hover;
+    state.version = Some(version);
 }
 
 fn draw_hover_dots(
@@ -370,7 +342,7 @@ fn draw_hover_dots(
     mut dots: Query<(&ChildOf, &mut Node, &mut Visibility, &mut BackgroundColor), With<HoverDot>>,
 ) {
     if let Some(version) = &state.version {
-        for (parent, mut node, mut visibility, mut background) in &mut dots {
+        for (parent, node, mut visibility, mut background) in &mut dots {
             match state
                 .hover
                 .as_ref()
@@ -379,11 +351,7 @@ fn draw_hover_dots(
             {
                 Some(hit) => {
                     let point = hit.point + Vec2::new(AXIS_WIDTH, TOP_PADDING) - HOVER_DOT_RADIUS;
-                    let (left, top) = (px(point.x), px(point.y));
-                    if (node.left, node.top) != (left, top) {
-                        node.left = left;
-                        node.top = top;
-                    }
+                    place(node, px(point.x), px(point.y));
                     let line = hit.observation.line;
                     background.set_if_neq(BackgroundColor(
                         version.theme.color(Tone::Series(line.chart, line.series)),
@@ -507,12 +475,12 @@ fn paint_plots(
 }
 
 fn draw_markers(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     containers: Query<Entity, With<MapMarkers>>,
     mut markers: Query<(Entity, &FirmMarker, &mut Node, &mut ImageNode)>,
     mut commands: Commands,
 ) {
-    if let (Some(dashboard), Ok(container)) = (dashboard, containers.single()) {
+    if let Ok(container) = containers.single() {
         let display = dashboard.data.lock();
         let mut firms = display
             .firms
@@ -523,15 +491,14 @@ fn draw_markers(
             |value: u32| percent(value as f32 / display.map_size.max(1) as f32 * 100.0);
         markers
             .iter_mut()
-            .for_each(|(entity, marker, mut node, mut image)| {
-                match firms.remove(&marker.identity) {
+            .for_each(
+                |(entity, marker, node, mut image)| match firms.remove(&marker.identity) {
                     Some(firm) => {
-                        let left = coordinate(firm.position.x);
-                        let top = coordinate(firm.position.y);
-                        if (node.left, node.top) != (left, top) {
-                            node.left = left;
-                            node.top = top;
-                        }
+                        place(
+                            node,
+                            coordinate(firm.position.x),
+                            coordinate(firm.position.y),
+                        );
                         let symbol = atlas::Symbol::for_site(firm.kind).image();
                         if image.rect != symbol.rect {
                             image.rect = symbol.rect;
@@ -540,8 +507,8 @@ fn draw_markers(
                     None => {
                         commands.entity(entity).despawn();
                     }
-                }
-            });
+                },
+            );
         firms.into_values().for_each(|firm| {
             commands.spawn((
                 ChildOf(container),
@@ -587,6 +554,10 @@ struct MetricValue {
     value: u128,
 }
 
+fn total(goods: &PerGood<u64>) -> u128 {
+    goods.values().map(|&value| u128::from(value)).sum()
+}
+
 fn metric_values(menu: Menu, s: &ObservationSnapshot) -> [MetricValue; 4] {
     let metric = |name, unit, value| MetricValue { name, unit, value };
     let people = |name, value| metric(name, "people", u128::from(value));
@@ -599,16 +570,8 @@ fn metric_values(menu: Menu, s: &ObservationSnapshot) -> [MetricValue; 4] {
             cash("Total cash", s.cash),
         ],
         Menu::Market => [
-            metric(
-                "Available stock",
-                "goods ticks",
-                s.inventories.values().map(|&value| u128::from(value)).sum(),
-            ),
-            metric(
-                "In transit",
-                "goods ticks",
-                s.transit.values().map(|&value| u128::from(value)).sum(),
-            ),
+            metric("Available stock", "goods ticks", total(&s.inventories)),
+            metric("In transit", "goods ticks", total(&s.transit)),
             metric("Unmet bread", "bread ticks", u128::from(s.shortages)),
             metric("Distributors", "sites", u128::from(s.distributors)),
         ],
@@ -652,21 +615,11 @@ fn summary(menu: Menu, s: &ObservationSnapshot) -> String {
             number(s.employed),
             number(s.shortages),
             s.cash,
-            number(
-                s.transit
-                    .values()
-                    .map(|&value| u128::from(value))
-                    .sum::<u128>()
-            )
+            number(total(&s.transit))
         ),
         Menu::Market => format!(
             "Available stocks    {} goods ticks\nGrain / flour / bread    {} / {} / {}\nHousehold food output    {:?}\nStores / distributors    {} / {}\nTransport company workers    {}\nCartage receipts    {}\nFreight awaiting pickup    {}",
-            number(
-                s.inventories
-                    .values()
-                    .map(|&value| u128::from(value))
-                    .sum::<u128>()
-            ),
+            number(total(&s.inventories)),
             number(s.inventories[Good::Grain]),
             number(s.inventories[Good::Flour]),
             number(s.inventories[Good::Bread]),
@@ -922,11 +875,7 @@ impl CursorTooltip<'_, '_> {
                         0.0,
                     )
                 };
-                let top = px(top.max(inset));
-                if (node.left, node.top) != (left, top) {
-                    node.left = left;
-                    node.top = top;
-                }
+                place(node.reborrow(), left, px(top.max(inset)));
                 transform.set_if_neq(UiTransform::from_xy(percent(-50), percent(anchor)));
                 visibility.set_if_neq(Visibility::Inherited);
             }
@@ -938,7 +887,7 @@ impl CursorTooltip<'_, '_> {
 }
 
 fn draw_cursor(
-    dashboard: Option<Res<Dashboard>>,
+    dashboard: Res<Dashboard>,
     state: Res<PlotState>,
     images: Query<&ChildOf, With<ImageNode>>,
     mut crosshairs: Query<(&ChildOf, &mut Node, &mut Visibility), With<Crosshair>>,
@@ -946,56 +895,54 @@ fn draw_cursor(
     mut previous: Local<Watch<Option<ReadoutVersion>>>,
     mut tooltip: CursorTooltip,
 ) {
-    if let Some(dashboard) = dashboard {
-        let display = dashboard.data.lock();
-        let last = display.snapshot.day;
-        let first = *dashboard.period.days(last, &display.history).start();
-        let span = last - first;
-        let hovered = state.hover.as_ref();
-        let observation = hovered.and_then(PlotHover::observation);
-        let day = match observation {
-            Some(observation) => observation.day.clamp(first, last),
-            None => hovered.map_or(last, |hover| {
-                first + (f64::from(hover.fraction) * span as f64).round() as u64
-            }),
-        };
-        for (parent, mut node, mut visibility) in &mut crosshairs {
-            let layout = images.get(parent.parent()).ok().and_then(|plot| {
-                state
-                    .version
-                    .as_ref()?
-                    .plots
-                    .iter()
-                    .find(|layout| layout.entity == plot.parent())
-            });
-            match (hovered, layout) {
-                (Some(hover), Some(layout)) => {
-                    let left = px(layout.x_at(hover.fraction) - CROSSHAIR_WIDTH * 0.5);
-                    if node.left != left {
-                        node.left = left;
-                    }
-                    visibility.set_if_neq(Visibility::Inherited);
-                }
-                _ => {
-                    visibility.set_if_neq(Visibility::Hidden);
-                }
-            }
-        }
-        let version = (dashboard.page == DashboardPage::Chart).then_some(ReadoutVersion {
-            revision: display.revisions.observation,
-            chart: dashboard.chart,
-            selection: dashboard.series,
-            day,
+    let display = dashboard.data.lock();
+    let last = display.snapshot.day;
+    let first = *dashboard.period.days(last, &display.history).start();
+    let span = last - first;
+    let hovered = state.hover.as_ref();
+    let observation = hovered.and_then(PlotHover::observation);
+    let day = match observation {
+        Some(observation) => observation.day.clamp(first, last),
+        None => hovered.map_or(last, |hover| {
+            first + (f64::from(hover.fraction) * span as f64).round() as u64
+        }),
+    };
+    for (parent, mut node, mut visibility) in &mut crosshairs {
+        let layout = images.get(parent.parent()).ok().and_then(|plot| {
+            state
+                .version
+                .as_ref()?
+                .plots
+                .iter()
+                .find(|layout| layout.entity == plot.parent())
         });
-        let changed = previous.changed(version);
-        if let Some(version) = version.filter(|_| changed) {
-            let detail = readout_text(&display, version);
-            for mut label in &mut readouts {
-                label.0.clone_from(&detail);
+        match (hovered, layout) {
+            (Some(hover), Some(layout)) => {
+                let left = px(layout.x_at(hover.fraction) - CROSSHAIR_WIDTH * 0.5);
+                if node.left != left {
+                    node.left = left;
+                }
+                visibility.set_if_neq(Visibility::Inherited);
+            }
+            _ => {
+                visibility.set_if_neq(Visibility::Hidden);
             }
         }
-        tooltip.update(observation);
     }
+    let version = (dashboard.page == DashboardPage::Chart).then_some(ReadoutVersion {
+        revision: display.revisions.observation,
+        chart: dashboard.chart,
+        selection: dashboard.series,
+        day,
+    });
+    let changed = previous.changed(version);
+    if let Some(version) = version.filter(|_| changed) {
+        let detail = readout_text(&display, version);
+        for mut label in &mut readouts {
+            label.0.clone_from(&detail);
+        }
+    }
+    tooltip.update(observation);
 }
 
 fn cursor_in_plot(cursor: &RelativeCursorPosition, node: &ComputedNode) -> Option<Vec2> {
@@ -1071,12 +1018,9 @@ fn readout_text(display: &Display, version: ReadoutVersion) -> String {
                             exact_value(prior, spec.format)
                         )
                     });
-                let people = match series.occupation() {
-                    Some(occupation) => {
-                        format!(" ({} people)", snapshot.population.occupations[occupation])
-                    }
-                    _ => String::new(),
-                };
+                let people = series.occupation().map_or_else(String::new, |occupation| {
+                    format!(" ({} people)", snapshot.population.occupations[occupation])
+                });
                 format!(
                     "{}  {}{people}{comparison}",
                     series,

@@ -19,7 +19,7 @@ use opening::Opening;
 use setup::RailNetwork;
 pub(crate) use setup::ScenarioBasis;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 pub use version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,8 +46,8 @@ pub struct Scenario {
     totals: InitialTotals,
     rail_geography: railway::RailGeography,
     layout: StateLayout,
-    initial_actors: std::sync::Arc<ActorRows>,
-    cohorts: Option<std::sync::Arc<cohorts::CohortLayout>>,
+    initial_actors: Arc<ActorRows>,
+    cohorts: Option<Arc<cohorts::CohortLayout>>,
 }
 impl Scenario {
     pub fn new(config: ScenarioConfig) -> Result<Self> {
@@ -58,11 +58,7 @@ impl Scenario {
             .map(|_| cohorts::CohortLayout::new(&basis).map(Arc::new))
             .transpose()?;
         let totals = basis.opening_totals(cohorts.as_deref())?;
-        let population_rows = cohorts
-            .as_ref()
-            .map_or(basis.config.population_size() as usize, |layout| {
-                layout.rows.len()
-            });
+        let population_rows = basis.population_rows(cohorts.as_deref());
         let initial_actors = (0..population_rows + basis.config.firms as usize)
             .map(|row| basis.generated_actor(cohorts.as_deref(), Row(row)))
             .collect::<ActorRows>();
@@ -77,11 +73,8 @@ impl Scenario {
             .finance
             .clone()
             .map(|config| {
-                let identities = initial_actors
-                    .iter()
-                    .map(|actor| actor.identity)
-                    .collect::<Vec<_>>();
-                finance::FinanceConfig::new(config, &identities, &identities[..population_rows])
+                let identities = initial_actors.identities();
+                finance::FinanceConfig::new(config, identities, &identities[..population_rows])
             })
             .transpose()?;
         let totals = match &finance {
@@ -189,19 +182,19 @@ impl Scenario {
         }
     }
 
-    fn agrarian_inputs(&self) -> std::collections::BTreeSet<Good> {
-        let mut inputs =
-            std::collections::BTreeSet::from([Good::Bread, Good::Tools, Good::Wood, Good::Coal]);
-        if let enterprise::HouseholdProduction::Available { .. } =
-            self.basis.config.household_production
-        {
+    fn agrarian_inputs(&self) -> BTreeSet<Good> {
+        let config = &self.basis.config;
+        let home_production =
+            config.household_production != enterprise::HouseholdProduction::Unavailable;
+        let mut inputs = BTreeSet::from([Good::Bread, Good::Tools, Good::Wood, Good::Coal]);
+        if home_production {
             inputs.extend([Good::Grain, Good::Flour]);
         }
         for firm in self.initial_actors.firm_indices() {
             let good = self.actor(firm).kind.good().expect("validated firm");
             inputs.extend(good.inputs().into_iter().flatten());
         }
-        if let Some(research) = &self.basis.config.research {
+        if let Some(research) = &config.research {
             for lab in &research.labs {
                 let Row(firm) = self.row_of(lab.owner).expect("validated lab");
                 let good = self.actor(firm).kind.good().expect("validated firm");
@@ -211,17 +204,11 @@ impl Scenario {
                 }));
             }
         }
-        inputs.extend(self.basis.config.merchants().map(|store| store.good));
-        if !self.basis.config.railway.companies.is_empty() {
+        inputs.extend(config.merchants().map(|store| store.good));
+        if !config.railway.companies.is_empty() {
             inputs.extend([Good::Coal, Good::Steel, Good::Locomotives]);
         }
-        if self.basis.config.property.is_some()
-            || self.basis.config.rent.is_some()
-            || matches!(
-                self.basis.config.household_production,
-                enterprise::HouseholdProduction::Available { .. }
-            )
-        {
+        if config.property.is_some() || config.rent.is_some() || home_production {
             inputs.insert(Good::Construction);
         }
         inputs
@@ -290,20 +277,15 @@ impl Scenario {
         self.basis.resources.production_site(good, position)
     }
     pub fn geographic_capacity(&self, actor: &Actor) -> u32 {
-        match actor.kind {
-            ActorKind::Household => actor.capacity,
-            ActorKind::Firm(good) => self.firm_geographic_capacity(actor, good),
-        }
-    }
-    fn firm_geographic_capacity(&self, actor: &Actor, good: Good) -> u32 {
-        match self.merchant(actor.identity) {
-            Some(_) => actor.capacity,
-            None => match self.production_site(good, actor.position) {
-                ProductionSite::ResourceMissing => 0,
-                ProductionSite::UnrestrictedManufacturing | ProductionSite::ResourceAvailable => {
-                    actor.capacity
-                }
-            },
+        let site = match (actor.kind, self.merchant(actor.identity)) {
+            (ActorKind::Firm(good), None) => self.production_site(good, actor.position),
+            _ => ProductionSite::UnrestrictedManufacturing,
+        };
+        match site {
+            ProductionSite::ResourceMissing => 0,
+            ProductionSite::UnrestrictedManufacturing | ProductionSite::ResourceAvailable => {
+                actor.capacity
+            }
         }
     }
     pub(super) fn operating_capacity(&self, state: &State, index: usize) -> u32 {
@@ -325,11 +307,7 @@ impl Scenario {
         (row < self.actors()).then(|| self.actor(row))
     }
     pub fn population_rows(&self) -> usize {
-        self.cohorts
-            .as_ref()
-            .map_or(self.basis.config.population_size() as usize, |layout| {
-                layout.rows.len()
-            })
+        self.basis.population_rows(self.cohorts())
     }
     pub fn actors(&self) -> usize {
         self.population_rows() + self.basis.config.firms as usize
@@ -425,19 +403,18 @@ impl Scenario {
             {
                 population.firms[firm].technique
             }
-            _ if self.actor(index).kind == ActorKind::Firm(Good::Railway) => Technique {
-                labor_minutes: Technique::railway()
-                    .labor_minutes
-                    .min(self.basis.config.work_cap),
-                ..Technique::railway()
+            _ => match self.actor(index).kind {
+                ActorKind::Firm(Good::Railway) => Technique {
+                    labor_minutes: Technique::railway()
+                        .labor_minutes
+                        .min(self.basis.config.work_cap),
+                    ..Technique::railway()
+                },
+                ActorKind::Firm(Good::Housing) => {
+                    Technique::housing(landlords::DEFAULT_HOUSING_UNITS).expect("housing recipe")
+                }
+                kind => food::technique(&self.basis.config, kind.good().unwrap_or(Good::Bread)),
             },
-            _ if self.actor(index).kind == ActorKind::Firm(Good::Housing) => {
-                Technique::housing(landlords::DEFAULT_HOUSING_UNITS).expect("housing recipe")
-            }
-            _ => food::technique(
-                &self.basis.config,
-                self.actor(index).kind.good().unwrap_or(Good::Bread),
-            ),
         }
     }
     pub fn production_recipe(

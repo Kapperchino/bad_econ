@@ -24,41 +24,34 @@ pub const CASE_WORD: Dimension = Dimension(5);
 pub const CELL: Dimension = Dimension(6);
 pub const COLUMN: Dimension = Dimension(7);
 pub const CONTROL: Dimension = Dimension(8);
-pub const DRAW: Dimension = Dimension(9);
-pub const ELEMENT: Dimension = Dimension(10);
-pub const EXPOSURE: Dimension = Dimension(11);
-pub const FIELD: Dimension = Dimension(12);
-pub const FLAG: Dimension = Dimension(13);
-pub const HOUSEHOLD: Dimension = Dimension(14);
-pub const INDEX: Dimension = Dimension(15);
-pub const ITEM: Dimension = Dimension(16);
-pub const ITEM_WORD: Dimension = Dimension(17);
-pub const LANE: Dimension = Dimension(18);
-pub const LOAN: Dimension = Dimension(19);
-pub const LOAN_WORD: Dimension = Dimension(20);
-pub const METRIC: Dimension = Dimension(21);
-pub const NODE: Dimension = Dimension(22);
-pub const OUTCOME_WORD: Dimension = Dimension(23);
-pub const OUT_WORD: Dimension = Dimension(24);
-pub const PEOPLE: Dimension = Dimension(25);
-pub const PERSON: Dimension = Dimension(26);
-pub const PERSON_WORD: Dimension = Dimension(27);
-pub const PROBE: Dimension = Dimension(28);
-pub const RANGE_WORD: Dimension = Dimension(29);
-pub const RECORD: Dimension = Dimension(30);
-pub const RECORD_WORD: Dimension = Dimension(31);
-pub const RESULT_WORD: Dimension = Dimension(32);
-pub const ROW: Dimension = Dimension(33);
-pub const SLOT: Dimension = Dimension(34);
-pub const SUM_WORD: Dimension = Dimension(35);
-pub const TABLE: Dimension = Dimension(36);
-pub const TARGET: Dimension = Dimension(37);
-pub const TARGET_WORD: Dimension = Dimension(38);
-pub const TICK_WORD: Dimension = Dimension(39);
-pub const VALUE: Dimension = Dimension(40);
-pub const VALUE_WORD: Dimension = Dimension(41);
-pub const WORD: Dimension = Dimension(42);
-pub const WORK: Dimension = Dimension(43);
+pub const ELEMENT: Dimension = Dimension(9);
+pub const EXPOSURE: Dimension = Dimension(10);
+pub const FIELD: Dimension = Dimension(11);
+pub const FLAG: Dimension = Dimension(12);
+pub const HOUSEHOLD: Dimension = Dimension(13);
+pub const INDEX: Dimension = Dimension(14);
+pub const ITEM: Dimension = Dimension(15);
+pub const ITEM_WORD: Dimension = Dimension(16);
+pub const LANE: Dimension = Dimension(17);
+pub const METRIC: Dimension = Dimension(18);
+pub const NODE: Dimension = Dimension(19);
+pub const OUT_WORD: Dimension = Dimension(20);
+pub const PEOPLE: Dimension = Dimension(21);
+pub const PERSON: Dimension = Dimension(22);
+pub const PROBE: Dimension = Dimension(23);
+pub const RECORD: Dimension = Dimension(24);
+pub const RECORD_WORD: Dimension = Dimension(25);
+pub const RESULT_WORD: Dimension = Dimension(26);
+pub const ROW: Dimension = Dimension(27);
+pub const SLOT: Dimension = Dimension(28);
+pub const SUM_WORD: Dimension = Dimension(29);
+pub const TARGET: Dimension = Dimension(30);
+pub const TARGET_WORD: Dimension = Dimension(31);
+pub const TICK_WORD: Dimension = Dimension(32);
+pub const VALUE: Dimension = Dimension(33);
+
+pub const WORD: Dimension = Dimension(35);
+pub const WORK: Dimension = Dimension(36);
 
 #[derive(CubeType, Clone)]
 pub struct Members {
@@ -172,16 +165,10 @@ impl Dispatch {
     }
 }
 
-struct Work {
-    dimension: Dimension,
-    extent: usize,
-    axes: Vec<(Dimension, usize)>,
-}
-
 #[derive(Clone, Copy)]
 enum LaneAxis {
     Absent,
-    Launched,
+    Launched(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -191,27 +178,25 @@ enum Launch {
 }
 
 pub struct Tiling {
+    dimension: Dimension,
+    extent: usize,
+    axes: Vec<(Dimension, usize)>,
     width: u32,
-    lanes: u32,
-    lane_axis: LaneAxis,
+    lanes: LaneAxis,
     launch: Launch,
     dispatch: Dispatch,
-    work: Work,
 }
 
 impl Tiling {
     pub fn over(dimension: Dimension, extent: usize, width: u32) -> Self {
         Self {
+            dimension,
+            extent: extent.max(1),
+            axes: Vec::new(),
             width,
-            lanes: 1,
-            lane_axis: LaneAxis::Absent,
+            lanes: LaneAxis::Absent,
             launch: Launch::Full,
             dispatch: Dispatch::Levels,
-            work: Work {
-                dimension,
-                extent: extent.max(1),
-                axes: Vec::new(),
-            },
         }
     }
 
@@ -237,14 +222,13 @@ impl Tiling {
     }
 
     pub fn axis(mut self, dimension: Dimension, extent: usize) -> Self {
-        self.work.axes.push((dimension, extent.max(1)));
+        self.axes.push((dimension, extent.max(1)));
         self
     }
 
     pub fn lanes(self, lanes: u32) -> Self {
         Self {
-            lanes: lanes.max(1),
-            lane_axis: LaneAxis::Launched,
+            lanes: LaneAxis::Launched(lanes.max(1)),
             ..self
         }
     }
@@ -260,24 +244,26 @@ impl Tiling {
     }
 
     fn order(&self) -> PlaneOrder {
-        match (self.launch, self.lane_axis) {
+        match (self.launch, self.lanes) {
             (Launch::Capped(cubes), LaneAxis::Absent) => {
-                PlaneOrder::new(&[(self.work.dimension, 1)], CubeOrder::RowMajor).capped(cubes)
+                PlaneOrder::new(&[(self.dimension, 1)], CubeOrder::RowMajor).capped(cubes)
             }
             _ => PlaneOrder::new(&[], CubeOrder::RowMajor),
         }
     }
 
     fn partitioning(&self) -> Partitioning {
-        let Work {
-            dimension,
-            extent,
-            axes,
-        } = &self.work;
-        let launched = match self.lane_axis {
-            LaneAxis::Absent => vec![(*dimension, *extent)],
-            LaneAxis::Launched => vec![(*dimension, *extent), (LANES, self.lanes as usize)],
+        let launched = match self.lanes {
+            LaneAxis::Absent => vec![(self.dimension, self.extent)],
+            LaneAxis::Launched(lanes) => {
+                vec![(self.dimension, self.extent), (LANES, lanes as usize)]
+            }
         };
+        let extents = launched
+            .iter()
+            .chain(&self.axes)
+            .copied()
+            .collect::<Vec<_>>();
         let leaf = launched
             .iter()
             .map(|&(dimension, _)| (dimension, 1))
@@ -287,15 +273,9 @@ impl Tiling {
             .map(|&(dimension, _)| dimension)
             .collect::<Vec<_>>();
         Partitioning::new(
-            Space::new(
-                &launched
-                    .iter()
-                    .copied()
-                    .chain(axes.iter().copied())
-                    .collect::<Vec<_>>(),
-            ),
+            Space::new(&extents),
             Levels::leaf(&leaf)
-                .units(&[(*dimension, self.width as usize)])
+                .units(&[(self.dimension, self.width as usize)])
                 .launch_planes(&planes, self.order())
                 .build(),
         )
@@ -387,25 +367,16 @@ impl<'a> Binder<'a> {
             "kernel operand shape {shape:?} does not fit its {}-byte buffer",
             handle.size_in_used()
         );
-        let strides = shape
+        let extents = shape
             .iter()
-            .rev()
-            .scan(1usize, |stride, &extent| {
-                let current = *stride;
-                *stride *= extent.max(1);
-                Some(current)
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
+            .map(|&extent| extent.max(1))
             .collect::<Vec<_>>();
+        let strides = (1..=extents.len())
+            .map(|axis| extents[axis..].iter().product())
+            .collect::<Vec<usize>>();
         let binding = TensorBinding {
             handle: handle.clone().binding(),
-            shape: shape
-                .iter()
-                .map(|&extent| extent.max(1))
-                .collect::<Vec<_>>()
-                .into(),
+            shape: extents.into(),
             strides: strides.into(),
             tiling: Default::default(),
         };

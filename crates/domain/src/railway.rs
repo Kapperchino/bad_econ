@@ -2,7 +2,7 @@ use super::{
     ActorKind, ActorRows, Field, Good, Identity, LayoutColumn, Position, Row, Scenario, State,
     actors::Axis, property::PropertyConfig,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -196,7 +196,7 @@ impl RailwayConfig {
             let firm = actors
                 .firm_actors()
                 .find(|actor| actor.identity == connection.firm)
-                .ok_or_else(|| anyhow!("rail connection requires an existing firm"))?;
+                .context("rail connection requires an existing firm")?;
             (identities.contains(&connection.company)
                 && stations.contains(&connection.station)
                 && connections.insert(connection.firm))
@@ -233,14 +233,11 @@ impl RailwayConfig {
         });
         let mut edges = BTreeSet::new();
         let segments = config.segments.iter().all(|segment| {
-            let from = segment.from;
-            let to = segment.to;
+            let RailSegment { from, to, .. } = *segment;
             identities.contains(&segment.company)
                 && from != to
-                && segment.from.x < map_size
-                && segment.from.y < map_size
-                && segment.to.x < map_size
-                && segment.to.y < map_size
+                && from.on_map(map_size)
+                && to.on_map(map_size)
                 && edges.insert((segment.company, from.min(to), from.max(to)))
         });
         let materials = config
@@ -388,7 +385,7 @@ impl RailGeography {
                 .companies
                 .iter()
                 .position(|company| company.firm == segment.company)
-                .ok_or_else(|| anyhow!("unknown railway company"))?;
+                .context("unknown railway company")?;
             let corner = Position {
                 x: segment.to.x,
                 y: segment.from.y,
@@ -473,10 +470,9 @@ impl RailGeography {
     pub fn audit(&self, scenario: &Scenario, state: &State) -> Result<()> {
         let mut stocks = vec![0u64; scenario.config().railway.companies.len()];
         for (region, record) in self.regions.iter().enumerate() {
-            let level =
-                state.values[self.coordinate(scenario, state, RailCapacityField::Level, region)];
-            let stock = state.values
-                [self.coordinate(scenario, state, RailCapacityField::Available, region)];
+            let value = |field| state.values[self.coordinate(scenario, state, field, region)];
+            let level = value(RailCapacityField::Level);
+            let stock = value(RailCapacityField::Available);
             (level <= 1000
                 && stock <= level * u64::from(scenario.config().railway.units_per_level))
             .then_some(())
@@ -487,7 +483,7 @@ impl RailGeography {
             let Row(firm) = state
                 .actors
                 .row_of(company.firm)
-                .ok_or_else(|| anyhow!("unknown railway operator"))?;
+                .context("unknown railway operator")?;
             (state.get(Field::Railway, firm) == stock)
                 .then_some(())
                 .context("regional rail supply disagrees with railway inventory")?;

@@ -1,3 +1,4 @@
+use crate::columns::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::*;
 use bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT;
 pub use bad_econ_world::firms::expands;
@@ -18,10 +19,11 @@ pub fn expand(
             .ledger
             .code::<EnterpriseState>(firm)
             .is(EnterpriseState::Operating);
-        let added_workers = comptime!(match config.property {
+        let granted_workers = comptime!(match config.property {
             PropertyModel::Implicit => 1u32,
             PropertyModel::Regional => 0u32,
-        }) + economy.ledger.number(Field::WorkersPerPlot, firm);
+        });
+        let added_workers = granted_workers + economy.ledger.number(Field::WorkersPerPlot, firm);
         let busy = economy.ledger.number(Field::Slots, firm) == 0
             && economy.ledger.number(Field::Plan, firm) >= capacity;
         let mut target = times32(capacity, economy.ledger.number(Field::OutputTicks, firm));
@@ -53,14 +55,9 @@ pub fn expand(
             && economy.ledger.number(Field::PendingCapacity, firm) == 0
         {
             site.request_construction(economy);
-            economy.ledger.set_number(
-                Field::PendingCapacity,
-                firm,
-                comptime!(match config.property {
-                    PropertyModel::Implicit => 1u32,
-                    PropertyModel::Regional => 0u32,
-                }),
-            );
+            economy
+                .ledger
+                .set_number(Field::PendingCapacity, firm, granted_workers);
         }
     }
 }
@@ -126,13 +123,13 @@ impl FirmPolicy {
         let inputs = ledger.number(Field::InputTicks, firm);
         let mut cost = zero();
         #[unroll]
-        for input in 0..2u32 {
-            if ledger.number_at(LedgerField::member(ledger.config, Field::FirstInput, input), firm) > 0 {
+        for input in 0..INPUT_SLOTS {
+            if ledger.number_at(input_good_field(ledger.config, input), firm) > 0 {
                 cost = plus(
                     cost,
                     times32(
                         inputs,
-                        ledger.number_at(LedgerField::member(ledger.config, Field::FirstInputCost, input), firm),
+                        ledger.number_at(input_cost_field(ledger.config, input), firm),
                     ),
                 )
                 .record(control);
@@ -153,15 +150,7 @@ impl FirmPolicy {
         let maintenance =
             worn < 700 && !equal(tools, zero()) && status.is(EnterpriseState::Operating);
         if maintenance {
-            ledger.set(Field::Tools, firm, minus(tools, ticks(1, 0)));
-            ledger.increase_good(
-                control,
-                GoodAccount::Used,
-                good_word(Good::Tools),
-                firm,
-                ticks(1, 0),
-            );
-            ledger.increase(control, Field::Used, firm, ticks(1, 0));
+            ledger.use_input(control, good_word(Good::Tools), firm, tools, ticks(1, 0));
         }
         ledger.set_number(
             Field::EquipmentCondition,
@@ -172,15 +161,7 @@ impl FirmPolicy {
         let spare = ledger.value(Field::Tools, firm);
         let funded = !lt(ledger.value(Field::Cash, firm), ticks(5000, 0));
         if safety == 0 && !equal(spare, zero()) && funded {
-            ledger.set(Field::Tools, firm, minus(spare, ticks(1, 0)));
-            ledger.increase_good(
-                control,
-                GoodAccount::Used,
-                good_word(Good::Tools),
-                firm,
-                ticks(1, 0),
-            );
-            ledger.increase(control, Field::Used, firm, ticks(1, 0));
+            ledger.use_input(control, good_word(Good::Tools), firm, spare, ticks(1, 0));
             ledger.set_number(Field::SafetyProvision, firm, 750);
         }
     }
@@ -243,11 +224,9 @@ impl FirmPolicy {
         let carrying = crop
             && (!equal(economy.ledger.value(Field::CropWork, firm), zero())
                 || !equal(
-                    economy.ledger.good_value(
-                        GoodAccount::Inventory,
-                        economy.actors.kind(firm).bits(),
-                        firm,
-                    ),
+                    economy
+                        .ledger
+                        .good_value(GoodAccount::Inventory, good, firm),
                     zero(),
                 ));
         let arrears = economy.ledger.value(Field::RentArrears, firm);
@@ -266,12 +245,11 @@ impl FirmPolicy {
                 .value,
             );
         let sales = !equal(economy.ledger.value(Field::Sales, firm), zero());
-        let established = match u32::cast_from(crate::firms::merchant(&economy.ledger, firm)) {
-            1 => {
-                (good == good_word(Good::Grain) && funded)
-                    || self.retail_viable(control, &economy.ledger)
-            }
-            _ => sales || funded || carrying,
+        let established = if crate::firms::merchant(&economy.ledger, firm) {
+            (good == good_word(Good::Grain) && funded)
+                || self.retail_viable(control, &economy.ledger)
+        } else {
+            sales || funded || carrying
         };
         let viable = select(status.is(EnterpriseState::Forming), financed, established);
         let inactive = economy.ledger.number(Field::IdleDays, firm);
@@ -321,10 +299,11 @@ impl FirmPolicy {
             ticks(economy.actors.geographic_capacity(firm), 0),
         );
         #[unroll]
-        for input in 0..2u32 {
-            let good = economy
-                .ledger
-                .number_at(LedgerField::member(config, recipe.first_input(), input), firm);
+        for input in 0..INPUT_SLOTS {
+            let good = economy.ledger.number_at(
+                LedgerField::member(config, recipe.first_input(), input),
+                firm,
+            );
             if good > 0 {
                 packets = minimum(
                     packets,
@@ -349,13 +328,14 @@ impl FirmPolicy {
 
     pub fn select_method(&self, control: &mut [u32], economy: &mut EconomyView<'_>) {
         let firm = self.firm;
+        let config = economy.ledger.config;
         let method = economy.ledger.number(Field::ActiveMethod, firm);
         let mut available = true;
         #[unroll]
-        for input in 0..2u32 {
+        for input in 0..INPUT_SLOTS {
             let good = economy
                 .ledger
-                .number_at(LedgerField::member(economy.ledger.config, Field::FirstInput, input), firm);
+                .number_at(input_good_field(config, input), firm);
             if good > 0 {
                 available = available
                     && !lt(
@@ -378,11 +358,11 @@ impl FirmPolicy {
         if method > 0 && (!available || !equipped || constrained) {
             for field in 0..ProductionRecipe::FIELDS {
                 let basic = economy.ledger.value_at(
-                    LedgerField::member(economy.ledger.config, ProductionRecipe::Basic.labor(), field),
+                    LedgerField::member(config, ProductionRecipe::Basic.labor(), field),
                     firm,
                 );
                 economy.ledger.set_at(
-                    LedgerField::member(economy.ledger.config, ProductionRecipe::Active.labor(), field),
+                    LedgerField::member(config, ProductionRecipe::Active.labor(), field),
                     firm,
                     basic,
                 );

@@ -1,13 +1,16 @@
-use super::admission::{Admission, PriceOrder, Trip};
-use super::clearing::{
-    Clearing, Fare, Purse, Side, Site, Sorted, Terms, Trade, Welcome, gap, trade,
+use super::{
+    admission::{Admission, PriceOrder, Trip},
+    clearing::{
+        Clearing, Delivery, Fare, Purse, Side, Site, Sorted, Terms, Trade, Welcome, gap, trade,
+    },
+    order::{OrderKey, Ordering, reorder},
+    rationing::{Rationing, Sharing},
+    rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
+    trades::TradeBook,
 };
-use super::order::{OrderKey, Ordering, reorder};
-use super::rationing::{Rationing, Sharing};
-use super::trades::TradeBook;
 use crate::{
     Ticks, record,
-    stream::{Counts, FieldMarker, FieldSpan, Record, StreamStore},
+    stream::{Counts, FieldSpan, Record, StreamStore},
     system,
 };
 use anyhow::Result;
@@ -15,7 +18,7 @@ use bad_econ_compute::{
     Device,
     gpu::random::mix,
     parallel::{
-        group::{Grouped, GroupedOrder},
+        group::{Grouped, GroupedOrder, key_bits},
         search::{SortedProbe, SortedProbeExpand, partition_point},
     },
     storage::{
@@ -43,43 +46,6 @@ pub struct Want {
     pub amount: Ticks,
     pub budget: Ticks,
 }
-
-const PURSE: Purse = Purse {
-    limit: FieldSpan {
-        start: <want::limit as FieldMarker>::START as u32,
-        words: 1,
-    },
-    budget: FieldSpan {
-        start: <want::budget as FieldMarker>::START as u32,
-        words: TICK_WORDS as u32,
-    },
-    rate: FieldSpan {
-        start: <want::rate as FieldMarker>::START as u32,
-        words: 1,
-    },
-};
-
-const BUYER_SITE: Site = Site {
-    x: FieldSpan {
-        start: <want::x as FieldMarker>::START as u32,
-        words: 1,
-    },
-    y: FieldSpan {
-        start: <want::y as FieldMarker>::START as u32,
-        words: 1,
-    },
-};
-
-const SELLER_SITE: Site = Site {
-    x: FieldSpan {
-        start: <supply::x as FieldMarker>::START as u32,
-        words: 1,
-    },
-    y: FieldSpan {
-        start: <supply::y as FieldMarker>::START as u32,
-        words: 1,
-    },
-};
 
 #[record]
 pub struct Supply {
@@ -150,7 +116,7 @@ impl Places {
                 let spots = u64::from(*side).pow(2);
                 (u64::BITS - spots.leading_zeros()).min(u32::BITS)
             }
-            Self::Areas { nodes, .. } => usize::BITS - nodes.leading_zeros(),
+            Self::Areas { nodes, .. } => key_bits(*nodes),
             Self::Circles { .. } => 0,
             Self::Lots { bits } => *bits,
         }
@@ -248,41 +214,52 @@ struct RowFields {
     budget: Option<FieldSpan>,
 }
 
-impl RowFields {
-    fn wants() -> Self {
-        Self {
-            owner: FieldSpan::of::<want::owner>(),
-            home: FieldSpan::of::<want::home>(),
-            node: FieldSpan::of::<want::node>(),
-            rank: FieldSpan::of::<want::rank>(),
-            x: FieldSpan::of::<want::x>(),
-            y: FieldSpan::of::<want::y>(),
-            amount: FieldSpan::of::<want::amount>(),
-            budget: Some(PURSE.budget),
-        }
-    }
+const WANTS: RowFields = RowFields {
+    owner: FieldSpan::of::<want::owner>(),
+    home: FieldSpan::of::<want::home>(),
+    node: FieldSpan::of::<want::node>(),
+    rank: FieldSpan::of::<want::rank>(),
+    x: FieldSpan::of::<want::x>(),
+    y: FieldSpan::of::<want::y>(),
+    amount: FieldSpan::of::<want::amount>(),
+    budget: Some(FieldSpan::of::<want::budget>()),
+};
 
-    fn supplies() -> Self {
-        Self {
-            owner: FieldSpan::of::<supply::owner>(),
-            home: FieldSpan::of::<supply::home>(),
-            node: FieldSpan::of::<supply::node>(),
-            rank: FieldSpan::of::<supply::rank>(),
-            x: FieldSpan::of::<supply::x>(),
-            y: FieldSpan::of::<supply::y>(),
-            amount: FieldSpan::of::<supply::amount>(),
-            budget: None,
-        }
-    }
-}
+const SUPPLIES: RowFields = RowFields {
+    owner: FieldSpan::of::<supply::owner>(),
+    home: FieldSpan::of::<supply::home>(),
+    node: FieldSpan::of::<supply::node>(),
+    rank: FieldSpan::of::<supply::rank>(),
+    x: FieldSpan::of::<supply::x>(),
+    y: FieldSpan::of::<supply::y>(),
+    amount: FieldSpan::of::<supply::amount>(),
+    budget: None,
+};
+
+const DELIVERY: Delivery = Delivery {
+    purse: Purse {
+        limit: FieldSpan::of::<want::limit>(),
+        budget: FieldSpan::of::<want::budget>(),
+        rate: FieldSpan::of::<want::rate>(),
+    },
+    access: FieldSpan::of::<want::access>(),
+    price: FieldSpan::of::<supply::price>(),
+    kind: FieldSpan::of::<supply::kind>(),
+    claim: Site {
+        x: WANTS.x,
+        y: WANTS.y,
+    },
+    offer: Site {
+        x: SUPPLIES.x,
+        y: SUPPLIES.y,
+    },
+};
 
 #[derive(CubeType, CubeLaunch)]
 struct PlaceInput {
-    records: Words,
+    rows: Records,
+    count: RowCount,
     node_of: Words,
-    counts: Words,
-    count_word: u32,
-    capacity: u32,
     scale: u32,
     #[cube(comptime)]
     fields: RowFields,
@@ -292,23 +269,18 @@ struct PlaceInput {
 
 #[cube]
 impl PlaceInput {
-    fn field(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
-        self.records
-            .get(comptime!(field.start) * self.capacity + row)
-    }
-
     fn node(&self, row: u32) -> u32 {
         match comptime!(self.rule) {
             PlaceRule::Spots => {
-                let x = self.field(row, comptime!(self.fields.x));
-                let y = self.field(row, comptime!(self.fields.y));
+                let x = self.rows.word(row, comptime!(self.fields.x));
+                let y = self.rows.word(row, comptime!(self.fields.y));
                 x * self.scale + y
             }
             PlaceRule::Areas => {
-                let home = self.field(row, comptime!(self.fields.home));
+                let home = self.rows.word(row, comptime!(self.fields.home));
                 self.node_of.get(home)
             }
-            PlaceRule::Lots => self.field(row, comptime!(self.fields.home)) >> self.scale,
+            PlaceRule::Lots => self.rows.word(row, comptime!(self.fields.home)) >> self.scale,
         }
     }
 }
@@ -316,14 +288,11 @@ impl PlaceInput {
 #[system(threads)]
 fn place_rows(input: Config<PlaceInput>, members: Members) {
     let mut input = input.value;
-    let count = input.counts.get(input.count_word);
+    let count = input.count.get();
     let row = members.item;
     if row < count {
         let node = input.node(row);
-        input.records.set(
-            comptime!(input.fields.node.start) * input.capacity + row,
-            node,
-        );
+        input.rows.set_word(row, comptime!(input.fields.node), node);
     }
 }
 
@@ -335,77 +304,59 @@ enum StallPass {
 
 #[derive(CubeType)]
 struct StallProbe {
-    stalls: Words,
-    first_rows: u32,
+    stalls: Records,
     row: u32,
 }
 
 #[cube]
 impl SortedProbe for StallProbe {
     fn precedes(&self, index: u32) -> bool {
-        self.stalls.get(self.first_rows + index) <= self.row
+        self.stalls.word(index, comptime!(SUPPLIES.rank)) <= self.row
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct StallInput {
-    supplies: Words,
+    supplies: Records,
+    supply_count: RowCount,
     flags: Words,
-    supply_counts: Words,
-    supply_count: u32,
-    stalls: Words,
-    stall_counts: Words,
-    stall_count: u32,
-    capacity: u32,
-    #[cube(comptime)]
-    fields: RowFields,
-    #[cube(comptime)]
-    price: FieldSpan,
-    #[cube(comptime)]
-    kind: FieldSpan,
+    stalls: Records,
+    stall_count: RowCount,
     #[cube(comptime)]
     pass: StallPass,
 }
 
 #[cube]
 impl StallInput {
-    fn supply(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
-        self.supplies
-            .get(comptime!(field.start) * self.capacity + row)
-    }
-
-    fn set_supply(&mut self, row: u32, #[comptime] field: FieldSpan, value: u32) {
-        self.supplies
-            .set(comptime!(field.start) * self.capacity + row, value);
+    fn differs(&self, row: u32, previous: u32, #[comptime] field: FieldSpan) -> bool {
+        self.supplies.word(previous, field) != self.supplies.word(row, field)
     }
 
     fn open(&mut self, row: u32) {
         let previous = max(row, 1) - 1;
         let opens = row == 0
-            || self.supply(previous, comptime!(self.fields.node))
-                != self.supply(row, comptime!(self.fields.node))
-            || self.supply(previous, self.price) != self.supply(row, self.price)
-            || self.supply(previous, self.kind) != self.supply(row, self.kind);
+            || self.differs(row, previous, comptime!(SUPPLIES.node))
+            || self.differs(row, previous, comptime!(DELIVERY.price))
+            || self.differs(row, previous, comptime!(DELIVERY.kind));
         self.flags.set(row, u32::cast_from(opens));
-        self.set_supply(row, comptime!(self.fields.rank), row);
+        self.supplies.set_word(row, comptime!(SUPPLIES.rank), row);
     }
 
     fn number(&mut self, row: u32) {
         let probe = StallProbe {
             stalls: self.stalls.clone(),
-            first_rows: comptime!(self.fields.rank.start) * self.capacity,
             row,
         };
-        let opened =
-            partition_point::<StallProbe>(&probe, 0u32, self.stall_counts.get(self.stall_count));
-        self.set_supply(row, comptime!(self.fields.node), opened - 1);
+        let opened = partition_point::<StallProbe>(&probe, 0u32, self.stall_count.get());
+        self.supplies
+            .set_word(row, comptime!(SUPPLIES.node), opened - 1);
     }
 }
 
 #[system(threads)]
 fn set_stalls(input: Config<StallInput>, members: Members) {
     let mut input = input.value;
-    let count = input.supply_counts.get(input.supply_count);
+    let count = input.supply_count.get();
     let row = members.item;
     if row < count {
         match comptime!(input.pass) {
@@ -417,65 +368,39 @@ fn set_stalls(input: Config<StallInput>, members: Members) {
 
 #[derive(CubeType, CubeLaunch)]
 struct ChoiceInput {
-    wants: Words,
-    want_counts: Words,
-    want_count: u32,
-    want_capacity: u32,
-    stalls: Words,
-    stall_counts: Words,
-    stall_count: u32,
-    stall_capacity: u32,
+    wants: Records,
+    want_count: RowCount,
+    stalls: Records,
+    stall_count: RowCount,
     round: u32,
     fare: Fare,
-    #[cube(comptime)]
-    buyer: RowFields,
-    #[cube(comptime)]
-    access: FieldSpan,
-    #[cube(comptime)]
-    seller: RowFields,
-    #[cube(comptime)]
-    price: FieldSpan,
-    #[cube(comptime)]
-    kind: FieldSpan,
     #[cube(comptime)]
     choice: Choice,
 }
 
 #[cube]
 impl ChoiceInput {
-    fn want(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
-        self.wants
-            .get(comptime!(field.start) * self.want_capacity + row)
-    }
-
-    fn stall(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
-        self.stalls
-            .get(comptime!(field.start) * self.stall_capacity + row)
-    }
-
     fn best(&self, want: u32) -> u32 {
-        let x = self.want(want, comptime!(self.buyer.x));
-        let y = self.want(want, comptime!(self.buyer.y));
-        let owner = self.want(want, comptime!(self.buyer.owner));
+        let x = self.wants.word(want, comptime!(WANTS.x));
+        let y = self.wants.word(want, comptime!(WANTS.y));
+        let owner = self.wants.word(want, comptime!(WANTS.owner));
         let welcome = Welcome {
-            access: self.want(want, self.access),
-            limit: self.want(want, comptime!(PURSE.limit)),
+            access: self.wants.word(want, comptime!(DELIVERY.access)),
+            limit: self.wants.word(want, comptime!(DELIVERY.purse.limit)),
         };
-        let rate = self.want(want, comptime!(PURSE.rate));
-        let budget = self.wants.amount(
-            comptime!(PURSE.budget.start) * self.want_capacity
-                + want * comptime!(TICK_WORDS as u32),
-        );
+        let rate = self.wants.word(want, comptime!(DELIVERY.purse.rate));
+        let budget = self.wants.amount(want, comptime!(DELIVERY.purse.budget));
         let mut chosen = max_word();
         let mut lowest_score = max_word();
         let mut lowest_lot = max_word();
-        for stall in 0..self.stall_counts.get(self.stall_count) {
-            let distance = gap(x, self.stall(stall, comptime!(self.seller.x)))
-                + gap(y, self.stall(stall, comptime!(self.seller.y)));
+        for stall in 0..self.stall_count.get() {
+            let distance = gap(x, self.stalls.word(stall, comptime!(SUPPLIES.x)))
+                + gap(y, self.stalls.word(stall, comptime!(SUPPLIES.y)));
             let trips = self.fare.trips(distance);
             let lot = mix(owner ^ mix(stall ^ self.round));
-            let cost = self.stall(stall, self.price) + trips * rate;
-            let affordable = welcome.accepts(self.stall(stall, self.kind), cost)
+            let cost = self.stalls.word(stall, comptime!(DELIVERY.price)) + trips * rate;
+            let kind = self.stalls.word(stall, comptime!(DELIVERY.kind));
+            let affordable = welcome.accepts(kind, cost)
                 && distance <= self.fare.reach
                 && !lt(budget, ticks(cost, 0));
             let score = match comptime!(self.choice) {
@@ -496,14 +421,11 @@ impl ChoiceInput {
 #[system(threads)]
 fn choose_stalls(input: Config<ChoiceInput>, members: Members) {
     let mut input = input.value;
-    let count = input.want_counts.get(input.want_count);
+    let count = input.want_count.get();
     let row = members.item;
     if row < count {
         let node = input.best(row);
-        input.wants.set(
-            comptime!(input.buyer.node.start) * input.want_capacity + row,
-            node,
-        );
+        input.wants.set_word(row, comptime!(WANTS.node), node);
     }
 }
 
@@ -515,16 +437,14 @@ enum ReturnPass {
 
 #[derive(CubeType, CubeLaunch)]
 struct ReturnInput {
-    records: Words,
+    rows: Records,
+    count: RowCount,
     flags: Words,
     order: Words,
-    offered: Words,
+    offered: Records,
     left: Words,
     spent: Words,
     by_owner: Words,
-    counts: Words,
-    count_word: u32,
-    capacity: u32,
     items: u32,
     region: u32,
     #[cube(comptime)]
@@ -533,80 +453,71 @@ struct ReturnInput {
     pass: ReturnPass,
 }
 
+#[cube]
+impl ReturnInput {
+    fn settle(&mut self, position: u32, row: u32) {
+        let words = comptime!(TICK_WORDS as u32);
+        let amount = comptime!(self.fields.amount);
+        let offered = self.offered.amount(position, amount);
+        let traded = minus(offered, self.left.amount(position * words));
+        let remaining = minus(self.rows.amount(row, amount), traded);
+        self.rows.set_amount(row, amount, remaining);
+        match comptime!(self.fields.budget) {
+            Some(budget) => {
+                let kept = minus(
+                    self.rows.amount(row, budget),
+                    self.spent.amount(position * words),
+                );
+                self.rows.set_amount(row, budget, kept);
+            }
+            None => (),
+        }
+    }
+}
+
 #[system(threads)]
 fn return_rows(input: Config<ReturnInput>, members: Members) {
     let mut input = input.value;
-    let count = input.counts.get(input.count_word);
-    let words = comptime!(TICK_WORDS as u32);
+    let count = input.count.get();
     let position = members.item;
     if position < count {
         let mut row = position;
         if comptime!(input.pass == ReturnPass::Leftover) {
             row = Grouped::new(input.items, input.region).item(&input.order, position);
+            input.settle(position, row);
         }
-        let amount = comptime!(input.fields.amount.start) * input.capacity + row * words;
-        if comptime!(input.pass == ReturnPass::Leftover) {
-            let offered = input
-                .offered
-                .amount(comptime!(input.fields.amount.start) * input.capacity + position * words);
-            let traded = minus(offered, input.left.amount(position * words));
-            let remaining = minus(input.records.amount(amount), traded);
-            input.records.set_amount(amount, remaining);
-            match comptime!(input.fields.budget) {
-                Some(budget) => {
-                    let purse = comptime!(budget.start) * input.capacity + row * words;
-                    let kept = minus(
-                        input.records.amount(purse),
-                        input.spent.amount(position * words),
-                    );
-                    input.records.set_amount(purse, kept);
-                }
-                None => (),
-            }
-        }
-        let owner = input
-            .records
-            .get(comptime!(input.fields.owner.start) * input.capacity + row);
-        let left = input.records.amount(amount);
-        input.by_owner.set_amount(owner * words, left);
+        let owner = input.rows.word(row, comptime!(input.fields.owner));
+        let left = input.rows.amount(row, comptime!(input.fields.amount));
+        input
+            .by_owner
+            .set_amount(owner * comptime!(TICK_WORDS as u32), left);
         input.flags.set(row, u32::cast_from(!equal(left, zero())));
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct OwnerInput {
-    trades: Words,
+    trades: Records,
     flags: Words,
-    wants: Words,
-    supplies: Words,
-    capacity: u32,
-    want_capacity: u32,
-    supply_capacity: u32,
-    #[cube(comptime)]
-    claim: FieldSpan,
-    #[cube(comptime)]
-    offer: FieldSpan,
-    #[cube(comptime)]
-    buyer: FieldSpan,
-    #[cube(comptime)]
-    seller: FieldSpan,
+    wants: Records,
+    supplies: Records,
 }
 
 #[system(threads)]
 fn name_owners(input: Config<OwnerInput>, members: Members) {
     let mut input = input.value;
+    let claim = comptime!(FieldSpan::of::<trade::claim>());
+    let offer = comptime!(FieldSpan::of::<trade::offer>());
     let row = members.item;
-    if row < input.capacity && input.flags.get(row) != 0 {
-        let claim = comptime!(input.claim.start) * input.capacity + row;
-        let offer = comptime!(input.offer.start) * input.capacity + row;
+    if row < input.trades.capacity() && input.flags.get(row) != 0 {
         let buyer = input
             .wants
-            .get(comptime!(input.buyer.start) * input.want_capacity + input.trades.get(claim));
+            .word(input.trades.word(row, claim), comptime!(WANTS.owner));
         let seller = input
             .supplies
-            .get(comptime!(input.seller.start) * input.supply_capacity + input.trades.get(offer));
-        input.trades.set(claim, buyer);
-        input.trades.set(offer, seller);
+            .word(input.trades.word(row, offer), comptime!(SUPPLIES.owner));
+        input.trades.set_word(row, claim, buyer);
+        input.trades.set_word(row, offer, seller);
     }
 }
 
@@ -704,13 +615,7 @@ impl<'a> Queue<'a> {
     ) -> Result<Self> {
         let by_owner = device.empty(emitted.capacity * TICK_WORDS);
         device.clear(&by_owner);
-        let emission = Ordering::new(
-            device,
-            &Counts::new(device, SLOTS),
-            emitted,
-            OrderKey::Emitted,
-            0,
-        );
+        let emission = Ordering::emitted(device, &Counts::new(device, SLOTS), emitted);
         let [count] = Ordering::counts(device, [&emission])?;
         let Packed { counts, rows } = Packed::new::<R>(device, &emission, emitted, count);
         let queue = Self {
@@ -744,7 +649,7 @@ impl<'a> Queue<'a> {
     }
 
     fn remaining(&self, rows: &StreamStore) -> Ordering {
-        Ordering::new(self.device, &self.counts, rows, OrderKey::Emitted, 0)
+        Ordering::emitted(self.device, &self.counts, rows)
     }
 
     fn with(self, packed: Packed) -> Self {
@@ -765,11 +670,9 @@ impl<'a> Queue<'a> {
             place_rows,
             Tiling::whole(ITEMS, rows.capacity, self.device.workgroup()),
             |_| PlaceInputLaunch {
-                records: rows.records().buffer_arg(),
+                rows: RecordsLaunch::of(rows),
+                count: RowCountLaunch::of(&self.counts, rows),
                 node_of: node_of.buffer_arg(),
-                counts: self.counts.words.buffer_arg(),
-                count_word: Counts::count_word(rows.slot) as u32,
-                capacity: rows.capacity as u32,
                 scale: places.scale(),
                 fields: self.fields,
                 rule: places.rule(),
@@ -788,6 +691,22 @@ impl<'a> Queue<'a> {
         }
     }
 
+    fn ration(&self, rows: &Placed, other: &Self, against: &Placed, sharing: Sharing) {
+        let share = |tier| {
+            Rationing {
+                side: self.side(),
+                against: other.side(),
+                tier,
+            }
+            .run(self.device, rows.sorted(), against.sorted())
+        };
+        match sharing {
+            Sharing::InTurn => (),
+            Sharing::ProRata => share(None),
+            Sharing::CheapestFirst => share(Some(DELIVERY.price)),
+        }
+    }
+
     fn stalls(&self, placed: &Placed) -> Stalls {
         let supplies = &placed.grouped;
         let stalls = Stalls {
@@ -800,24 +719,18 @@ impl<'a> Queue<'a> {
                 set_stalls,
                 Tiling::whole(ITEMS, supplies.capacity, self.device.workgroup()),
                 |_| StallInputLaunch {
-                    supplies: supplies.records().buffer_arg(),
+                    supplies: RecordsLaunch::of(supplies),
+                    supply_count: RowCountLaunch::of(&placed.counts, supplies),
                     flags: supplies.flags().buffer_arg(),
-                    supply_counts: placed.counts.words.buffer_arg(),
-                    supply_count: Counts::count_word(supplies.slot) as u32,
-                    stalls: stalls.rows.records().buffer_arg(),
-                    stall_counts: stalls.counts.words.buffer_arg(),
-                    stall_count: Counts::count_word(stalls.rows.slot) as u32,
-                    capacity: supplies.capacity as u32,
-                    fields: self.fields,
-                    price: FieldSpan::of::<supply::price>(),
-                    kind: FieldSpan::of::<supply::kind>(),
+                    stalls: RecordsLaunch::of(&stalls.rows),
+                    stall_count: RowCountLaunch::of(&stalls.counts, &stalls.rows),
                     pass,
                 },
             );
         };
         supplies.clear_flags(self.device);
         launch(StallPass::Open);
-        let opened = Ordering::new(self.device, &placed.counts, supplies, OrderKey::Emitted, 0);
+        let opened = Ordering::emitted(self.device, &placed.counts, supplies);
         reorder::<Supply>(self.device, &stalls.counts, &opened, supplies, &stalls.rows);
         launch(StallPass::Number);
         stalls
@@ -829,21 +742,12 @@ impl<'a> Queue<'a> {
             choose_stalls,
             Tiling::whole(ITEMS, rows.capacity, self.device.workgroup()),
             |_| ChoiceInputLaunch {
-                wants: rows.records().buffer_arg(),
-                want_counts: self.counts.words.buffer_arg(),
-                want_count: Counts::count_word(rows.slot) as u32,
-                want_capacity: rows.capacity as u32,
-                stalls: stalls.rows.records().buffer_arg(),
-                stall_counts: stalls.counts.words.buffer_arg(),
-                stall_count: Counts::count_word(stalls.rows.slot) as u32,
-                stall_capacity: stalls.rows.capacity as u32,
+                wants: RecordsLaunch::of(rows),
+                want_count: RowCountLaunch::of(&self.counts, rows),
+                stalls: RecordsLaunch::of(&stalls.rows),
+                stall_count: RowCountLaunch::of(&stalls.counts, &stalls.rows),
                 round: turn.round as u32,
                 fare: fare.launch(),
-                buyer: self.fields,
-                access: FieldSpan::of::<want::access>(),
-                seller: RowFields::supplies(),
-                price: FieldSpan::of::<supply::price>(),
-                kind: FieldSpan::of::<supply::kind>(),
                 choice,
             },
         );
@@ -857,16 +761,14 @@ impl<'a> Queue<'a> {
                 return_rows,
                 Tiling::whole(ITEMS, rows.capacity, self.device.workgroup()),
                 |_| ReturnInputLaunch {
-                    records: rows.records().buffer_arg(),
+                    rows: RecordsLaunch::of(rows),
+                    count: RowCountLaunch::of(&self.counts, rows),
                     flags: rows.flags().buffer_arg(),
                     order: CubeTensor::buffer_arg(order),
-                    offered: CubeTensor::buffer_arg(offered),
+                    offered: RecordsLaunch::over(offered, rows.capacity),
                     left: CubeTensor::buffer_arg(left),
                     spent: CubeTensor::buffer_arg(spent),
                     by_owner: self.by_owner.buffer_arg(),
-                    counts: self.counts.words.buffer_arg(),
-                    count_word: Counts::count_word(ROWS) as u32,
-                    capacity: rows.capacity as u32,
                     items: placed.items,
                     region: placed.region,
                     fields: self.fields,
@@ -946,12 +848,10 @@ impl Ladder<'_> {
         wants: &StreamStore,
         supplies: &[&StreamStore],
     ) -> Result<Cleared> {
-        let wants = Queue::open::<Want>(device, wants, RowFields::wants(), self.want_bits)?;
+        let wants = Queue::open::<Want>(device, wants, WANTS, self.want_bits)?;
         let supplies = supplies
             .iter()
-            .map(|supplies| {
-                Queue::open::<Supply>(device, supplies, RowFields::supplies(), self.supply_bits)
-            })
+            .map(|supplies| Queue::open::<Supply>(device, supplies, SUPPLIES, self.supply_bits))
             .collect::<Result<Vec<_>>>()?;
         let sellers = supplies
             .iter()
@@ -1026,28 +926,6 @@ impl Ladder<'_> {
         )
     }
 
-    fn ration(
-        &self,
-        queue: &Queue<'_>,
-        rows: &Placed,
-        other: &Queue<'_>,
-        against: &Placed,
-        sharing: Sharing,
-    ) {
-        match sharing {
-            Sharing::InTurn => (),
-            Sharing::ProRata | Sharing::CheapestFirst => Rationing {
-                side: queue.side(),
-                against: other.side(),
-                tier: match sharing {
-                    Sharing::CheapestFirst => Some(FieldSpan::of::<supply::price>()),
-                    _ => None,
-                },
-            }
-            .run(queue.device, rows.sorted(), against.sorted()),
-        }
-    }
-
     fn climb(
         &self,
         level: &Level,
@@ -1063,7 +941,7 @@ impl Ladder<'_> {
         let nodes = match &level.places {
             Places::Stalls { choice, .. } => {
                 wants.choose(buying, &supplies.stalls(&supply), self.fare, turn, *choice);
-                usize::BITS - selling.capacity.leading_zeros()
+                key_bits(selling.capacity)
             }
             places => {
                 wants.place(buying, places);
@@ -1074,19 +952,14 @@ impl Ladder<'_> {
         Admission {
             claims: wants.side(),
             offers: supplies.side(),
-            purse: PURSE,
-            access: FieldSpan::of::<want::access>(),
-            price: FieldSpan::of::<supply::price>(),
-            kind: FieldSpan::of::<supply::kind>(),
-            claim: BUYER_SITE,
-            offer: SELLER_SITE,
+            delivery: DELIVERY,
             trip: level.trip(),
             fare: self.fare,
             prices: self.prices,
         }
         .run(device, demand.sorted(), supply.sorted());
-        self.ration(wants, &demand, supplies, &supply, self.wants);
-        self.ration(supplies, &supply, wants, &demand, self.supplies);
+        wants.ration(&demand, supplies, &supply, self.wants);
+        supplies.ration(&supply, wants, &demand, self.supplies);
         let trades = StreamStore::new::<Trade>(
             device,
             "trades",
@@ -1096,14 +969,7 @@ impl Ladder<'_> {
         let left = Clearing {
             claims: wants.side(),
             offers: supplies.side(),
-            terms: Terms::Delivered {
-                purse: PURSE,
-                access: FieldSpan::of::<want::access>(),
-                price: FieldSpan::of::<supply::price>(),
-                kind: FieldSpan::of::<supply::kind>(),
-                claim: BUYER_SITE,
-                offer: SELLER_SITE,
-            },
+            terms: Terms::Delivered(DELIVERY),
             fare: self.fare,
         }
         .run(device, demand.sorted(), supply.sorted(), &trades);
@@ -1112,17 +978,10 @@ impl Ladder<'_> {
             name_owners,
             Tiling::whole(ITEMS, trades.capacity, device.workgroup()),
             |_| OwnerInputLaunch {
-                trades: trades.records().buffer_arg(),
+                trades: RecordsLaunch::of(&trades),
                 flags: trades.flags().buffer_arg(),
-                wants: demand.grouped.records().buffer_arg(),
-                supplies: supply.grouped.records().buffer_arg(),
-                capacity: trades.capacity as u32,
-                want_capacity: demand.grouped.capacity as u32,
-                supply_capacity: supply.grouped.capacity as u32,
-                claim: FieldSpan::of::<trade::claim>(),
-                offer: FieldSpan::of::<trade::offer>(),
-                buyer: wants.fields.owner,
-                seller: supplies.fields.owner,
+                wants: RecordsLaunch::of(&demand.grouped),
+                supplies: RecordsLaunch::of(&supply.grouped),
             },
         );
         wants.give_back(
@@ -1158,27 +1017,57 @@ impl Ladder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::clearing::TradeHost;
+    use super::super::{
+        clearing::TradeHost,
+        testing::{mixed, raw_stream},
+    };
     use super::*;
-    use bad_econ_compute::testing::device;
+    use bad_econ_compute::{storage::layout::decode, testing::device};
     use std::collections::BTreeMap;
 
-    fn mixed(value: usize, span: usize) -> usize {
-        (value.wrapping_mul(2_654_435_761) ^ (value >> 5)) % span
+    fn stream<R: Record>(device: &Device, hosts: &[R::Host], slot: usize) -> StreamStore {
+        raw_stream::<R>(device, hosts, |_| true, slot)
     }
 
-    fn stream<R: Record>(device: &Device, hosts: &[R::Host], slot: usize) -> StreamStore {
-        let flags = (0..hosts.len().next_multiple_of(64)).map(|row| u32::from(row < hosts.len()));
-        let words = flags
-            .chain(R::encode(hosts, hosts.len()))
-            .collect::<Vec<_>>();
-        StreamStore::over(
-            device.tensor(&words),
-            "emitted",
-            R::WORDS,
-            hosts.len(),
-            slot,
+    const LADDER: Ladder<'static> = Ladder {
+        levels: &[],
+        want_bits: 8,
+        supply_bits: 8,
+        wants: Sharing::ProRata,
+        supplies: Sharing::ProRata,
+        prices: PriceOrder::CheapestFirst,
+        fare: FARE,
+    };
+
+    fn run(
+        device: &Device,
+        ladder: Ladder<'_>,
+        wants: &[WantHost],
+        supplies: &[SupplyHost],
+    ) -> Result<Cleared> {
+        ladder.run(
+            device,
+            &stream::<Want>(device, wants, 0),
+            &[&stream::<Supply>(device, supplies, 1)],
         )
+    }
+
+    fn on_spots(side: u32) -> Level {
+        Level {
+            places: Places::Spots { side },
+            shortest_trip: 0,
+        }
+    }
+
+    fn at_stalls(side: u32, rounds: usize) -> Level {
+        Level {
+            places: Places::Stalls {
+                side,
+                rounds,
+                choice: Choice::Nearest,
+            },
+            shortest_trip: 0,
+        }
     }
 
     const TOWN: usize = 40;
@@ -1341,20 +1230,14 @@ mod tests {
                 shortest_trip: 0,
             })
             .collect::<Vec<_>>();
-        let cleared = Ladder {
+        let ladder = Ladder {
             levels: &levels,
             want_bits: 12,
-            supply_bits: 8,
             wants: Sharing::InTurn,
             supplies: sharing,
-            prices: PriceOrder::CheapestFirst,
-            fare: FARE,
-        }
-        .run(
-            device,
-            &stream::<Want>(device, wants, 0),
-            &[&stream::<Supply>(device, supplies, 1)],
-        )?;
+            ..LADDER
+        };
+        let cleared = run(device, ladder, wants, supplies)?;
         let trades = cleared
             .rungs
             .iter()
@@ -1367,16 +1250,10 @@ mod tests {
                 );
                 Ok::<_, anyhow::Error>(trades)
             })?;
-        let amounts = |words: Vec<u32>| {
-            words
-                .chunks_exact(TICK_WORDS)
-                .map(|pair| u64::from(pair[0]) | u64::from(pair[1]) << 32)
-                .collect::<Vec<_>>()
-        };
         Ok(Climbed {
             trades,
-            wants_left: amounts(device.read(&cleared.wants_left)?),
-            supplies_left: amounts(device.read(&cleared.supplies_left[0])?),
+            wants_left: decode(&device.read(&cleared.wants_left)?),
+            supplies_left: decode(&device.read(&cleared.supplies_left[0])?),
         })
     }
 
@@ -1491,10 +1368,7 @@ mod tests {
         let stream_of = |rows: &[SupplyHost]| stream::<Supply>(&device, rows, 1);
         let cleared = Ladder {
             levels: &[
-                Level {
-                    places: Places::Spots { side: 1_000 },
-                    shortest_trip: 0,
-                },
+                on_spots(1_000),
                 Level {
                     places: Places::Areas {
                         node_of: device.tensor(&[0]),
@@ -1503,12 +1377,8 @@ mod tests {
                     shortest_trip: 1,
                 },
             ],
-            want_bits: 8,
-            supply_bits: 8,
-            wants: Sharing::ProRata,
-            supplies: Sharing::ProRata,
             prices: PriceOrder::DearestFirst,
-            fare: FARE,
+            ..LADDER
         }
         .run(
             &device,
@@ -1550,23 +1420,12 @@ mod tests {
                 ..buyer(row, place(row).0, 10 + row % 50, 10)
             })
             .collect::<Vec<_>>();
-        let cleared = Ladder {
-            levels: &[Level {
-                places: Places::Spots { side: 10_000 },
-                shortest_trip: 0,
-            }],
-            want_bits: 8,
-            supply_bits: 8,
-            wants: Sharing::ProRata,
-            supplies: Sharing::ProRata,
+        let ladder = Ladder {
+            levels: &[on_spots(10_000)],
             prices: PriceOrder::DearestFirst,
-            fare: FARE,
-        }
-        .run(
-            &device,
-            &stream::<Want>(&device, &wants, 0),
-            &[&stream::<Supply>(&device, &supplies, 1)],
-        )?;
+            ..LADDER
+        };
+        let cleared = run(&device, ladder, &wants, &supplies)?;
         let left = device.read(&cleared.wants_left)?;
         assert!(left.iter().all(|&word| word == 0));
         Ok(())
@@ -1577,33 +1436,12 @@ mod tests {
         let device = device(64)?;
         for (buyers, sellers) in [(1, 1), (40, 900), (700, 60), (500, 500)] {
             let (wants, supplies) = market(buyers, sellers);
-            let cleared = Ladder {
-                levels: &[
-                    Level {
-                        places: Places::Spots { side: 4_000 },
-                        shortest_trip: 0,
-                    },
-                    Level {
-                        places: Places::Stalls {
-                            side: 4_000,
-                            rounds: 200,
-                            choice: Choice::Nearest,
-                        },
-                        shortest_trip: 0,
-                    },
-                ],
+            let ladder = Ladder {
+                levels: &[on_spots(4_000), at_stalls(4_000, 200)],
                 want_bits: 12,
-                supply_bits: 8,
-                wants: Sharing::ProRata,
-                supplies: Sharing::ProRata,
-                prices: PriceOrder::CheapestFirst,
-                fare: FARE,
-            }
-            .run(
-                &device,
-                &stream::<Want>(&device, &wants, 0),
-                &[&stream::<Supply>(&device, &supplies, 1)],
-            )?;
+                ..LADDER
+            };
+            let cleared = run(&device, ladder, &wants, &supplies)?;
             let wants_left = device.read(&cleared.wants_left)?;
             let supplies_left = device.read(&cleared.supplies_left[0])?;
             let missed = wants
@@ -1639,33 +1477,13 @@ mod tests {
                     ..supply
                 })
                 .collect::<Vec<_>>();
-            let cleared = Ladder {
-                levels: &[
-                    Level {
-                        places: Places::Spots { side: 4_000 },
-                        shortest_trip: 0,
-                    },
-                    Level {
-                        places: Places::Stalls {
-                            side: 4_000,
-                            rounds: 200,
-                            choice: Choice::Nearest,
-                        },
-                        shortest_trip: 0,
-                    },
-                ],
+            let ladder = Ladder {
+                levels: &[on_spots(4_000), at_stalls(4_000, 200)],
                 want_bits: 12,
-                supply_bits: 8,
-                wants: Sharing::ProRata,
                 supplies: Sharing::InTurn,
-                prices: PriceOrder::CheapestFirst,
-                fare: FARE,
-            }
-            .run(
-                &device,
-                &stream::<Want>(&device, &wants, 0),
-                &[&stream::<Supply>(&device, &supplies, 1)],
-            )?;
+                ..LADDER
+            };
+            let cleared = run(&device, ladder, &wants, &supplies)?;
             let book = cleared
                 .by_claim(&device, buyers)
                 .ok_or_else(|| anyhow::anyhow!("no trades"))?;
@@ -1725,26 +1543,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let cleared = Ladder {
-            levels: &[
-                Level {
-                    places: Places::Spots { side: 1_000 },
-                    shortest_trip: 0,
-                },
-                Level {
-                    places: Places::Stalls {
-                        side: 1_000,
-                        rounds: 20,
-                        choice: Choice::Nearest,
-                    },
-                    shortest_trip: 0,
-                },
-            ],
-            want_bits: 8,
-            supply_bits: 8,
-            wants: Sharing::ProRata,
-            supplies: Sharing::ProRata,
+            levels: &[on_spots(1_000), at_stalls(1_000, 20)],
             prices: PriceOrder::DearestFirst,
-            fare: FARE,
+            ..LADDER
         }
         .run(
             &device,
@@ -1787,23 +1588,15 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for per_mille in [0, 100, 1_000] {
-            let cleared = Ladder {
+            let ladder = Ladder {
                 levels: &[Level {
                     places: Places::Circles { per_mille },
                     shortest_trip: 0,
                 }],
-                want_bits: 8,
-                supply_bits: 8,
-                wants: Sharing::ProRata,
                 supplies: Sharing::InTurn,
-                prices: PriceOrder::CheapestFirst,
-                fare: FARE,
-            }
-            .run(
-                &device,
-                &stream::<Want>(&device, &wants, 0),
-                &[&stream::<Supply>(&device, &supplies, 1)],
-            )?;
+                ..LADDER
+            };
+            let cleared = run(&device, ladder, &wants, &supplies)?;
             let left = device.read(&cleared.supplies_left[0])?;
             assert!(left.iter().all(|&word| word == 0), "{per_mille}");
         }
@@ -1824,23 +1617,12 @@ mod tests {
         let wants = (0..50)
             .map(|row| buyer(row, 0, 100, 60))
             .collect::<Vec<_>>();
-        let cleared = Ladder {
-            levels: &[Level {
-                places: Places::Spots { side: 1_000 },
-                shortest_trip: 0,
-            }],
-            want_bits: 8,
-            supply_bits: 8,
-            wants: Sharing::ProRata,
+        let ladder = Ladder {
+            levels: &[on_spots(1_000)],
             supplies: Sharing::CheapestFirst,
-            prices: PriceOrder::CheapestFirst,
-            fare: FARE,
-        }
-        .run(
-            &device,
-            &stream::<Want>(&device, &wants, 0),
-            &[&stream::<Supply>(&device, &supplies, 1)],
-        )?;
+            ..LADDER
+        };
+        let cleared = run(&device, ladder, &wants, &supplies)?;
         let left = device.read(&cleared.supplies_left[0])?;
         let sold = (0..300).map(|row| 20 - left[2 * row]).collect::<Vec<_>>();
         assert!(sold[..100].iter().all(|&units| units == 20));
@@ -1864,23 +1646,12 @@ mod tests {
             budget: 200_000,
             ..buyer(0, 0, 100, 20_000)
         }];
-        let cleared = Ladder {
-            levels: &[Level {
-                places: Places::Spots { side: 1_000 },
-                shortest_trip: 0,
-            }],
-            want_bits: 8,
-            supply_bits: 8,
-            wants: Sharing::ProRata,
+        let ladder = Ladder {
+            levels: &[on_spots(1_000)],
             supplies: Sharing::CheapestFirst,
-            prices: PriceOrder::CheapestFirst,
-            fare: FARE,
-        }
-        .run(
-            &device,
-            &stream::<Want>(&device, &wants, 0),
-            &[&stream::<Supply>(&device, &supplies, 1)],
-        )?;
+            ..LADDER
+        };
+        let cleared = run(&device, ladder, &wants, &supplies)?;
         let left = device.read(&cleared.supplies_left[0])?;
         assert_eq!([1 - left[0], 100_000 - left[2]], [1, 4_999]);
         Ok(())
@@ -1903,33 +1674,12 @@ mod tests {
                 budget: 1_000,
                 ..buyer(0, 0, 8, 5)
             }];
-            let cleared = Ladder {
-                levels: &[
-                    Level {
-                        places: Places::Spots { side: 1_000 },
-                        shortest_trip: 0,
-                    },
-                    Level {
-                        places: Places::Stalls {
-                            side: 1_000,
-                            rounds: 2,
-                            choice: Choice::Nearest,
-                        },
-                        shortest_trip: 0,
-                    },
-                ],
-                want_bits: 8,
-                supply_bits: 8,
-                wants: Sharing::ProRata,
+            let ladder = Ladder {
+                levels: &[on_spots(1_000), at_stalls(1_000, 2)],
                 supplies: Sharing::CheapestFirst,
-                prices: PriceOrder::CheapestFirst,
-                fare: FARE,
-            }
-            .run(
-                &device,
-                &stream::<Want>(&device, &wants, 0),
-                &[&stream::<Supply>(&device, &supplies, 1)],
-            )?;
+                ..LADDER
+            };
+            let cleared = run(&device, ladder, &wants, &supplies)?;
             Ok(5 - u64::from(device.read(&cleared.supplies_left[0])?[0]))
         };
         assert_eq!([sold(0, 0)?, sold(0, 20)?], [0, 0]);

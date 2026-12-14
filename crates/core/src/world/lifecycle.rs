@@ -1,10 +1,10 @@
 use super::{TableStore, World, launch::StreamSet};
 use crate::{
     fault::{DanglingReference, FaultId, Faults, FaultsLaunch},
-    pipeline::{CompiledPipeline, Pipeline},
+    pipeline::{CompiledPipeline, Instantiate, Pipeline, instantiate},
     stream::{Counts, FieldSpan, Record, RecordLoad, Words},
     system,
-    system::{StreamBinding, StreamBindings, System, SystemInstance},
+    system::{StreamBinding, StreamBindings, System},
     table::{Column, ColumnLoad, ColumnSpan, Link, Ref, Removal, TableName},
 };
 use anyhow::Result;
@@ -28,10 +28,6 @@ impl<T: TableName> Despawn<T> {
             row,
             heir: Link::<T>::none(),
         }
-    }
-
-    pub fn leaving_to(row: Ref<T>, heir: Link<T>) -> Despawn<T> {
-        Despawn::<T> { row, heir }
     }
 }
 
@@ -89,11 +85,9 @@ pub(super) enum Population {
     Changed,
 }
 
-type Found = Box<dyn Fn(&World, StreamBindings) -> SystemInstance + Send + Sync>;
-
 pub(super) enum Change {
     Remove,
-    Found(Found),
+    Found(Instantiate),
 }
 
 pub struct LifecycleStage {
@@ -118,9 +112,7 @@ impl LifecycleStage {
         Self {
             table: T::NAME,
             plan: pipeline.finish(),
-            change: Change::Found(Box::new(move |world, streams| {
-                world.instance_over(system.clone(), streams)
-            })),
+            change: Change::Found(instantiate(system)),
         }
     }
 }
@@ -426,7 +418,7 @@ impl World {
         &mut self,
         name: &'static str,
         founded: usize,
-        founding: &Found,
+        founding: &Instantiate,
         streams: &StreamSet,
         stream: usize,
     ) {

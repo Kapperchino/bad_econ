@@ -158,22 +158,14 @@ fn compare(simulation: &mut Simulation, publisher: &Publisher<impl Fn()>) -> Res
         horizon,
     };
     simulation.command(SimulationCommand::Reset(scenario.into()))?;
-    let target = match horizon {
-        0 => RunTarget::Open,
+    let (target, cue) = match horizon {
+        0 => (RunTarget::Open, Some(Cue::Compared)),
         _ => {
             simulation.command(SimulationCommand::Resume)?;
-            RunTarget::UntilDay(horizon)
+            (RunTarget::UntilDay(horizon), None)
         }
     };
-    publish(
-        simulation,
-        publisher,
-        publication,
-        match target {
-            RunTarget::Open => Some(Cue::Compared),
-            RunTarget::UntilDay(_) => None,
-        },
-    )?;
+    publish(simulation, publisher, publication, cue)?;
     Ok(target)
 }
 
