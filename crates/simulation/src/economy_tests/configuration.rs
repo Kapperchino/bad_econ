@@ -92,8 +92,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn grown_portfolios_keep_household_rows_when_population_rows_change_on_gpu() -> Result<()> {
-        use bad_econ_domain::commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS};
+    fn grown_portfolios_keep_firm_rows_when_population_rows_change_on_gpu() -> Result<()> {
+        use bad_econ_domain::commerce::PORTFOLIO_WORDS;
         let device = bad_econ_compute::testing::device(64)?;
         let mut config = Scenario::baseline(4, 42, Experiment::Baseline)?
             .config()
@@ -104,12 +104,7 @@ pub(crate) mod tests {
         let after = Scenario::new(config)?;
         let mut state = before.initial()?;
         let firm_words = (state.actors.len() - before.population_rows()) * PORTFOLIO_WORDS;
-        let flows = (1..=before.population_rows() * HOUSEHOLD_FLOW_WORDS)
-            .map(|word| word as u32)
-            .collect::<Vec<_>>();
-        state.commercial_history = std::iter::repeat_n(7, firm_words)
-            .chain(flows.iter().copied())
-            .collect();
+        state.commercial_history = (1..=firm_words).map(|word| word as u32).collect();
         let cached = Configuration::new(&device, &before, &state, &bad_econ_routing::Transports);
         let grown = after.initial()?;
         assert_eq!(
@@ -117,13 +112,9 @@ pub(crate) mod tests {
             state.actors.len() - before.population_rows()
         );
         let updated = cached.updated(&device, &after, &state.actors, &grown);
-        let expected = std::iter::repeat_n(7, firm_words)
-            .chain(flows)
-            .chain(std::iter::repeat_n(0, 2 * HOUSEHOLD_FLOW_WORDS))
-            .collect::<Vec<_>>();
         assert_eq!(
             updated.commercial_history(&device, CopyDirection::Save)?,
-            expected
+            state.commercial_history
         );
         Ok(())
     }

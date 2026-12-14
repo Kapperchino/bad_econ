@@ -26,12 +26,10 @@ fn resize_values(state: &mut State, scenario: &Scenario, actors: usize) {
         values.extend_from_slice(&state.values[before * fields..]);
         state.values = values;
         if !state.commercial_history.is_empty() {
-            let stride = bad_econ_domain::commerce::PORTFOLIO_WORDS;
-            let first_household_account = (before - scenario.population_rows()) * stride;
-            state.commercial_history.splice(
-                first_household_account..first_household_account,
-                std::iter::repeat_n(0, (actors - before) * stride),
-            );
+            state.commercial_history.extend(std::iter::repeat_n(
+                0,
+                (actors - before) * bad_econ_domain::commerce::PORTFOLIO_WORDS,
+            ));
         }
     }
 }

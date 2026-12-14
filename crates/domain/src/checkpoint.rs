@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const CHECKPOINT_VERSION: u32 = 50;
+const CHECKPOINT_VERSION: u32 = 51;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
@@ -90,8 +90,6 @@ impl Checkpoint {
             .len()
             .saturating_sub(scenario.population_rows());
         let portfolios = firms * commerce::PORTFOLIO_WORDS;
-        let with_households =
-            portfolios + scenario.population_rows() * commerce::HOUSEHOLD_FLOW_WORDS;
         match invariant {
             RestoreInvariant::Profile => self.profile == PROFILE,
             RestoreInvariant::TableHash => self.table_hash == table_hash(),
@@ -102,8 +100,7 @@ impl Checkpoint {
             RestoreInvariant::CommercialHistory => {
                 self.state.commercial_history.is_empty()
                     || (!self.scenario.commercial_networks.is_disabled()
-                        && [portfolios, with_households]
-                            .contains(&self.state.commercial_history.len()))
+                        && self.state.commercial_history.len() == portfolios)
             }
             RestoreInvariant::Checksum => self.checksum == checksum,
         }

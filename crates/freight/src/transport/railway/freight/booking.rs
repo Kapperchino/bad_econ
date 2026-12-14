@@ -26,34 +26,7 @@ pub(super) fn choose_freight_carriers(
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::enterprise_model,
-        Actor::first_input,
-        Actor::grain_quote,
-        Actor::grain_sales,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::price,
-        Firm::retail_quote,
-        Actor::sales,
-        Actor::second_input
-    ),
-    writes(
-        Actor::awaiting_cartage,
-        Actor::cartage_payable,
-        Actor::cash,
-        Actor::delivery_escrow,
-        Actor::first_input_cost,
-        Actor::goods_used,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Actor::road_freight,
-        Actor::second_input_cost,
-        Actor::shipments,
-        Actor::used
-    )
-)]
+#[access(reads(Actor::cartage_payable, Actor::delivery_escrow))]
 pub(super) fn commit_freight_bookings(
     books: Books,
     control: Control,
@@ -141,9 +114,6 @@ impl BookingRecords {
 pub(super) struct Orders {
     proposals: Words,
     bookings: Words,
-    good: u32,
-    #[cube(comptime)]
-    indexing: OrderIndexing,
 }
 
 #[cube]
@@ -152,8 +122,6 @@ impl Orders {
         Orders {
             proposals: input.market.proposals.clone(),
             bookings: input.market.bookings.clone(),
-            good: input.market.parameters.good,
-            indexing: comptime!(input.market.indexing),
         }
     }
 
@@ -167,21 +135,11 @@ impl Orders {
     }
 
     pub(super) fn buyer(&self, order: u32) -> u32 {
-        match comptime!(self.indexing) {
-            OrderIndexing::Buyers => order,
-            OrderIndexing::Consignments => {
-                self.bookings.get(booking_word(order, BookingWords::BUYER))
-            }
-        }
+        self.bookings.get(booking_word(order, BookingWords::BUYER))
     }
 
     fn good(&self, order: u32) -> u32 {
-        match comptime!(self.indexing) {
-            OrderIndexing::Buyers => self.good,
-            OrderIndexing::Consignments => {
-                self.bookings.get(booking_word(order, BookingWords::GOOD))
-            }
-        }
+        self.bookings.get(booking_word(order, BookingWords::GOOD))
     }
 
     fn bought(&self, order: u32) -> u32 {
@@ -347,21 +305,6 @@ struct Deliveries<'a> {
 
 #[cube]
 impl<'a> Deliveries<'a> {
-    fn price_input(&mut self, booking: &ReadyBooking, good: u32) {
-        let trip = self.actors.distance(booking.buyer, booking.seller);
-        let fare = cartage::FreightPayment::fare(
-            self.config,
-            trip,
-            &booking.path.route(&self.config.transport.rail),
-        );
-        let mut ledger = Ledger::new(&self.state, self.config);
-        let terms =
-            crate::columns::TradeFields::new(&self.actors, self.config, booking.seller, good);
-        let price = plus(ledger.value_at(terms.price, booking.seller), ticks(fare, 0))
-            .record(&mut self.control);
-        InputGoods::record_cost(&mut ledger, &self.actors, booking.buyer, good, price);
-    }
-
     fn charges(&mut self, booking: &ReadyBooking) -> DeliveryCharges {
         let economy = EconomyView::new(&self.state, &self.actors, self.config);
         let payment = cartage::FreightPayment::new(
@@ -828,15 +771,7 @@ impl<'a> BookingRound<'a> {
                 actors: self.bookings.actors.clone(),
                 day: self.parameters.day,
             };
-            let good = self.bookings.orders.good(order);
             let charges = delivery.charges(booking);
-            match comptime!(self.bookings.orders.indexing) {
-                OrderIndexing::Buyers => {
-                    delivery.price_input(booking, good);
-                    delivery.convert(booking, good, &charges);
-                }
-                OrderIndexing::Consignments => (),
-            }
             self.record_commit(order, &charges);
         } else if comptime!(self.execution.wave() == Wave::Retry) {
             self.bookings

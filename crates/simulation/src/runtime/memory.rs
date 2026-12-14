@@ -91,10 +91,7 @@ impl<'a> MemoryEstimate<'a> {
         let firms = self.scenario.actors() - self.scenario.population_rows();
         let portfolio_ticks = match config.commercial_networks {
             enterprise::CommercialNetworks::Disabled => 0,
-            _ => {
-                firms.next_multiple_of(256) as u64 * commerce::PORTFOLIO_WORDS as u64
-                    + self.scenario.population_rows() as u64 * commerce::HOUSEHOLD_FLOW_WORDS as u64
-            }
+            _ => firms.next_multiple_of(256) as u64 * commerce::PORTFOLIO_WORDS as u64,
         };
         let shard_words = TownIndex::words(config.map_size);
         (self.market_words() as u64 + shard_words as u64) * WORD_BYTES

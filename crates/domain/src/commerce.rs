@@ -1,12 +1,10 @@
-use super::{Good, ledger::words};
+use super::ledger::words;
 use bytemuck::{Pod, Zeroable};
 use std::mem::offset_of;
 
 pub const PORTFOLIO_SLOTS: usize = 32;
 pub const RELATIONSHIPS_PER_GOOD: u32 = 4;
 pub const RELATIONSHIP_WORDS: usize = 7;
-pub const FLOW_WORDS: usize = 5;
-pub const HOUSEHOLD_FLOW_WORDS: usize = 2 * FLOW_WORDS;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -24,11 +22,6 @@ struct Portfolio {
     forecast_units: u32,
     forecast_orders: u32,
     quiet_days: u32,
-    failed_good: u32,
-    failed_peer: u32,
-    failed_day: u32,
-    supply_shortfalls: [u32; Good::COUNT],
-    supplier_flow: [[u32; FLOW_WORDS]; Good::COUNT],
 }
 
 pub const COMMISSION_RATE: usize = words(offset_of!(Portfolio, commission_rate));
@@ -44,11 +37,6 @@ pub const EXPECTED_FEES: usize = words(offset_of!(Portfolio, expected_fees));
 pub const FORECAST_UNITS: usize = words(offset_of!(Portfolio, forecast_units));
 pub const FORECAST_ORDERS: usize = words(offset_of!(Portfolio, forecast_orders));
 pub const QUIET_DAYS: usize = words(offset_of!(Portfolio, quiet_days));
-pub const FAILED_GOOD: usize = words(offset_of!(Portfolio, failed_good));
-pub const FAILED_PEER: usize = words(offset_of!(Portfolio, failed_peer));
-pub const FAILED_DAY: usize = words(offset_of!(Portfolio, failed_day));
-pub const SUPPLY_SHORTFALLS: usize = words(offset_of!(Portfolio, supply_shortfalls));
-pub const SUPPLIER_FLOW: usize = words(offset_of!(Portfolio, supplier_flow));
 pub const PORTFOLIO_WORDS: usize = words(size_of::<Portfolio>());
 
 #[cfg(test)]
@@ -77,16 +65,9 @@ mod tests {
                 FORECAST_UNITS,
                 FORECAST_ORDERS,
                 QUIET_DAYS,
-                FAILED_GOOD,
-                FAILED_PEER,
-                FAILED_DAY,
-                SUPPLY_SHORTFALLS,
-                SUPPLIER_FLOW,
                 PORTFOLIO_WORDS,
             ],
-            [
-                228, 230, 232, 234, 236, 238, 239, 240, 241, 242, 243, 244, 266, 376,
-            ]
+            [228, 230, 232, 234, 236, 238, 239, 240, 241]
         );
     }
 }

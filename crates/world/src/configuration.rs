@@ -25,7 +25,7 @@ use bad_econ_domain::{
     ActorKind, ActorRows, Economy, Good, MillModel, RetailAccount, Scenario, State, StoreNetwork,
     arithmetic::PRICE_TABLE,
     calendar::{self, DAYS_PER_YEAR, Weather},
-    commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS},
+    commerce::PORTFOLIO_WORDS,
     enterprise::{CommercialNetworks, HouseholdProduction},
     food::{FoodIncome, FoodPolicy, WheatHusbandry},
     landlords::{RentalChanges, RentalRefresh, RentalRegistry},
@@ -107,37 +107,8 @@ impl PortfolioLayout {
         self.firms * PORTFOLIO_WORDS
     }
 
-    fn household_start(self) -> usize {
+    fn words(self) -> usize {
         exchange::portfolio_firms(self.firms) * PORTFOLIO_WORDS
-    }
-
-    fn words(self, households: usize) -> usize {
-        self.household_start() + households * HOUSEHOLD_FLOW_WORDS
-    }
-}
-
-struct PortfolioCopy {
-    start: usize,
-    dest: usize,
-    count: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PortfolioSpan {
-    size: usize,
-    homes: usize,
-}
-
-impl PortfolioSpan {
-    fn new(size: usize, households: usize) -> Self {
-        Self {
-            size,
-            homes: households * HOUSEHOLD_FLOW_WORDS,
-        }
-    }
-
-    pub fn firms(self) -> usize {
-        self.size - self.homes
     }
 }
 scalar_launch! {
@@ -592,12 +563,12 @@ pub struct Configuration {
     pub industrial_expansion: u32,
 }
 impl Configuration {
-    fn portfolio_size(networks: CommercialNetworks, firms: usize, households: usize) -> usize {
+    fn portfolio_size(networks: CommercialNetworks, firms: usize) -> usize {
         match networks {
             CommercialNetworks::Disabled => 0,
             CommercialNetworks::Relationships
             | CommercialNetworks::Information
-            | CommercialNetworks::Enabled => PortfolioLayout { firms }.words(households),
+            | CommercialNetworks::Enabled => PortfolioLayout { firms }.words(),
         }
     }
 
@@ -628,15 +599,7 @@ impl Configuration {
             .map(|buffer| device.read(&buffer))
             .transpose()?
             .unwrap_or_default();
-        if !words.is_empty() {
-            let tail = layout.household_start();
-            match words[tail..].iter().all(|&word| word == 0) {
-                true => words.truncate(layout.firm_words()),
-                false => {
-                    words.drain(layout.firm_words()..tail);
-                }
-            }
-        }
+        words.truncate(layout.firm_words());
         Ok(words)
     }
 
@@ -645,55 +608,28 @@ impl Configuration {
         let mut words = vec![0; (2 * size).max(1)];
         if size > 0 {
             let count = state.commercial_history.len().min(layout.firm_words());
-            let tail = layout.household_start();
-            let homes = &state.commercial_history[count..];
             for offset in [0, size] {
                 words[offset..offset + count].copy_from_slice(&state.commercial_history[..count]);
-                words[offset + tail..offset + tail + homes.len()].copy_from_slice(homes);
             }
         }
         device.tensor(&words)
     }
 
-    fn grown_portfolios(&self, device: &Device, size: usize, households: usize) -> CubeTensor {
-        let old = PortfolioSpan::new(
-            self.portfolios.meta.num_elements() / 2,
-            self.first_firm as usize,
-        );
-        let new = PortfolioSpan::new(size, households);
-        match old == new {
+    fn grown_portfolios(&self, device: &Device, size: usize) -> CubeTensor {
+        let old = self.portfolios.meta.num_elements() / 2;
+        match old == size {
             true => self.portfolios.clone(),
             false => {
                 let grown = device.empty((2 * size).max(1));
                 device.clear(&grown);
-                let copies = (new.size > 0 && old.size > 0).then(|| {
-                    [
-                        PortfolioCopy {
-                            start: 0,
-                            dest: 0,
-                            count: old.firms().min(new.firms()),
-                        },
-                        PortfolioCopy {
-                            start: old.firms(),
-                            dest: new.firms(),
-                            count: old.homes.min(new.homes),
-                        },
-                    ]
+                let kept = old.min(size);
+                (0..2).filter(|_| kept > 0).for_each(|version| {
+                    tensor::copy_contiguous(
+                        device,
+                        &tensor::word_slice(&self.portfolios, version * old, kept),
+                        &tensor::word_slice(&grown, version * size, kept),
+                    )
                 });
-                (0..2)
-                    .flat_map(|version| copies.iter().flatten().map(move |copy| (version, copy)))
-                    .filter(|(_, copy)| copy.count > 0)
-                    .for_each(|(version, copy)| {
-                        tensor::copy_contiguous(
-                            device,
-                            &tensor::word_slice(
-                                &self.portfolios,
-                                version * old.size + copy.start,
-                                copy.count,
-                            ),
-                            &tensor::word_slice(&grown, version * new.size + copy.dest, copy.count),
-                        )
-                    });
                 grown
             }
         }
@@ -738,11 +674,7 @@ impl Configuration {
                 price_table: Self::price_buffer(device),
                 portfolios: Self::create_portfolios(
                     device,
-                    Self::portfolio_size(
-                        scenario.config().commercial_networks,
-                        firms,
-                        scenario.population_rows(),
-                    ),
+                    Self::portfolio_size(scenario.config().commercial_networks, firms),
                     state,
                     firms,
                 ),
@@ -874,12 +806,7 @@ impl Configuration {
                 price_table: self.price_table.clone(),
                 portfolios: self.grown_portfolios(
                     device,
-                    Self::portfolio_size(
-                        config.commercial_networks,
-                        firms,
-                        scenario.population_rows(),
-                    ),
-                    scenario.population_rows(),
+                    Self::portfolio_size(config.commercial_networks, firms),
                 ),
                 broker_table: match directory == self.broker_directory {
                     true => self.broker_table.clone(),

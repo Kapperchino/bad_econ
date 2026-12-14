@@ -521,16 +521,12 @@ pub struct Initialization<'a> {
     parameters: &'a FreightParameters,
     control: Box<[u32]>,
     state: Words,
-    actors: ActorTable,
-    statuses: Words,
     index: ResourceIndex<'a>,
     resources: ResourceTable,
     accounts: AccountTable,
     records: BookingRecords,
     queue: BookingQueue,
     staging: Staging,
-    #[cube(comptime)]
-    indexing: OrderIndexing,
 }
 
 #[cube]
@@ -541,15 +537,12 @@ impl<'a> Initialization<'a> {
             parameters: &input.market.parameters,
             control: input.control.words.clone(),
             state: input.books.words.clone(),
-            actors: input.books.actors.clone(),
-            statuses: input.market.scratch.clone(),
             index: ResourceIndex::of(input),
             resources: ResourceTable::of(input),
             accounts: AccountTable::of(input),
             records: BookingRecords::of(input),
             queue: BookingQueue::of(input),
             staging: Staging::of(input),
-            indexing: comptime!(input.market.indexing),
         }
     }
 
@@ -580,27 +573,11 @@ impl<'a> Initialization<'a> {
     fn open_booking(&mut self, invocation: u32) -> u32 {
         let mut queued = max_word();
         if invocation < self.parameters.active(&self.control) {
-            let buyer = self.queue.buyer(invocation);
-            let status = KernelEventStatus::load(
-                &self.statuses,
-                scratch_slot(ScratchRegion::Statuses, self.parameters.count, buyer),
-            );
-            let shipment = match comptime!(self.indexing) {
-                OrderIndexing::Buyers => {
-                    status.contains(comptime!(EventStatus::Accepted))
-                        && !self.actors.kind(buyer).is_household()
-                }
-                OrderIndexing::Consignments => true.runtime(),
-            };
             self.records.set_state(
-                buyer,
-                Code::select(
-                    shipment,
-                    Code::of(BookingState::Pending),
-                    Code::of(BookingState::Complete),
-                ),
+                self.queue.buyer(invocation),
+                Code::of(BookingState::Pending),
             );
-            queued = select(shipment, invocation, u32::MAX);
+            queued = invocation;
         }
         queued
     }

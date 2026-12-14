@@ -52,7 +52,7 @@ word_layout!(pub(super) struct ClaimWords {
     amount: TickLayout => AMOUNT,
 });
 
-word_layout!(pub(super) struct BookingWords {
+word_layout!(pub struct BookingWords {
     state: u32 => STATE,
     carrier: u32 => CARRIER,
     preferred: u32 => PREFERRED,
@@ -321,7 +321,6 @@ pub struct FreightParameters {
     clock: MarketClock,
     #[cube(comptime)]
     scan: parallel::ScanMode,
-    good: u32,
     day: u32,
     count: u32,
     sort_source: u32,
@@ -332,7 +331,6 @@ impl From<&EconomyParameters> for FreightParametersLaunch {
         Self {
             clock: parameters.clock,
             scan: parameters.scan,
-            good: parameters.good,
             day: parameters.day,
             count: parameters.count,
             sort_source: parameters.sort_source,
@@ -345,7 +343,6 @@ impl FreightParameters {
     fn refresh(&mut self, config: &EconomyConfig) {
         if comptime!(self.clock == MarketClock::Device) {
             self.day = clock_word(config, MarketClockLayout::DAY);
-            self.good = clock_word(config, MarketClockLayout::GOOD);
         }
     }
 
@@ -354,18 +351,10 @@ impl FreightParameters {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum OrderIndexing {
-    Buyers,
-    Consignments,
-}
-
 #[derive(CubeType, CubeLaunch)]
 struct FreightMarket {
     spatial: Words,
     proposals: Words,
-    #[cube(comptime)]
-    indexing: OrderIndexing,
     scratch: Words,
     resources: Box<[u32]>,
     accounts: Box<[u32]>,

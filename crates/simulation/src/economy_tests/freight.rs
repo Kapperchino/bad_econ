@@ -29,7 +29,6 @@ pub(crate) fn freight_launch<'a>(
     parameters: &'a bad_econ_economy::parameters::EconomyParameters,
 ) -> FreightLaunch<'a> {
     FreightLaunch {
-        indexing: OrderIndexing::Buyers,
         spatial: &markets.world.economy.spatial,
         proposals: &markets.runtime.market.work.proposals,
         scratch: &markets.runtime.market.work.scratch,
@@ -1097,14 +1096,27 @@ pub(crate) mod tests {
                 Market::Input(good),
                 count,
             )?;
-            parameters.sort_count = shipments as u32;
-            let mut proposals = vec![NO_ACTOR; count * ProposalLayout::WORDS];
-            let mut scratch = vec![0; scratch::scratch_words(count)];
-            let mut control = vec![0; CONTROL_WORDS + 4];
-            control[CONSTRUCTED_EVENTS_WORD] = shipments as u32;
             let accepted = (0..shipments)
                 .filter(|&buyer| load.accepts(buyer))
                 .collect::<Vec<_>>();
+            parameters.sort_count = accepted.len() as u32;
+            let mut proposals = vec![NO_ACTOR; count * ProposalLayout::WORDS];
+            let mut scratch = vec![0; scratch::scratch_words(count)];
+            let mut control = vec![0; CONTROL_WORDS + 4];
+            control[CONSTRUCTED_EVENTS_WORD] = accepted.len() as u32;
+            let mut bookings = vec![
+                0;
+                simulation
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .freight
+                    .bookings
+                    .meta
+                    .num_elements()
+            ];
             let delivered_buyers = match load {
                 FreightLoad::Cascading => vec![0, 5],
                 _ => accepted
@@ -1119,16 +1131,18 @@ pub(crate) mod tests {
                 state.values[delivery.0 as usize] = amount;
                 state.set(Field::RoadFreight, buyer, amount);
                 state.set(Field::CartagePayable, buyer, amount * 27);
+            }
+            for (order, &buyer) in accepted.iter().enumerate() {
                 let sender = load.sender(buyer, seller);
-                proposals[buyer * ProposalLayout::WORDS + ProposalLayout::ACTOR] = sender as u32;
-                proposals[buyer * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 1;
-                proposals[buyer * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] = 0;
-                scratch[ScratchRegion::Peers.start(count) + buyer] = sender as u32;
-                scratch[ScratchRegion::Buyers.start(count) + buyer] = buyer as u32;
-                scratch[ScratchRegion::Statuses.start(count) + buyer] = match load.accepts(buyer) {
-                    true => EventStatus::Accepted as u32,
-                    false => EventStatus::Rejected as u32,
-                };
+                proposals[order * ProposalLayout::WORDS + ProposalLayout::ACTOR] = sender as u32;
+                proposals[order * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 1;
+                proposals[order * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] = 0;
+                scratch[ScratchRegion::Peers.start(count) + order] = sender as u32;
+                scratch[ScratchRegion::Buyers.start(count) + order] = order as u32;
+                let booking = order * FREIGHT_BOOKING_WORDS;
+                bookings[booking + BookingWords::BUYER] = buyer as u32;
+                bookings[booking + BookingWords::GOOD] = good as u32;
+                bookings[booking + BookingWords::BOUGHT] = 1;
             }
             simulation.world.write_state(&state.values);
             device.write(
@@ -1137,6 +1151,17 @@ pub(crate) mod tests {
             );
             device.write(&simulation.subsystems.economy.market.work.scratch, &scratch);
             device.write(&simulation.world.economy.control, &control);
+            device.write(
+                &simulation
+                    .world
+                    .economy
+                    .config
+                    .transport
+                    .rail
+                    .freight
+                    .bookings,
+                &bookings,
+            );
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
                 bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
             }
@@ -1282,14 +1307,14 @@ pub(crate) mod tests {
                 let active =
                     device.read_range(&buffers.counters, Wave::Initial as usize, 1)?[0] as usize;
                 let queued = device.read_range(&buffers.queue, 0, active)?;
-                let buyers = device.read_range(
+                let orders = device.read_range(
                     &simulation.subsystems.economy.market.work.scratch,
                     parameters.sort_source as usize + count,
                     count,
                 )?;
                 for priority in queued {
-                    let buyer = buyers[priority as usize] as usize;
-                    let booking = buyer * FREIGHT_BOOKING_WORDS;
+                    let order = orders[priority as usize] as usize;
+                    let booking = order * FREIGHT_BOOKING_WORDS;
                     assert_eq!(fresh[booking], BookingState::Pending as u32);
                     fresh[booking] = BookingState::Ready as u32;
                 }
@@ -1358,16 +1383,20 @@ pub(crate) mod tests {
             }
             let mut queued = device.read_range(&buffers.queue, count, pending as usize)?;
             queued.sort_unstable();
-            let unresolved = (0..shipments)
-                .filter(|&buyer| {
-                    bookings[buyer * FREIGHT_BOOKING_WORDS] == BookingState::Retrying as u32
+            let unresolved = (0..accepted.len())
+                .filter(|&order| {
+                    bookings[order * FREIGHT_BOOKING_WORDS] == BookingState::Retrying as u32
                 })
-                .map(|buyer| buyer as u32)
+                .map(|order| order as u32)
                 .collect::<Vec<_>>();
             assert_eq!(queued, unresolved);
             waves += 1;
             assert!(waves <= 2);
         }
+        let last = wave.replace(execution);
+        advance(Stage::Accounts);
+        advance(Stage::Deliver);
+        wave.set(last);
         let settled = device.read(&simulation.world.economy.state)?;
         let accounts = device.read(&buffers.accounts)?;
         for _ in 0..8 {
@@ -1391,8 +1420,6 @@ pub(crate) mod tests {
             device.read(&buffers.counters)?[Wave::Initial as usize] as usize,
             accepted.len()
         );
-        wave.set(execution);
-        advance(Stage::Accounts);
         match load {
             FreightLoad::Constrained
             | FreightLoad::SparseConstrained

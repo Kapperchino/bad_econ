@@ -49,7 +49,6 @@ impl<'a> FreightTrade<'a> {
             FreightLaunch {
                 spatial: &world.economy.spatial,
                 proposals: self.trade.proposals,
-                indexing: OrderIndexing::Consignments,
                 scratch: self.trade.scratch,
                 parameters: &self.trade.parameters,
             },
