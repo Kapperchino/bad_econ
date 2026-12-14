@@ -1,2 +1,5 @@
 [compilation]
 cache = true
+
+[environment]
+path = "global"
