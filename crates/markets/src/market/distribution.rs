@@ -1,4 +1,4 @@
-use super::feedback::{FeedbackRecord, StapleJournal};
+use super::feedback::FeedbackRecord;
 pub use bad_econ_world::firms::{daily_handling_capacity, handling_demand};
 
 use crate::*;
@@ -561,12 +561,7 @@ fn record_orders(
     let ledger = &mut economy.ledger;
     let unfilled = FeedbackRecord::at(market::feedback::unfilled_offset(firm)).count(&*feedback);
     let prior_unfilled = LedgerField::history(config, RetailHistory::PriorUnfilled);
-    let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
-    let rejected = if comptime!(config.store_network == StoreNetwork::Separate) {
-        StapleJournal::new(config.actors).corrected(feedback, firm, legacy)
-    } else {
-        legacy
-    };
+    let rejected = minus(unfilled, ledger.value_at(prior_unfilled, firm));
     if good == output {
         ledger.increase(feedback, Field::PrimaryRetailUnfilled, firm, rejected);
     }

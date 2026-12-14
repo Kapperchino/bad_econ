@@ -56,6 +56,7 @@ pub struct RecordBuffers<'a> {
     pub requests: &'a CubeTensor,
     pub births: &'a CubeTensor,
     pub scratch: &'a CubeTensor,
+    pub records: &'a CubeTensor,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -78,11 +79,16 @@ pub fn from_dense(requests: &[RequestWord], births: &[u32]) -> Result<Vec<Pendin
 }
 
 impl RecordBuffers<'_> {
-    pub fn read(self, device: &Device, output: &CubeTensor) -> Result<Vec<PendingRecord>> {
+    pub fn record_words(actors: usize) -> usize {
+        COUNT_WORDS + actors * PendingRecord::WORDS
+    }
+
+    pub fn read(self, device: &Device) -> Result<Vec<PendingRecord>> {
         let Self {
             requests,
             births,
             scratch,
+            records: output,
         } = self;
         let actors = requests.meta.num_elements();
         parallel::scan(
@@ -327,7 +333,7 @@ mod tests {
                 let requests = device.tensor(&requests);
                 let births = device.tensor(&births);
                 let scratch = device.tensor(&vec![u32::MAX; count * 2 + 256]);
-                let output = device.tensor(&vec![u32::MAX; count * 3 + 1]);
+                let output = device.tensor(&vec![u32::MAX; RecordBuffers::record_words(count)]);
                 dispatch::<_, RequestsInput>(
                     &device,
                     pending_counting,
@@ -347,8 +353,9 @@ mod tests {
                     requests: &requests,
                     births: &births,
                     scratch: &scratch,
+                    records: &output,
                 }
-                .read(&device, &output)?;
+                .read(&device)?;
                 assert_eq!(actual, expected, "{workgroup} {scan:?} {count}");
                 let minimum = match (device.capabilities.backend, count) {
                     (Backend::Metal, PREFIX_MIN_ACTORS..) => count / PREFIX_ACTORS_PER_RECORD,

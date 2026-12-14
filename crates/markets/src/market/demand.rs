@@ -1,10 +1,9 @@
 use crate::market::{purses::PurseRule, search::quotes::QuoteSource};
 
 use crate::*;
-use bad_econ_compute::storage::codes::code_word;
 use bad_econ_domain::{
     Economy,
-    enterprise::{EnterpriseModel, EnterpriseState, FoodAccess},
+    enterprise::{EnterpriseModel, EnterpriseState},
     food::{FlourMill, FoodIncome},
 };
 
@@ -13,50 +12,9 @@ const EXPANSION_WOOD_UNITS: u32 = 5;
 const HOME_FIRM_TOOL_UNITS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum ConsumerReserves {
-    Ledger,
-    Capture,
-    Cached,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct ConsumerQuotes {
     pub(crate) source: QuoteSource,
-    pub(crate) reserves: ConsumerReserves,
     pub(crate) purse: PurseRule,
-}
-
-#[derive(CubeType)]
-pub struct FoodSearchResult {
-    pub seller: u32,
-    pub seen_supply: bool,
-    pub used_fallback: bool,
-}
-
-#[cube]
-impl FoodSearchResult {
-    pub(super) fn record(&self, ledger: &mut Ledger<'_>, buyer: u32, wanted: Ticks, budget: Ticks) {
-        let access = if self.seller == NO_ACTOR && !equal(wanted, zero()) {
-            select(
-                self.seen_supply || equal(budget, zero()),
-                code_word::<FoodAccess>(FoodAccess::Unaffordable),
-                code_word::<FoodAccess>(FoodAccess::MissingSupply),
-            )
-        } else {
-            select(
-                self.used_fallback,
-                code_word::<FoodAccess>(FoodAccess::MissingSupply),
-                code_word::<FoodAccess>(FoodAccess::Satisfied),
-            )
-        };
-        ledger.set_number(Field::FoodAccess, buyer, access);
-        let regular = select(
-            self.seller != NO_ACTOR && !self.used_fallback,
-            self.seller + 1,
-            ledger.number(Field::BreadShop, buyer),
-        );
-        ledger.set_number(Field::BreadShop, buyer, regular);
-    }
 }
 
 #[derive(CubeType)]
@@ -64,6 +22,8 @@ pub struct PurchaseRequest {
     pub search: bool,
     pub wanted: Ticks,
     pub purchasing_power: Ticks,
+    pub price: u32,
+    pub needed: Ticks,
 }
 
 #[cube]
@@ -86,7 +46,6 @@ impl PurchaseRequest {
             id,
             comptime!(ConsumerQuotes {
                 source: QuoteSource::FromLedger,
-                reserves: ConsumerReserves::Ledger,
                 purse,
             }),
         )
@@ -109,6 +68,8 @@ impl PurchaseRequest {
             search: false,
             wanted: zero(),
             purchasing_power: cash,
+            price: 0,
+            needed: zero(),
         };
         match comptime!(parameters.market) {
             MarketFlag::Input(InputMarket::Construction) => {
@@ -133,6 +94,11 @@ impl PurchaseRequest {
             MarketFlag::Household => {
                 order.search = kind.is_household();
                 let ledger = &economy.ledger;
+                order.price = ledger.number(Field::FoodPrice, id);
+                order.needed = positive(
+                    ticks(food::HouseholdRation::new(ledger, id).minimum(), 0),
+                    ledger.value(Field::Bread, id),
+                );
                 let ration = food::HouseholdRation::new(ledger, id);
                 let days = food::HouseholdRation::shopping_days(config);
                 order.wanted = times32(ration.purchase(config, parameters), days);
@@ -140,8 +106,9 @@ impl PurchaseRequest {
                     let flour = ledger
                         .stock_with_transit(good_word(Good::Flour), id)
                         .record(control);
+                    let expected = select(parameters.early_round(), order.wanted, flour);
                     let usable = minimum(
-                        minimum(order.wanted, flour),
+                        minimum(order.wanted, expected),
                         food::HomeKitchen::flour_capacity(ledger, id, days),
                     );
                     let bakeable = food::HomeKitchen::new(ledger, id).bread_from_flour(usable);

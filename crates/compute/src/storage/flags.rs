@@ -32,12 +32,10 @@ bitflags::bitflags! {
         const TRANSIT_UNDERFLOW = 1 << 2;
         const TRANSIT_MISMATCH = 1 << 3;
         const UNSETTLED_COMMITMENTS = 1 << 4;
-        const DEMAND_OVERFLOW = 1 << 5;
-        const PAYROLL_MISMATCH = 1 << 6;
-        const RESEARCH_MISMATCH = 1 << 7;
-        const PROPERTY_CAPACITY = 1 << 8;
-        const CLAIM_CAPACITY = 1 << 9;
-        const STAPLE_OBSERVATION_CAPACITY = 1 << 10;
+        const PAYROLL_MISMATCH = 1 << 5;
+        const RESEARCH_MISMATCH = 1 << 6;
+        const PROPERTY_CAPACITY = 1 << 7;
+        const CLAIM_CAPACITY = 1 << 8;
     }
 }
 impl FaultFlags {

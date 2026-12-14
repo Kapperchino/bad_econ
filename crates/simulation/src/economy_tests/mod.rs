@@ -1,6 +1,5 @@
 mod audit;
 mod claims;
-mod clearing;
 mod configuration;
 mod distribution;
 mod employment;

@@ -121,12 +121,7 @@ fn radix_sorts_preserve_stability_faults_and_restored_dispatches_on_gpu() -> Res
         ] {
             for scan in [parallel::ScanMode::new(&device), parallel::ScanMode::Shared] {
                 for fault in [Fault::Clear, Fault::Latched, Fault::Pending] {
-                    for (active, bound) in
-                        [0, 1, 257, capacity - 1].into_iter().flat_map(|active| {
-                            [OrderBound::Market, OrderBound::new(active)]
-                                .map(|bound| (active, bound))
-                        })
-                    {
+                    for active in [0, 1, 257, capacity - 1] {
                         let case = SortCase {
                             capacity,
                             active,
@@ -142,7 +137,6 @@ fn radix_sorts_preserve_stability_faults_and_restored_dispatches_on_gpu() -> Res
                             &buffers.dispatches,
                             &case.parameters(),
                             keys,
-                            bound,
                         ) as usize;
                         assert_eq!(device.read(&buffers.dispatches)?, dispatches);
                         let words = device.read(&buffers.scratch)?;
@@ -200,7 +194,6 @@ fn actor_and_firm_sorts_alternate_keyspaces_on_gpu() -> Result<()> {
             &buffers.dispatches,
             &case.parameters(),
             keys,
-            OrderBound::new(case.active),
         ) as usize;
         let words = device.read(&buffers.scratch)?;
         let expected = StableOrder::new(&input, case.active);
@@ -235,7 +228,6 @@ fn bounded_sorts_prepare_dispatches_for_their_own_histogram_span_on_gpu() -> Res
             ..case.parameters()
         },
         keys,
-        OrderBound::Market,
     ) as usize;
     let words = device.read(&buffers.scratch)?;
     let expected = StableOrder::new(&input, case.active);
@@ -266,7 +258,6 @@ impl SortCase {
             &buffers.dispatches,
             &self.parameters(),
             SortKeys::Actors,
-            OrderBound::Market,
         ) as usize;
         let actual = device.read(&buffers.scratch)?;
         match self.fault {

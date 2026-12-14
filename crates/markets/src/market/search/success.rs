@@ -1,4 +1,5 @@
 use super::*;
+use bad_econ_compute::storage::rows::ColumnsMut;
 use burn_wgpu::CubeTensor;
 
 pub fn assemble_successes(
@@ -81,66 +82,43 @@ impl<'a> SuccessBitmap<'a> {
 }
 
 #[cube]
-fn order_position(requests: &Words, parameters: &EconomyParameters, actor: u32) -> u32 {
-    match comptime!(parameters.market) {
-        MarketFlag::Household => {
-            Columns::<SearchColumn>::new(requests, parameters.count)
-                .get(SearchColumn::Priority, actor)
-                - 1
-        }
-        _ => SettlementRotation::new(parameters.settlement_rotation, parameters.count)
-            .position(actor),
-    }
+fn order_position(parameters: &EconomyParameters, actor: u32) -> u32 {
+    SettlementRotation::new(parameters.settlement_rotation, parameters.count).position(actor)
 }
 
 #[cube]
 pub fn mark_order(
     actors: u32,
-    requests: &Words,
     successes: &mut [u32],
     parameters: &EconomyParameters,
     actor: u32,
     kept: u32,
 ) {
-    let position = order_position(requests, parameters, actor);
+    let position = order_position(parameters, actor);
     successes[orders::success_flag(actors, position) as usize] = kept;
-}
-
-#[derive(CubeType)]
-pub(super) struct CompactedOrder {
-    pub(super) actor: u32,
-    pub(super) peer: u32,
 }
 
 #[cube]
 pub(super) fn compact(
     proposals: &Words,
-    searches: &Words,
     successes: &[u32],
     scratch: &mut Words,
     control: &mut [u32],
     parameters: &EconomyParameters,
-    job: u32,
-) -> CompactedOrder {
+    actor: u32,
+) {
     let count = parameters.count;
     let bitmap = SuccessBitmap::new(successes, count, count);
     let blocks = ceildiv(count, orders::COMPACTION_BLOCK);
-    let mut order = CompactedOrder {
-        actor: no_actor(),
-        peer: no_actor(),
-    };
-    if job == 0 {
+    if actor == 0 {
         control[CONSTRUCTED_EVENTS_WORD] = bitmap.total(blocks);
     }
-    if job < control[SEARCHES_WORD] {
-        order.actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);
-        order.peer = proposals.get(proposal_word(order.actor, ProposalLayout::ACTOR));
-        if order.peer != NO_ACTOR {
-            KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
-                scratch,
-                scratch_slot(ScratchRegion::Statuses, count, order.actor),
-            );
-            let position = order_position(searches, parameters, order.actor);
+    if actor < control[SEARCHES_WORD] {
+        let peer = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
+        if peer != NO_ACTOR {
+            KernelEventStatus::new(comptime!(EventStatus::Inactive))
+                .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
+            let position = order_position(parameters, actor);
             let block = position / orders::COMPACTION_BLOCK;
             let word = position / 32;
             let kept = bitmap.word(word);
@@ -155,12 +133,11 @@ pub(super) fn compact(
                 }
                 slot += (kept & (bit - 1)).count_ones();
                 let mut regions = ColumnsMut::<ScratchRegion>::new(scratch, count);
-                regions.set(ScratchRegion::Peers, slot, order.peer);
-                regions.set(ScratchRegion::Buyers, slot, order.actor);
+                regions.set(ScratchRegion::Peers, slot, peer);
+                regions.set(ScratchRegion::Buyers, slot, actor);
             }
         }
     }
-    order
 }
 
 #[derive(CubeType, CubeLaunch)]

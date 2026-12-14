@@ -1,7 +1,8 @@
 use super::*;
 use bad_econ_compute::{system, system::Tiling};
+use bad_econ_economy::market::purses;
 use bad_econ_economy::market::search::quotes::{
-    FirmQuotes, QUOTE_BLOCK, QUOTE_MASK_WORDS, QuotePair, QuoteSamples,
+    FirmQuotes, QUOTE_MASK_WORDS, QuotePair, QuoteSamples,
 };
 use bad_econ_economy::spatial::{SpatialIndexLayout, SpatialSegment};
 use bad_econ_world::tables::{actor, firm};
@@ -195,25 +196,10 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                 state.set(Field::Sales, firm, 0);
             }
             simulation.world.write_state(&state.values);
-            let index = SearchLaunch::new(&simulation).input(
-                SearchStage::IndexQuotes,
-                parameters,
-                StatusReset::Active,
-            );
-            SearchInputLaunch {
-                program: SearchProgram {
-                    quotes: QuoteSource::Indexed,
-                    ..index.program
-                },
-                ..index
-            }
-            .launch(
+            purses::index_prices(
                 &simulation.world.hosted()?,
-                Tiling::whole(
-                    ITEMS,
-                    firms.len().div_ceil(QUOTE_BLOCK as usize) * device.workgroup() as usize,
-                    device.workgroup(),
-                ),
+                &simulation.world.economy.spatial,
+                &parameters,
             );
             dispatch::<_, FirmOffersInput>(
                 &device,
@@ -293,10 +279,12 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
         .config()
         .clone();
     config.search_radius = config.map_size;
+    config.firms = 200;
     let simulation = Simulation::new(Scenario::new(config)?, device.clone())?;
     let count = simulation.world.metadata.actors.len();
     let layout = SpatialIndexLayout::new(simulation.world.scenario.config(), count);
     assert_eq!(layout.cells(), 1);
+    assert!(count - simulation.world.scenario.population_rows() >= 193);
     let width = HOUSEHOLD_SEARCH_SAMPLES as usize;
     let masked = device.empty(width);
     let scanned = device.empty(width);
@@ -326,23 +314,7 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
                 words[member * 2 + 1] = u32::from((member + 2) % stride == 0);
             }
             let spatial = device.tensor(&words);
-            let masks = SearchLaunch::new(&simulation).input(
-                SearchStage::MaskQuotes,
-                parameters,
-                StatusReset::Active,
-            );
-            SearchInputLaunch {
-                spatial: spatial.buffer_arg(),
-                program: SearchProgram {
-                    quotes: QuoteSource::Masked,
-                    ..masks.program
-                },
-                ..masks
-            }
-            .launch(
-                &simulation.world.hosted()?,
-                Tiling::whole(ITEMS, firms.max(1), device.workgroup()),
-            );
+            purses::mask_prices(&simulation.world.hosted()?, &spatial, &parameters);
             for origin in [0, firms.saturating_sub(1) as u32, u32::MAX] {
                 for (source, output) in [
                     (QuoteSource::Masked, &masked),

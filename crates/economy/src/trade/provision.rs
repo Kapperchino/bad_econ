@@ -1,11 +1,10 @@
 use super::Markets;
-use super::joint::{self, JointProvision};
-use super::{MarketReplay, MarketTurn, MatchingRound, Provisioning};
-use crate::trade::FoodIncome;
+use super::joint::{self, Party};
+use super::{MarketReplay, Provisioning};
 use crate::{
     EconomyStage,
-    faults::StapleCapacityDemand,
-    market::{assignment::Assignment, exchange, feedback::StapleRequests},
+    configuration::Configuration,
+    market::{assignment::Buyers, exchange},
     routing::Modes,
     subsystem::Trace,
     transport::{TradeSession, TransportRuntime, TransportStage},
@@ -15,8 +14,7 @@ use bad_econ_compute::{
     gpu::control::ControlWords,
     storage::flags::{CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
 };
-use bad_econ_domain::Scenario;
-use bad_econ_domain::{Good, Market, Phase, PhaseEvidence};
+use bad_econ_domain::{Good, Market, Phase, PhaseEvidence, StoreNetwork};
 
 pub struct ProvisionMarket {
     pub market: Market,
@@ -25,34 +23,24 @@ pub struct ProvisionMarket {
 
 enum Course {
     GrainCollection,
-    Alone(ProvisionMarket),
-    Together(JointProvision),
+    Fair(Vec<Party>),
+    Rent,
 }
 
 impl Course {
-    fn serves(&self, heating: u32) -> bool {
-        match self {
-            Self::Alone(ProvisionMarket {
-                market: Market::Consumer(Good::Coal | Good::Wood),
-                provisioning,
-            }) => match provisioning {
-                Provisioning::Minimum => heating > 2,
-                _ => heating > 0,
-            },
-            _ => true,
-        }
-    }
-
-    fn clear(
-        self,
-        markets: &mut Markets<'_>,
-        trace: Trace,
-        evidence: &mut PhaseEvidence,
-    ) -> Result<()> {
+    fn clear(self, markets: &mut Markets<'_>, trace: Trace) -> Result<()> {
         match self {
             Self::GrainCollection => joint::collect_grain(markets.shared(), trace),
-            Self::Alone(market) => market.clear(markets, trace, evidence),
-            Self::Together(joint) => joint.clear(markets, trace),
+            Self::Fair(parties) => Party::clear_all(&parties, markets, trace),
+            Self::Rent => {
+                if markets.world.scenario.config().rent.is_some() {
+                    markets
+                        .world
+                        .hosted()?
+                        .run(crate::phases::actors::collect_household_rent);
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -70,11 +58,12 @@ impl ProvisionMarket {
             trace,
         };
         markets.runtime.modes.network_activity = Modes::open_trade(markets.world, session)?;
-        let heating = markets.world.economy.config.heating_per_person;
-        let result = Self::sequence(&markets.world.scenario)
-            .into_iter()
-            .filter(|course| course.serves(heating))
-            .try_for_each(|course| course.clear(markets, trace, evidence));
+        let result = Self::sequence(
+            &markets.world.economy.config,
+            &markets.world.scenario.goods_markets(),
+        )
+        .into_iter()
+        .try_for_each(|course| course.clear(markets, trace));
         let closed = Modes::close_trade(markets.world, session);
         result.and(closed)?;
         let parameters =
@@ -100,143 +89,54 @@ impl ProvisionMarket {
         markets
             .clearing()
             .record_market_result(ControlWords::from(hauled).layout()?, evidence)?;
-        let mut faults = FaultFlags::read(&feedback)?;
-        let capacity = faults.contains(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
-        faults.remove(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
-        faults.into_result()?;
-        (!capacity).then_some(()).ok_or(StapleCapacityDemand)?;
+        FaultFlags::read(&feedback)?.into_result()?;
         markets.runtime.modes.market_replay = MarketReplay::Reusable;
         Ok(())
     }
 
-    fn sequence(scenario: &Scenario) -> Vec<Course> {
-        let markets = scenario.goods_markets();
-        let visits: &[Provisioning] = match scenario.config().food.map(|food| food.income) {
-            Some(FoodIncome::PurchasingPower) => &[Provisioning::Minimum, Provisioning::Choice],
-            _ => &[Provisioning::Standard],
+    fn sequence(config: &Configuration, markets: &[Market]) -> Vec<Course> {
+        let heating = config.heating_per_person;
+        let each = |party: Party| {
+            party
+                .by_homes(config)
+                .into_iter()
+                .map(|party| vec![party])
+                .collect::<Vec<_>>()
         };
-        let building = markets
-            .iter()
-            .copied()
-            .filter(|market| matches!(market, Market::Input(Good::Construction)))
-            .map(|market| Self {
-                market,
-                provisioning: Provisioning::Standard,
-            });
-        let necessities = visits.iter().flat_map(|&provisioning| {
-            [
-                Market::Household,
-                Market::Consumer(Good::Coal),
-                Market::Consumer(Good::Wood),
-            ]
-            .map(|market| Self {
-                market,
-                provisioning,
-            })
-        });
-        [
-            Course::GrainCollection,
-            Course::Together(JointProvision::pantry(&markets)),
-            Course::Together(JointProvision::inputs(&markets)),
-        ]
-        .into_iter()
-        .chain(building.chain(necessities).map(Course::Alone))
-        .chain([Course::Together(JointProvision::consumers(&markets))])
-        .collect()
-    }
-
-    pub fn clear(
-        self,
-        markets: &mut Markets<'_>,
-        trace: Trace,
-        evidence: &mut PhaseEvidence,
-    ) -> Result<()> {
-        let market = self.market;
-        let observes = markets.feedback().staple_requests(market);
-        if let (StapleRequests::Observed, Provisioning::Standard | Provisioning::Minimum) =
-            (observes, self.provisioning)
-        {
-            markets.feedback().clear_staple_observations();
-        }
-        let last = match market {
-            Market::Input(Good::Grain) => {
-                self.restock_dealers(markets, trace, MatchingRound::FIRST)?;
-                self.clear_by_ladder(markets, trace, evidence)?
-            }
-            Market::Input(_) => {
-                let last = self.clear_by_ladder(markets, trace, evidence)?;
-                self.restock_dealers(markets, trace, last)?;
-                last
-            }
-            _ => self.clear_by_ladder(markets, trace, evidence)?,
+        let beside = |mut fairs: Vec<Vec<Party>>, party: Party| {
+            let last = fairs.pop().into_iter().flatten().chain([party]).collect();
+            fairs.push(last);
+            fairs
         };
-        if let (StapleRequests::Observed, Provisioning::Standard | Provisioning::Choice) =
-            (observes, self.provisioning)
-        {
-            markets.feedback().publish_staple_observations()?;
-        }
-        markets
-            .feedback()
-            .retail_feedback(market, last, self.provisioning)?;
-        if let (Market::Household, Some(_), Provisioning::Standard | Provisioning::Choice) = (
-            market,
-            markets.world.scenario.config().rent,
-            self.provisioning,
-        ) {
-            markets
-                .world
-                .hosted()?
-                .run(crate::phases::actors::collect_household_rent);
-        }
-        Ok(())
+        let necessities = each(Party::necessities(markets, heating));
+        let comforts = each(Party::comforts(markets, heating));
+        let trade = Party::trade(markets);
+        let comforts = match config.store_network {
+            StoreNetwork::Separate => beside(comforts, trade),
+            StoreNetwork::Combined => std::iter::once(vec![trade]).chain(comforts).collect(),
+        };
+        std::iter::once(Course::GrainCollection)
+            .chain(
+                beside(necessities, Party::building(markets))
+                    .into_iter()
+                    .chain(comforts)
+                    .map(Course::Fair),
+            )
+            .chain([Course::Rent])
+            .collect()
     }
 
-    fn restock_dealers(
-        &self,
-        markets: &Markets<'_>,
-        trace: Trace,
-        round: MatchingRound,
-    ) -> Result<()> {
-        markets
-            .context()
-            .collect_producer_bids(MarketTurn::provision(
-                self.market,
-                trace,
-                round,
-                self.provisioning,
-            ))
-    }
-
-    fn clear_by_ladder(
-        &self,
-        markets: &mut Markets<'_>,
-        trace: Trace,
-        evidence: &mut PhaseEvidence,
-    ) -> Result<MatchingRound> {
-        let market = self.market;
-        let turn = |round| MarketTurn::provision(market, trace, round, self.provisioning);
-        let assigned = self.provisioning.passes(market).iter().try_fold(
-            None,
-            |_, &pass| -> Result<Option<Vec<Assignment>>> {
-                let assignments = markets.clearing().assign(turn(pass))?;
-                assignments.iter().try_for_each(|assignment| {
-                    markets.clearing().settle_trades(
-                        turn(MatchingRound::LAST),
-                        evidence,
-                        assignment,
-                    )
-                })?;
-                Ok(Some(assignments))
-            },
-        )?;
-        match (self.provisioning, &assigned) {
-            (Provisioning::Minimum, _) | (_, None) => (),
-            (_, Some(assignments)) => markets.clearing().settle_shortfalls(
-                turn(MatchingRound::LAST),
-                evidence,
-                assignments,
-            )?,
+    pub fn clear(self, markets: &mut Markets<'_>, trace: Trace) -> Result<()> {
+        if let Market::Input(Good::Grain) = self.market {
+            joint::collect_grain(markets.shared(), trace)?;
         }
-        Ok(MatchingRound::LAST)
+        Buyers::of(self.market).iter().try_for_each(|&side| {
+            let visit = match side {
+                Buyers::Shoppers => self.provisioning,
+                Buyers::Firms => Provisioning::Standard,
+            };
+            let party = Party::of(side, visit, &[self.market], |_| true);
+            Party::clear_all(&[party], markets, trace)
+        })
     }
 }

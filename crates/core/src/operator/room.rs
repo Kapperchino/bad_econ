@@ -18,6 +18,7 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 const PRECISE: u64 = 1 << 31;
+const LATECOMERS: u64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -26,7 +27,8 @@ enum Cell {
     Stock = 2,
     Left = 4,
     Capacity = 6,
-    End = 8,
+    Expected = 8,
+    End = 10,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -38,9 +40,28 @@ pub struct RoomView {
     skipped: u32,
 }
 
+#[derive(CubeType)]
+pub struct Opening {
+    pub capacity: Ticks,
+    pub stock: Ticks,
+    pub expected: Ticks,
+    pub offered: Ticks,
+}
+
 #[cube]
 fn wide(value: u64) -> Ticks {
     ticks(u32::cast_from(value), u32::cast_from(value >> 32u64))
+}
+
+#[cube]
+fn portion(amount: u64, part: u64, whole: u64) -> u64 {
+    let shift = select(whole > comptime!(PRECISE), 20u64, 0u64);
+    let divisor = max((whole + ((1u64 << shift) - 1u64)) >> shift, 1u64);
+    select(
+        amount >= whole,
+        part,
+        ((amount >> shift) * (part >> shift) / divisor) << shift,
+    )
 }
 
 #[cube]
@@ -60,17 +81,19 @@ impl RoomView {
         capacity
     }
 
-    pub fn open(&mut self, owner: u32, capacity: Ticks, stock: Ticks, offered: Ticks) {
+    pub fn open(&mut self, owner: u32, opening: &Opening) {
         if owner >= self.skipped {
             let seller = owner - self.skipped;
             let room = self.cell(self.stand, seller, comptime!(Cell::Capacity));
             let offer = self.cell(self.stand, seller, comptime!(Cell::Offered));
             let held = self.cell(self.stand, seller, comptime!(Cell::Stock));
             let left = self.cell(self.stand, seller, comptime!(Cell::Left));
-            self.table.set_amount(room, capacity);
-            self.table.set_amount(offer, offered);
-            self.table.set_amount(held, stock);
-            self.table.set_amount(left, offered);
+            let expected = self.cell(self.stand, seller, comptime!(Cell::Expected));
+            self.table.set_amount(room, opening.capacity);
+            self.table.set_amount(offer, opening.offered);
+            self.table.set_amount(held, opening.stock);
+            self.table.set_amount(left, opening.offered);
+            self.table.set_amount(expected, opening.expected);
         }
     }
 
@@ -85,6 +108,27 @@ impl RoomView {
 
     fn unsold(&self, stand: u32, seller: u32) -> u64 {
         self.amount(stand, seller, comptime!(Cell::Stock)) - self.sold(stand, seller)
+    }
+
+    fn awaited(&self, stand: u32, seller: u32) -> u64 {
+        let expected = self.amount(stand, seller, comptime!(Cell::Expected));
+        let sold = self.sold(stand, seller);
+        min(expected - min(expected, sold), self.unsold(stand, seller))
+    }
+
+    fn lingering(&self, stand: u32, seller: u32) -> u64 {
+        min(
+            self.awaited(stand, seller),
+            self.sold(stand, seller) >> comptime!(LATECOMERS),
+        )
+    }
+
+    fn grant(&mut self, stand: u32, seller: u32, granted: u64) {
+        let offered = self.sold(stand, seller) + granted;
+        let left = self.cell(stand, seller, comptime!(Cell::Left));
+        let offer = self.cell(stand, seller, comptime!(Cell::Offered));
+        self.table.set_amount(left, wide(granted));
+        self.table.set_amount(offer, wide(offered));
     }
 }
 
@@ -138,47 +182,86 @@ fn reshelve(input: Config<ShelfInput>, members: Members) {
     }
 }
 
+#[derive(CubeType, CubeLaunch)]
+struct SplitInput {
+    room: RoomView,
+    tiers: Words,
+    opened: u32,
+}
+
+#[cube]
+impl SplitInput {
+    fn held(&self, stand: u32, seller: u32, past: u32) -> u64 {
+        select(
+            past < self.opened,
+            self.room.lingering(stand, seller),
+            self.room.awaited(stand, seller),
+        )
+    }
+
+    fn past(&self, first: u32) -> u32 {
+        let mut past = first + 1;
+        while past < self.room.stands && self.tiers.get(past) == self.tiers.get(first) {
+            past += 1;
+        }
+        past
+    }
+}
+
 #[system(threads)]
-fn share_room(input: Config<RoomView>, members: Members) {
-    let mut input = input.value;
+fn share_room(mut input: Config<SplitInput>, members: Members) {
     let seller = members.item;
-    if seller < input.sellers {
+    if seller < input.value.room.sellers {
+        let stands = input.value.room.stands;
         let mut sold = 0u64;
         let mut unsold = 0u64;
-        for stand in 0..input.stands {
-            sold += input.sold(stand, seller);
-            unsold += input.unsold(stand, seller);
+        for stand in 0..stands {
+            sold += input.value.room.sold(stand, seller);
+            unsold += input.value.room.unsold(stand, seller);
         }
-        let capacity = input.capacity(seller);
-        let spare = min(capacity - min(capacity, sold), unsold);
-        let shift = select(unsold > comptime!(PRECISE), 20u64, 0u64);
-        let whole = max((unsold + ((1u64 << shift) - 1u64)) >> shift, 1u64);
-        for stand in 0..input.stands {
-            let own = input.unsold(stand, seller);
-            let part = select(
-                spare == unsold,
-                own,
-                ((spare >> shift) * (own >> shift) / whole) << shift,
-            );
-            let left = input.cell(stand, seller, comptime!(Cell::Left));
-            input.table.set_amount(left, wide(min(part, own)));
+        let capacity = input.value.room.capacity(seller);
+        let mut left = min(capacity - min(capacity, sold), unsold);
+        let mut first = 0u32;
+        while first < stands {
+            let past = input.value.past(first);
+            let closing = past < input.value.opened;
+            let mut needed = 0u64;
+            let mut idle = 0u64;
+            for stand in first..past {
+                let own = input.value.held(stand, seller, past);
+                needed += own;
+                idle += input.value.room.unsold(stand, seller) - own;
+            }
+            let served = min(left, needed);
+            left -= served;
+            let surplus = select(closing, 0u64, min(left, idle));
+            left = select(closing, left, 0u64);
+            for stand in first..past {
+                let own = input.value.held(stand, seller, past);
+                let rest = input.value.room.unsold(stand, seller) - own;
+                let granted = portion(served, own, needed) + portion(surplus, rest, idle);
+                input.value.room.grant(stand, seller, granted);
+            }
+            first = past;
         }
     }
 }
 
 pub struct Room {
     table: CubeTensor,
+    tiers: CubeTensor,
     sellers: usize,
     skipped: Vec<usize>,
 }
 
 impl Room {
-    pub fn new(device: &Device, sellers: usize, skipped: Vec<usize>) -> Self {
+    pub fn new(device: &Device, sellers: usize, skipped: Vec<usize>, tiers: &[u32]) -> Self {
         let words = sellers * skipped.len() * Cell::End as usize;
         let table = device.empty(words.max(1));
         device.clear(&table);
         Self {
             table,
+            tiers: device.tensor(tiers),
             sellers,
             skipped,
         }
@@ -192,12 +275,15 @@ impl Room {
                 shelves
                     .iter()
                     .zip(capacity)
-                    .flat_map(|(&[offered, stock], &capacity)| [offered, stock, offered, capacity])
+                    .flat_map(|(&[offered, stock], &capacity)| {
+                        [offered, stock, offered, capacity, stock]
+                    })
             })
             .flat_map(|amount| [amount as u32, (amount >> u32::BITS) as u32])
             .collect::<Vec<_>>();
         Self {
             table: device.tensor(&words),
+            tiers: device.tensor(&vec![0; stands.len()]),
             sellers: capacity.len(),
             skipped: vec![0; stands.len()],
         }
@@ -224,7 +310,12 @@ impl Room {
         }
     }
 
-    pub(super) fn share_again(&self, device: &Device, shelves: &[(usize, &StreamStore)]) {
+    pub(super) fn share_again(
+        &self,
+        device: &Device,
+        opened: usize,
+        shelves: &[(usize, &StreamStore)],
+    ) {
         let each = |rows| Tiling::whole(ITEMS, rows, device.workgroup());
         let launch = |stand: usize, supplies: &StreamStore| ShelfInputLaunch {
             room: self.view(stand),
@@ -236,7 +327,13 @@ impl Room {
                 launch(stand, supplies)
             });
         });
-        dispatch::<_, RoomView>(device, share_room, each(self.sellers), |_| self.whole());
+        dispatch::<_, SplitInput>(device, share_room, each(self.sellers), |_| {
+            SplitInputLaunch {
+                room: self.whole(),
+                tiers: self.tiers.buffer_arg(),
+                opened: opened as u32,
+            }
+        });
         shelves.iter().for_each(|&(stand, supplies)| {
             dispatch::<_, ShelfInput>(device, reshelve, each(supplies.capacity), |_| {
                 launch(stand, supplies)

@@ -1,5 +1,6 @@
 use super::exchange;
 use crate::*;
+use bad_econ_core::operator::Opening;
 use bad_econ_domain::RetailAccount;
 
 #[derive(CubeType, Clone, Copy)]
@@ -44,21 +45,55 @@ impl Load {
     }
 }
 
-#[cube]
-pub fn room(economy: &EconomyView<'_>, seller: u32) -> Ticks {
-    select(
-        pricing::merchant(&economy.ledger, seller),
-        exchange::capacity(&economy.ledger, seller),
-        ticks(u32::MAX, u32::MAX),
-    )
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Counter {
+    Shop,
+    Warehouse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Start {
+    Now,
+    Later,
 }
 
 #[cube]
-pub fn handled(economy: &EconomyView<'_>, seller: u32, good: u32, goods: u32) -> Ticks {
-    let room = native(exchange::capacity(&economy.ledger, seller));
+pub fn opening(
+    economy: &EconomyView<'_>,
+    seller: u32,
+    good: u32,
+    goods: u32,
+    available: Ticks,
+    #[comptime] counter: Counter,
+    #[comptime] start: Start,
+) -> Opening {
+    let mut capacity = u64::MAX.runtime();
+    let mut expected = native(available);
+    let mut offered = native(available);
+    if pricing::merchant(&economy.ledger, seller) {
+        let own = Load::of(economy, seller, good);
+        capacity = native(exchange::capacity(&economy.ledger, seller));
+        expected = match comptime!(counter) {
+            Counter::Shop => min(expected, own.expected),
+            Counter::Warehouse => 0u64.runtime(),
+        };
+        offered = min(offered, shared(economy, seller, goods, &own, capacity));
+    }
+    Opening {
+        capacity: wide(capacity),
+        stock: available,
+        expected: wide(expected),
+        offered: match comptime!(start) {
+            Start::Now => wide(offered),
+            Start::Later => zero(),
+        },
+    }
+}
+
+#[cube]
+fn shared(economy: &EconomyView<'_>, seller: u32, goods: u32, own: &Load, room: u64) -> u64 {
     let all = Load::together(economy, seller, goods);
-    let own = Load::of(economy, seller, good);
-    let share = if all.stock <= room {
+    if all.stock <= room {
         own.stock
     } else if all.expected >= room {
         room * own.expected / max(all.expected, 1u64)
@@ -66,6 +101,10 @@ pub fn handled(economy: &EconomyView<'_>, seller: u32, good: u32, goods: u32) ->
         own.expected
             + (room - all.expected) * (own.stock - own.expected)
                 / max(all.stock - all.expected, 1u64)
-    };
-    ticks(u32::cast_from(share), u32::cast_from(share >> 32u64))
+    }
+}
+
+#[cube]
+fn wide(amount: u64) -> Ticks {
+    ticks(u32::cast_from(amount), u32::cast_from(amount >> 32u64))
 }

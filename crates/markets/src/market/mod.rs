@@ -32,8 +32,6 @@ use crate::*;
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum MarketStart {
     Standard,
-    PrepareCandidates,
-    ResetCandidatesAndOrders,
     ResetOrders,
 }
 
@@ -45,9 +43,9 @@ impl MarketStart {
         parameters: &EconomyParameters,
     ) {
         let width = host.device().workgroup();
-        let items = match self.resets_orders() {
-            true => parameters.count as usize,
-            false => width as usize,
+        let items = match self {
+            Self::ResetOrders => parameters.count as usize,
+            Self::Standard => width as usize,
         };
         host.dispatch::<_, MarketStartInput>(
             start_market,
@@ -58,17 +56,6 @@ impl MarketStart {
                 start: self,
             },
         );
-    }
-
-    const fn resets_candidates(self) -> bool {
-        matches!(
-            self,
-            Self::PrepareCandidates | Self::ResetCandidatesAndOrders
-        )
-    }
-
-    const fn resets_orders(self) -> bool {
-        matches!(self, Self::ResetOrders | Self::ResetCandidatesAndOrders)
     }
 }
 
@@ -95,11 +82,8 @@ fn start_market(
         control.words[CONSTRUCTED_EVENTS_WORD] = 0;
         control.words[RANGE_SLOTS_WORD] = 0;
         control.words[flags::SEARCHES_WORD] = 0;
-        if comptime!(input.value.start.resets_candidates()) {
-            control.words[flags::PREPARATION_ACTORS_WORD] = 0;
-        }
     }
-    if comptime!(input.value.start.resets_orders())
+    if comptime!(input.value.start == MarketStart::ResetOrders)
         && members.item < parameters.count
         && KernelFaults::load(&control.words).is_empty()
     {

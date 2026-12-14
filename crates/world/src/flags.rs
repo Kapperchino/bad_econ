@@ -15,13 +15,11 @@ word_layout!(
         latch: u32 => LATCH,
         range_slots: u32 => RANGE_SLOTS,
         searches: u32 => SEARCHES,
-        preparation_actors: u32 => PREPARATION_ACTORS,
         claim_capacity: TickLayout => CLAIM_CAPACITY,
     }
 );
 pub const RANGE_SLOTS_WORD: usize = MarketControlLayout::RANGE_SLOTS;
 pub const SEARCHES_WORD: usize = MarketControlLayout::SEARCHES;
-pub const PREPARATION_ACTORS_WORD: usize = MarketControlLayout::PREPARATION_ACTORS;
 pub const CLAIM_CAPACITY_LOW_WORD: usize = MarketControlLayout::CLAIM_CAPACITY + TickLayout::LOW;
 pub const CLAIM_CAPACITY_HIGH_WORD: usize = MarketControlLayout::CLAIM_CAPACITY + TickLayout::HIGH;
 const _: () = assert!(

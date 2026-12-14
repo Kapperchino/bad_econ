@@ -23,17 +23,6 @@ impl std::fmt::Display for ClaimCapacityDemand {
 
 impl std::error::Error for ClaimCapacityDemand {}
 
-#[derive(Debug)]
-pub struct StapleCapacityDemand;
-
-impl std::fmt::Display for StapleCapacityDemand {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("seller demand observation journal needs more records")
-    }
-}
-
-impl std::error::Error for StapleCapacityDemand {}
-
 pub struct FaultControl<'a> {
     world: &'a World,
 }

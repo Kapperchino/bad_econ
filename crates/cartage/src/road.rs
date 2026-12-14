@@ -32,28 +32,9 @@ impl FreightPayment {
         }
     }
 
-    pub fn buyer_cost(&self, quantity: Ticks, quote: u32, control: &mut [u32]) -> Ticks {
-        plus(
-            times(quantity, quote).record(control),
-            times(quantity, self.buyer_rate).record(control),
-        )
-        .record(control)
-    }
-
     pub fn fare(config: &EconomyConfig, trip: u32, route: &Route) -> u32 {
         select(route.networked(), route.fee, trip_rate(config, trip))
     }
-}
-
-#[cube]
-pub fn road_price(
-    config: &EconomyConfig,
-    control: &mut [u32],
-    quote: Ticks,
-    distance: u32,
-    days: u32,
-) -> Ticks {
-    plus(quote, ticks(select(distance > 0, rate(config, days), 0), 0)).record(control)
 }
 
 #[cube]

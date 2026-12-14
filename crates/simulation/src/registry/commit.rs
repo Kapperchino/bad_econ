@@ -103,9 +103,10 @@ impl<'a> EnterpriseCommit<'a> {
             requests: &self.simulation.enterprise_requests,
             births: self.simulation.subsystems.demography.birth_buffer(),
             scratch: &market.work.scratch,
+            records: &self.simulation.enterprise_records,
         };
         bad_econ_enterprise::propose(&world.hosted()?, &world.economy.spatial, buffers);
-        let records = buffers.read(&world.device, &market.searches.requests)?;
+        let records = buffers.read(&world.device)?;
         let requests = records
             .iter()
             .filter(|record| record.request.is_some())

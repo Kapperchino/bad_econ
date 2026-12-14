@@ -9,15 +9,12 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     parallel::{
-        Reduction,
         group::key_bits,
         search::{SortedProbe, SortedProbeExpand, partition_point},
-        workgroup,
     },
     storage::tiles::Words,
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{Config, ITEMS, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::sync::Arc;
 
@@ -95,82 +92,6 @@ struct GatherInput {
     fields: Arc<[FieldSpan]>,
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct WaveInput {
-    trades: Words,
-    shallow: Words,
-    depths: Words,
-    rows: u32,
-    #[cube(comptime)]
-    pass: WavePass,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum WavePass {
-    Trades,
-    Depths,
-}
-
-#[cube]
-impl WaveInput {
-    fn depth(&self, row: u32) -> u32 {
-        match comptime!(self.pass) {
-            WavePass::Trades => {
-                let trades = TradeRows::new(&self.trades, self.rows);
-                row + 1 - trades.first(trades.trade(row).claim)
-            }
-            WavePass::Depths => self.shallow.get(row),
-        }
-    }
-}
-
-#[system(threads)]
-fn fold_waves(input: Config<WaveInput>, members: Members) {
-    let mut input = input.value;
-    let mut depth = 0u32;
-    if members.item < input.rows {
-        depth = input.depth(members.item);
-    }
-    let deepest = workgroup::reduce::<u32>(depth, Reduction::Maximum, &members);
-    if members.unit == 0 {
-        input.depths.set(members.group, deepest);
-    }
-}
-
-struct Depths {
-    words: CubeTensor,
-    rows: usize,
-}
-
-impl Depths {
-    fn folded(
-        device: &Device,
-        trades: &StreamStore,
-        shallow: &CubeTensor,
-        rows: usize,
-        pass: WavePass,
-    ) -> Self {
-        let groups = rows.div_ceil(device.workgroup() as usize);
-        let depths = device.empty(groups);
-        dispatch::<_, WaveInput>(
-            device,
-            fold_waves,
-            Tiling::whole(ITEMS, rows, device.workgroup()),
-            |_| WaveInputLaunch {
-                trades: trades.records().buffer_arg(),
-                shallow: shallow.buffer_arg(),
-                depths: depths.buffer_arg(),
-                rows: rows as u32,
-                pass,
-            },
-        );
-        Self {
-            words: depths,
-            rows: groups,
-        }
-    }
-}
-
 #[system(threads)]
 fn gather_trades(input: Config<GatherInput>, members: Members) {
     let mut input = input.value;
@@ -209,26 +130,6 @@ pub struct TradeBook {
 }
 
 impl TradeBook {
-    pub fn waves(&self, device: &Device) -> Result<usize> {
-        let trades = &self.trades;
-        let opening = Depths::folded(
-            device,
-            trades,
-            &device.empty(1),
-            trades.capacity,
-            WavePass::Trades,
-        );
-        let deepest = std::iter::successors(Some(opening), |depths| {
-            (depths.rows > 1).then(|| {
-                Depths::folded(device, trades, &depths.words, depths.rows, WavePass::Depths)
-            })
-        })
-        .last();
-        deepest.map_or(Ok(0), |depths| {
-            Ok(device.read_range(&depths.words, 0, 1)?[0] as usize)
-        })
-    }
-
     pub fn flagged(device: &Device, books: &[&Self]) -> Result<Vec<Option<Self>>> {
         let orderings = books
             .iter()

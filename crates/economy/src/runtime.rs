@@ -20,13 +20,12 @@ use anyhow::Result;
 use bad_econ_compute::capabilities;
 use bad_econ_compute::capabilities::PlaneWidth;
 use bad_econ_compute::gpu::tensor;
-use bad_econ_compute::storage::{flags::CONTROL_WORDS, layout::TICK_WORDS};
 use bad_econ_compute::system::{Sharing, SystemSet};
 use bad_econ_core::{
     schedule::{HostStage, Schedule, StageAccess},
     table::Table,
 };
-use bad_econ_domain::{Market, Phase, Scenario, State, StoreNetwork, calendar::Weather};
+use bad_econ_domain::{Market, Phase, Scenario, State, calendar::Weather};
 use bad_econ_world::{
     configuration::{MarketTables, PlanningTables, market_tables},
     host::{control, economy_config},
@@ -249,10 +248,7 @@ fn input_quote_stage<C: Hosts<EconomyRuntime>>(phase: Phase) -> HostStage<C> {
 fn clear_feedback(world: &World, runtime: &mut EconomyRuntime) -> Result<()> {
     let markets = MarketsRef::new(world, runtime);
     let actors = markets.world.metadata.actors.len();
-    let words = match markets.world.economy.config.store_network {
-        StoreNetwork::Separate => feedback::fixed_words(actors),
-        StoreNetwork::Combined => CONTROL_WORDS + actors * TICK_WORDS,
-    };
+    let words = feedback::words(actors);
     let parameters = local_parameters(markets, Phase::Opening)?;
     markets
         .feedback()

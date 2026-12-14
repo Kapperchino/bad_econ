@@ -267,39 +267,6 @@ pub fn construct(
                         comptime!(AuthorizationFlags::EQUAL),
                     );
                 }
-                MarketFlag::Input(InputMarket::Construction) => {
-                    let price = economy.ledger.number(Field::Price, other);
-                    let cost = times(quantity, price).record(control);
-                    event.transfer(LedgerField::of(config, Field::Cash), actor, cost, zero);
-                    event.transfer(LedgerField::of(config, Field::Cash), other, zero, cost);
-                    event.transfer(
-                        LedgerField::of(config, Field::Pipeline),
-                        other,
-                        quantity,
-                        zero,
-                    );
-                    event.transfer(
-                        LedgerField::of(config, Field::Construction),
-                        actor,
-                        zero,
-                        quantity,
-                    );
-                    event.transfer(LedgerField::of(config, Field::Sales), other, zero, quantity);
-                    event.transfer(
-                        LedgerField::of(config, Field::Purchased),
-                        actor,
-                        zero,
-                        quantity,
-                    );
-                    if economy.actors.kind(actor).produces(Good::Housing) {
-                        event.transfer(
-                            LedgerField::of(config, Field::FirstInputCost),
-                            actor,
-                            economy.ledger.value(Field::FirstInputCost, actor),
-                            ticks(price, 0),
-                        );
-                    }
-                }
                 _ => (),
             }
         }
@@ -311,14 +278,8 @@ fn leg_word(slot: u32) -> u32 {
     slot * LEG_WORDS as u32
 }
 
-#[cube]
-pub fn apply(balances: &mut Words, event: &LocalWords, control: &mut [u32]) -> KernelEventStatus {
-    settle(balances, event, control, 0, 1, comptime!(Posting::All))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Posting {
-    All,
     CheckActor,
     ApplyActor,
 }
@@ -338,7 +299,7 @@ pub fn settle(
     for slot in 0..MAX_LEGS as u32 {
         let base = leg_word(slot);
         let cell = event.word(base + comptime!(LegLayout::COORDINATE as u32));
-        let relevant = comptime!(posting == Posting::All) || cell % actors == actor;
+        let relevant = cell % actors == actor;
         if cell != EMPTY && relevant {
             if cell < balances.len() / TICK_WORDS as u32 {
                 let balance = read_ticks(balances, cell);
@@ -378,7 +339,7 @@ pub fn settle(
     {
         for slot in 0..MAX_LEGS as u32 {
             let cell = event.word(leg_word(slot) + comptime!(LegLayout::COORDINATE as u32));
-            let relevant = comptime!(posting == Posting::All) || cell % actors == actor;
+            let relevant = cell % actors == actor;
             if cell != EMPTY && relevant {
                 store(
                     balances,

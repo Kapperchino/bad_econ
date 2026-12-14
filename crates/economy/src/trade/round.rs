@@ -1,14 +1,13 @@
+use super::MarketsRef;
 use super::preparation::OrderPreparation;
 use super::settlement::OrderSettlement;
 use super::{MarketScale, MarketTurn, MatchingRound};
-use super::{Markets, MarketsRef};
 use crate::{
     EconomyStage, StageExtent,
-    market::{MarketStart, exchange, feedback::FeedbackSource, orders},
+    market::{MarketStart, orders},
     parameters::{EconomyParameters, MarketClock},
     routing::Modes,
     runtime::EconomyRuntime,
-    scratch::ScratchRegion,
     subsystem::Trace,
     transport::{
         BookingExecution, BookingPlan, BookingStorage, NetworkActivity, TradeBooking, TradeSession,
@@ -17,6 +16,7 @@ use crate::{
 };
 use anyhow::Result;
 use bad_econ_compute::system::{ITEMS, Tiling};
+use bad_econ_core::stream::StreamStore;
 use bad_econ_domain::Market;
 use bad_econ_world::host::EconomyHost;
 
@@ -60,25 +60,13 @@ impl MarketRound {
             scale: MarketScale::of(count),
             booking: markets.context().market_booking(market),
             round,
-            parameters: EconomyParameters {
-                sort_count: match market {
-                    Market::Household => count as u32,
-                    _ => parameters.sort_count,
-                },
-                ..parameters
-            },
+            parameters,
         })
     }
 
     fn initialize(&self, markets: MarketsRef<'_>) {
-        let start = match (self.market, self.round, self.trace) {
-            (Market::Input(_) | Market::Consumer(_), MatchingRound::FIRST, Trace::Discard) => {
-                MarketStart::PrepareCandidates
-            }
-            (Market::Input(_) | Market::Consumer(_), MatchingRound::FIRST, Trace::Record) => {
-                MarketStart::ResetCandidatesAndOrders
-            }
-            (Market::Input(_) | Market::Consumer(_), _, Trace::Record) => MarketStart::ResetOrders,
+        let start = match (self.market, self.trace) {
+            (Market::Input(_), Trace::Record) => MarketStart::ResetOrders,
             _ => MarketStart::Standard,
         };
         markets
@@ -161,8 +149,8 @@ impl MarketRound {
             _ => orders::SORT_DISPATCH,
         };
         let dispatch = match stage {
-            GroupExecute | GroupPrepare | GroupFinalize | GroupRemainder | GroupRanges
-            | GroupRangesFill | GroupRangesJoin => Tiling::whole(
+            GroupExecute | GroupPrepare | GroupFinalize | GroupRanges | GroupRangesFill
+            | GroupRangesJoin => Tiling::whole(
                 ITEMS,
                 invocations.next_multiple_of(workgroup as usize),
                 workgroup,
@@ -176,48 +164,6 @@ impl MarketRound {
             .launch(stage, dispatch, &self.parameters);
     }
 
-    pub(super) fn finish_booking(&self, markets: &mut Markets<'_>) -> Result<()> {
-        match (
-            self.booking,
-            self.trace,
-            markets.runtime.modes.booking_execution,
-        ) {
-            (BookingPlan::Booked, Trace::Record, _)
-            | (BookingPlan::Booked, _, BookingExecution::Synchronous) => {
-                Modes::finish(markets.world, &self.trade(markets.runtime))
-            }
-            _ => Ok(()),
-        }
-    }
-
-    pub(super) fn finish_commercial(&self, markets: MarketsRef<'_>) {
-        if exchange::applies(
-            markets.world.economy.config.commercial_networks,
-            self.market,
-        ) {
-            exchange::finish(
-                &self.host(markets),
-                &markets.runtime.market,
-                &self.parameters,
-            );
-        }
-    }
-
-    pub(super) fn record_feedback(
-        &self,
-        markets: &mut Markets<'_>,
-        source: FeedbackSource,
-    ) -> Result<()> {
-        markets.journal().record_feedback(
-            self.count,
-            &EconomyParameters {
-                status_start: ScratchRegion::Statuses.start(self.count) as u32,
-                ..self.parameters
-            },
-            source,
-        )
-    }
-
     pub(super) fn host<'m>(&self, markets: MarketsRef<'m>) -> EconomyHost<'m> {
         markets
             .world
@@ -225,7 +171,11 @@ impl MarketRound {
             .hosted(&markets.world.economy.control, self.parameters.day)
     }
 
-    pub(super) fn trade<'a>(&self, runtime: &'a EconomyRuntime) -> TradeBooking<'a> {
+    pub(super) fn trade<'a>(
+        &self,
+        runtime: &'a EconomyRuntime,
+        consignments: &'a StreamStore,
+    ) -> TradeBooking<'a> {
         TradeBooking {
             proposals: &runtime.market.work.proposals,
             scratch: &runtime.market.work.scratch,
@@ -234,7 +184,7 @@ impl MarketRound {
                 execution: runtime.modes.booking_execution,
                 trace: self.trace,
             },
-            consignments: None,
+            consignments,
         }
     }
 

@@ -866,7 +866,7 @@ pub(crate) mod tests {
                 .markets_ref()
                 .context()
                 .market_buffers()
-                .start(market::MarketStart::ResetCandidatesAndOrders, &parameters);
+                .start(market::MarketStart::ResetOrders, &parameters);
             let clean_statuses = device.read_range(
                 &simulation.subsystems.economy.market.work.scratch,
                 ScratchRegion::Statuses.start(count),

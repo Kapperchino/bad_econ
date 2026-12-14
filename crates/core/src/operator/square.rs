@@ -5,10 +5,9 @@ use super::climb::{
 use super::crews::{CrewInput, CrewInputLaunch, CrewStep, Hands, crew_step};
 use super::terms::{Fare, PriceOrder, Sharing, Trade};
 use crate::stream::{Record, StreamStore};
-use anyhow::Result;
 use bad_econ_compute::{
     Device,
-    gpu::tensor::word_slice,
+    gpu::{device::WordRange, tensor::word_slice},
     parallel::{
         crew::{CREW, DIGIT_BITS},
         search::{SortedProbe, SortedProbeExpand, partition_point},
@@ -179,13 +178,7 @@ impl Trader<'_> {
     }
 
     fn route(&self, class: usize) -> Route {
-        let sellers = self.sellers[class].count;
-        Route {
-            selling: Hands::over(sellers).breadth(),
-            buying: self.buying().breadth(),
-            booking: Hands::over(self.buyers + sellers).breadth(),
-            seeking: Seeking::among(self.buyers, sellers),
-        }
+        Route::among(self.buyers, self.stalls(), self.sellers[class].count)
     }
 }
 
@@ -196,11 +189,31 @@ pub(super) enum Breadth {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Route {
+pub(super) struct Route {
     selling: Breadth,
     buying: Breadth,
     booking: Breadth,
     seeking: Seeking,
+}
+
+impl Route {
+    pub fn all(buyers: usize, sellers: &[usize]) -> Vec<Self> {
+        let stalls = sellers.iter().copied().max().unwrap_or(0);
+        sellers
+            .iter()
+            .filter(|&&sellers| buyers > 0 && sellers > 0)
+            .map(|&sellers| Self::among(buyers, stalls, sellers))
+            .collect()
+    }
+
+    fn among(buyers: usize, stalls: usize, sellers: usize) -> Self {
+        Self {
+            selling: Hands::over(sellers).breadth(),
+            buying: Hands::at_stalls(buyers, stalls).breadth(),
+            booking: Hands::over(buyers + sellers).breadth(),
+            seeking: Seeking::among(buyers, sellers),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -291,7 +304,7 @@ pub(super) struct Square<'a> {
     tallies: CubeTensor,
     unmapped: CubeTensor,
     table: CubeTensor,
-    lanes: Vec<Vec<Lane>>,
+    lanes: Vec<Lane>,
     stands: usize,
     levels: usize,
     marks: Vec<std::ops::Range<usize>>,
@@ -393,7 +406,7 @@ impl<'a> Square<'a> {
             });
         });
         let lanes = (0..classes)
-            .map(|class| Self::lanes(device, &mut table, traders, class))
+            .map(|class| Self::lane(device, &mut table, traders, class))
             .collect();
         let state = traders
             .iter()
@@ -428,61 +441,40 @@ impl<'a> Square<'a> {
         }
     }
 
-    fn lanes(
-        device: &Device,
-        table: &mut Table,
-        traders: &[Trader<'_>],
-        class: usize,
-    ) -> Vec<Lane> {
+    fn lane(device: &Device, table: &mut Table, traders: &[Trader<'_>], class: usize) -> Lane {
         let width = device.workgroup() as usize;
         let lanes = Team::new(device).lanes();
-        traders
-            .iter()
-            .enumerate()
-            .filter(|(_, trader)| class < trader.sellers.len())
-            .fold(
-                Vec::<(Route, Vec<usize>)>::new(),
-                |mut routes, (stand, trader)| {
-                    let route = trader.route(class);
-                    match routes.iter_mut().find(|(known, _)| *known == route) {
-                        Some((_, stands)) => stands.push(stand),
-                        None => routes.push((route, vec![stand])),
-                    }
-                    routes
-                },
-            )
-            .into_iter()
-            .map(|(route, stands)| {
-                let sellers = |stand: usize| traders[stand].sellers[class].count;
-                let everyone = |stand: usize| traders[stand].buyers + sellers(stand);
-                Lane {
-                    route,
-                    each: table.crowd(&stands, |_| 1),
-                    selling: table.crowd(&stands, |stand| Hands::over(sellers(stand)).count()),
-                    buying: table.crowd(&stands, |stand| traders[stand].buying().count()),
-                    booking: table.crowd(&stands, |stand| Hands::over(everyone(stand)).count()),
-                    buyers: table.crowd(&stands, |stand| traders[stand].buyers.div_ceil(width)),
-                    seekers: table.crowd(&stands, |stand| {
-                        (traders[stand].buyers * lanes).div_ceil(width)
-                    }),
-                    everyone: table.crowd(&stands, |stand| everyone(stand).div_ceil(width)),
-                }
-            })
-            .collect()
+        let stands = (0..traders.len()).collect::<Vec<_>>();
+        let sellers = |stand: usize| traders[stand].sellers[class].count;
+        let everyone = |stand: usize| traders[stand].buyers + sellers(stand);
+        Lane {
+            route: traders[0].route(class),
+            each: table.crowd(&stands, |_| 1),
+            selling: table.crowd(&stands, |stand| Hands::over(sellers(stand)).count()),
+            buying: table.crowd(&stands, |stand| traders[stand].buying().count()),
+            booking: table.crowd(&stands, |stand| Hands::over(everyone(stand)).count()),
+            buyers: table.crowd(&stands, |stand| traders[stand].buyers.div_ceil(width)),
+            seekers: table.crowd(&stands, |stand| {
+                (traders[stand].buyers * lanes).div_ceil(width)
+            }),
+            everyone: table.crowd(&stands, |stand| everyone(stand).div_ceil(width)),
+        }
     }
 
-    pub fn marks(&self) -> Result<Vec<Vec<usize>>> {
-        let state = self.device.read(&self.state)?;
-        Ok(self
-            .marks
+    pub fn tracked(&self) -> WordRange<'_> {
+        WordRange::prefix(&self.state, self.marks.last().map_or(0, |marks| marks.end))
+    }
+
+    pub fn marks(&self, tracked: &[u32]) -> Vec<Vec<usize>> {
+        self.marks
             .iter()
             .map(|marks| {
-                state[marks.clone()]
+                tracked[marks.clone()]
                     .iter()
                     .map(|&mark| mark as usize)
                     .collect()
             })
-            .collect())
+            .collect()
     }
 
     pub fn books(self) -> Vec<StreamStore> {
@@ -519,12 +511,7 @@ impl<'a> Square<'a> {
     }
 
     pub fn climb(&self, grounds: &Grounds, standing: Standing) {
-        self.lanes[standing.class]
-            .iter()
-            .for_each(|lane| self.climb_lane(lane, grounds, standing));
-    }
-
-    fn climb_lane(&self, lane: &Lane, grounds: &Grounds, standing: Standing) {
+        let lane = &self.lanes[standing.class];
         let width = self.device.workgroup();
         let launch = |crowd: Crowd, width: u32, step| {
             let tiling = Tiling::whole(ITEMS, crowd.groups * width as usize, width);

@@ -699,18 +699,16 @@ impl Configuration {
         }
     }
 
-    pub fn price_table_words(scenario: &Scenario, firms: usize) -> usize {
-        PRICE_TABLE.len() + exchange::shortage_words(scenario.config().commercial_networks, firms)
+    pub fn price_table_words() -> usize {
+        PRICE_TABLE.len()
     }
 
     pub fn market_table_words(actors: usize) -> usize {
         MAILBOX_START + 2 * actors
     }
 
-    fn price_buffer(device: &Device, scenario: &Scenario, firms: usize) -> CubeTensor {
-        let table = device.empty(Self::price_table_words(scenario, firms));
-        device.write(&table, &PRICE_TABLE);
-        table
+    fn price_buffer(device: &Device) -> CubeTensor {
+        device.tensor(&PRICE_TABLE)
     }
 
     pub fn new(
@@ -737,7 +735,7 @@ impl Configuration {
                 modes,
                 cartage: CartageAccounts::new(device, state),
                 market_opening: MarketOpening::new(device, scenario),
-                price_table: Self::price_buffer(device, scenario, firms),
+                price_table: Self::price_buffer(device),
                 portfolios: Self::create_portfolios(
                     device,
                     Self::portfolio_size(
@@ -862,10 +860,7 @@ impl Configuration {
         let rentals = self.rentals.updated(scenario, previous, state, changes);
         let networks = self.modes.updated(&self.transport, device, scenario, state);
         let firms = state.actors.len() - scenario.population_rows();
-        let old_firms = (self.actors - self.first_firm) as usize;
         let config = scenario.config();
-        let same_shortages = exchange::shortage_words(config.commercial_networks, firms)
-            == exchange::shortage_words(self.commercial_networks, old_firms);
         Self::from_tables(
             device,
             scenario,
@@ -876,10 +871,7 @@ impl Configuration {
                 modes: self.modes,
                 cartage,
                 market_opening: self.market_opening.clone(),
-                price_table: match same_shortages {
-                    true => self.price_table.clone(),
-                    false => Self::price_buffer(device, scenario, firms),
-                },
+                price_table: self.price_table.clone(),
                 portfolios: self.grown_portfolios(
                     device,
                     Self::portfolio_size(

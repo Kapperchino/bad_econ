@@ -8,6 +8,6 @@ pub use bad_econ_routing::cartage;
 
 pub use crate::market::demand::{PurchaseRequest, trial_packet};
 pub use crate::market::proposals::MarketProposal;
-pub use crate::settlement::clearing::{PeerBalances, PeerOffer, actor_settlement};
-pub use crate::settlement::events::{Posting, apply, construct, settle};
+pub use crate::settlement::clearing::{EmployerBalances, PeerOffer, actor_settlement};
+pub use crate::settlement::events::{Posting, construct, settle};
 pub use crate::settlement::withholding::PayrollAccrual;

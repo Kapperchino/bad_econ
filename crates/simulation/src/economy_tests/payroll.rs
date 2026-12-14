@@ -1,8 +1,11 @@
+use bad_econ_compute::{system, system::Config};
 use bad_econ_economy::prelude::*;
 use bad_econ_economy::settlement::batch::payroll::*;
 use bad_econ_economy::settlement::batch::*;
-use bad_econ_economy::stage::EconomyStage;
-use bad_econ_economy::systems::EconomyBuffers;
+use bad_econ_world::{
+    host::{Books, Control},
+    tables::actor,
+};
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -13,6 +16,61 @@ pub(crate) mod tests {
 
     use bad_econ_compute::system::Tiling;
     use bad_econ_domain::{Experiment, Market, Scenario};
+
+    #[system(threads)]
+    #[access(writes(
+        Actor::cash,
+        Actor::charge_treasury,
+        Actor::due,
+        Actor::employer,
+        Actor::escrow,
+        Actor::gross_income,
+        Actor::payroll_reserve,
+        Actor::tax_treasury
+    ))]
+    fn pay_in_turn(
+        mut books: Books,
+        mut control: Control,
+        input: Config<SettlementInput>,
+        members: Members,
+    ) {
+        let mut input = input.value;
+        input.parameters.refresh(&mut books.config);
+        if members.item == 0 {
+            let mut economy = EconomyView::of(&books);
+            let count = input.parameters.count;
+            let orders = control.words[CONSTRUCTED_EVENTS_WORD];
+            let mut event = LocalWords::new(EVENT_WORDS);
+            for order in 0..orders {
+                let actor = input
+                    .scratch
+                    .get(SortedOrders::of(&input.parameters).buyer(order));
+                construct(
+                    &mut economy,
+                    &mut input.proposals,
+                    &mut event,
+                    &mut control.words,
+                    &input.parameters,
+                    actor,
+                );
+                settle(
+                    &mut economy.ledger.words,
+                    &event,
+                    &mut control.words,
+                    0,
+                    1,
+                    comptime!(Posting::ApplyActor),
+                )
+                .store(
+                    &mut input.scratch,
+                    scratch_slot(ScratchRegion::Statuses, count, actor),
+                );
+            }
+            input
+                .scratch
+                .set(scratch_slot(ScratchRegion::Evidence, count, 0), orders);
+        }
+    }
 
     struct PayrollCase {
         escrow: u64,
@@ -116,24 +174,21 @@ pub(crate) mod tests {
                     Market::Payroll,
                     count,
                 )?;
-                EconomyBuffers {
-                    economy: expected.world.gpu(),
-                    spatial: &expected.world.economy.spatial,
-                    proposals: &expected.subsystems.economy.market.work.proposals,
-                    events: &expected.subsystems.economy.market.work.scratch,
-                    control: &expected.world.economy.control,
-                }
-                .launch(
-                    EconomyStage::GroupExecute,
+                expected.world.hosted()?.dispatch::<_, SettlementInput>(
+                    pay_in_turn,
                     Tiling::whole(ITEMS, 1, workgroup),
-                    &parameters,
+                    |_| {
+                        SettlementInputLaunch::for_market(
+                            &expected.subsystems.economy.market,
+                            &parameters,
+                        )
+                    },
                 );
                 actual.world.hosted()?.dispatch::<_, SettlementInput>(
                     settle_payroll_orders,
                     Tiling::whole(ITEMS, workgroup as usize, workgroup),
                     |_| {
                         SettlementInputLaunch::for_market(
-                            &actual.world.economy.config,
                             &actual.subsystems.economy.market,
                             &parameters,
                         )

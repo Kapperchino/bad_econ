@@ -1,5 +1,4 @@
 use super::InputGoods;
-use crate::configuration::Configuration;
 use crate::market::work::MarketWork;
 use crate::*;
 use bad_econ_core::{system, system::Config};
@@ -10,7 +9,6 @@ use bad_econ_world::{
 
 pub mod labor;
 pub mod payroll;
-pub mod quantity;
 
 #[derive(CubeType, Clone, Copy)]
 pub(crate) struct JobRange {
@@ -97,20 +95,14 @@ pub(crate) fn fold_evidence(
 
 #[derive(CubeType, CubeLaunch)]
 pub struct SettlementInput {
-    pub tables: MarketTables,
     pub proposals: Words,
     pub scratch: Words,
     pub parameters: EconomyParameters,
 }
 
 impl SettlementInputLaunch {
-    pub fn for_market(
-        config: &Configuration,
-        market: &MarketWork,
-        parameters: &EconomyParameters,
-    ) -> Self {
+    pub fn for_market(market: &MarketWork, parameters: &EconomyParameters) -> Self {
         Self {
-            tables: config.tables(),
             proposals: market.work.proposals.buffer_arg(),
             scratch: market.work.scratch.buffer_arg(),
             parameters: parameters.launch(),

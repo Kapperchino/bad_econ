@@ -12,7 +12,6 @@ pub enum EconomyStage {
     ApplyFeedback,
     Inspect,
     GroupExecute,
-    GroupRemainder,
     GroupPrepare,
     GroupFinalize,
     GroupRanges,

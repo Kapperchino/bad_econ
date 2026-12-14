@@ -8,7 +8,7 @@ use bad_econ_compute::{
 };
 use bad_econ_core::operator::{TradeBook, TradeRows};
 use bad_econ_core::{system, system::Config};
-use bad_econ_domain::RetailAccount;
+use bad_econ_domain::{RetailAccount, enterprise::FoodAccess};
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
     tables::{actor, firm},
@@ -103,6 +103,7 @@ impl Postings<'_> {
                 trades: records.buffer_arg(),
                 trade_count: trades as u32,
                 sales: sales.buffer.buffer_arg(),
+                use_kind: UseKind::of(parameters.market),
             },
         );
         let sold = sales.sums(device);
@@ -169,11 +170,28 @@ fn count_sales(books: Books, mut input: Config<PricingInput>, members: Members) 
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum UseKind {
+    Final,
+    Investment,
+}
+
+impl UseKind {
+    fn of(market: MarketFlag) -> Self {
+        match market {
+            MarketFlag::Input(InputMarket::Construction) => Self::Investment,
+            _ => Self::Final,
+        }
+    }
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct CheckoutInput {
     trades: Words,
     trade_count: u32,
     sales: Words,
+    #[cube(comptime)]
+    use_kind: UseKind,
 }
 
 #[system(threads)]
@@ -187,7 +205,10 @@ fn count_purchases(mut input: Config<CheckoutInput>, members: Members) {
             row,
             trade.offer,
             units,
-            units,
+            match comptime!(input.value.use_kind) {
+                UseKind::Final => units,
+                UseKind::Investment => 0u32,
+            },
         );
     }
 }
@@ -204,7 +225,15 @@ struct PurchaseInput {
 #[system(threads)]
 #[access(
     reads(Actor::grain_quote, Actor::price, Firm::retail_quote),
-    writes(Actor::cash, Actor::inventory, Actor::purchased)
+    writes(
+        Actor::bread_shop,
+        Actor::cash,
+        Actor::first_input_cost,
+        Actor::food_access,
+        Actor::food_price,
+        Actor::inventory,
+        Actor::purchased
+    )
 )]
 fn receive_purchases(
     mut books: Books,
@@ -221,10 +250,16 @@ fn receive_purchases(
         let mut economy = EconomyView::of(&books);
         let mut units = zero();
         let mut paid = zero();
+        let mut last = Purchase {
+            seller: 0u32,
+            price: 0u32,
+        };
         while trades.holds(row, claim) {
             let trade = trades.trade(row);
-            let price =
-                pricing::posted_price(&economy, input.value.first_seller + trade.offer, good);
+            let seller = input.value.first_seller + trade.offer;
+            let price = pricing::posted_price(&economy, seller, good);
+            last.seller = seller;
+            last.price = price;
             units = plus(units, trade.amount).record(&mut control.words);
             paid = plus(paid, times(trade.amount, price).value).record(&mut control.words);
             row += 1;
@@ -247,6 +282,36 @@ fn receive_purchases(
             economy
                 .ledger
                 .increase(&mut control.words, Field::Purchased, buyer, units);
+            last.remember(
+                &mut economy,
+                buyer,
+                comptime!(input.value.parameters.market),
+            );
+        }
+    }
+}
+
+#[derive(CubeType)]
+struct Purchase {
+    seller: u32,
+    price: u32,
+}
+
+#[cube]
+impl Purchase {
+    fn remember(&self, economy: &mut EconomyView<'_>, buyer: u32, #[comptime] market: MarketFlag) {
+        if comptime!(market == MarketFlag::Household) {
+            let ledger = &mut economy.ledger;
+            ledger.set_number(Field::FoodPrice, buyer, self.price);
+            ledger.set_number(Field::BreadShop, buyer, self.seller + 1);
+            ledger.set_code(buyer, Code::<FoodAccess>::of(FoodAccess::Satisfied));
+        }
+        if comptime!(market == MarketFlag::Input(InputMarket::Construction))
+            && economy.actors.kind(buyer).produces(Good::Housing)
+        {
+            economy
+                .ledger
+                .set_number(Field::FirstInputCost, buyer, self.price);
         }
     }
 }

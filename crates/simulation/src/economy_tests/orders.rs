@@ -11,7 +11,6 @@ use bad_econ_economy::scratch::ScratchRegion;
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
-    use crate::economy_tests::search::tests::fixture::SearchLaunch;
     use anyhow::Result;
     use bad_econ_compute::gpu::control::ControlWords;
     use bad_econ_compute::parallel::{
@@ -21,16 +20,25 @@ pub(crate) mod tests {
     use bad_econ_compute::system::{ITEMS, Members, Tiling};
     use bad_econ_compute::{Device, parallel::ScanMode, storage::layout::NO_ACTOR};
     use bad_econ_domain::Phase;
-    use bad_econ_economy::market::feedback::FeedbackSource;
     pub(crate) use bad_econ_economy::market::orders::testing::{
         ControlWord, SEARCH_CONTROL_WORDS, search_control,
     };
     use bad_econ_economy::market::search::{
-        SearchInputLaunch, SearchStage, StatusReset, assemble_successes, mark_order,
+        SearchInputLaunch, SearchStage, assemble_successes, mark_order,
     };
     use bad_econ_economy::scratch::scratch_words;
     use bad_econ_economy::{EconomyStage, layout::ProposalLayout};
     use burn_wgpu::CubeTensor;
+
+    fn search_input(simulation: &Simulation, parameters: EconomyParameters) -> SearchInputLaunch {
+        let market = &simulation.subsystems.economy.market;
+        SearchInputLaunch {
+            proposals: market.work.proposals.buffer_arg(),
+            successes: market.searches.successes.buffer_arg(),
+            scratch: market.work.scratch.buffer_arg(),
+            parameters: parameters.launch(),
+        }
+    }
 
     #[derive(CubeType, CubeLaunch)]
     struct DispatchProbeInput {
@@ -132,17 +140,6 @@ pub(crate) mod tests {
         ];
         successes[0] = 1;
         successes[search_counts_offset(count) + search_blocks(count) - 1] = 1;
-        let requests = vec![
-            0;
-            simulation
-                .subsystems
-                .economy
-                .market
-                .searches
-                .requests
-                .meta
-                .num_elements()
-        ];
         for (buffer, words) in [
             (&simulation.world.economy.control, &control),
             (&simulation.subsystems.economy.market.work.scratch, &scratch),
@@ -153,10 +150,6 @@ pub(crate) mod tests {
             (
                 &simulation.subsystems.economy.market.searches.successes,
                 &successes,
-            ),
-            (
-                &simulation.subsystems.economy.market.searches.requests,
-                &requests,
             ),
         ] {
             simulation.world.device.write(buffer, words);
@@ -181,199 +174,12 @@ pub(crate) mod tests {
             &simulation.subsystems.economy.market.work.proposals,
         );
         preserved()?;
-        SearchLaunch::new(&simulation)
-            .input(SearchStage::Compact, parameters, StatusReset::Full)
-            .launch(
-                &simulation.world.hosted()?,
-                Tiling::whole(ITEMS, count, simulation.world.device.workgroup()),
-            );
+        search_input(&simulation, parameters).launch(
+            &simulation.world.hosted()?,
+            Tiling::whole(ITEMS, count, simulation.world.device.workgroup()),
+            SearchStage::Compact,
+        );
         preserved()
-    }
-
-    #[test]
-    fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
-        use bad_econ_compute::storage::layout::TICK_WORDS;
-        use bad_econ_domain::{Experiment, Market, Scenario};
-        #[derive(Clone, Copy)]
-        enum FeedbackCase {
-            Active,
-            Empty,
-            Faulted,
-            Overflow,
-        }
-        let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
-        let initial = scenario.initial()?;
-        let mut simulation = Simulation::new(scenario, bad_econ_compute::testing::device(64)?)?;
-        let count = initial.actors.len();
-        let firm = 97;
-        let mut parameters = simulation.markets_ref().context().first_round_parameters(
-            Phase::ProvisionPurchase,
-            Market::Household,
-            count,
-        )?;
-        parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
-        parameters.sort_source = ScratchRegion::AlternatePeers.start(count) as u32;
-        let mut proposals = vec![
-            0;
-            simulation
-                .subsystems
-                .economy
-                .market
-                .work
-                .proposals
-                .meta
-                .num_elements()
-        ];
-        for actor in 0..count {
-            proposals[actor * ProposalLayout::WORDS + ProposalLayout::ACTOR] = firm as u32;
-            proposals[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 7;
-        }
-        proposals[64 * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 9;
-        simulation.world.device.write(
-            &simulation.subsystems.economy.market.work.proposals,
-            &proposals,
-        );
-        for case in [
-            FeedbackCase::Active,
-            FeedbackCase::Empty,
-            FeedbackCase::Faulted,
-            FeedbackCase::Overflow,
-        ] {
-            let active = match case {
-                FeedbackCase::Empty => 0,
-                _ => 3,
-            };
-            let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
-            control[CONSTRUCTED_EVENTS_WORD] = active;
-            if let FeedbackCase::Faulted = case {
-                control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
-            }
-            simulation
-                .world
-                .device
-                .write(&simulation.world.economy.control, &control);
-            let mut feedback = vec![
-                0;
-                simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .work
-                    .feedback
-                    .meta
-                    .num_elements()
-            ];
-            let base = CONTROL_WORDS + firm * TICK_WORDS;
-            if let FeedbackCase::Overflow = case {
-                feedback[base] = u32::MAX - 8;
-                feedback[base + 1] = u32::MAX;
-            }
-            let buyers = ScratchRegion::AlternateBuyers.start(count);
-            let statuses = ScratchRegion::Statuses.start(count);
-            let mut scratch = vec![
-                0;
-                simulation
-                    .subsystems
-                    .economy
-                    .market
-                    .work
-                    .scratch
-                    .meta
-                    .num_elements()
-            ];
-            scratch[buyers..buyers + 3].copy_from_slice(&[64, 37, 3]);
-            scratch[statuses..statuses + count].fill(EventStatus::Rejected as u32);
-            scratch[statuses + 37] = EventStatus::Accepted as u32;
-            simulation.world.write_state(&initial.values);
-            simulation.world.device.write(
-                &simulation.subsystems.economy.market.work.feedback,
-                &feedback,
-            );
-            simulation
-                .world
-                .device
-                .write(&simulation.subsystems.economy.market.work.scratch, &scratch);
-            simulation.markets().journal().record_feedback(
-                count,
-                &parameters,
-                FeedbackSource::Constructed,
-            )?;
-            let actual = simulation
-                .world
-                .device
-                .read(&simulation.subsystems.economy.market.work.feedback)?;
-            let expected = match case {
-                FeedbackCase::Active => [16, 0, 0],
-                FeedbackCase::Empty | FeedbackCase::Faulted => [0, 0, 0],
-                FeedbackCase::Overflow => [7, 0, FaultFlags::DEMAND_OVERFLOW.bits()],
-            };
-            assert_eq!(
-                [
-                    actual[base],
-                    actual[base + 1],
-                    FaultFlags::read(&actual)?.bits()
-                ],
-                expected
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn undersized_feedback_journal_grows_once_and_keeps_feedback_on_gpu() -> Result<()> {
-        use bad_econ_domain::{Experiment, Market, Scenario};
-        use bad_econ_economy::market::feedback::journal_words;
-        let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
-        let count = scenario.initial()?.actors.len();
-        let device = bad_econ_compute::testing::device(64)?;
-        let mut simulation = Simulation::new(scenario, device.clone())?;
-        let mut parameters = simulation.markets_ref().context().first_round_parameters(
-            Phase::ProvisionPurchase,
-            Market::Household,
-            count,
-        )?;
-        parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
-        let words = journal_words(count, device.workgroup() as usize);
-        let opening = device.read(&simulation.subsystems.economy.market.work.feedback)?;
-        let record = |simulation: &mut Simulation| -> Result<Vec<u32>> {
-            device.write(
-                &simulation.subsystems.economy.market.work.feedback,
-                &opening,
-            );
-            simulation.markets().journal().record_feedback(
-                count,
-                &parameters,
-                FeedbackSource::Constructed,
-            )?;
-            device.read(&simulation.subsystems.economy.market.work.feedback)
-        };
-        let expected = record(&mut simulation)?;
-        simulation.subsystems.economy.market.work.journal = device.empty(1);
-        assert_eq!(record(&mut simulation)?, expected);
-        assert_eq!(
-            simulation
-                .subsystems
-                .economy
-                .market
-                .work
-                .journal
-                .meta
-                .num_elements(),
-            words
-        );
-        assert_eq!(record(&mut simulation)?, expected);
-        assert_eq!(
-            simulation
-                .subsystems
-                .economy
-                .market
-                .work
-                .journal
-                .meta
-                .num_elements(),
-            words
-        );
-        Ok(())
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,7 +191,6 @@ pub(crate) mod tests {
     #[derive(CubeType, CubeLaunch)]
     struct ProposalInput {
         proposals: Words,
-        searches: Words,
         successes: Box<[u32]>,
         control: Box<[u32]>,
         parameters: EconomyParameters,
@@ -394,13 +199,11 @@ pub(crate) mod tests {
     #[system(threads)]
     fn record_proposals(input: Config<ProposalInput>, members: Members) {
         let mut input = input.value;
-        let job = members.item;
-        if job < input.control[SEARCHES_WORD] {
-            let actor = input.searches.get(job);
+        let actor = members.item;
+        if actor < input.control[SEARCHES_WORD] {
             let peer = input.proposals.get(proposal_word(actor, 0usize));
             mark_order(
                 input.parameters.count,
-                &input.searches,
                 &mut input.successes,
                 &input.parameters,
                 actor,
@@ -428,7 +231,6 @@ pub(crate) mod tests {
             let device = &simulation.world.device;
             let count = self.count;
             let queue = (0..count)
-                .rev()
                 .filter(|actor| match self.density {
                     ProposalDensity::Empty => false,
                     ProposalDensity::Sparse => actor % 13 == 0,
@@ -453,17 +255,12 @@ pub(crate) mod tests {
                     item: actor as u32,
                 })
                 .collect::<Vec<_>>();
-            let mut searches = vec![0; count * 5];
-            for (job, &actor) in queue.iter().enumerate() {
-                searches[job] = actor as u32;
-            }
-            let searches = device.tensor(&searches);
             let successes = device.tensor(&vec![0; success_regions_offset(count) + count]);
             let proposals = device.tensor(&proposals);
             let scratch = device.tensor(&vec![NO_ACTOR; scratch_words(count)]);
             let control = device.tensor(&search_control([ControlWord {
                 word: SEARCHES_WORD,
-                value: queue.len() as u32,
+                value: count as u32,
             }]));
             let dispatches = SearchBuffers::dispatch_buffer(device);
             let parameters = EconomyParameters {
@@ -483,7 +280,6 @@ pub(crate) mod tests {
             dispatch::<_, ProposalInput>(device, record_proposals, queued(), |_| {
                 ProposalInputLaunch {
                     proposals: proposals.buffer_arg(),
-                    searches: searches.buffer_arg(),
                     successes: successes.buffer_arg(),
                     control: control.buffer_arg(),
                     parameters: parameters.launch(),
@@ -499,16 +295,11 @@ pub(crate) mod tests {
             );
             SearchInputLaunch {
                 proposals: proposals.buffer_arg(),
-                searches: searches.buffer_arg(),
                 successes: successes.buffer_arg(),
                 scratch: scratch.buffer_arg(),
-                ..SearchLaunch::new(simulation).input(
-                    SearchStage::Compact,
-                    parameters,
-                    StatusReset::Active,
-                )
+                ..search_input(simulation, parameters)
             }
-            .launch(&host, queued());
+            .launch(&host, queued(), SearchStage::Compact);
             self.check_output(device, &scratch, &control, &expected)?;
             let statuses =
                 device.read_range(&scratch, ScratchRegion::Statuses.start(count), count)?;

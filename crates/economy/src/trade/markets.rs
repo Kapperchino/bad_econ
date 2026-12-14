@@ -1,4 +1,4 @@
-use super::{FeedbackJournal, FeedbackStages, MarketClearing, MarketContext};
+use super::{FeedbackStages, MarketClearing, MarketContext};
 use crate::runtime::EconomyRuntime;
 use crate::world::World;
 
@@ -36,10 +36,6 @@ impl<'a> Markets<'a> {
 
     pub fn clearing(&mut self) -> MarketClearing<'_> {
         MarketClearing::new(self.reborrow())
-    }
-
-    pub fn journal(&mut self) -> FeedbackJournal<'_> {
-        FeedbackJournal::new(self.reborrow())
     }
 }
 

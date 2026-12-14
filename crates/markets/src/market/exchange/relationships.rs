@@ -7,26 +7,6 @@ pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
     (buyer - config.first_firm) as usize * comptime!(PORTFOLIO_WORDS)
 }
 
-#[cube]
-pub fn missed(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    owner: u32,
-    peer: u32,
-    good: u32,
-    day: u32,
-) {
-    let book = portfolio(config, owner);
-    let history = &mut tables.commercial_mut().portfolios;
-    history[book + comptime!(FAILED_GOOD)] = good;
-    history[book + comptime!(FAILED_PEER)] = peer;
-    history[book + comptime!(FAILED_DAY)] = day + 1;
-    if peer >= config.first_firm && peer < config.actors {
-        history[portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1] =
-            day + 1;
-    }
-}
-
 #[derive(Clone, Copy)]
 pub enum Connection {
     Supplier,

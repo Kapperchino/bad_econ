@@ -109,7 +109,7 @@ pub(crate) fn index_offer_prices(
 }
 
 #[cube]
-fn index_quote_masks(
+pub(crate) fn index_quote_masks(
     spatial: &mut Words,
     firms: u32,
     #[comptime] market: MarketFlag,
@@ -195,67 +195,5 @@ impl QuoteSamples {
             next = select(bits == 0, samples, (word - 1) * 32 + bits.trailing_zeros());
         }
         next
-    }
-}
-
-#[system(threads)]
-#[access(reads(
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::food_need,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::grain_sales,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
-pub(super) fn index_shop_quotes(
-    books: Books,
-    control: Control,
-    input: Config<SearchInput>,
-    members: Members,
-) {
-    let mut search = MarketSearch::open(books, control, input.value);
-    if search.running() {
-        index_offer_prices(
-            &search.tables,
-            &EconomyView::new(&search.state, &search.actors, &search.config),
-            &mut search.spatial,
-            &search.parameters,
-            &members,
-        );
-    }
-}
-
-#[system(threads)]
-pub(super) fn mask_shop_quotes(
-    books: Books,
-    control: Control,
-    input: Config<SearchInput>,
-    members: Members,
-) {
-    let mut search = MarketSearch::open(books, control, input.value);
-    if search.running() {
-        let firms = SpatialView::single_cell(&search.spatial, &search.config).firm_count();
-        index_quote_masks(
-            &mut search.spatial,
-            firms,
-            comptime!(search.parameters.market),
-            &members,
-        );
     }
 }

@@ -17,6 +17,7 @@ use bad_econ_economy::{
     buffers::{DeviceEconomy, EconomyTensors},
     layout::ActorMetadataRows,
     recovery::Recovery,
+    registry::records::RecordBuffers,
     runtime::EconomyRuntime,
 };
 use bad_econ_enterprise::{
@@ -201,7 +202,6 @@ impl<'a> EntryCommit<'a> {
             &self.simulation.world.device,
             &metadata.actors,
             count,
-            config.store_network,
         );
         let current = &*self.simulation;
         let world = &current.world;
@@ -245,6 +245,10 @@ impl<'a> EntryCommit<'a> {
             },
             migrations: plan.migrations,
             enterprise_requests,
+            enterprise_records: world.device.resize_scratch(
+                &current.enterprise_records,
+                RecordBuffers::record_words(count),
+            ),
             turn: current.turn.clone(),
             schedule: current.schedule.clone(),
         };

@@ -12,7 +12,7 @@ pub use crate::market::work::MarketWork;
 pub use crate::{
     buffers::PhaseBuffers,
     flags,
-    market::{demand::ConsumerReserves, orders},
+    market::orders,
     parameters::{EconomyParameters, MarketClock},
     policy::MATCHING_ROUNDS,
     subsystem::Trace,
@@ -21,7 +21,7 @@ pub use bad_econ_domain::{ActorRows, Good, Market, Phase, StoreNetwork, food::Fo
 
 pub(crate) use clearing::MarketClearing;
 pub(crate) use context::MarketContext;
-pub(crate) use feedback::{FeedbackJournal, FeedbackStages};
+pub(crate) use feedback::FeedbackStages;
 pub use markets::{Markets, MarketsRef};
 pub use provision::ProvisionMarket;
 pub use round::MarketRound;
@@ -58,17 +58,6 @@ pub enum Provisioning {
     Standard,
     Minimum,
     Choice,
-}
-
-impl Provisioning {
-    fn passes(self, market: Market) -> &'static [MatchingRound] {
-        match (self, market) {
-            (Self::Standard, Market::Household | Market::Consumer(Good::Coal | Good::Wood)) => {
-                &[MatchingRound::FIRST, MatchingRound::LAST]
-            }
-            _ => &[MatchingRound::FIRST],
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

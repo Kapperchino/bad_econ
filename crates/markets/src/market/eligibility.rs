@@ -138,19 +138,6 @@ pub(crate) fn counterparty(
     }
 }
 
-#[cube]
-pub(crate) fn household_purchase(
-    actors: &ActorTable,
-    buyer: u32,
-    #[comptime] market: MarketFlag,
-) -> bool {
-    match comptime!(market) {
-        MarketFlag::Consumer(_) | MarketFlag::Household => true,
-        MarketFlag::Input(_) => actors.kind(buyer).is_household(),
-        _ => false,
-    }
-}
-
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Listing {
     Shops,

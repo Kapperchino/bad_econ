@@ -86,7 +86,7 @@ pub struct TradeBooking<'a> {
     pub scratch: &'a CubeTensor,
     pub parameters: EconomyParameters,
     pub session: TradeSession,
-    pub consignments: Option<&'a StreamStore>,
+    pub consignments: &'a StreamStore,
 }
 
 #[record]
@@ -117,22 +117,6 @@ pub trait TransportRuntime {
 
     fn booking(_scenario: &Scenario) -> BookingPlan {
         BookingPlan::Skipped
-    }
-
-    fn plan(_world: &World, _trade: &TradeBooking<'_>) -> BookingPlan {
-        BookingPlan::Skipped
-    }
-
-    fn snapshot(_world: &World, _trade: &TradeBooking<'_>) -> Result<()> {
-        Ok(())
-    }
-
-    fn book(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<()> {
-        Ok(())
-    }
-
-    fn finish(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<()> {
-        Ok(())
     }
 
     fn consign(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<()> {

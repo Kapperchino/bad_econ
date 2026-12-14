@@ -331,43 +331,20 @@ fn apply_feedback(books: Books, control: Control, members: Members) {
 #[system(threads)]
 #[access(
     reads(
-        Actor::basic_output_ticks,
-        Firm::brokerage,
-        Actor::enterprise_model,
-        Actor::enterprise_status,
         Actor::first_input,
-        Actor::food_need,
-        Actor::grain_quote,
-        Actor::grain_reserve,
         Actor::input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
-        Actor::price,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Firm::retail_demand,
-        Actor::retail_open,
-        Firm::retail_quote,
         Actor::second_input,
-        Actor::stock_coverage,
         Actor::wage
     ),
     writes(
         Actor::cash,
-        Actor::charge_treasury,
-        Actor::due,
-        Actor::employer,
         Actor::escrow,
         Actor::goods_used,
-        Actor::grain_sales,
-        Actor::gross_income,
         Actor::inventory,
-        Actor::payroll_reserve,
         Actor::pipeline,
-        Actor::retail_sold_final,
-        Actor::sales,
         Actor::slots,
-        Actor::tax_treasury,
         Actor::used
     )
 )]
@@ -383,52 +360,6 @@ fn settle_order_groups(
         groups::GroupedOrders::new(&mut input.proposals, &mut input.bundles, &input.parameters)
             .execute_range(
                 &mut control.words,
-                &mut input.tables,
-                &mut EconomyView::of(&books),
-                members.item,
-            );
-    }
-}
-
-#[system(threads)]
-#[access(reads(
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::cash,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::food_need,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::grain_sales,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::retail_sold_final,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
-fn fill_order_remainders(
-    mut books: Books,
-    mut control: Control,
-    mut input: Config<MarketInput>,
-    members: Members,
-) {
-    if market::is_open(&control.words) {
-        let input = &mut input.value;
-        current(&mut books, &mut input.parameters);
-        groups::GroupedOrders::new(&mut input.proposals, &mut input.bundles, &input.parameters)
-            .fill_remainder(
-                &mut control.words,
-                &mut input.tables,
                 &mut EconomyView::of(&books),
                 members.item,
             );
@@ -445,7 +376,6 @@ fn post_actor(
 ) {
     let mut economy = EconomyView::of(books);
     actor_settlement(
-        &mut input.tables,
         &mut economy,
         &mut input.proposals,
         &mut input.bundles,
@@ -459,34 +389,11 @@ fn post_actor(
 #[system(threads)]
 #[access(
     reads(
-        Actor::awaiting_cartage,
-        Actor::basic_output_ticks,
-        Firm::brokerage,
-        Actor::cartage_payable,
-        Actor::delivery_escrow,
-        Actor::enterprise_model,
-        Actor::enterprise_status,
         Actor::first_input,
-        Actor::food_need,
-        Actor::goods_transit,
-        Actor::grain_quote,
-        Actor::grain_reserve,
-        Actor::grain_sales,
         Actor::input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
-        Actor::price,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Firm::retail_demand,
-        Actor::retail_open,
-        Firm::retail_quote,
-        Actor::road_freight,
-        Actor::second_input,
-        Actor::second_input_cost,
-        Actor::shipments,
-        Actor::stock_coverage,
-        Actor::transit
+        Actor::second_input
     ),
     writes(
         Actor::cash,
@@ -494,13 +401,10 @@ fn post_actor(
         Actor::employed,
         Actor::employer,
         Actor::escrow,
-        Actor::first_input_cost,
         Actor::goods_used,
         Actor::hours,
         Actor::inventory,
         Actor::pipeline,
-        Actor::purchased,
-        Actor::sales,
         Actor::slots,
         Actor::time,
         Actor::used,
@@ -528,51 +432,24 @@ fn check_actor_orders(
 #[system(threads)]
 #[access(
     reads(
-        Actor::basic_output_ticks,
-        Firm::brokerage,
-        Actor::enterprise_model,
-        Actor::enterprise_status,
         Actor::first_input,
-        Actor::food_need,
-        Actor::grain_quote,
-        Actor::grain_reserve,
-        Actor::grain_sales,
         Actor::input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
-        Actor::price,
-        Firm::retail_demand,
-        Actor::retail_open,
-        Firm::retail_quote,
-        Actor::second_input,
-        Actor::stock_coverage
+        Actor::second_input
     ),
     writes(
-        Actor::awaiting_cartage,
-        Actor::cartage_payable,
         Actor::cash,
-        Actor::delivery_escrow,
         Actor::due,
         Actor::employed,
         Actor::employer,
         Actor::escrow,
-        Actor::first_input_cost,
-        Actor::food_price,
-        Actor::goods_transit,
         Actor::goods_used,
         Actor::hours,
         Actor::inventory,
         Actor::pipeline,
-        Actor::purchased,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Actor::road_freight,
-        Actor::sales,
-        Actor::second_input_cost,
-        Actor::shipments,
         Actor::slots,
         Actor::time,
-        Actor::transit,
         Actor::used,
         Actor::wage
     )
@@ -655,7 +532,6 @@ impl<'a> EconomyBuffers<'a> {
             ClearFeedback => host.run_tiled(clear_feedback, tiling),
             ApplyFeedback => host.run_tiled(apply_feedback, tiling),
             GroupExecute => host.supply::<_, MarketInput>(settle_order_groups, tiling, input()),
-            GroupRemainder => host.supply::<_, MarketInput>(fill_order_remainders, tiling, input()),
             GroupPrepare => host.supply::<_, MarketInput>(check_actor_orders, tiling, input()),
             GroupFinalize => host.supply::<_, MarketInput>(post_actor_orders, tiling, input()),
             Inspect => host.supply::<_, MarketInput>(inspect_actor, tiling, input()),

@@ -83,25 +83,6 @@ where
         A::booking(scenario).either(B::booking(scenario))
     }
 
-    fn plan(world: &World, trade: &TradeBooking<'_>) -> BookingPlan {
-        A::plan(world, trade).either(B::plan(world, trade))
-    }
-
-    fn snapshot(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
-        A::snapshot(world, trade)?;
-        B::snapshot(world, trade)
-    }
-
-    fn book(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
-        A::book(world, trade)?;
-        B::book(world, trade)
-    }
-
-    fn finish(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
-        A::finish(world, trade)?;
-        B::finish(world, trade)
-    }
-
     fn consign(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
         A::consign(world, trade)?;
         B::consign(world, trade)

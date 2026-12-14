@@ -1,14 +1,9 @@
-use super::{
-    proposals::MarketProposal,
-    search::{SearchColumn, mark_order},
-    work::MarketWork,
-};
+use super::{proposals::MarketProposal, search::mark_order, work::MarketWork};
 use crate::households::employment::{LaborOffer, seeks_work, team};
 use crate::*;
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::{random::mix, tensor::word_slice},
-    storage::rows::ColumnsMut,
     system::Tiling,
 };
 use bad_econ_core::{
@@ -85,7 +80,6 @@ pub fn offer_jobs(
             workers: workers as u32,
             trades: book.trades.records().buffer_arg(),
             trade_count: book.trades.capacity as u32,
-            requests: market.searches.requests.buffer_arg(),
             proposals: market.work.proposals.buffer_arg(),
             successes: market.searches.successes.buffer_arg(),
             parameters: parameters.launch(),
@@ -257,7 +251,6 @@ struct JobInput {
     workers: u32,
     trades: Words,
     trade_count: u32,
-    requests: Words,
     proposals: Words,
     successes: Box<[u32]>,
     parameters: EconomyParameters,
@@ -331,14 +324,8 @@ fn apply_for_jobs(
             }
         }
         application.store(&mut input.value.proposals, worker);
-        ColumnsMut::<SearchColumn>::new(&input.value.requests, books.config.actors).set(
-            SearchColumn::Jobs,
-            worker,
-            worker,
-        );
         mark_order(
             books.config.actors,
-            &input.value.requests,
             &mut input.value.successes,
             &input.value.parameters,
             worker,

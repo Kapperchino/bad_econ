@@ -1,11 +1,9 @@
 use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand, day::DayTurn};
 use crate::{Simulation, Trace};
-use anyhow::{Context, Result, anyhow};
-use bad_econ_compute::storage::layout::*;
+use anyhow::{Result, anyhow};
 use bad_econ_domain::*;
 use bad_econ_economy::{
-    faults::{ClaimCapacityDemand, StapleCapacityDemand},
-    market::feedback,
+    faults::ClaimCapacityDemand,
     recovery::CopyDirection,
     subsystem::phase_name,
     transport::{BookingExecution, TransportRuntime},
@@ -32,20 +30,16 @@ impl PhaseChecks {
 }
 
 #[derive(Clone, Copy)]
-enum DayReplay {
-    Booking(u64),
-    StapleObservations,
+struct BookingReplay {
+    records: u64,
 }
 
-impl DayReplay {
+impl BookingReplay {
     fn from_error(error: &anyhow::Error) -> Option<Self> {
         error
             .downcast_ref::<ClaimCapacityDemand>()
-            .map(|demand| Self::Booking(demand.records.get()))
-            .or_else(|| {
-                error
-                    .downcast_ref::<StapleCapacityDemand>()
-                    .map(|_| Self::StapleObservations)
+            .map(|demand| Self {
+                records: demand.records.get(),
             })
     }
 }
@@ -162,12 +156,9 @@ impl<'a> Lifecycle<'a> {
     fn with_replay<T>(&mut self, mut attempt: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
         let previous_status = self.simulation.status.clone();
         let mut result = attempt(self);
-        while let Some(replay) = result.as_ref().err().and_then(DayReplay::from_error) {
-            match replay {
-                DayReplay::Booking(records) => Modes::reserve(&mut self.simulation.world, records),
-                DayReplay::StapleObservations => self.grow_staple_observations(),
-            }
-            .inspect_err(|error| self.record_fault(error))?;
+        while let Some(replay) = result.as_ref().err().and_then(BookingReplay::from_error) {
+            Modes::reserve(&mut self.simulation.world, replay.records)
+                .inspect_err(|error| self.record_fault(error))?;
             self.simulation.status = previous_status.clone();
             result = attempt(self);
         }
@@ -179,20 +170,6 @@ impl<'a> Lifecycle<'a> {
             last_audited_day: self.simulation.world.clock.audited_day,
             message: error.to_string(),
         };
-    }
-
-    fn grow_staple_observations(&mut self) -> Result<()> {
-        let device = &self.simulation.world.device;
-        let observations = &mut self.simulation.subsystems.economy.market.work.feedback;
-        let fixed = feedback::record_start(self.simulation.world.metadata.actors.len());
-        let current = observations.meta.num_elements();
-        let words = current
-            .checked_add(current - fixed)
-            .filter(|&words| words <= u32::MAX as usize)
-            .context("seller demand observation address space exhausted")?;
-        device.admit("seller demand observations", (words * WORD_BYTES) as u64)?;
-        *observations = device.empty(words);
-        Ok(())
     }
 
     fn run_day(&mut self) -> Result<()> {

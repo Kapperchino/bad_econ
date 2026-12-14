@@ -59,6 +59,7 @@ pub(crate) mod tests {
             requests: &simulation.enterprise_requests,
             births: simulation.subsystems.demography.birth_buffer(),
             scratch: &simulation.subsystems.economy.market.work.scratch,
+            records: &simulation.enterprise_records,
         }
     }
 

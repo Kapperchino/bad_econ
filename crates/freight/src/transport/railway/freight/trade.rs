@@ -30,7 +30,7 @@ impl<'a> FreightTrade<'a> {
         }
     }
 
-    pub fn execution(&self, world: &World) -> Option<Execution> {
+    fn execution(&self, world: &World) -> Option<Execution> {
         match (
             Railways::booking(&world.scenario),
             Self::activity(world),
@@ -49,10 +49,7 @@ impl<'a> FreightTrade<'a> {
             FreightLaunch {
                 spatial: &world.economy.spatial,
                 proposals: self.trade.proposals,
-                indexing: match self.trade.consignments {
-                    Some(_) => OrderIndexing::Consignments,
-                    None => OrderIndexing::Buyers,
-                },
+                indexing: OrderIndexing::Consignments,
                 scratch: self.trade.scratch,
                 parameters: &self.trade.parameters,
             },
@@ -62,13 +59,13 @@ impl<'a> FreightTrade<'a> {
         Ok(())
     }
 
-    pub fn snapshot(&self, world: &World) -> Result<()> {
+    fn snapshot(&self, world: &World) -> Result<()> {
         self.execution(world).map_or(Ok(()), |execution| {
             self.launch(world, Stage::Snapshot, execution)
         })
     }
 
-    pub fn book(&self, world: &mut World) -> Result<()> {
+    fn book(&self, world: &mut World) -> Result<()> {
         self.execution(world)
             .map_or(Ok(()), |execution| self.book_with(world, execution))
     }
@@ -85,11 +82,10 @@ impl<'a> FreightTrade<'a> {
     }
 
     pub fn consign(&self, world: &mut World) -> Result<()> {
-        self.trade.consignments.map_or(Ok(()), |consignments| {
-            consigning::lots(world, consignments).try_for_each(|lot| {
-                consigning::list(&world.hosted()?, self.trade, consignments, lot);
-                self.consign_lot(world)
-            })
+        let consignments = self.trade.consignments;
+        consigning::lots(world, consignments).try_for_each(|lot| {
+            consigning::list(&world.hosted()?, self.trade, consignments, lot);
+            self.consign_lot(world)
         })
     }
 
@@ -103,7 +99,7 @@ impl<'a> FreightTrade<'a> {
         self.launch(world, Stage::Deliver, self.initial())
     }
 
-    pub fn finish(&self, world: &mut World) -> Result<()> {
+    fn finish(&self, world: &mut World) -> Result<()> {
         match (
             self.trade.session.trace,
             Self::activity(world),

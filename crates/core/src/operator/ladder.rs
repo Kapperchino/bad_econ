@@ -1,8 +1,8 @@
 use super::climb::{Choosing, Grounds, PlaceRule};
 use super::crews::Hands;
 use super::order::{OrderKey, Ordering, reorder, sort};
-use super::pool::{Contribution, Pool, Service};
-use super::square::{Goods, Sellers, Square, Standing, Strip, Terms, Trader};
+use super::pool::{Contribution, Pool, Service, Unspent};
+use super::square::{Goods, Route, Sellers, Square, Standing, Strip, Terms, Trader};
 use super::terms::{Fare, PriceOrder, Sharing};
 use super::trades::{Booked, TradeBook};
 use crate::{
@@ -26,6 +26,7 @@ const PACKED: usize = 0;
 const RANKED: usize = 1;
 const SLOTS: usize = 2;
 const TRIAL_ROUNDS: usize = 3;
+const PATIENT_ROUNDS: usize = 4;
 
 #[record]
 pub struct Want {
@@ -375,13 +376,13 @@ impl Fair {
             })
     }
 
-    fn contribution(&self, stand: usize) -> Option<Contribution<'_>> {
+    fn contribution(&self, stand: usize, running: Service) -> Option<Contribution<'_>> {
         self.wants.rows.as_ref().map(|wants| Contribution {
             wants: &wants.store,
             stand,
-            service: match self.trader() {
-                Some(_) => Service::Open,
-                None => Service::Closed,
+            service: match (self.trader(), running) {
+                (Some(_), Service::Open) => Service::Open,
+                _ => Service::Closed,
             },
         })
     }
@@ -419,9 +420,367 @@ impl Fair {
     }
 }
 
-struct Outcome {
-    marks: Vec<Vec<usize>>,
-    books: Vec<StreamStore>,
+pub struct Bazaar<'a> {
+    pub ladder: &'a Ladder<'a>,
+    pub stands: &'a [Stand<'a>],
+    pub pool: Option<&'a Pool<'a>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outlook {
+    Settled,
+    Trading,
+}
+
+struct Opened<'a> {
+    ladder: &'a Ladder<'a>,
+    pool: Option<&'a Pool<'a>>,
+    stands: usize,
+    tours: Vec<Tour>,
+    rows: Vec<Row<'a>>,
+}
+
+struct Row<'a> {
+    start: usize,
+    places: Vec<usize>,
+    fairs: Vec<Fair>,
+    classes: usize,
+    square: Option<Square<'a>>,
+}
+
+impl<'a> Bazaar<'a> {
+    pub fn clear_all(device: &Device, bazaars: &[Self]) -> Result<Vec<Vec<Cleared>>> {
+        let listed = bazaars
+            .iter()
+            .flat_map(|bazaar| bazaar.stands)
+            .flat_map(|stand| {
+                let unsorted = Counts::new(device, SLOTS);
+                std::iter::once(&stand.wants)
+                    .chain(&stand.supplies)
+                    .map(|emitted| Ordering::new(device, &unsorted, emitted, OrderKey::Emitted, 0))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let counts = Ordering::counts(device, &listed)?;
+        let opened = bazaars
+            .iter()
+            .scan(0, |next, bazaar| {
+                let first = *next;
+                *next += bazaar.lists();
+                Some(bazaar.open(device, &listed[first..*next], &counts[first..*next]))
+            })
+            .collect::<Vec<_>>();
+        Opened::visit_all(device, &opened, Opened::trial);
+        let marks = Opened::marks(device, &opened)?;
+        let outlooks = opened
+            .iter()
+            .zip(&marks)
+            .map(|(opened, marks)| opened.outlook(marks))
+            .collect::<Vec<_>>();
+        let marks = match outlooks.contains(&Outlook::Trading) {
+            true => {
+                Opened::visit_all(device, &opened, Opened::rest);
+                Opened::marks(device, &opened)?
+            }
+            false => marks,
+        };
+        Ok(opened
+            .into_iter()
+            .zip(marks)
+            .zip(outlooks)
+            .map(|((opened, marks), outlook)| opened.close(&marks, outlook))
+            .collect())
+    }
+
+    fn lists(&self) -> usize {
+        self.stands
+            .iter()
+            .map(|stand| 1 + stand.supplies.len())
+            .sum()
+    }
+
+    fn open<'d>(&self, device: &'d Device, listed: &[Ordering], counts: &[usize]) -> Opened<'d>
+    where
+        'a: 'd,
+    {
+        let tours = self.ladder.tours();
+        let places = self
+            .stands
+            .iter()
+            .scan(0, |next, stand| {
+                let first = *next;
+                *next += 1 + stand.supplies.len();
+                Some(first..*next)
+            })
+            .collect::<Vec<_>>();
+        let rows = places
+            .iter()
+            .enumerate()
+            .fold(
+                Vec::<((u32, Vec<Route>), Vec<usize>)>::new(),
+                |mut rows, (place, lists)| {
+                    let tier = self.pool.map_or(0, |pool| pool.tiers[place]);
+                    let routes =
+                        Route::all(counts[lists.start], &counts[lists.start + 1..lists.end]);
+                    let kind = (tier, routes);
+                    match rows.iter_mut().find(|(known, _)| *known == kind) {
+                        Some((_, stands)) => stands.push(place),
+                        None => rows.push((kind, vec![place])),
+                    }
+                    rows
+                },
+            )
+            .into_iter()
+            .map(|((tier, routes), stands)| {
+                let lists = stands
+                    .iter()
+                    .flat_map(|&place| places[place].clone())
+                    .map(|list| (&listed[list], counts[list]))
+                    .collect::<Vec<_>>();
+                Row {
+                    start: tier as usize * self.ladder.patience(),
+                    ..self.row(device, stands, &lists, routes.len(), tours.len())
+                }
+            })
+            .collect();
+        Opened {
+            ladder: self.ladder,
+            pool: self.pool,
+            stands: self.stands.len(),
+            tours,
+            rows,
+        }
+    }
+
+    fn row<'d>(
+        &self,
+        device: &'d Device,
+        places: Vec<usize>,
+        lists: &[(&Ordering, usize)],
+        classes: usize,
+        tours: usize,
+    ) -> Row<'d> {
+        let ladder = self.ladder;
+        let stands = places
+            .iter()
+            .map(|&place| &self.stands[place])
+            .collect::<Vec<_>>();
+        let (fairs, goods) = ladder.open(device, &stands, lists);
+        let traders = fairs.iter().filter_map(Fair::trader).collect::<Vec<_>>();
+        let square = (!traders.is_empty()).then(|| {
+            Square::new(
+                device,
+                goods,
+                &traders,
+                tours,
+                Terms {
+                    wants: ladder.wants,
+                    supplies: ladder.supplies,
+                    prices: ladder.prices,
+                    fare: ladder.fare,
+                },
+            )
+        });
+        Row {
+            start: 0,
+            places,
+            fairs,
+            classes,
+            square,
+        }
+    }
+}
+
+impl Opened<'_> {
+    fn tried(&self) -> usize {
+        match self.pool.map_or(1, Pool::turns) {
+            1 => self.ladder.trial(&self.tours),
+            _ => self.tours.len(),
+        }
+    }
+
+    fn last_start(&self) -> usize {
+        self.rows.iter().map(|row| row.start).max().unwrap_or(0)
+    }
+
+    fn trial(&self) -> Range<usize> {
+        0..self.last_start() + self.tried()
+    }
+
+    fn rest(&self) -> Range<usize> {
+        self.last_start() + self.tried()..self.last_start() + self.tours.len()
+    }
+
+    fn visit_all(device: &Device, opened: &[Self], planned: impl Fn(&Self) -> Range<usize>) {
+        let longest = opened
+            .iter()
+            .map(|opened| planned(opened).end)
+            .max()
+            .unwrap_or(0);
+        (0..longest).for_each(|stop| {
+            opened
+                .iter()
+                .filter(|opened| planned(opened).contains(&stop))
+                .for_each(|opened| {
+                    opened.share_again(device, stop);
+                    opened
+                        .rows
+                        .iter()
+                        .filter_map(|row| {
+                            Some((row, opened.tours.get(stop.checked_sub(row.start)?)?))
+                        })
+                        .for_each(|(row, tour)| row.climb(tour));
+                });
+        });
+    }
+
+    fn share_again(&self, device: &Device, stop: usize) {
+        self.pool
+            .filter(|_| self.rows.iter().any(|row| row.square.is_some()))
+            .filter(|pool| self.shares_at(pool).contains(&stop))
+            .iter()
+            .for_each(|pool| {
+                let turn = (stop / self.ladder.patience()).min(pool.turns() - 1);
+                let opened = pool.opened(turn + 1);
+                self.share_purses(device, pool, opened, stop);
+                self.share_room(device, pool, opened);
+            });
+    }
+
+    fn shares_at(&self, pool: &Pool<'_>) -> Vec<usize> {
+        let patience = self.ladder.patience();
+        (1..pool.turns())
+            .map(|turn| turn * patience)
+            .chain([self.ladder.encore() + (pool.turns() - 1) * patience])
+            .collect()
+    }
+
+    fn share_purses(&self, device: &Device, pool: &Pool<'_>, opened: usize, stop: usize) {
+        let contributions = self
+            .rows
+            .iter()
+            .flat_map(|row| {
+                let running = match pool.unspent {
+                    Unspent::Kept => Service::Open,
+                    Unspent::PassedOn => row.service(stop, self.tours.len()),
+                };
+                row.places
+                    .iter()
+                    .zip(&row.fairs)
+                    .filter_map(move |(&stand, fair)| fair.contribution(stand, running))
+            })
+            .collect::<Vec<_>>();
+        pool.share_again(device, self.stands, opened, &contributions);
+    }
+
+    fn share_room(&self, device: &Device, pool: &Pool<'_>, opened: usize) {
+        let shelves = self
+            .rows
+            .iter()
+            .flat_map(|row| row.places.iter().copied().zip(&row.fairs))
+            .filter_map(|(stand, fair)| Some((stand, &fair.supplies[0].rows.as_ref()?.store)))
+            .collect::<Vec<_>>();
+        pool.room.share_again(device, opened, &shelves);
+    }
+
+    fn marks(device: &Device, opened: &[Self]) -> Result<Vec<Vec<Vec<Vec<usize>>>>> {
+        let squares = opened
+            .iter()
+            .flat_map(|opened| &opened.rows)
+            .filter_map(|row| row.square.as_ref())
+            .collect::<Vec<_>>();
+        let mut states = match squares.is_empty() {
+            true => Vec::new(),
+            false => device.read_batch(squares.iter().map(|square| square.tracked()))?,
+        }
+        .into_iter();
+        Ok(opened
+            .iter()
+            .map(|opened| {
+                opened
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        row.square.as_ref().map_or_else(Vec::new, |square| {
+                            square.marks(&states.next().unwrap_or_default())
+                        })
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    fn outlook(&self, marks: &[Vec<Vec<usize>>]) -> Outlook {
+        let tried = self.tried();
+        let lasting = tried < self.tours.len()
+            && marks.iter().zip(&self.rows).any(|(marks, row)| {
+                marks.iter().any(|marks| {
+                    marks[tried * row.classes - 1] > marks[(tried - 1) * row.classes - 1]
+                })
+            });
+        match lasting {
+            true => Outlook::Trading,
+            false => Outlook::Settled,
+        }
+    }
+
+    fn close(self, marks: &[Vec<Vec<usize>>], outlook: Outlook) -> Vec<Cleared> {
+        let toured = match outlook {
+            Outlook::Trading => self.tours.len(),
+            Outlook::Settled => self.tried(),
+        };
+        let tours = &self.tours;
+        let mut cleared = self
+            .rows
+            .into_iter()
+            .zip(marks)
+            .flat_map(|(row, marks)| row.close(tours, marks, toured))
+            .collect::<Vec<_>>();
+        cleared.sort_by_key(|&(place, _)| place);
+        cleared.into_iter().map(|(_, cleared)| cleared).collect()
+    }
+}
+
+impl Row<'_> {
+    fn service(&self, stop: usize, tours: usize) -> Service {
+        match stop < self.start + tours {
+            true => Service::Open,
+            false => Service::Closed,
+        }
+    }
+
+    fn climb(&self, tour: &Tour) {
+        let leader = self.fairs.iter().find_map(Fair::trader);
+        self.square.iter().zip(leader).for_each(|(square, leader)| {
+            (0..self.classes).for_each(|class| {
+                square.climb(
+                    &leader.grounds[tour.level],
+                    Standing {
+                        level: tour.level,
+                        class,
+                        round: tour.round,
+                        rung: tour.rung,
+                    },
+                );
+            });
+        });
+    }
+
+    fn close(self, tours: &[Tour], marks: &[Vec<usize>], toured: usize) -> Vec<(usize, Cleared)> {
+        let mut marks = marks.iter().map(|marks| &marks[..toured * self.classes]);
+        let mut books = self.square.map_or_else(Vec::new, Square::books).into_iter();
+        self.places
+            .into_iter()
+            .zip(self.fairs)
+            .map(|(place, fair)| {
+                let cleared = match fair.trader() {
+                    Some(_) => fair.close(tours, marks.next().unwrap_or_default(), books.next()),
+                    None => fair.close(&[], &[], None),
+                };
+                (place, cleared)
+            })
+            .collect()
+    }
 }
 
 impl<'a> Ladder<'a> {
@@ -446,45 +805,21 @@ impl<'a> Ladder<'a> {
         stands: &[Stand<'_>],
         pool: Option<&Pool<'_>>,
     ) -> Result<Vec<Cleared>> {
-        let unsorted = stands
-            .iter()
-            .map(|_| Counts::new(device, SLOTS))
-            .collect::<Vec<_>>();
-        let listed = stands
-            .iter()
-            .zip(&unsorted)
-            .flat_map(|(stand, unsorted)| {
-                std::iter::once(&stand.wants)
-                    .chain(&stand.supplies)
-                    .map(move |emitted| {
-                        Ordering::new(device, unsorted, emitted, OrderKey::Emitted, 0)
-                    })
-            })
-            .collect::<Vec<_>>();
-        let counts = Ordering::counts(device, &listed)?;
-        let (fairs, goods) = self.open(device, stands, &listed, &counts);
-        let tours = self.tours();
-        let outcome = self.trade(device, &fairs, goods, &tours, pool)?;
-        let mut marks = outcome.marks.iter();
-        let mut books = outcome.books.into_iter();
-        Ok(fairs
-            .into_iter()
-            .map(|fair| match fair.trader() {
-                Some(_) => {
-                    let marks = marks.next().map_or(&[][..], Vec::as_slice);
-                    fair.close(&tours, marks, books.next())
-                }
-                None => fair.close(&[], &[], None),
-            })
-            .collect())
+        let bazaar = Bazaar {
+            ladder: self,
+            stands,
+            pool,
+        };
+        Bazaar::clear_all(device, &[bazaar])?
+            .pop()
+            .context("the only bazaar clears")
     }
 
     fn open(
         &self,
         device: &Device,
-        stands: &[Stand<'_>],
-        listed: &[Ordering],
-        counts: &[usize],
+        stands: &[&Stand<'_>],
+        lists: &[(&Ordering, usize)],
     ) -> (Vec<Fair>, Goods) {
         let rows = stands
             .iter()
@@ -502,17 +837,17 @@ impl<'a> Ladder<'a> {
         let levels = self.tours().last().map_or(0, |tour| tour.level + 1);
         let wanted = Strip::new(
             device,
-            buying.iter().map(|&row| stored::<Want>(counts[row])),
+            buying.iter().map(|&row| stored::<Want>(lists[row].1)),
         );
         let stocked = Strip::new(
             device,
-            selling.iter().map(|&row| stored::<Supply>(counts[row])),
+            selling.iter().map(|&row| stored::<Supply>(lists[row].1)),
         );
         let orders = Strip::new(
             device,
             selling
                 .iter()
-                .map(|&row| arranged(device, counts[row], levels)),
+                .map(|&row| arranged(device, lists[row].1, levels)),
         );
         let mut stalls = 0..selling.len();
         let fairs = stands
@@ -523,7 +858,7 @@ impl<'a> Ladder<'a> {
                 let wants = Queue::new::<Want>(
                     device,
                     stand.wants,
-                    (&listed[row], counts[row]),
+                    lists[row],
                     (&wanted, place),
                     FieldSpan::of::<want::rank>(),
                     self.want_bits,
@@ -542,7 +877,7 @@ impl<'a> Ladder<'a> {
                         Queue::new::<Supply>(
                             device,
                             emitted,
-                            (&listed[row], counts[row]),
+                            lists[row],
                             (&stocked, place),
                             FieldSpan::of::<supply::rank>(),
                             self.supply_bits,
@@ -551,7 +886,7 @@ impl<'a> Ladder<'a> {
                     })
                     .collect::<Vec<_>>();
                 let levels =
-                    self.resolved(rows[place].clone().skip(1).map(|row| counts[row]).sum());
+                    self.resolved(rows[place].clone().skip(1).map(|row| lists[row].1).sum());
                 let sellers = supplies
                     .iter()
                     .zip(&places)
@@ -585,82 +920,6 @@ impl<'a> Ladder<'a> {
         )
     }
 
-    fn trade(
-        &self,
-        device: &Device,
-        fairs: &[Fair],
-        goods: Goods,
-        tours: &[Tour],
-        pool: Option<&Pool<'_>>,
-    ) -> Result<Outcome> {
-        let traders = fairs.iter().filter_map(Fair::trader).collect::<Vec<_>>();
-        match traders.first() {
-            None => Ok(Outcome {
-                marks: Vec::new(),
-                books: Vec::new(),
-            }),
-            Some(leader) => {
-                let square = Square::new(
-                    device,
-                    goods,
-                    &traders,
-                    tours.len(),
-                    Terms {
-                        wants: self.wants,
-                        supplies: self.supplies,
-                        prices: self.prices,
-                        fare: self.fare,
-                    },
-                );
-                let classes = traders
-                    .iter()
-                    .map(|trader| trader.sellers.len())
-                    .collect::<Vec<_>>();
-                let climb = |tour: &Tour| {
-                    (0..classes.iter().copied().max().unwrap_or(0)).for_each(|class| {
-                        square.climb(
-                            &leader.grounds[tour.level],
-                            Standing {
-                                level: tour.level,
-                                class,
-                                round: tour.round,
-                                rung: tour.rung,
-                            },
-                        );
-                    });
-                };
-                let encore = self.encore();
-                let (trial, rest) = tours.split_at(self.trial(tours));
-                trial.iter().for_each(|tour| {
-                    pool.filter(|_| encore == Some(tour.level) && tour.round == 0)
-                        .iter()
-                        .for_each(|pool| share_again(device, pool, fairs));
-                    climb(tour);
-                });
-                let marks = square.marks()?;
-                let lasting = !rest.is_empty()
-                    && marks.iter().zip(&classes).any(|(marks, classes)| {
-                        marks[trial.len() * classes - 1] > marks[(trial.len() - 1) * classes - 1]
-                    });
-                let marks = match lasting {
-                    true => {
-                        rest.iter().for_each(climb);
-                        square.marks()?
-                    }
-                    false => marks
-                        .into_iter()
-                        .zip(&classes)
-                        .map(|(marks, classes)| marks[..trial.len() * classes].to_vec())
-                        .collect(),
-                };
-                Ok(Outcome {
-                    marks,
-                    books: square.books(),
-                })
-            }
-        }
-    }
-
     fn resolved(&self, stocked: usize) -> Vec<Level> {
         self.levels
             .iter()
@@ -678,10 +937,26 @@ impl<'a> Ladder<'a> {
             .collect()
     }
 
-    fn encore(&self) -> Option<usize> {
-        self.resolved(0)
+    fn encore(&self) -> usize {
+        let levels = self.resolved(0);
+        let tours = self.tours();
+        tours
             .iter()
-            .position(|level| matches!(level.places, Places::Shelves { .. }))
+            .position(|tour| matches!(levels[tour.level].places, Places::Shelves { .. }))
+            .unwrap_or(tours.len())
+    }
+
+    fn patience(&self) -> usize {
+        let levels = self.resolved(0);
+        let tours = self.tours();
+        tours
+            .iter()
+            .position(|tour| {
+                matches!(levels[tour.level].places, Places::Stalls { .. })
+                    && tour.round == PATIENT_ROUNDS
+            })
+            .unwrap_or(tours.len())
+            .max(1)
     }
 
     fn trial(&self, tours: &[Tour]) -> usize {
@@ -755,21 +1030,6 @@ fn arranged(device: &Device, count: usize, levels: usize) -> usize {
         (_, Hands::One) => KeyGroups::words(device, count),
         (_, Hands::Crews(_)) => KeyGroups::words(device, count) * (1 + levels),
     }
-}
-
-fn share_again(device: &Device, pool: &Pool<'_>, fairs: &[Fair]) {
-    let contributions = fairs
-        .iter()
-        .enumerate()
-        .filter_map(|(stand, fair)| fair.contribution(stand))
-        .collect::<Vec<_>>();
-    pool.share_again(device, fairs.len(), &contributions);
-    let shelves = fairs
-        .iter()
-        .enumerate()
-        .filter_map(|(stand, fair)| Some((stand, &fair.supplies[0].rows.as_ref()?.store)))
-        .collect::<Vec<_>>();
-    pool.room.share_again(device, &shelves);
 }
 
 #[cfg(test)]
@@ -1308,8 +1568,6 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("no trades"))?;
             let trades = book.trades.download::<Trade>(&device, &book.counts)?;
             assert!(trades.is_sorted_by_key(|trade| trade.claim));
-            let deepest = trades.chunk_by(|here, next| here.claim == next.claim);
-            assert_eq!(Some(book.waves(&device)?), deepest.map(<[_]>::len).max());
             let mut budgets = wants.iter().map(|want| want.budget).collect::<Vec<_>>();
             let mut wanted = wants.iter().map(|want| want.amount).collect::<Vec<_>>();
             let mut stock = supplies
@@ -1789,8 +2047,13 @@ mod tests {
         let room = Room::stocked(&device, &[capacity], &[vec![[6, 40]], vec![[6, 40]]]);
         let pool = Pool {
             shares: &device.tensor(&[500_000, 500_000]),
+            floors: &device.tensor(&[0; 4]),
+            reserves: &device.tensor(&[0; 4]),
+            gates: &device.tensor(&[u32::MAX; 2]),
             buyers: 1,
             room: &room,
+            tiers: &[0, 0],
+            unspent: Unspent::Kept,
         };
         let cleared = browsing(&levels).clear_together(&device, &stands, Some(&pool))?;
         let bought = cleared
@@ -1840,12 +2103,135 @@ mod tests {
         let room = Room::stocked(&device, &[5], &[vec![[0, 0]], vec![[5, 5]]]);
         let pool = Pool {
             shares: &device.tensor(&[1_000_000, 0, 0, 1_000_000]),
+            floors: &device.tensor(&[0; 8]),
+            reserves: &device.tensor(&[0; 8]),
+            gates: &device.tensor(&[u32::MAX; 4]),
             buyers: 2,
             room: &room,
+            tiers: &[0, 0],
+            unspent: Unspent::Kept,
         };
         let cleared = browsing(&levels).clear_together(&device, &stands, Some(&pool))?;
         assert_eq!(amounts(&device, &cleared[0].wants_left(&device))?[0], 5);
         assert_eq!(amounts(&device, &cleared[0].budgets_left(&device))?[0], 500);
+        Ok(())
+    }
+
+    fn second_need(unspent: Unspent, gate: u32) -> Result<Vec<u64>> {
+        let device = device(64)?;
+        let [bread, fuel] = [(10, 100), (50, 0)].map(|(amount, budget)| {
+            let want = WantHost {
+                budget,
+                ..buyer(0, 0, 100, amount)
+            };
+            stream::<Want>(&device, &[want], 0)
+        });
+        let [loaves, logs] = [4, 6].map(|amount| {
+            let shelf = SupplyHost {
+                amount,
+                ..seller(0, 0)
+            };
+            stream::<Supply>(&device, &[shelf], 1)
+        });
+        let levels = encore();
+        let stands = [stand(&bread, &loaves), stand(&fuel, &logs)];
+        let room = Room::stocked(&device, &[40], &[vec![[4, 4]], vec![[6, 6]]]);
+        let pool = Pool {
+            shares: &device.tensor(&[1_000_000, 1_000_000]),
+            floors: &device.tensor(&[0; 4]),
+            reserves: &device.tensor(&[300, 0, 300, 0]),
+            gates: &device.tensor(&[gate, u32::MAX]),
+            buyers: 1,
+            room: &room,
+            tiers: &[0, 1],
+            unspent,
+        };
+        browsing(&levels)
+            .clear_together(&device, &stands, Some(&pool))?
+            .iter()
+            .map(|cleared| {
+                let trades = booked(&device, cleared)?;
+                Ok(trades.iter().map(|trade| trade.amount).sum())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_later_need_is_paid_from_what_an_earlier_one_leaves_on_gpu() -> Result<()> {
+        assert_eq!(second_need(Unspent::PassedOn, u32::MAX)?, [4, 6]);
+        assert_eq!(second_need(Unspent::Kept, u32::MAX)?, [4, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_need_waits_until_enough_of_an_earlier_one_is_bought_on_gpu() -> Result<()> {
+        assert_eq!(second_need(Unspent::PassedOn, 6)?, [4, 6]);
+        assert_eq!(second_need(Unspent::PassedOn, 5)?, [4, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn bazaars_with_different_rules_clear_side_by_side_as_they_do_alone_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let (wants, supplies) = market(300, 40);
+        let listed = || {
+            (
+                stream::<Want>(&device, &wants, 0),
+                stream::<Supply>(&device, &supplies, 1),
+            )
+        };
+        let near = [
+            Places::Spots { side: 4_096 },
+            Places::Shelves {
+                side: 4_096,
+                rounds: 2,
+            },
+        ]
+        .map(|places| Level {
+            places,
+            shortest_trip: 0,
+        });
+        let far = [Level {
+            places: Places::Stalls {
+                side: 4_096,
+                rounds: 3,
+            },
+            shortest_trip: 0,
+        }];
+        let ladders = [
+            browsing(&near),
+            Ladder {
+                wants: Sharing::InTurn,
+                ..browsing(&far)
+            },
+        ];
+        let alone = ladders
+            .iter()
+            .map(|ladder| {
+                let (wants, supplies) = listed();
+                let cleared = ladder.clear_together(&device, &[stand(&wants, &supplies)], None)?;
+                booked(&device, &cleared[0])
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let streams = [listed(), listed()];
+        let stands = streams
+            .each_ref()
+            .map(|(wants, supplies)| [stand(wants, supplies)]);
+        let bazaars = ladders
+            .iter()
+            .zip(&stands)
+            .map(|(ladder, stands)| Bazaar {
+                ladder,
+                stands,
+                pool: None,
+            })
+            .collect::<Vec<_>>();
+        let together = Bazaar::clear_all(&device, &bazaars)?
+            .iter()
+            .map(|cleared| booked(&device, &cleared[0]))
+            .collect::<Result<Vec<_>>>()?;
+        assert!(alone.iter().all(|trades| !trades.is_empty()));
+        assert_eq!(together, alone);
         Ok(())
     }
 }

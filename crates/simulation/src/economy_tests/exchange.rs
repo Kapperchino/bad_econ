@@ -15,12 +15,7 @@ use bad_econ_domain::{
 };
 use bad_econ_economy::{
     market::{
-        exchange::{
-            Trade, age_flows,
-            desks::BrokerLabor,
-            open_desks,
-            relationships::{self, Connection},
-        },
+        exchange::{Trade, desks::BrokerLabor, open_desks, relationships::Connection},
         search::quotes::SearchLanes,
     },
     prelude::*,
@@ -192,71 +187,6 @@ pub(crate) mod tests {
                 "{lanes:?}"
             );
         }
-        Ok(())
-    }
-
-    #[derive(CubeType, CubeLaunch)]
-    struct RecordMissInput {
-        config: EconomyConfig,
-        tables: MarketTables,
-        owner: u32,
-        peer: u32,
-        good: u32,
-    }
-
-    #[system(threads)]
-    fn record_miss(input: Config<RecordMissInput>) {
-        let mut input = input.value;
-        relationships::missed(
-            &input.config,
-            &mut input.tables,
-            input.owner,
-            input.peer,
-            input.good,
-            90,
-        );
-    }
-
-    #[test]
-    fn missed_shortfalls_ignore_peers_past_the_firm_rows_on_gpu() -> anyhow::Result<()> {
-        use bad_econ_domain::commerce::{FAILED_DAY, FAILED_GOOD, FAILED_PEER};
-        let scenario = tools_market()?;
-        let first = scenario.population_rows();
-        let Row(owner) = scenario.row_of(Identity(11)).unwrap();
-        let device = bad_econ_compute::testing::device(64)?;
-        let simulation = Simulation::new(scenario, device.clone())?;
-        let portfolios = &simulation.world.economy.config.portfolios;
-        let before = device.read(portfolios)?;
-        let live = before.len() / 2;
-        let peer = (first + live / PORTFOLIO_WORDS + 1) as u32;
-        let tools = Good::Tools as u32;
-        dispatch::<_, RecordMissInput>(&device, record_miss, Tiling::whole(ITEMS, 1, 1), |_| {
-            RecordMissInputLaunch {
-                config: simulation.world.economy.config.launch(),
-                tables: simulation.world.economy.config.commercial_tables(),
-                owner: owner as u32,
-                peer,
-                good: tools,
-            }
-        });
-        let after = device.read(portfolios)?;
-        let changed = after
-            .iter()
-            .zip(&before)
-            .enumerate()
-            .filter(|(_, (word, previous))| word != previous)
-            .map(|(at, (&word, _))| (at, word))
-            .collect::<Vec<_>>();
-        let book = (owner - first) * PORTFOLIO_WORDS;
-        assert!(peer > simulation.world.economy.config.actors);
-        assert_eq!(
-            changed,
-            [
-                (book + FAILED_GOOD, tools),
-                (book + FAILED_PEER, peer),
-                (book + FAILED_DAY, 91),
-            ]
-        );
         Ok(())
     }
 
@@ -485,47 +415,6 @@ pub(crate) mod tests {
         device.write(&word_slice(&history, row + TURNOVER, 2), &[10000, 0]);
         open_desks(&simulation.world.hosted()?);
         assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [0]);
-        Ok(())
-    }
-
-    #[test]
-    fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore()
-    -> anyhow::Result<()> {
-        use bad_econ_domain::commerce::{FLOW_WORDS, HOUSEHOLD_FLOW_WORDS};
-        use bad_econ_economy::recovery::CopyDirection;
-
-        let mut settings = tools_market()?.config().clone();
-        settings.population.as_mut().unwrap().households[0].inventories[Good::Bread] = 100;
-        let scenario = Scenario::new(settings)?;
-        let mut opening = scenario.initial()?;
-        let homes = scenario.population_rows();
-        let firms = opening.actors.len() - homes;
-        let tail = firms * PORTFOLIO_WORDS;
-        opening.commercial_history = vec![0; tail + homes * HOUSEHOLD_FLOW_WORDS];
-        opening.commercial_history[tail + FLOW_WORDS..tail + HOUSEHOLD_FLOW_WORDS]
-            .copy_from_slice(&[0, 40, 0, 20, 0]);
-        let device = bad_econ_compute::testing::device(64)?;
-        let mut sim = Simulation::from_state(scenario, opening.clone(), device.clone())?;
-        sim.world.clock.day = 1;
-        let parameters = sim.markets_ref().context().first_round_parameters(
-            Phase::ProvisionPurchase,
-            Market::Input(Good::Bread),
-            sim.world.economy.config.actors as usize,
-        )?;
-        age_flows(&sim.world.hosted()?, &parameters);
-        let updated = sim.download()?.commercial_history;
-        assert_eq!(&updated[tail + FLOW_WORDS..], &[1, 20, 0, 10, 0]);
-        let checkpoint = sim.checkpoint()?;
-        let mut restored = Simulation::from_checkpoint(checkpoint, device)?;
-        assert_eq!(
-            restored.download()?.commercial_history,
-            opening.commercial_history
-        );
-        sim.transfer().copy_audited(CopyDirection::Restore)?;
-        assert_eq!(
-            sim.download()?.commercial_history,
-            opening.commercial_history
-        );
         Ok(())
     }
 

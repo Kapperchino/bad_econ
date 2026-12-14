@@ -19,11 +19,10 @@ pub enum ScratchRegion {
     StagingA = 10,
     StagingB = 11,
     Blocks = 12,
-    FillCursors = 13,
 }
 
 impl ScratchRegion {
-    const REGIONS: usize = Self::FillCursors as usize + 1;
+    const REGIONS: usize = Self::Blocks as usize + 1;
     const TAIL_WORDS: usize = 512;
 
     pub const fn start(self, count: usize) -> usize {
@@ -57,8 +56,6 @@ pub fn block_slot(#[comptime] list: u32, count: u32, block: u32) -> u32 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TailSlot {
-    AppendOrigin(u32),
-    AppendWidth(u32),
     InitialQueue,
     RetryQueue,
     Claims,
@@ -66,16 +63,12 @@ pub enum TailSlot {
 }
 
 impl TailSlot {
-    pub const APPEND_LISTS: u32 = 2;
-
     const fn word(self) -> u32 {
         match self {
-            Self::AppendOrigin(list) => 2 * list,
-            Self::AppendWidth(list) => 2 * list + 1,
-            Self::InitialQueue => 2 * Self::APPEND_LISTS,
-            Self::RetryQueue => 2 * Self::APPEND_LISTS + 1,
-            Self::Claims => 2 * Self::APPEND_LISTS + 2,
-            Self::Ranges => 2 * Self::APPEND_LISTS + 8,
+            Self::InitialQueue => 0,
+            Self::RetryQueue => 1,
+            Self::Claims => 2,
+            Self::Ranges => 8,
         }
     }
 }

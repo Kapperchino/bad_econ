@@ -31,6 +31,7 @@ use bad_econ_economy::{
     market::orders,
     parameters::EconomyParameters,
     recovery::{CopyDirection, Recovery},
+    registry::records::RecordBuffers,
     runtime::{EconomyRuntime, ExecutionModes},
     shape::LedgerShape,
     spatial::SpatialIndex,
@@ -60,6 +61,7 @@ pub struct Simulation {
     subsystems: Subsystems,
     migrations: registry::MigrationRegistry,
     enterprise_requests: CubeTensor,
+    enterprise_records: CubeTensor,
     pub(crate) turn: DayTurn,
     pub(crate) schedule: DaySchedule,
 }
@@ -197,11 +199,12 @@ impl Simulation {
         initial.values = Vec::new();
         initial.research = None;
         initial.people = Vec::new();
-        let work = PhaseBuffers::new(&device, count, config.store_network);
+        let work = PhaseBuffers::new(&device, count);
         let control = device.tensor(bytemuck::cast_slice(&[ObservationControlLayout::zeroed()]));
         let summary = device.empty((scenario.fields() * TICK_WORDS).max(SummaryLayout::WORDS));
         let ownership = OwnershipRuntime::new(&device, &initial)?;
         let enterprise_requests = device.tensor(&vec![0; initial.actors.len()]);
+        let enterprise_records = device.empty(RecordBuffers::record_words(initial.actors.len()));
         let audit = AuditBuffers::new(&device, &initial.actors);
         let searches = orders::SearchBuffers::new(&device, &initial.actors);
         let world = World {
@@ -248,6 +251,7 @@ impl Simulation {
             subsystems,
             migrations,
             enterprise_requests,
+            enterprise_records,
             turn: DayTurn::new(Phase::Opening, Trace::Discard, PhaseChecks::Immediate),
             schedule,
         };

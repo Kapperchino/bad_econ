@@ -75,7 +75,6 @@ impl<'a> MemoryEstimate<'a> {
 
     fn market_words(&self) -> usize {
         let config = self.scenario.config();
-        let firms = self.scenario.actors() - self.scenario.population_rows();
         let brokers = match config.commercial_networks {
             enterprise::CommercialNetworks::Enabled
             | enterprise::CommercialNetworks::Information => config.distributors.len(),
@@ -83,7 +82,7 @@ impl<'a> MemoryEstimate<'a> {
             | enterprise::CommercialNetworks::Disabled => 0,
         };
         Configuration::market_table_words(self.scenario.actors())
-            + Configuration::price_table_words(self.scenario, firms)
+            + Configuration::price_table_words()
             + brokers.max(1)
     }
 

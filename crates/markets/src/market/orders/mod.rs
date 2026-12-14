@@ -1,7 +1,6 @@
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 use super::sorting::preceding;
-use crate::market::search::SearchColumn;
 use crate::{
     bargaining::WageSetting,
     configuration::EconomyConfig,
@@ -40,7 +39,6 @@ word_layout!(
         histograms: [DispatchGroups; HISTOGRAM_LEVELS] => HISTOGRAMS,
         queue: DispatchGroups => QUEUE,
         search_compact: DispatchGroups => SEARCH_COMPACT,
-        preparation: DispatchGroups => PREPARATION,
     }
 );
 pub const SEARCH_DISPATCH: usize = DispatchLayout::SEARCH;
@@ -49,7 +47,6 @@ pub const RANGE_DISPATCH: usize = DispatchLayout::RANGE;
 pub const HISTOGRAM_DISPATCH: usize = DispatchLayout::HISTOGRAMS;
 pub const QUEUE_DISPATCH: usize = DispatchLayout::QUEUE;
 pub const SEARCH_COMPACT_DISPATCH: usize = DispatchLayout::SEARCH_COMPACT;
-pub const PREPARATION_DISPATCH: usize = DispatchLayout::PREPARATION;
 pub const COMPACTION_BLOCK: u32 = 256;
 
 #[cube]
@@ -58,7 +55,6 @@ pub(crate) fn faults_clear(control: &[u32]) -> bool {
 }
 
 pub struct SearchBuffers {
-    pub requests: CubeTensor,
     pub successes: CubeTensor,
     pub dispatches: CubeTensor,
 }
@@ -66,7 +62,6 @@ pub struct SearchBuffers {
 impl SearchBuffers {
     pub fn new(device: &Device, rows: &ActorRows) -> Self {
         Self {
-            requests: device.empty(Self::request_words(rows)),
             successes: device.empty(Self::success_words(rows)),
             dispatches: Self::dispatch_buffer(device),
         }
@@ -74,14 +69,9 @@ impl SearchBuffers {
 
     pub fn resized(&self, device: &Device, rows: &ActorRows) -> Self {
         Self {
-            requests: device.resize_scratch(&self.requests, Self::request_words(rows)),
             successes: device.resize_scratch(&self.successes, Self::success_words(rows)),
             dispatches: self.dispatches.clone(),
         }
-    }
-
-    fn request_words(rows: &ActorRows) -> usize {
-        rows.len() * SearchColumn::COUNT
     }
 
     fn success_words(rows: &ActorRows) -> usize {
@@ -140,7 +130,6 @@ pub fn prepare_dispatch(
         Tiling::whole(ITEMS, 1, 1),
         |_| DispatchInputLaunch {
             dispatches: dispatches.buffer_arg(),
-            preparation_resets: preparation_resets(capacity),
             shape: DispatchShape::new(device, capacity),
         },
     );
@@ -166,14 +155,9 @@ impl DispatchShape {
     }
 }
 
-pub fn preparation_resets(capacity: usize) -> u32 {
-    (search_counts_offset(capacity) + search_blocks(capacity)) as u32
-}
-
 #[derive(CubeType, CubeLaunch)]
 struct DispatchInput {
     dispatches: Words,
-    preparation_resets: u32,
     #[cube(comptime)]
     shape: DispatchShape,
 }
@@ -186,7 +170,6 @@ pub(crate) struct DispatchTiles {
     workgroup: u32,
     #[cube(comptime)]
     histogram_span: u32,
-    preparation_resets: u32,
 }
 
 #[cube]
@@ -194,7 +177,6 @@ impl DispatchTiles {
     pub(crate) fn shaped(
         control: Box<[u32]>,
         dispatches: Words,
-        preparation_resets: u32,
         #[comptime] shape: DispatchShape,
     ) -> DispatchTiles {
         DispatchTiles {
@@ -202,7 +184,6 @@ impl DispatchTiles {
             dispatches,
             workgroup: comptime!(shape.workgroup),
             histogram_span: comptime!(shape.histogram_span),
-            preparation_resets,
         }
     }
 }
@@ -212,7 +193,6 @@ fn publish_dispatches(control: Control, input: Config<DispatchInput>) {
     DispatchTiles::shaped(
         control.words,
         input.value.dispatches,
-        input.value.preparation_resets,
         comptime!(input.value.shape),
     )
     .store_dispatches();
@@ -232,7 +212,6 @@ pub fn prepare_folded_dispatch(
             dispatches: dispatches.buffer_arg(),
             scratch: scratch.buffer_arg(),
             count,
-            preparation_resets: preparation_resets(capacity),
             shape: DispatchShape::new(host.device(), capacity),
         },
     );
@@ -243,7 +222,6 @@ struct FoldedDispatchInput {
     dispatches: Words,
     scratch: Words,
     count: u32,
-    preparation_resets: u32,
     #[cube(comptime)]
     shape: DispatchShape,
 }
@@ -254,7 +232,6 @@ fn fold_dispatch_evidence(control: Control, input: Config<FoldedDispatchInput>, 
     let mut tiles = DispatchTiles::shaped(
         control.words,
         input.value.dispatches,
-        input.value.preparation_resets,
         comptime!(input.value.shape),
     );
     let jobs = job_count(&tiles.control, RANGE_SLOTS_WORD);
@@ -294,15 +271,6 @@ impl DispatchTiles {
             dispatches,
             SEARCH_COMPACT_DISPATCH,
             ceildiv(searches, workgroup),
-        );
-        let mut preparation_actors = 0u32;
-        if control.len() > PREPARATION_ACTORS_WORD {
-            preparation_actors = control[PREPARATION_ACTORS_WORD];
-        }
-        store_dispatch(
-            dispatches,
-            PREPARATION_DISPATCH,
-            ceildiv(max(preparation_actors, self.preparation_resets), workgroup),
         );
     }
 }
@@ -418,11 +386,9 @@ impl<'a> OrderRanges<'a> {
             run.after = self.after_peer(id, active, run.peer);
             run.slots = min(run.after - id, MAX_RANGE_SPACING);
             if comptime!(
-                matches!(
-                    parameters.market,
-                    MarketFlag::Consumer(_) | MarketFlag::Payroll
-                ) || parameters.market == MarketFlag::Labor
-                    && config.bargaining.wages == WageSetting::Posted
+                parameters.market == MarketFlag::Payroll
+                    || parameters.market == MarketFlag::Labor
+                        && config.bargaining.wages == WageSetting::Posted
             ) {
                 run.slots = 1;
             }
@@ -491,10 +457,6 @@ impl<'a> OrderRanges<'a> {
             for gap in 1..run.slots {
                 self.scratch.set(starts + gap, u32::MAX);
             }
-            self.scratch.set(
-                scratch_slot(ScratchRegion::FillCursors, count, run.peer),
-                run.after,
-            );
         }
     }
 

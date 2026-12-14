@@ -19,6 +19,25 @@ pub fn household_quote(ledger: &Ledger<'_>, actor: u32) -> u32 {
 }
 
 #[cube]
+pub fn household_due(ledger: &Ledger<'_>, actor: u32) -> Ticks {
+    let config = ledger.config;
+    let units = select(
+        config.rental_businesses > 0,
+        ledger.number(Field::HousingAvailable, actor),
+        crate::households::consumers(ledger, actor),
+    );
+    let charged = ledger.number(Field::LivingMembers, actor) > 0
+        && ledger.number(Field::LandPlots, actor) == 0
+        && (config.rental_businesses == 0 || ledger.number(Field::Landlord, actor) > 0);
+    let daily = select(
+        charged,
+        times32(household_quote(ledger, actor), units),
+        zero(),
+    );
+    plus(ledger.value(Field::RentArrears, actor), daily).value
+}
+
+#[cube]
 pub fn collect(
     economy: &mut EconomyView<'_>,
     control: &mut [u32],

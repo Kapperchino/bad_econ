@@ -204,26 +204,35 @@ A day runs several hundred of these matches. Most cover a few thousand rows, whe
 
 The device decides when a stall round ends, because a round without trades closes the rounds after it. The ladder reads back twice: the number of buyers and sellers when it opens, and the number of trades when it ends. When the last level has many stall rounds, only the first three are launched at first. The rest follow, with one more readback, if the third round still traded.
 
-`Ladder::clear_together` clears many markets side by side under one set of rules. Each good is a stand with its own board and book, and the stands share the buffers of one `Square` (`core/src/operator/square.rs`). A table in the square says where each stand's rows begin, so one launch runs a step for every stand: each workgroup looks up the stand it belongs to. Stands whose sizes call for different steps go in separate lanes.
+`Ladder::clear_together` clears many markets side by side under one set of rules. Each good is a stand with its own board and book, and the stands share the buffers of one `Square` (`core/src/operator/square.rs`). A table in the square says where each stand's rows begin, so one launch runs a step for every stand: each workgroup looks up the stand it belongs to. Stands whose sizes call for different steps get a square of their own, so each square launches only the steps its stands need.
+
+`Bazaar::clear_all` clears several such groups at once, each under its own rules: households and firms use different levels and rank their buyers differently. The groups take their steps in turn and share the two readbacks.
 
 Stands that share buyers and sellers must not promise the same coin or the same hour of work twice. Two tables keep count:
 
-- `Pool` (`core/src/operator/pool.rs`) holds each buyer's cash split between the goods. After the main levels, what a buyer did not spend is split again between the goods still wanted.
-- `Room` (`core/src/operator/room.rs`) holds each seller's handling capacity split between the goods, and shares out what is unused in the same way.
+- `Pool` (`core/src/operator/pool.rs`) holds each buyer's cash. Goods have a priority, and the goods of one priority open together, a few rounds after the ones before them. A buyer's cash starts with its first need. When the next priority opens, each earlier good keeps what its unmet want may still cost and passes the rest on. A good can name an amount that has to be bought first: until a household has a day's bread, none of its cash moves on to fuel or anything later. Within one priority, cash is split by expected cost, and before the browsing rounds what is unspent is split again between the goods still wanted.
+- `Room` (`core/src/operator/room.rs`) holds each seller's handling capacity and follows the same priorities. A good that opens later gets the staff time the earlier goods have not used, less a small allowance for their latecomers.
 
 Then come two browsing rounds: a buyer who is still short looks at up to 128 random stalls anywhere on the map and picks the cheapest delivered offer.
 
-Goods markets run in `economy/src/trade/`. Most clear in three groups, in `joint.rs`: grain and flour for farming households, every input except construction for firms, and durable goods for households. For each group:
+Goods markets run in `economy/src/trade/`. `joint.rs` groups them into parties: one side of buyers, households or firms, with its goods in order of priority. `provision.rs` clears two fairs a day:
 
-1. `Purses` (`markets/src/market/purses.rs`) estimates what every buyer wants of each good and splits its cash in proportion to the expected cost. The orders it works out are kept and reused when the buyers are listed. Merchants weigh a good by at most one day of its sales, or three days for staples.
-2. `Assignment::together` (`markets/src/market/assignment.rs`) lists wants and stock for every good and clears all the ladders at once. `handling.rs` splits a dealer's handling capacity by expected sales.
-3. Trades are posted in bulk, one good after another (`markets/src/market/posting.rs`). Trades are sorted by buyer, so one thread walks all the trades of one buyer. A good's orders are recorded right after its trades, because a dealer's sales are only known as a running total over all goods.
+1. Necessities. Households buy grain and flour for their own kitchens and the bread they must eat, then, on freezing days, the fuel that keeps them from freezing. Firms buy construction work beside them.
+2. Comforts and trade. Households buy the bread they would like, then fuel, then durable goods, then construction work. Firms buy all their other inputs beside them.
+
+Households and firms clear side by side only where shops are separate from producers, because then no seller serves both sides. Elsewhere the firms clear on their own between the two fairs. Rent is collected after the second fair. A household's rent is held back from its fuel and durable budgets, so the money is still there.
+
+For each party:
+
+1. `Purses` (`markets/src/market/purses.rs`) estimates what every buyer wants of each good and what it should cost, and works out its share of the cash among goods of the same priority. The orders it works out are kept and reused when the buyers are listed. Merchants weigh a good by at most one day of its sales, or three days for staples.
+2. `Assignment::side_by_side` (`markets/src/market/assignment.rs`) lists wants and stock for every good of every party and clears all the ladders at once. `handling.rs` gives a shop's handling capacity to its goods by expected sales.
+3. Trades are posted in bulk, one good after another (`markets/src/market/posting.rs`). Trades are sorted by buyer, so one thread walks all the trades of one buyer. A good's orders are recorded right after its trades, because a dealer's sales are only known as a running total over all goods. A bread purchase also records the price paid and the shop.
 4. Orders that can use a railway go into one manifest for all goods (`manifest.rs`). Track space is drawn by a daily lottery over whole orders, and orders that do not fit stay on the road.
-5. Buyers who are still short report what they could pay for with all the cash they have left to the best seller they know, so that seller's demand forecast sees them.
+5. Buyers who are still short report what they could pay for with all the cash they have left to the best seller they know, so that seller's demand forecast sees them. A shop that sold out of bread or flour also learns how much more the households it served wanted. A household still short of bread is marked with the reason: no stock in reach, too dear, or stock that went to others.
 
 Kernels that run for several goods at once report faults to `Alarms` (`markets/src/market/alarms.rs`), one set of fault words per good. A shared fault buffer would make them wait for each other. `Alarms::sound` adds them to the control buffer at the end.
 
-Construction, bread, coal and wood for households still clear one at a time through `ProvisionMarket::clear`, and their household purchases settle in waves, one trade per buyer at a time (`markets/src/settlement/`).
+`ProvisionMarket::clear` clears a single market the same way, as a party of one good. Goods no longer settle order by order: `markets/src/settlement/` now holds only the hiring and payroll settlement.
 
 Distributors buy from producers through `markets/src/market/producer_bids.rs`. Grain dealers collect from farms before anyone buys, so a farmer can spend the proceeds the same day. For other goods, the dealers restock last. Hiring is in `markets/src/market/hiring.rs`. A worker whose contract has ended stays with the old employer unless the ladder finds a better offer.
 
@@ -233,17 +242,17 @@ Labor and payroll go through `MarketClearing::clear_employment`. Retained worker
 
 1. Open the brokers' desks and quote transport.
 2. Open a freight booking session with `Modes::open_trade`.
-3. Clear the markets from `Scenario::goods_markets()`: grain collection, the household pantry, all firm inputs together, construction, then household bread, coal and wood, then the other consumer goods together in industrial economies.
+3. Clear the markets from `Scenario::goods_markets()`: grain collection, the necessities fair, the fair for comforts and trade, then household rent.
 4. Close the booking session, apply seller feedback and haul freight with `Modes::haul`.
 
-When the food policy uses purchasing-power incomes, the necessities clear twice, a `Minimum` pass and a `Choice` pass, before the other consumer goods. Heating markets are skipped on days with no heating need.
+Bread and fuel clear in both fairs, as a `Minimum` visit and a `Choice` visit. Fuel is left out of the first fair unless it is freezing, and out of the second on days with no heating need.
 
 ### Faults, audit and rollback
 
 Kernels cannot return errors. They set bits in a small control buffer instead.
 
 - `ControlLayout` in `compute/src/storage/flags.rs` holds progress, one word per fault kind, a completion count and phase data.
-- `FaultFlags` lists the kinds: arithmetic overflow, invalid coordinate, transit underflow or mismatch, unsettled commitments, demand overflow, payroll mismatch, research mismatch, property capacity and two requests for more storage.
+- `FaultFlags` lists the kinds: arithmetic overflow, invalid coordinate, transit underflow or mismatch, unsettled commitments, payroll mismatch, research mismatch, property capacity and a request for more storage.
 - `World::faults().check()` reads the words back and turns them into an error.
 
 When a phase fails, `Lifecycle::advance_phase`:
@@ -252,7 +261,7 @@ When a phase fails, `Lifecycle::advance_phase`:
 2. Restores the audited copy of the state and calls `preserve(Restore)` on every subsystem.
 3. Sets `RuntimeState::Fault { last_audited_day, message }`. A faulted simulation refuses to advance until it receives `SimulationCommand::Reset` or `Restore`.
 
-The two storage requests are not errors: `CLAIM_CAPACITY` for freight booking storage and `STAPLE_OBSERVATION_CAPACITY` for the seller demand journal. `Lifecycle::with_replay` grows the buffer and replays the day from the audited state.
+The storage request is not an error: `CLAIM_CAPACITY` asks for more freight booking storage. `Lifecycle::with_replay` grows the buffer and replays the day from the audited state.
 
 The `Audit` phase:
 
@@ -452,10 +461,10 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 ### markets
 
 - `market/`: `assignment.rs` (who buys from whom), `posting.rs` (bulk payments), `hiring.rs` (jobs), `proposals.rs`, `producer_bids.rs`, `orders/`, `sorting/`, `pricing.rs`, `distribution.rs` (merchants), `demand.rs`, `feedback.rs` (seller demand signals), `construction.rs`, `eligibility.rs`, `work.rs` (`MarketWork`, the market scratch buffers).
-- `market/search/`: each buyer's order (`prepare.rs`), the buyer queues and success bitmap that keep orders in settlement order (`append.rs`, `success.rs`), and the sampled shop prices that households compare (`quotes.rs`).
-- `market/exchange/`: commercial networks. `brokerage.rs` finds brokers for trades between strangers, `desks.rs` sets their rates and staffing, `relationships.rs` keeps the portfolios, `shortage.rs` remembers sellers who ran short during a trade, and `flows.rs` records what each supplier was asked for and shipped. An `AddressBook` spreads a buyer's 32 portfolio slots over a SIMD group, so each trade is compared with all of them at once.
+- `market/search/`: the proposals and success bitmap that keep hiring and payroll orders in settlement order (`mod.rs`, `success.rs`), and the sampled shop prices that households compare (`quotes.rs`).
+- `market/exchange/`: commercial networks. `brokerage.rs` finds brokers for trades between strangers, `desks.rs` sets their rates and staffing, and `relationships.rs` keeps the portfolios. An `AddressBook` spreads a buyer's 32 portfolio slots over a SIMD group, so each trade is compared with all of them at once.
 - `households/`: `consumption.rs`, `employment.rs`, `mobility.rs`.
-- `settlement/`: grouped execution of orders, labor and payroll batches, events and tax withholding.
+- `settlement/`: hiring and payroll batches, grouped settlement where wages are bargained, events and tax withholding.
 - `accounting/`: the audit and summary kernels behind the daily observation.
 - `stage.rs`: `EconomyStage`.
 
@@ -464,7 +473,7 @@ A standalone solver. An `AnalysisRequest` gives sparse goods and labor matrices,
 - `runtime.rs`: `EconomyRuntime`, its `Subsystem` implementation and the stages it registers.
 - `systems.rs`: the market systems, and which one each `EconomyStage` launches.
 - `phases/`: `ActorDay` and the per-actor systems of each phase.
-- `trade/`: `Markets`, `MarketContext`, `MarketClearing`, `MarketRound`, preparation, settlement, `ProvisionMarket` and feedback.
+- `trade/`: `Markets`, `MarketContext`, `MarketClearing`, `MarketRound`, preparation, settlement, `ProvisionMarket`, the joint fairs (`joint.rs`) and feedback.
 - `buffers.rs`: binds the economy buffers to a stage launch.
 
 ### demography, enterprise, finance, research
@@ -488,7 +497,7 @@ The contract is in `world/src/transport/`, so markets and the economy never name
 
 - `route.rs` has the vocabulary: `Mode`, `Delivery { buyer, seller, trip }` and `Route { mode, operator, days, fee }`.
 - `TransportMode` is the GPU side, a `#[cube]` trait: `networked`, `offer`, `demand`, `crews` and `revenue`.
-- `TransportRuntime` is the daily lifecycle on the CPU: `run(stage)` for quotes, operations and close, `open_trade` and `close_trade` around the goods markets, `plan`, `snapshot`, `book` and `finish` for capacity booking during trade, `haul` after the market, and `reserve` to grow booking storage.
+- `TransportRuntime` is the daily lifecycle on the CPU: `run(stage)` for quotes, operations and close, `open_trade` and `close_trade` around the goods markets, `consign` to book rail capacity for the trades of a fair, `haul` after the market, and `reserve` to grow booking storage.
 - `Transport` builds each mode's network data from a scenario and a state.
 
 The implementations:

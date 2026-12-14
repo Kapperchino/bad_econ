@@ -124,11 +124,6 @@ pub fn store_key(words: &mut Words, item: u32, key: u32) {
     words.set(item, key + 1);
 }
 
-#[cube]
-pub fn clear_key(words: &mut Words, item: u32) {
-    words.set(item, 0);
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupedOrder {
     pub items: u32,
@@ -161,14 +156,6 @@ impl KeyGroups {
 
     pub fn new(device: &Device, items: usize) -> Self {
         Self::over(device, device.empty(Self::words(device, items)), items)
-    }
-
-    pub fn reusing(device: &Device, scratch: &CubeTensor, items: usize) -> Self {
-        let words = Self::words(device, items);
-        match scratch.meta.num_elements() >= words {
-            true => Self::over(device, word_slice(scratch, 0, words), items),
-            false => Self::new(device, items),
-        }
     }
 
     pub fn over(device: &Device, buffer: CubeTensor, items: usize) -> Self {

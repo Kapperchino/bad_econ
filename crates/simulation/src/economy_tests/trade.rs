@@ -3,7 +3,6 @@ pub(crate) mod tests {
     use anyhow::Result;
 
     use bad_econ_compute::testing::device;
-    use bad_econ_domain::ledger::Decision;
     use bad_econ_domain::*;
 
     struct MarketFault {
@@ -194,10 +193,9 @@ pub(crate) mod tests {
                     );
                     assert_eq!(actual.snapshot, expected.snapshot);
                     if phase == Phase::ProvisionPurchase {
-                        purchases += reference
-                            .decisions
-                            .iter()
-                            .filter(|decision| **decision == Decision::Accepted)
+                        let state = expected.download()?;
+                        purchases += (0..state.actors.len())
+                            .filter(|&actor| state.get(Field::Purchased, actor) > 0)
                             .count();
                     }
                 }

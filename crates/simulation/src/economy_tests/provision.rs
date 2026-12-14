@@ -3,7 +3,6 @@ use bad_econ_compute::storage::flags::CONTROL_WORDS;
 use bad_econ_domain::Good;
 use bad_econ_domain::Market;
 use bad_econ_domain::Phase;
-use bad_econ_domain::PhaseEvidence;
 use bad_econ_economy::subsystem::Trace;
 use bad_econ_economy::trade::Provisioning;
 use bad_econ_economy::trade::provision::*;
@@ -41,11 +40,7 @@ pub(crate) mod tests {
                 market: Market::Input(Good::Grain),
                 provisioning: Provisioning::Standard,
             }
-            .clear(
-                &mut simulation.markets(),
-                trace,
-                &mut PhaseEvidence::default(),
-            )?;
+            .clear(&mut simulation.markets(), trace)?;
             simulation.download()
         };
         let discarded = cleared(Trace::Discard)?;
@@ -100,11 +95,7 @@ pub(crate) mod tests {
                 market: Market::Household,
                 provisioning: Provisioning::Minimum,
             }
-            .clear(
-                &mut simulation.markets(),
-                trace,
-                &mut PhaseEvidence::default(),
-            )?;
+            .clear(&mut simulation.markets(), trace)?;
             simulation.download()
         };
         let pooled = cleared(Trace::Discard)?;
@@ -191,11 +182,7 @@ pub(crate) mod tests {
                         _ => Provisioning::Standard,
                     },
                 }
-                .clear(
-                    &mut simulation.markets(),
-                    trace,
-                    &mut PhaseEvidence::default(),
-                )?;
+                .clear(&mut simulation.markets(), trace)?;
             }
             let observed = actual.download()?;
             let expected = reference.download()?;
@@ -404,11 +391,7 @@ mod seller_feedback_canary {
                     market: Market::Household,
                     provisioning: Provisioning::Choice,
                 }
-                .clear(
-                    &mut full.markets(),
-                    trace,
-                    &mut PhaseEvidence::default(),
-                )?;
+                .clear(&mut full.markets(), trace)?;
                 full.world.faults().check()?;
                 let records = full.download()?;
                 let order_field = full.world.scenario.layout().column(LayoutColumn::Retail {
@@ -488,11 +471,7 @@ mod seller_feedback_canary {
                 market: Market::Input(Good::Flour),
                 provisioning: Provisioning::Standard,
             }
-            .clear(
-                &mut simulation.markets(),
-                trace,
-                &mut PhaseEvidence::default(),
-            )?;
+            .clear(&mut simulation.markets(), trace)?;
             simulation.world.faults().check()?;
             let state = simulation.download()?;
             let mut purchases = [0, 1, 2].map(|buyer| state.get(Field::Flour, buyer));
@@ -508,71 +487,6 @@ mod seller_feedback_canary {
             assert_eq!(sales, [5, 3, 0]);
             assert_eq!(stock, [0, 21, 24]);
         }
-        Ok(())
-    }
-
-    #[test]
-    fn seller_observation_capacity_replays_the_audited_day() -> Result<()> {
-        use bad_econ_economy::market::feedback::{RECORD_WORDS, record_start};
-        let device = metal()?;
-        let scenario = fixture(&device, Case::NamedEmpty)?.world.scenario;
-        let mut expected = Simulation::new(scenario.clone(), device.clone())?;
-        let mut actual = Simulation::new(scenario, device.clone())?;
-        let count = actual.world.economy.config.actors as usize;
-        let minimum_capacity = record_start(count) + RECORD_WORDS;
-        actual.subsystems.economy.market.work.feedback = device.empty(minimum_capacity);
-        expected.advance()?;
-        actual.advance()?;
-        assert!(
-            actual
-                .subsystems
-                .economy
-                .market
-                .work
-                .feedback
-                .meta
-                .num_elements()
-                > minimum_capacity
-        );
-        let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
-        let original = serde_json::to_vec(&expected.checkpoint()?)?;
-        assert!(replayed == original);
-        Ok(())
-    }
-
-    #[test]
-    fn seller_observation_capacity_replays_recorded_phases_from_the_audited_day() -> Result<()> {
-        use bad_econ_domain::Phase;
-        use bad_econ_economy::market::feedback::{RECORD_WORDS, record_start};
-        let device = metal()?;
-        let scenario = fixture(&device, Case::NamedEmpty)?.world.scenario;
-        let mut expected = Simulation::new(scenario.clone(), device.clone())?;
-        let mut actual = Simulation::new(scenario, device.clone())?;
-        let count = actual.world.economy.config.actors as usize;
-        let minimum_capacity = record_start(count) + RECORD_WORDS;
-        actual.subsystems.economy.market.work.feedback = device.empty(minimum_capacity);
-        Phase::ALL.into_iter().try_for_each(|phase| {
-            assert_eq!(
-                actual.phase(phase, Trace::Record)?,
-                expected.phase(phase, Trace::Record)?,
-                "{phase:?}"
-            );
-            Ok::<_, anyhow::Error>(())
-        })?;
-        assert!(
-            actual
-                .subsystems
-                .economy
-                .market
-                .work
-                .feedback
-                .meta
-                .num_elements()
-                > minimum_capacity
-        );
-        let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
-        let original = serde_json::to_vec(&expected.checkpoint()?)?;
-        assert!(replayed == original);
         Ok(())
     }
 }
@@ -676,11 +590,7 @@ mod shop_knowledge {
             market: Market::Household,
             provisioning: Provisioning::Choice,
         }
-        .clear(
-            &mut simulation.markets(),
-            trace,
-            &mut PhaseEvidence::default(),
-        )?;
+        .clear(&mut simulation.markets(), trace)?;
         simulation.world.faults().check()?;
         simulation.download()
     }

@@ -97,27 +97,6 @@ impl TransportRuntime for Railways {
         }
     }
 
-    fn plan(world: &World, trade: &TradeBooking<'_>) -> BookingPlan {
-        FreightTrade::new(trade)
-            .execution(world)
-            .map_or(BookingPlan::Skipped, |_| BookingPlan::Booked)
-    }
-
-    fn snapshot(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
-        FreightTrade::new(trade).snapshot(world)
-    }
-
-    fn book(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
-        FreightTrade::new(trade).book(world)
-    }
-
-    fn finish(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
-        match Self::booking(&world.scenario) {
-            BookingPlan::Booked => FreightTrade::new(trade).finish(world),
-            BookingPlan::Skipped => Ok(()),
-        }
-    }
-
     fn consign(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
         match Self::booking(&world.scenario) {
             BookingPlan::Booked => FreightTrade::new(trade).consign(world),

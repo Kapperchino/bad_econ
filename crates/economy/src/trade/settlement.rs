@@ -1,31 +1,26 @@
-use super::MarketRound;
-use super::{Markets, MarketsRef};
+use super::{MarketRound, MarketsRef};
 use crate::{
     EconomyStage,
     market::{
         orders,
-        sorting::{self, OrderBound, SortKeys},
+        sorting::{self, SortKeys},
     },
     parameters::{EconomyParameters, MarketClock},
-    routing::Modes,
     settlement::batch::{
         SettlementInput, SettlementInputLaunch, labor::settle_labor_orders,
-        payroll::settle_payroll_orders, quantity::settle_consumer_quantities,
+        payroll::settle_payroll_orders,
     },
-    transport::{BookingPlan, TransportRuntime},
 };
-use anyhow::Result;
 use bad_econ_compute::capabilities::Backend;
 use bad_econ_compute::system::ITEMS;
 use bad_econ_compute::system::Tiling;
-use bad_econ_domain::{Good, Market};
+use bad_econ_domain::Market;
 
 #[derive(Clone, Copy)]
 enum MarketBatch {
     Payroll,
     Labor,
-    Quantity,
-    Grouped,
+    Bargained,
 }
 
 #[derive(Clone, Copy)]
@@ -34,37 +29,19 @@ pub(super) struct OrderSettlement {
 }
 
 impl OrderSettlement {
-    pub(super) fn settle_orders(
-        mut self,
-        markets: &mut Markets<'_>,
-        bound: OrderBound,
-    ) -> Result<u32> {
-        let plan = match self.round.booking {
-            BookingPlan::Skipped => BookingPlan::Skipped,
-            BookingPlan::Booked => Modes::plan(markets.world, &self.round.trade(markets.runtime)),
-        };
-        self.round.parameters.sort_source = self.sort_orders(markets.shared(), bound);
-        if let BookingPlan::Booked = plan {
-            Modes::snapshot(markets.world, &self.round.trade(markets.runtime))?;
-        }
-        self.prepare_ranges(markets.shared());
-        let batch = self.settlement_batch(markets.shared());
-        self.execute_orders(markets.shared(), batch);
-        if let Market::Household | Market::Input(Good::Flour) = self.round.market {
-            self.launch_stage(markets.shared(), EconomyStage::GroupRemainder);
-        }
-        self.finalize_orders(markets.shared(), batch);
-        if let BookingPlan::Booked = plan {
-            Modes::book(markets.world, &self.round.trade(markets.runtime))?;
-        }
-        Ok(self.round.parameters.sort_source)
+    pub(super) fn settle_orders(mut self, markets: MarketsRef<'_>) {
+        self.round.parameters.sort_source = self.sort_orders(markets);
+        self.prepare_ranges(markets);
+        let batch = self.settlement_batch(markets);
+        self.execute_orders(markets, batch);
+        self.finalize_orders(markets, batch);
     }
 
     fn launch_stage(&self, markets: MarketsRef<'_>, stage: EconomyStage) {
         self.round.launch_stage(markets, stage, self.round.count);
     }
 
-    fn sort_orders(&self, markets: MarketsRef<'_>, bound: OrderBound) -> u32 {
+    fn sort_orders(&self, markets: MarketsRef<'_>) -> u32 {
         sorting::sort_keys(
             &markets.world.device,
             &markets.runtime.market.work.scratch,
@@ -80,16 +57,14 @@ impl OrderSettlement {
             SortKeys::for_market(
                 self.round.market,
                 markets.world.scenario.population_rows() as u32,
-                markets.world.economy.config.home_production,
             ),
-            bound,
         )
     }
 
     fn prepare_ranges(&self, markets: MarketsRef<'_>) {
         self.launch_stage(markets, EconomyStage::GroupRanges);
         self.round.launch_market_boundary(markets);
-        if let Market::Labor | Market::Input(_) = self.round.market {
+        if let Market::Labor = self.round.market {
             self.launch_stage(markets, EconomyStage::GroupPrepare);
         }
     }
@@ -98,9 +73,8 @@ impl OrderSettlement {
         let config = markets.world.scenario.config();
         match (self.round.market, config.bargaining.as_ref()) {
             (Market::Payroll, _) => MarketBatch::Payroll,
-            (Market::Labor, None) => MarketBatch::Labor,
-            (Market::Consumer(_), _) => MarketBatch::Quantity,
-            _ => MarketBatch::Grouped,
+            (_, None) => MarketBatch::Labor,
+            (_, Some(_)) => MarketBatch::Bargained,
         }
     }
 
@@ -122,24 +96,15 @@ impl OrderSettlement {
             .context()
             .market_buffers()
             .hosted(&self.round.parameters);
-        let input = || {
-            SettlementInputLaunch::for_market(
-                host.config(),
-                &markets.runtime.market,
-                &self.round.parameters,
-            )
-        };
+        let input =
+            || SettlementInputLaunch::for_market(&markets.runtime.market, &self.round.parameters);
         match batch {
-            MarketBatch::Grouped => self.launch_stage(markets, EconomyStage::GroupExecute),
+            MarketBatch::Bargained => self.launch_stage(markets, EconomyStage::GroupExecute),
             MarketBatch::Payroll => {
                 host.dispatch::<_, SettlementInput>(settle_payroll_orders, shape, |_| input())
             }
             MarketBatch::Labor => {
                 host.dispatch::<_, SettlementInput>(settle_labor_orders, shape, |_| input())
-            }
-            MarketBatch::Quantity => {
-                host.dispatch::<_, SettlementInput>(settle_consumer_quantities, shape, |_| input());
-                self.launch_stage(markets, EconomyStage::GroupRemainder);
             }
         }
     }
@@ -148,7 +113,7 @@ impl OrderSettlement {
         self.round.launch_folded_boundary(markets);
         match batch {
             MarketBatch::Payroll => (),
-            _ => {
+            MarketBatch::Labor | MarketBatch::Bargained => {
                 self.launch_stage(markets, EconomyStage::GroupFinalize);
                 self.round.launch_market_boundary(markets);
             }
