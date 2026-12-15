@@ -305,10 +305,12 @@ pub(crate) fn apply_input_quotes(
         let quote = input.value.proposals.get(members.item);
         if quote > 0 {
             let mut economy = EconomyView::of(&books);
+            let field = pricing::replacement_field(&books.config, slot.input);
+            let paid = economy.ledger.number_at(field, slot.buyer);
             economy.ledger.set_number_at(
-                pricing::replacement_field(&books.config, slot.input),
+                field,
                 slot.buyer,
-                quote,
+                select(slot.input < 2, max(quote, paid), quote),
             );
         }
     }

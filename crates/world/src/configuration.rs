@@ -23,6 +23,7 @@ use bad_econ_compute::{
 };
 use bad_econ_domain::{
     ActorKind, ActorRows, Economy, Good, MillModel, RetailAccount, Scenario, State, StoreNetwork,
+    UnitSizing,
     arithmetic::PRICE_TABLE,
     calendar::{self, DAYS_PER_YEAR, Weather},
     commerce::PORTFOLIO_WORDS,
@@ -36,7 +37,8 @@ use cubecl::prelude::*;
 
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const CONSTRUCTION_QUOTE_WORD: usize = Good::COUNT;
-const OPENING_PRICE_WORDS: usize = (CONSTRUCTION_QUOTE_WORD + 1).next_multiple_of(4);
+const TOOLS_QUOTE_WORD: usize = CONSTRUCTION_QUOTE_WORD + 1;
+const OPENING_PRICE_WORDS: usize = (TOOLS_QUOTE_WORD + 1).next_multiple_of(4);
 pub const HARVEST_CALENDAR_START: usize = MarketClockLayout::END;
 
 #[macro_export]
@@ -286,6 +288,8 @@ pub struct EconomyConfig {
     pub store_network: StoreNetwork,
     #[cube(comptime)]
     pub mills: MillModel,
+    #[cube(comptime)]
+    pub units: UnitSizing,
     pub search_radius: u32,
     pub map_size: u32,
     pub checkout_seed: u32,
@@ -402,6 +406,14 @@ impl MarketTables {
         self.opening[comptime!(CONSTRUCTION_QUOTE_WORD)] = price;
     }
 
+    pub fn tools_quote(&self) -> u32 {
+        self.opening[comptime!(TOOLS_QUOTE_WORD)]
+    }
+
+    pub fn set_tools_quote(&mut self, price: u32) {
+        self.opening[comptime!(TOOLS_QUOTE_WORD)] = price;
+    }
+
     pub fn ring_occupied(&self, actor: u32, good: u32) -> bool {
         self.ring_goods(actor) & (1u32 << good) != 0
     }
@@ -458,6 +470,7 @@ impl MarketOpening {
             *price = scenario.initial_price(good);
         }
         prices[CONSTRUCTION_QUOTE_WORD] = u32::MAX;
+        prices[TOOLS_QUOTE_WORD] = u32::MAX;
         Self::Prices(device.tensor(&prices))
     }
 
@@ -506,6 +519,7 @@ pub struct Configuration {
     pub retail_rotation: u32,
     pub store_network: StoreNetwork,
     pub mills: MillModel,
+    pub units: UnitSizing,
     pub search_radius: u32,
     pub map_size: u32,
     pub checkout_seed: u32,
@@ -905,6 +919,7 @@ impl Configuration {
                 )
                 .clamp(1, Good::COUNT as u32),
             mills: config.mill_model(),
+            units: config.unit_sizing(),
             search_radius: config.search_radius,
             map_size: config.map_size,
             checkout_seed: (config.seed ^ (config.seed >> 32)) as u32,
@@ -1075,6 +1090,7 @@ impl Configuration {
             retail_rotation,
             store_network,
             mills,
+            units,
             search_radius,
             map_size,
             checkout_seed,

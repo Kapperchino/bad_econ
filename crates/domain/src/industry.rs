@@ -76,6 +76,26 @@ impl Recipe {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plant {
+    pub building_work: u32,
+    pub tools: u32,
+}
+
+impl Plant {
+    pub const HANDICRAFT: Self = Self {
+        building_work: crate::property::CONSTRUCTION_WORK_PER_PLOT,
+        tools: 1,
+    };
+
+    pub const fn of(method: Option<ProductionMethod>) -> Self {
+        match method {
+            None => Self::HANDICRAFT,
+            Some(method) => method.plant(),
+        }
+    }
+}
+
 pub struct ProductionScale;
 
 impl ProductionScale {
@@ -88,6 +108,42 @@ impl ProductionScale {
 }
 
 impl ProductionMethod {
+    pub const fn plant(self) -> Plant {
+        match self {
+            Self::SewingMachines => Plant {
+                building_work: 20,
+                tools: 2,
+            },
+            Self::MechanicalHarvesting
+            | Self::MechanicalBaking
+            | Self::FurnitureWorkshops
+            | Self::MechanizedConstruction => Plant {
+                building_work: 20,
+                tools: 3,
+            },
+            Self::Sawmills => Plant {
+                building_work: 25,
+                tools: 4,
+            },
+            Self::Glassworks => Plant {
+                building_work: 30,
+                tools: 4,
+            },
+            Self::SteamMining | Self::MachineTools => Plant {
+                building_work: 30,
+                tools: 5,
+            },
+            Self::SteamMilling | Self::PowerLooms => Plant {
+                building_work: 30,
+                tools: 6,
+            },
+            Self::BessemerProcess => Plant {
+                building_work: 40,
+                tools: 8,
+            },
+        }
+    }
+
     pub fn technology(self) -> Technology {
         match self {
             Self::MechanicalHarvesting

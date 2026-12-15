@@ -297,7 +297,7 @@ impl PropertyConfig {
                     .context("an extension requires an existing building")?,
             }
             state.set(Field::RequestedPlots, site, order.plots.into());
-            state.set(Field::ConstructionRemaining, site, order.work.into());
+            state.set(Field::RequestedWork, site, order.work.into());
             state.set(
                 Field::ConstructionDaysRemaining,
                 site,
@@ -395,15 +395,22 @@ impl PropertySnapshot {
             let reserved = state.get(Field::ReservedPlots, index);
             let requested = state.get(Field::RequestedPlots, index);
             let remaining = state.get(Field::ConstructionRemaining, index);
+            let requested_work = state.get(Field::RequestedWork, index);
             let days = state.get(Field::ConstructionDaysRemaining, index);
             let status = state.code::<ProjectStatus>(index)?;
             let project = match status {
                 ProjectStatus::None | ProjectStatus::Completed | ProjectStatus::Cancelled => {
-                    requested == 0 && reserved == 0 && remaining == 0 && days == 0
+                    requested == 0
+                        && requested_work == 0
+                        && reserved == 0
+                        && remaining == 0
+                        && days == 0
                 }
-                ProjectStatus::Requested => requested > 0 && reserved == 0 && remaining > 0,
+                ProjectStatus::Requested => {
+                    requested > 0 && requested_work > 0 && reserved == 0 && remaining == 0
+                }
                 ProjectStatus::Building => {
-                    requested == 0 && reserved > 0 && (remaining > 0 || days > 0)
+                    (requested == 0) == (requested_work == 0) && reserved > 0
                 }
             };
             (project && days <= u64::from(usage.construction_days()))

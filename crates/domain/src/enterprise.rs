@@ -78,7 +78,7 @@ policy_document! {
 impl Default for ExpansionPolicy {
     fn default() -> Self {
         Self {
-            small_business_per_mille: PerMille::literal(400),
+            small_business_per_mille: PerMille::literal(298),
             industrial_per_mille: PerMille::literal(800),
         }
     }
@@ -352,6 +352,32 @@ impl EnterpriseModel {
 
     pub fn is_merchant(self) -> bool {
         matches!(self, Self::Distributor | Self::Store)
+    }
+
+    pub const STORE_CREW: u32 = 3;
+    pub const DISTRIBUTOR_CREW: u32 = 10;
+
+    pub const fn unit_crew(self, good: Good) -> u32 {
+        match self {
+            Self::Store => Self::STORE_CREW,
+            Self::Distributor => Self::DISTRIBUTOR_CREW,
+            Self::Producer => Self::producer_crew(good),
+        }
+    }
+
+    const fn producer_crew(good: Good) -> u32 {
+        match good {
+            Good::Grain | Good::Flax | Good::Cotton | Good::Dye => 5,
+            Good::Flour => super::food::FlourMill::TowerWindmill.crew(),
+            Good::Bread | Good::Tools => 3,
+            Good::Wood => 4,
+            Good::Clothes | Good::LuxuryClothes | Good::Furniture | Good::LuxuryFurniture => 6,
+            Good::Steel => 8,
+            Good::Linen | Good::Cloth | Good::Construction => 10,
+            Good::Iron | Good::Glass => 30,
+            Good::Coal | Good::Locomotives => 100,
+            Good::Housing | Good::Railway => 0,
+        }
     }
 }
 

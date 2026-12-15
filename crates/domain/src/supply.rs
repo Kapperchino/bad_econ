@@ -1,8 +1,8 @@
 use super::{
-    Economy, Field, Good, Identity, PerGood, ScenarioConfig, ScenarioFeature, State, StoreNetwork,
-    calendar,
+    Economy, Field, Good, Identity, MillModel, PerGood, ScenarioConfig, ScenarioFeature, State,
+    StoreNetwork, calendar,
     employment::InitialSettlement,
-    enterprise::{HouseholdProduction, MerchantSite},
+    enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     food, landlords, railway,
     scenario::{generated_firm_identity, generated_good},
 };
@@ -185,11 +185,20 @@ impl StartingProduction {
             (Good::Housing, _) => 0,
             (Good::Railway, _) => railway::DEFAULT_CREW_CAPACITY,
             (_, Economy::Agrarian) => config.capacity,
-            (_, Economy::Industrial) => (production[good]
-                .div_ceil(food::technique(config, good).output_ticks.into())
-                as u32)
-                .max(20)
-                .min(config.capacity),
+            (_, Economy::Industrial) => {
+                let crew = EnterpriseModel::Producer.unit_crew(good);
+                let output = match (good, config.mill_model()) {
+                    (Good::Flour, MillModel::Historical) => {
+                        food::FlourMill::TowerWindmill.daily_flour_kg()
+                    }
+                    _ => crew * food::technique(config, good).output_ticks,
+                };
+                whole_units(
+                    production[good].div_ceil(u64::from(output)),
+                    crew,
+                    config.capacity,
+                )
+            }
         });
         let stocks = PerGood::from_fn(|good| match (good, config.economy) {
             (Good::Railway, _) => 0,
@@ -270,9 +279,23 @@ impl StartingProduction {
             }
             _ => 1,
         };
-        (self.daily(store.good, Some(store)) * u64::from(days))
-            .div_ceil(u64::from(store.units_per_shift))
-            .clamp(1, u64::from(config.capacity)) as u32
+        let workers = (self.daily(store.good, Some(store)) * u64::from(days))
+            .div_ceil(u64::from(store.units_per_shift));
+        match config.economy {
+            Economy::Agrarian => workers.clamp(1, u64::from(config.capacity)) as u32,
+            Economy::Industrial => {
+                let crew = self.model(Some(store)).unit_crew(store.good);
+                whole_units(workers.div_ceil(u64::from(crew)), crew, config.capacity)
+            }
+        }
+    }
+
+    pub fn model(&self, merchant: Option<&MerchantSite>) -> EnterpriseModel {
+        match merchant.map(|site| self.store_ids.contains(&site.firm)) {
+            None => EnterpriseModel::Producer,
+            Some(true) => EnterpriseModel::Store,
+            Some(false) => EnterpriseModel::Distributor,
+        }
     }
 
     pub fn working_cash(
@@ -306,7 +329,7 @@ impl StartingProduction {
         let economy = config.economy;
         let construction_stock = !config.version.supports(ScenarioFeature::ConstructionSupply);
         let units = match merchant {
-            Some(store) => daily * u64::from(config.buffer_days.min(store.reserve_days)),
+            Some(store) => daily * u64::from(opening_days(config, store)),
             None => self.stocks[output],
         };
         let inputs = match merchant {
@@ -343,6 +366,29 @@ impl StartingProduction {
     }
 }
 
+fn opening_days(config: &ScenarioConfig, store: &MerchantSite) -> u32 {
+    match (store.good, config.household_production, config.buffer_days) {
+        (
+            Good::Grain,
+            HouseholdProduction::Available {
+                harvest_start,
+                harvest_days,
+                ..
+            },
+            1..,
+        ) if config.version.supports(ScenarioFeature::GrainDealers) => {
+            let ring = config.ring() as u32;
+            let calendar = calendar::dealer_harvest_calendar(harvest_start, harvest_days, ring);
+            store.reserve_days.min(calendar[0]) + ring
+        }
+        _ => config.buffer_days.min(store.reserve_days),
+    }
+}
+
+fn whole_units(units: u64, crew: u32, limit: u32) -> u32 {
+    units.clamp(1, u64::from((limit / crew).max(1))) as u32 * crew
+}
+
 pub(super) struct StartingDemand {
     household: PerGood<u64>,
     pub daily: PerGood<u64>,
@@ -357,12 +403,22 @@ impl StartingDemand {
         let members = config.demography.initial_household_members;
         let adults = members.min(2);
         let dependents = members - adults;
-        let requirements = u64::from(adults)
-            * u64::from(
-                config.demography.food_requirement_per_mille[2]
-                    + config.demography.work_food_per_mille.get(),
-            )
-            + u64::from(dependents) * u64::from(config.demography.food_requirement_per_mille[1]);
+        let requirements = match (
+            &config.people,
+            &config.population,
+            config.demography.people.as_slice(),
+        ) {
+            (Some(_), None, []) => config.demography.starting_food_per_mille(),
+            _ => {
+                u64::from(adults)
+                    * u64::from(
+                        config.demography.food_requirement_per_mille[2]
+                            + config.demography.work_food_per_mille.get(),
+                    )
+                    + u64::from(dependents)
+                        * u64::from(config.demography.food_requirement_per_mille[1])
+            }
+        };
         let portions = |households: u64| {
             (households * u64::from(config.household_need) * requirements).div_ceil(1000)
         };

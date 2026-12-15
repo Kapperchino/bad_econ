@@ -387,7 +387,7 @@ impl<'s> ActorRow<'s> {
                     value
                         if value == ProductionMethod::SteamMilling as u64
                             && self.get(Field::MillSteamAccess) == 1
-                            && actor.capacity >= FlourMill::MEDIUM_CAPACITY =>
+                            && FlourMill::steam_capable(self.get(Field::WorkersPerPlot) as u32) =>
                     {
                         Some(FlourMill::SteamMill)
                     }

@@ -200,7 +200,9 @@ fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
     firms.extend([empty, distant]);
     config.firms = 5;
     let scenario = Scenario::new(config)?;
-    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
+    let mut initial = scenario.initial()?;
+    initial.set(Field::FirstInputCost, 2, 0);
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let state = simulation.download()?;
     assert_eq!(state.get(Field::FirstInputCost, 2), 100);

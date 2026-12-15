@@ -55,6 +55,7 @@ impl Resource for LandIndex {
         property_region,
         property_use,
         requested_plots,
+        requested_work,
         reserved_plots
     )
 )]
@@ -72,8 +73,10 @@ fn register_property(id: RowId, books: Books) {
         Actor::goods_used,
         Actor::inventory,
         Actor::land_plots,
+        Actor::construction_remaining,
         Actor::project_status,
         Actor::requested_plots,
+        Actor::requested_work,
         Actor::reserved_plots,
         Actor::used
     )
@@ -85,8 +88,17 @@ fn allocate_land(books: Books, mut control: Control, members: Members) {
 
 #[system(over = Actor)]
 #[access(
-    reads(input_ticks, output_ticks, sales, workers_per_plot),
+    reads(
+        plant_method,
+        enterprise_model,
+        input_ticks,
+        output_ticks,
+        requested_plots,
+        sales,
+        workers_per_plot
+    ),
     writes(
+        installed_tools,
         construction_days_remaining,
         construction_remaining,
         enterprise_status,
@@ -633,6 +645,7 @@ impl PropertySite {
             economy
                 .ledger
                 .set_number(Field::ConstructionRemaining, actor, 0);
+            economy.ledger.set_number(Field::RequestedWork, actor, 0);
             economy
                 .ledger
                 .set_number(Field::ConstructionDaysRemaining, actor, 0);
@@ -675,8 +688,47 @@ impl PropertySite {
     }
 
     pub(crate) fn request_construction(&self, economy: &mut EconomyView<'_>) {
+        self.extend_construction(economy, 1, comptime!(CONSTRUCTION_WORK_PER_PLOT));
+    }
+
+    pub(crate) fn extend_construction(&self, economy: &mut EconomyView<'_>, plots: u32, work: u32) {
         let actor = self.actor;
-        let usage = self.usage(&*economy);
+        let days = self.construction_days(&*economy);
+        let active = self.has_construction_project(&economy.ledger);
+        let ledger = &mut economy.ledger;
+        let left = select(
+            active,
+            ledger.number(Field::ConstructionDaysRemaining, actor),
+            days,
+        );
+        ledger.set_number(Field::ConstructionDaysRemaining, actor, left);
+        match comptime!(ledger.config.property) {
+            PropertyModel::Regional => {
+                let requested = ledger.number(Field::RequestedPlots, actor);
+                let pending = ledger.number(Field::RequestedWork, actor);
+                ledger.set_number(Field::RequestedPlots, actor, requested + plots);
+                ledger.set_number(Field::RequestedWork, actor, pending + work);
+                let status = Code::<ProjectStatus>::select(
+                    active,
+                    ledger.code::<ProjectStatus>(actor),
+                    Code::<ProjectStatus>::of(ProjectStatus::Requested),
+                );
+                ledger.set_code(actor, status);
+            }
+            PropertyModel::Implicit => {
+                let remaining = select(
+                    active,
+                    ledger.number(Field::ConstructionRemaining, actor),
+                    0,
+                );
+                ledger.set_number(Field::ConstructionRemaining, actor, remaining + work);
+                ledger.set_code(actor, Code::<ProjectStatus>::of(ProjectStatus::Building));
+            }
+        }
+    }
+
+    fn construction_days(&self, economy: &EconomyView<'_>) -> u32 {
+        let usage = self.usage(economy);
         let days = select(
             usage.is(PropertyUse::Factory),
             comptime!(PropertyUse::Factory.construction_days()),
@@ -687,26 +739,11 @@ impl PropertySite {
             comptime!(PropertyUse::Farm.construction_days()),
             days,
         );
-        let days = select(
+        select(
             usage.is(PropertyUse::Housing),
             comptime!(PropertyUse::Housing.construction_days()),
             days,
-        );
-        let ledger = &mut economy.ledger;
-        ledger.set_number(Field::ConstructionDaysRemaining, actor, days);
-        ledger.set_number(
-            Field::ConstructionRemaining,
-            actor,
-            comptime!(CONSTRUCTION_WORK_PER_PLOT),
-        );
-        let status = match comptime!(ledger.config.property) {
-            PropertyModel::Regional => {
-                ledger.set_number(Field::RequestedPlots, actor, 1);
-                Code::<ProjectStatus>::of(ProjectStatus::Requested)
-            }
-            PropertyModel::Implicit => Code::<ProjectStatus>::of(ProjectStatus::Building),
-        };
-        ledger.set_code(actor, status);
+        )
     }
 
     pub fn authorized(&self, ledger: &Ledger<'_>, owner: u32) -> bool {
@@ -727,12 +764,20 @@ impl PropertySite {
     fn reserve(&self, ledger: &mut Ledger<'_>, available: Ticks) -> Ticks {
         let actor = self.actor;
         let mut free = available;
-        let status = ledger.code::<ProjectStatus>(actor);
         let requested = ledger.value(Field::RequestedPlots, actor);
-        if status.is(ProjectStatus::Requested) && !lt(free, requested) {
+        if !equal(requested, zero()) && !lt(free, requested) {
             free = minus(free, requested);
-            ledger.set(Field::ReservedPlots, actor, requested);
+            let reserved = ledger.number(Field::ReservedPlots, actor);
+            let remaining = ledger.number(Field::ConstructionRemaining, actor);
+            let work = ledger.number(Field::RequestedWork, actor);
+            ledger.set_number(
+                Field::ReservedPlots,
+                actor,
+                reserved + requested.extract(LOW_WORD),
+            );
+            ledger.set_number(Field::ConstructionRemaining, actor, remaining + work);
             ledger.set_number(Field::RequestedPlots, actor, 0);
+            ledger.set_number(Field::RequestedWork, actor, 0);
             ledger.set_code(actor, Code::<ProjectStatus>::of(ProjectStatus::Building));
         }
         free
@@ -782,6 +827,7 @@ impl PropertySite {
         if economy.actors.kind(actor).produces(Good::Housing) {
             landlords::maintain(&mut economy.ledger, control, actor);
         }
+        self.install_machines(economy, control);
         let stock = economy.ledger.value(Field::Construction, actor);
         let work = if self.building(&economy.ledger) {
             self.advance_construction(economy, control, stock)
@@ -800,6 +846,24 @@ impl PropertySite {
         }
     }
 
+    fn install_machines(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
+        let actor = self.actor;
+        let shortfall = crate::firms::machine_shortfall(&*economy, actor);
+        let stock = economy.ledger.value(Field::Tools, actor);
+        let installed = minimum(stock, ticks(shortfall, 0));
+        if !equal(installed, zero()) {
+            economy
+                .ledger
+                .use_input(control, good_word(Good::Tools), actor, stock, installed);
+            let fitted = economy.ledger.number(Field::InstalledTools, actor);
+            economy.ledger.set_number(
+                Field::InstalledTools,
+                actor,
+                fitted + installed.extract(LOW_WORD),
+            );
+        }
+    }
+
     fn advance_construction(
         &self,
         economy: &mut EconomyView<'_>,
@@ -807,6 +871,7 @@ impl PropertySite {
         stock: Ticks,
     ) -> Ticks {
         let actor = self.actor;
+        let equipped = crate::firms::machine_shortfall(&*economy, actor) == 0;
         let ledger = &mut economy.ledger;
         let remaining = ledger.value(Field::ConstructionRemaining, actor);
         let work = minimum(stock, remaining);
@@ -817,7 +882,7 @@ impl PropertySite {
         }
         let days = max(ledger.number(Field::ConstructionDaysRemaining, actor), 1) - 1;
         ledger.set_number(Field::ConstructionDaysRemaining, actor, days);
-        if days == 0 && equal(work, remaining) {
+        if days == 0 && equal(work, remaining) && equipped {
             self.finish_construction(economy, control);
         }
         work
@@ -825,6 +890,7 @@ impl PropertySite {
 
     fn finish_construction(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
         let actor = self.actor;
+        let days = self.construction_days(&*economy);
         let ledger = &mut economy.ledger;
         let plots = ledger.value(Field::OccupiedPlots, actor);
         let built = ledger.value(Field::ReservedPlots, actor);
@@ -833,11 +899,29 @@ impl PropertySite {
         let developed = plus(plots, built).record(control);
         let target = times(developed, workers).record(control);
         let capacity = economy.actors.capacity(actor);
-        let expansion = select(firm, positive(target, ticks(capacity, 0)), zero());
+        let regional = comptime!(ledger.config.property == PropertyModel::Regional);
+        let expansion = select(
+            firm && regional,
+            positive(target, ticks(capacity, 0)),
+            zero(),
+        );
         ledger.increase(control, Field::PendingCapacity, actor, expansion);
         ledger.set(Field::OccupiedPlots, actor, developed);
         ledger.set_number(Field::ReservedPlots, actor, 0);
-        ledger.set_code(actor, Code::<ProjectStatus>::of(ProjectStatus::Completed));
+        let pending = ledger.number(Field::RequestedPlots, actor) > 0;
+        ledger.set_number(
+            Field::ConstructionDaysRemaining,
+            actor,
+            select(pending, days, 0),
+        );
+        ledger.set_code(
+            actor,
+            Code::<ProjectStatus>::select(
+                pending,
+                Code::<ProjectStatus>::of(ProjectStatus::Requested),
+                Code::<ProjectStatus>::of(ProjectStatus::Completed),
+            ),
+        );
         let enterprise = ledger.code::<EnterpriseState>(actor);
         ledger.set_code(
             actor,

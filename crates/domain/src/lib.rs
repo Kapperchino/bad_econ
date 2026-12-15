@@ -42,7 +42,7 @@ pub use phase::{Market, Phase, PhaseEvidence};
 pub use policy::PerMille;
 pub use scenario::{
     DemographicRecords, Experiment, MillModel, SCENARIO_VERSION, Scenario, ScenarioConfig,
-    ScenarioFeature, ScenarioVersion, StoreNetwork,
+    ScenarioFeature, ScenarioVersion, StoreNetwork, UnitSizing,
 };
 pub use state::{
     BASE_FIELDS, CONSUMPTION_FIELDS, ColumnIndex, CommercialAccount, Field, GoodAccount,

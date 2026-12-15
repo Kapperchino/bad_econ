@@ -47,6 +47,43 @@ pub(super) enum InitialSettlement {
     Rural,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SettlementBlock {
+    households: u32,
+    farmers: u32,
+}
+
+impl SettlementBlock {
+    fn workers(self) -> u32 {
+        self.households - self.farmers
+    }
+
+    pub fn farmers_before(self, households: u32) -> u32 {
+        households / self.households * self.farmers
+            + (households % self.households).min(self.farmers)
+    }
+
+    pub fn workers_before(self, households: u32) -> u32 {
+        households - self.farmers_before(households)
+    }
+
+    pub fn worker(self, household: usize) -> Option<usize> {
+        let size = self.households as usize;
+        let farmers = self.farmers as usize;
+        let position = household % size;
+        (position >= farmers)
+            .then(|| household / size * self.workers() as usize + position - farmers)
+    }
+
+    pub fn farmer_source(self, ordinal: u32) -> u32 {
+        ordinal / self.farmers * self.households + ordinal % self.farmers
+    }
+
+    pub fn worker_source(self, ordinal: u32) -> u32 {
+        ordinal / self.workers() * self.households + self.farmers + ordinal % self.workers()
+    }
+}
+
 impl InitialSettlement {
     pub fn new(config: &ScenarioConfig) -> Self {
         match (
@@ -67,7 +104,20 @@ impl InitialSettlement {
         }
     }
 
-    pub(super) fn spacing(self) -> usize {
+    pub(super) fn block(self) -> SettlementBlock {
+        match self {
+            Self::Mixed => SettlementBlock {
+                households: 2,
+                farmers: 1,
+            },
+            Self::Rural => SettlementBlock {
+                households: 5,
+                farmers: 2,
+            },
+        }
+    }
+
+    pub(super) fn commercial_farm_spacing(self) -> usize {
         match self {
             Self::Mixed => 2,
             Self::Rural => 10,
@@ -75,11 +125,15 @@ impl InitialSettlement {
     }
 
     pub fn worker(self, household: SourceIndex) -> Option<usize> {
-        (household.0 % self.spacing() + 1 == self.spacing()).then(|| household.0 / self.spacing())
+        self.block().worker(household.0)
     }
 
     pub fn farmers(self, households: u32) -> u32 {
-        households - households / self.spacing() as u32
+        self.block().farmers_before(households)
+    }
+
+    pub fn workers(self, households: u32) -> u32 {
+        self.block().workers_before(households)
     }
 }
 
@@ -157,7 +211,7 @@ impl InitialEmployment {
                 let settlement = InitialSettlement::new(config);
                 Self {
                     employers,
-                    workers: (config.population_size() as usize / settlement.spacing()).min(slots),
+                    workers: (settlement.workers(config.population_size()) as usize).min(slots),
                     slots,
                     seasonal_days,
                     household_daily: StartingPrices::configured(config).household_daily(config),

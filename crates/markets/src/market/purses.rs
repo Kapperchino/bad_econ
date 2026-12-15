@@ -428,6 +428,10 @@ struct CostInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::installed_tools,
+    Actor::plant_method,
+    Actor::pending_capacity,
+    Actor::reserved_plots,
     Actor::active_method,
     Actor::baking_remainder,
     Actor::basic_labor_minutes,
@@ -436,6 +440,7 @@ struct CostInput {
     Actor::cartage_payable,
     Actor::cash,
     Actor::construction_remaining,
+    Actor::requested_work,
     Actor::crop_work,
     Actor::demand,
     Actor::enterprise_model,
@@ -488,7 +493,8 @@ struct CostInput {
     Actor::second_input_cost,
     Actor::slots,
     Actor::stock_coverage,
-    Actor::wage
+    Actor::wage,
+    Actor::workers_per_plot
 ))]
 fn estimate_costs(mut books: Books, mut input: Config<CostInput>, members: Members) {
     input.value.parameters.refresh(&mut books.config);

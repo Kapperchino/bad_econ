@@ -114,6 +114,8 @@ pub struct Actor {
     construction_remaining: Ticks,
     idle_days: Ticks,
     installed_capital: Ticks,
+    plant_method: Ticks,
+    installed_tools: Ticks,
     enterprise_model: Ticks,
     stock_coverage: Ticks,
     retail_margin: Ticks,
@@ -148,6 +150,7 @@ pub struct Actor {
     property_use: Ticks,
     occupied_plots: Ticks,
     requested_plots: Ticks,
+    requested_work: Ticks,
     reserved_plots: Ticks,
     displaced_plots: Ticks,
     project_status: Ticks,
@@ -359,7 +362,7 @@ mod tests {
         Firm::schema().layout(&extents(layout.ring(), layout.fields()))
     }
 
-    const FIELDS: [Field; 181] = [
+    const FIELDS: [Field; 184] = [
         Field::Cash,
         Field::Grain,
         Field::Flour,
@@ -431,6 +434,8 @@ mod tests {
         Field::ConstructionRemaining,
         Field::IdleDays,
         Field::InstalledCapital,
+        Field::PlantMethod,
+        Field::InstalledTools,
         Field::EnterpriseModel,
         Field::StockCoverage,
         Field::RetailMargin,
@@ -465,6 +470,7 @@ mod tests {
         Field::PropertyUse,
         Field::OccupiedPlots,
         Field::RequestedPlots,
+        Field::RequestedWork,
         Field::ReservedPlots,
         Field::DisplacedPlots,
         Field::ProjectStatus,

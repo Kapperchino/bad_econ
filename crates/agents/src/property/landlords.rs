@@ -126,6 +126,7 @@ fn allocate_rentals(
         Actor::rent_pending,
         Actor::rental_income,
         Actor::requested_plots,
+        Actor::requested_work,
         Actor::reserved_plots,
         Actor::sales,
         Actor::unfilled
@@ -468,7 +469,10 @@ impl RentalGroup {
         );
         let upkeep = upkeep_cost(&economy.ledger, control, firm);
         self.develop(economy, collected.households, upkeep);
-        let project = economy.ledger.value(Field::ConstructionRemaining, firm);
+        let project = ticks(
+            crate::firms::construction_commitment(&economy.ledger, firm),
+            0,
+        );
         let interested = enterprises::expands(&*economy, firm);
         let planned = select(
             interested && self.expansion_demand(&economy.ledger, collected.households),

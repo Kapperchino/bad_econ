@@ -246,6 +246,7 @@ fn quote_enterprise_entries(
         Actor::slots,
         Actor::stock_coverage,
         Actor::wage,
+        Actor::workers_per_plot,
         Actor::young_adults
     ),
     writes(
@@ -411,8 +412,10 @@ fn requests(
             action = KernelRequest::bare(RequestKind::Estate);
         }
         let pending = economy.ledger.number(Field::PendingCapacity, actor);
-        let building = bad_econ_agents::property::PropertySite::new(actor)
-            .has_construction_project(&economy.ledger);
+        let building = economy
+            .ledger
+            .code::<bad_econ_domain::property::ProjectStatus>(actor)
+            .is(bad_econ_domain::property::ProjectStatus::Building);
         if !household && status.is(EnterpriseState::Operating) && pending > 0 && !building {
             action = KernelRequest::new(RequestKind::Expand, pending);
         }

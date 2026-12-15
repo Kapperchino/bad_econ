@@ -38,6 +38,8 @@ impl<'a> Opening<'a> {
             Self::audit_railway_companies,
             Self::open_enterprises,
             Self::open_merchants,
+            Self::open_unit_crews,
+            Self::open_plants,
             Self::open_input_costs,
             Self::open_land_access,
             Self::open_demography,
@@ -275,6 +277,34 @@ impl<'a> Opening<'a> {
                     )?,
                     inputs: [None, None],
                 },
+            );
+        }
+        Ok(state)
+    }
+
+    fn open_unit_crews(&self, mut state: State) -> Result<State> {
+        for actor in self.scenario.population_rows()..self.scenario.actors() {
+            state.set(
+                Field::WorkersPerPlot,
+                actor,
+                self.scenario.unit_crew(actor).into(),
+            );
+        }
+        Ok(state)
+    }
+
+    fn open_plants(&self, mut state: State) -> Result<State> {
+        for actor in self.scenario.population_rows()..self.scenario.actors() {
+            let method = self.scenario.opening_method(actor);
+            state.set(
+                Field::PlantMethod,
+                actor,
+                method.map_or(0, |method| method as u64),
+            );
+            state.set(
+                Field::InstalledTools,
+                actor,
+                self.scenario.machine_tools(actor, method).into(),
             );
         }
         Ok(state)

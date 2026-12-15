@@ -1,7 +1,74 @@
 use crate::columns::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::*;
-use bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT;
 pub use bad_econ_world::firms::expands;
+
+#[derive(CubeType)]
+struct Expansion {
+    units: u32,
+    work: u32,
+}
+
+#[cube]
+impl Expansion {
+    fn plan(
+        tables: &MarketTables,
+        economy: &EconomyView<'_>,
+        control: &mut [u32],
+        firm: u32,
+    ) -> Self {
+        let ledger = &economy.ledger;
+        let crew = crate::firms::unit_crew(ledger, firm);
+        let installed = crate::firms::installed_units(economy, firm);
+        let planned = installed
+            + ceildiv(ledger.number(Field::PendingCapacity, firm), crew)
+            + ledger.number(Field::RequestedPlots, firm)
+            + ledger.number(Field::ReservedPlots, firm);
+        let batch = ledger.number(Field::OutputTicks, firm);
+        let merchant = crate::firms::merchant(ledger, firm);
+        let handling = divide(
+            crate::firms::daily_handling_capacity(economy, firm),
+            max(installed, 1),
+        )
+        .extract(LOW_WORD);
+        let production = select(
+            super::milling::historical(economy, firm),
+            super::milling::unit_output(economy, firm),
+            crate::firms::crew_at(ledger, firm, batch) * batch,
+        );
+        let output = select(merchant, handling, production);
+        let demand = select(
+            merchant,
+            crate::firms::handling_demand(economy, control, firm),
+            ledger.value(Field::Demand, firm),
+        );
+        let missing = positive(
+            divide_up(demand, max(output, 1), control),
+            ticks(planned, 0),
+        );
+        let method = ledger.number(Field::PlantMethod, firm);
+        let work = crate::firms::unit_building(ledger, firm, method);
+        let machines = crate::firms::machine_tools(economy, firm, 1, method);
+        let price = max(
+            native(
+                plus(
+                    crate::firms::cost(tables, work),
+                    crate::firms::tools_cost(tables, machines),
+                )
+                .record(control),
+            ),
+            1,
+        );
+        let spare = native(positive(
+            ledger.value(Field::Cash, firm),
+            ledger.value(Field::OperatingReserve, firm),
+        ));
+        let units = u32::cast_from(min(native(missing), spare / price));
+        Expansion {
+            units,
+            work: units * work,
+        }
+    }
+}
 
 #[cube]
 pub fn expand(
@@ -14,50 +81,30 @@ pub fn expand(
     let owned = economy.ledger.number(Field::InvestmentFirm, owner);
     if owned > 0 {
         let firm = owned - 1;
-        let capacity = economy.actors.capacity(firm);
-        let operating = economy
-            .ledger
-            .code::<EnterpriseState>(firm)
-            .is(EnterpriseState::Operating);
-        let granted_workers = comptime!(match config.property {
-            PropertyModel::Implicit => 1u32,
-            PropertyModel::Regional => 0u32,
-        });
-        let added_workers = granted_workers + economy.ledger.number(Field::WorkersPerPlot, firm);
-        let busy = economy.ledger.number(Field::Slots, firm) == 0
-            && economy.ledger.number(Field::Plan, firm) >= capacity;
-        let mut target = times32(capacity, economy.ledger.number(Field::OutputTicks, firm));
-        let mut demand = economy.ledger.value(Field::Demand, firm);
-        if crate::firms::merchant(&economy.ledger, firm) {
-            target = crate::firms::daily_handling_capacity(&*economy, firm);
-            demand = crate::firms::handling_demand(&*economy, control, firm);
-        }
-        let funded = !lt(
-            economy.ledger.value(Field::Cash, firm),
-            plus(
-                economy.ledger.value(Field::OperatingReserve, firm),
-                crate::firms::cost(tables, comptime!(CONSTRUCTION_WORK_PER_PLOT)),
-            )
-            .record(control),
-        );
-        let interested = expands(&*economy, firm);
+        let kind = economy.actors.kind(firm);
         let site = property::PropertySite::new(firm);
-        if operating
-            && interested
-            && !economy.actors.kind(firm).produces(Good::Housing)
-            && !economy.actors.kind(firm).produces(Good::Railway)
-            && busy
-            && lt(target, demand)
-            && funded
-            && capacity + added_workers <= 10_000
+        let growth = Expansion::plan(tables, &*economy, control, firm);
+        if growth.units > 0
+            && economy
+                .ledger
+                .code::<EnterpriseState>(firm)
+                .is(EnterpriseState::Operating)
+            && expands(&*economy, firm)
+            && !kind.produces(Good::Housing)
+            && !kind.produces(Good::Railway)
             && site.authorized(&economy.ledger, owner)
-            && !site.has_construction_project(&economy.ledger)
-            && economy.ledger.number(Field::PendingCapacity, firm) == 0
         {
-            site.request_construction(economy);
+            site.extend_construction(economy, growth.units, growth.work);
+            let granted = match comptime!(config.property) {
+                PropertyModel::Implicit => {
+                    growth.units * crate::firms::unit_crew(&economy.ledger, firm)
+                }
+                PropertyModel::Regional => 0u32,
+            };
+            let pending = economy.ledger.number(Field::PendingCapacity, firm);
             economy
                 .ledger
-                .set_number(Field::PendingCapacity, firm, granted_workers);
+                .set_number(Field::PendingCapacity, firm, pending + granted);
         }
     }
 }
@@ -236,10 +283,7 @@ impl FirmPolicy {
             && !lt(
                 cash,
                 plus(
-                    crate::firms::cost(
-                        tables,
-                        economy.ledger.number(Field::ConstructionRemaining, firm),
-                    ),
+                    crate::firms::capital_commitment(tables, &*economy, control, firm),
                     ticks(config.firm_rent, 0),
                 )
                 .value,
@@ -296,7 +340,7 @@ impl FirmPolicy {
         );
         let mut packets = minimum(
             divide_up(desired, output, control),
-            ticks(economy.actors.geographic_capacity(firm), 0),
+            ticks(crate::firms::staffing_at(economy, firm, output), 0),
         );
         #[unroll]
         for input in 0..INPUT_SLOTS {
@@ -330,6 +374,7 @@ impl FirmPolicy {
         let firm = self.firm;
         let config = economy.ledger.config;
         let method = economy.ledger.number(Field::ActiveMethod, firm);
+        economy.ledger.set_number(Field::PlantMethod, firm, method);
         let mut available = true;
         #[unroll]
         for input in 0..INPUT_SLOTS {
@@ -346,8 +391,7 @@ impl FirmPolicy {
                     );
             }
         }
-        let equipped = !equal(economy.ledger.value(Field::Tools, firm), zero())
-            || economy.ledger.number(Field::InstalledCapital, firm) > 0;
+        let equipped = crate::firms::fitted(&*economy, firm, method);
         let mut constrained = false;
         if method > 0 {
             let upgraded =
@@ -390,7 +434,7 @@ impl FirmPolicy {
             let input_cost = self.replacement_cost(control, &economy.ledger, output);
             let demand = economy.ledger.value(Field::Demand, firm);
             let forecast_packets = maximum(divide_up(demand, output, control), ticks(1, 0));
-            let capacity = ticks(economy.actors.capacity(firm), 0);
+            let capacity = ticks(crate::firms::staffing(&*economy, firm), 0);
             let packets = minimum(forecast_packets, capacity);
             let coverage = select(
                 distributor,
@@ -412,10 +456,7 @@ impl FirmPolicy {
                 packets.extract(LOW_WORD),
             )
             .record(control);
-            let construction = crate::firms::cost(
-                tables,
-                economy.ledger.number(Field::ConstructionRemaining, firm),
-            );
+            let construction = crate::firms::capital_commitment(tables, &*economy, control, firm);
             let reserve = plus(
                 plus(reserve, construction).record(control),
                 rent::obligation(&economy.ledger, control, firm),
@@ -433,12 +474,7 @@ impl FirmPolicy {
     ) -> Ticks {
         positive(
             self.construction_budget(control, economy),
-            crate::firms::cost(
-                tables,
-                economy
-                    .ledger
-                    .number(Field::ConstructionRemaining, self.firm),
-            ),
+            crate::firms::capital_commitment(tables, economy, control, self.firm),
         )
     }
 
@@ -466,7 +502,7 @@ impl FirmPolicy {
             let demand = economy.ledger.value(Field::Demand, firm);
             let forecast = maximum(divide_up(demand, output, control), ticks(1, 0));
             let funded = maximum(affordable, ticks(1, 0));
-            let capacity = ticks(economy.actors.capacity(firm), 0);
+            let capacity = ticks(crate::firms::staffing(economy, firm), 0);
             let packets = minimum(minimum(forecast, funded), capacity);
             let mut payroll = times(labor, packets.extract(LOW_WORD)).record(control);
             if distributor {

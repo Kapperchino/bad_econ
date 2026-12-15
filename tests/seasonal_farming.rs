@@ -768,6 +768,8 @@ fn a_mill_rebuilds_its_grain_buffer_and_reserves_for_installed_capacity_on_gpu()
     let mut config = grain_dealer_scenario(0, 100_000)?.config().clone();
     config.economy = Economy::Industrial;
     config.behavior.price_response = PerMille::ZERO;
+    config.expansion.small_business_per_mille = PerMille::ZERO;
+    config.expansion.industrial_per_mille = PerMille::ZERO;
     config.population.as_mut().unwrap().firms[1].inventories[Good::Grain] = 100;
     let coverage = u64::from(config.coverage);
     let scenario = Scenario::new(config)?;

@@ -23,6 +23,12 @@ pub enum MillModel {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum UnitSizing {
+    Establishments,
+    Crews,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum StoreNetwork {
     Separate,
     Combined,
@@ -139,6 +145,13 @@ fn is_zero_count(count: &u32) -> bool {
 impl ScenarioConfig {
     pub fn merchants(&self) -> impl Iterator<Item = &enterprise::MerchantSite> {
         self.distributors.iter().chain(&self.stores)
+    }
+
+    pub fn unit_sizing(&self) -> UnitSizing {
+        match (&self.property, &self.population, self.economy) {
+            (None, None, Economy::Industrial) => UnitSizing::Crews,
+            _ => UnitSizing::Establishments,
+        }
     }
 
     pub fn mill_model(&self) -> MillModel {

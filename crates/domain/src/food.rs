@@ -35,6 +35,13 @@ impl WheatHusbandry {
         *self == Self::AnnualWheat
     }
 
+    pub const fn wheat_fields(self) -> u32 {
+        match self {
+            Self::AnnualWheat => 1,
+            Self::NorfolkFourCourse => Self::ROTATION_FIELDS,
+        }
+    }
+
     pub(crate) fn paid_days(self, growing_days: u32) -> u32 {
         match self {
             Self::AnnualWheat => growing_days,
@@ -120,18 +127,35 @@ impl std::fmt::Display for FlourMill {
 }
 
 impl FlourMill {
-    pub const MEDIUM_CAPACITY: u32 = super::enterprise::BusinessScale::INDUSTRIAL_CAPACITY;
-    pub const LARGE_CAPACITY: u32 = 50;
     pub const BASIC_BATCH_KG: u32 = 400;
     pub const STEAM_BATCH_KG: u32 = 800;
 
-    pub fn installed(capacity: u32, method: Option<ProductionMethod>) -> Self {
-        match (capacity, method) {
-            (Self::MEDIUM_CAPACITY.., Some(ProductionMethod::SteamMilling)) => Self::SteamMill,
-            (Self::LARGE_CAPACITY.., _) => Self::Watermill,
-            (Self::MEDIUM_CAPACITY.., _) => Self::TowerWindmill,
+    pub fn installed(crew: u32, method: Option<ProductionMethod>) -> Self {
+        match (Self::of_crew(crew), method) {
+            (Self::TraditionalWindmill, _) => Self::TraditionalWindmill,
+            (_, Some(ProductionMethod::SteamMilling)) => Self::SteamMill,
+            (mill, _) => mill,
+        }
+    }
+
+    pub fn of_crew(crew: u32) -> Self {
+        match crew {
+            crew if crew >= Self::Watermill.crew() => Self::Watermill,
+            crew if crew >= Self::TowerWindmill.crew() => Self::TowerWindmill,
             _ => Self::TraditionalWindmill,
         }
+    }
+
+    pub fn steam_capable(crew: u32) -> bool {
+        crew >= Self::TowerWindmill.crew()
+    }
+
+    pub const fn crew(self) -> u32 {
+        self.weekly_shifts().div_ceil(7)
+    }
+
+    pub const fn daily_flour_kg(self) -> u32 {
+        self.weekly_flour_kg().div_ceil(7)
     }
 
     pub const fn weekly_flour_kg(self) -> u32 {
@@ -182,6 +206,11 @@ impl FlourMill {
 
 impl FoodPolicy {
     pub const PRICES: [u32; 3] = [697, 1087, 468];
+    pub const MAXIMUM_PORTIONS: u32 = 2;
+
+    pub fn rotated_wheat_per_hectare(self) -> u32 {
+        self.wheat_kg_per_hectare / self.commercial_wheat.wheat_fields()
+    }
 
     pub fn industrial() -> Self {
         Self {
@@ -199,7 +228,7 @@ impl FoodPolicy {
                 / (2 * u64::from(config.demography.initial_household_members)
                     * u64::from(config.household_need)
                     * u64::from(config.prices[2])))
-            .clamp(1, 10),
+            .clamp(1, u64::from(Self::MAXIMUM_PORTIONS)),
         }
     }
 

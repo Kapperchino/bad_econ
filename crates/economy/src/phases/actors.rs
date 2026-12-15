@@ -14,6 +14,8 @@ use bad_econ_world::{
 #[system(over = Actor)]
 #[access(
     reads(
+        installed_tools,
+        reserved_plots,
         basic_first_input,
         basic_input_ticks,
         basic_labor_minutes,
@@ -48,9 +50,11 @@ use bad_econ_world::{
         Firm::retail_position,
         Firm::retail_quote,
         sales,
-        stock_coverage
+        stock_coverage,
+        workers_per_plot
     ),
     writes(
+        plant_method,
         active_method,
         business_opening_cash,
         business_opening_rent,
@@ -85,6 +89,9 @@ pub fn plan_production(
 #[system(over = Actor)]
 #[access(
     reads(
+        installed_tools,
+        plant_method,
+        active_method,
         basic_labor_minutes,
         basic_output_ticks,
         business_opening_cash,
@@ -113,6 +120,7 @@ pub fn plan_production(
         property_region,
         rent_arrears,
         replacement_cost,
+        reserved_plots,
         Firm::retail_cost,
         Firm::retail_demand,
         retail_margin,
@@ -148,6 +156,7 @@ pub fn plan_production(
         project_status,
         Firm::replacement_expense,
         requested_plots,
+        requested_work,
         retail_open,
         Firm::retail_orders,
         Firm::retail_quote,
@@ -222,6 +231,10 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
 #[system(over = Actor)]
 #[access(
     reads(
+        installed_tools,
+        plant_method,
+        pending_capacity,
+        reserved_plots,
         baking_remainder,
         basic_labor_minutes,
         basic_output_ticks,
@@ -256,6 +269,7 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
         rental_income,
         replacement_cost,
         Firm::replacement_expense,
+        requested_work,
         Firm::retail_cost,
         Firm::retail_orders,
         Firm::retail_rival,
@@ -266,7 +280,8 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
         second_input_cost,
         slots,
         stock_coverage,
-        unfilled
+        unfilled,
+        workers_per_plot
     ),
     writes(
         business_closing_cash,

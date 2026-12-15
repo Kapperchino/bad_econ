@@ -1,6 +1,91 @@
+use crate::configuration::HomeProduction;
 use crate::*;
 use bad_econ_domain::RetailAccount;
 use bad_econ_domain::enterprise::{BusinessScale, EnterpriseModel};
+use bad_econ_domain::industry::{Plant, ProductionMethod};
+
+#[derive(Clone, Copy)]
+enum PlantPart {
+    Building,
+    Tools,
+}
+
+impl PlantPart {
+    const fn of(self, plant: Plant) -> u32 {
+        match self {
+            Self::Building => plant.building_work,
+            Self::Tools => plant.tools,
+        }
+    }
+}
+
+#[cube]
+fn plant_rate(method: u32, #[comptime] part: PlantPart) -> u32 {
+    let mut rate = u32::new(comptime!(i64::from(part.of(Plant::HANDICRAFT))));
+    #[unroll]
+    for index in 0..comptime!(ProductionMethod::ALL.len()) {
+        let candidate = comptime!(ProductionMethod::ALL[index]);
+        rate = select(
+            method == comptime!(candidate as u32),
+            u32::new(comptime!(i64::from(part.of(candidate.plant())))),
+            rate,
+        );
+    }
+    rate
+}
+
+#[cube]
+pub fn unit_building(ledger: &Ledger<'_>, firm: u32, method: u32) -> u32 {
+    unit_crew(ledger, firm) * plant_rate(method, comptime!(PlantPart::Building))
+}
+
+#[cube]
+fn equips(economy: &EconomyView<'_>, firm: u32) -> bool {
+    let kind = economy.actors.kind(firm);
+    !kind.is_household()
+        && !kind.produces(Good::Housing)
+        && !kind.produces(Good::Railway)
+        && !merchant(&economy.ledger, firm)
+}
+
+#[cube]
+pub fn machine_tools(economy: &EconomyView<'_>, firm: u32, units: u32, method: u32) -> u32 {
+    let config = economy.ledger.config;
+    let mut tools = 0u32;
+    if comptime!(config.home_production == HomeProduction::Available) && equips(economy, firm) {
+        tools = units
+            * unit_crew(&economy.ledger, firm)
+            * plant_rate(method, comptime!(PlantPart::Tools));
+    }
+    tools
+}
+
+#[cube]
+pub fn plant_units(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    installed_units(economy, firm)
+        + ceildiv(
+            economy.ledger.number(Field::PendingCapacity, firm),
+            unit_crew(&economy.ledger, firm),
+        )
+        + economy.ledger.number(Field::ReservedPlots, firm)
+}
+
+#[cube]
+pub fn machine_shortfall(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    let required = machine_tools(
+        economy,
+        firm,
+        plant_units(economy, firm),
+        economy.ledger.number(Field::PlantMethod, firm),
+    );
+    required - min(required, economy.ledger.number(Field::InstalledTools, firm))
+}
+
+#[cube]
+pub fn fitted(economy: &EconomyView<'_>, firm: u32, method: u32) -> bool {
+    economy.ledger.number(Field::InstalledTools, firm)
+        >= machine_tools(economy, firm, installed_units(economy, firm), method)
+}
 
 #[cube]
 pub fn distributor(ledger: &Ledger<'_>, firm: u32) -> bool {
@@ -21,6 +106,52 @@ pub fn shop(ledger: &Ledger<'_>, firm: u32) -> bool {
     ledger
         .code::<EnterpriseModel>(firm)
         .is(EnterpriseModel::Store)
+}
+
+#[cube]
+pub fn construction_commitment(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    ledger.number(Field::ConstructionRemaining, firm) + ledger.number(Field::RequestedWork, firm)
+}
+
+#[cube]
+pub fn unit_crew(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    max(ledger.number(Field::WorkersPerPlot, firm), 1)
+}
+
+#[cube]
+pub fn installed_units(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    ceildiv(
+        economy.actors.capacity(firm),
+        unit_crew(&economy.ledger, firm),
+    )
+}
+
+#[cube]
+pub fn crew_at(ledger: &Ledger<'_>, firm: u32, output: u32) -> u32 {
+    let crew = unit_crew(ledger, firm);
+    let basic = max(ledger.number(Field::BasicOutputTicks, firm), 1);
+    select(
+        merchant(ledger, firm),
+        crew,
+        max(ceildiv(crew * basic, max(output, 1)), 1),
+    )
+}
+
+#[cube]
+pub fn staffing_at(economy: &EconomyView<'_>, firm: u32, output: u32) -> u32 {
+    min(
+        economy.actors.geographic_capacity(firm),
+        installed_units(economy, firm) * crew_at(&economy.ledger, firm, output),
+    )
+}
+
+#[cube]
+pub fn staffing(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    staffing_at(
+        economy,
+        firm,
+        economy.ledger.number(Field::OutputTicks, firm),
+    )
 }
 
 #[derive(CubeType)]
@@ -197,6 +328,33 @@ pub fn handling_demand(economy: &EconomyView<'_>, control: &mut [u32], firm: u32
         }
     }
     total
+}
+
+#[cube]
+pub fn tools_cost(tables: &MarketTables, units: u32) -> Ticks {
+    let quote = tables.tools_quote();
+    times32(
+        units,
+        select(
+            quote == u32::MAX,
+            tables.opening_price(comptime!(Good::Tools as u32 - 1)),
+            quote,
+        ),
+    )
+}
+
+#[cube]
+pub fn capital_commitment(
+    tables: &MarketTables,
+    economy: &EconomyView<'_>,
+    control: &mut [u32],
+    firm: u32,
+) -> Ticks {
+    plus(
+        cost(tables, construction_commitment(&economy.ledger, firm)),
+        tools_cost(tables, machine_shortfall(economy, firm)),
+    )
+    .record(control)
 }
 
 #[cube]

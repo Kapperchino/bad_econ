@@ -2,11 +2,12 @@ use super::fixtures::{ScenarioFixture, resume_state};
 use anyhow::Result;
 use bad_econ_compute::testing as support;
 use bad_econ_domain::{
-    enterprise::{EnterpriseState, HouseholdProduction, LandAccess, LandGrant},
+    enterprise::{EnterpriseState, ExpansionPolicy, HouseholdProduction, LandAccess, LandGrant},
     property::{
         ConstructionOrder, Development, ProjectStatus, PropertyConfig, PropertyRegion,
         PropertySnapshot,
     },
+    research::{AdoptionPolicy, Consent, ResearchConfig, ResearchLab},
     *,
 };
 use bad_econ_simulation::Simulation;
@@ -226,5 +227,150 @@ fn contractors_build_housing_farms_and_factories_and_displace_only_local_farmers
         ObservationSnapshot::from_state(&scenario, &harvested)?
     );
     simulation.checkpoint()?.restore()?;
+    Ok(())
+}
+
+#[test]
+fn land_requests_join_a_project_under_way_and_wait_only_for_free_plots_on_gpu() -> Result<()> {
+    let mut config = development()?;
+    config.expansion = ExpansionPolicy {
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
+    };
+    let scenario = Scenario::new(config)?;
+    let Row(site) = scenario.row_of(Identity(102)).unwrap();
+    let mut initial = scenario.initial()?;
+    initial.day = 254;
+    let mut simulation = resume_state(&scenario, &initial)?;
+    simulation.advance()?;
+    let building = simulation.download()?;
+    assert_eq!(
+        building.get(Field::ProjectStatus, site),
+        ProjectStatus::Building as u64
+    );
+    assert_eq!(building.get(Field::ReservedPlots, site), 2);
+    for (extra, waiting) in [(1, 0), (2, 2)] {
+        let mut extended = building.clone();
+        extended.set(Field::RequestedPlots, site, extra);
+        extended.set(Field::RequestedWork, site, extra * 6);
+        let mut simulation = resume_state(&scenario, &extended)?;
+        simulation.advance()?;
+        let next = simulation.download()?;
+        assert_eq!(
+            next.get(Field::ProjectStatus, site),
+            ProjectStatus::Building as u64
+        );
+        assert_eq!(next.get(Field::ReservedPlots, site), 2 + extra - waiting);
+        assert_eq!(next.get(Field::RequestedPlots, site), waiting);
+        assert_eq!(next.get(Field::RequestedWork, site), waiting * 6);
+        for _ in 0..60 {
+            simulation.advance()?;
+        }
+        let built = simulation.download()?;
+        assert_eq!(built.get(Field::OccupiedPlots, site), 2 + extra - waiting);
+        assert_eq!(built.get(Field::ConstructionRemaining, site), 0);
+        assert_eq!(built.get(Field::RequestedPlots, site), waiting);
+        assert_eq!(built.get(Field::RequestedWork, site), waiting * 6);
+        assert_eq!(
+            built.get(Field::ProjectStatus, site),
+            match waiting {
+                0 => ProjectStatus::Completed,
+                _ => ProjectStatus::Requested,
+            } as u64
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_firm_runs_its_method_only_once_the_machines_are_installed_on_gpu() -> Result<()> {
+    let mut config = development()?;
+    config.expansion = ExpansionPolicy {
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
+    };
+    config.research = Some(ResearchConfig {
+        labs: vec![ResearchLab {
+            owner: Identity(104),
+            researcher: Identity(1),
+            discovered: 1,
+            mastered: 1,
+            permitted: 1,
+            adopted: 1,
+            consent: Consent::Granted,
+            production_requirements: 0,
+            adoption: AdoptionPolicy::Manual,
+            methods: vec![ProductionMethod::Sawmills],
+            projects: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let scenario = Scenario::new(config)?;
+    let Row(sawmill) = scenario.row_of(Identity(104)).unwrap();
+    let mut initial = scenario.initial()?;
+    let machines = ProductionMethod::Sawmills.plant().tools * 2;
+    assert_eq!(
+        initial.get(Field::PlantMethod, sawmill),
+        ProductionMethod::Sawmills as u64
+    );
+    assert_eq!(
+        initial.get(Field::InstalledTools, sawmill),
+        u64::from(machines)
+    );
+    initial.set(Field::InstalledTools, sawmill, 2);
+    let mut simulation = resume_state(&scenario, &initial)?;
+    simulation.advance()?;
+    let retooled = simulation.download()?;
+    assert_eq!(retooled.get(Field::ActiveMethod, sawmill), 0);
+    assert_eq!(
+        retooled.get(Field::InstalledTools, sawmill),
+        u64::from(machines)
+    );
+    simulation.advance()?;
+    assert_eq!(
+        simulation.download()?.get(Field::ActiveMethod, sawmill),
+        ProductionMethod::Sawmills as u64
+    );
+    Ok(())
+}
+
+#[test]
+fn new_buildings_open_only_with_their_machines_on_gpu() -> Result<()> {
+    let mut config = development()?;
+    config.expansion = ExpansionPolicy {
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
+    };
+    config.population.as_mut().unwrap().firms[1].inventories[Good::Tools] = 0;
+    let scenario = Scenario::new(config)?;
+    let Row(farm) = scenario.row_of(Identity(102)).unwrap();
+    let Row(donor) = scenario.row_of(Identity(103)).unwrap();
+    let mut initial = scenario.initial()?;
+    initial.day = 254;
+    let mut simulation = resume_state(&scenario, &initial)?;
+    for _ in 0..60 {
+        simulation.advance()?;
+    }
+    let mut waiting = simulation.download()?;
+    assert_eq!(
+        waiting.get(Field::ProjectStatus, farm),
+        ProjectStatus::Building as u64
+    );
+    assert_eq!(waiting.get(Field::ConstructionRemaining, farm), 0);
+    assert_eq!(waiting.get(Field::OccupiedPlots, farm), 0);
+    assert_eq!(waiting.get(Field::InstalledTools, farm), 2);
+    let spare = waiting.get(Field::Tools, donor);
+    assert!(spare >= 4);
+    waiting.set(Field::Tools, donor, spare - 4);
+    waiting.set(Field::Tools, farm, 4);
+    let mut simulation = resume_state(&scenario, &waiting)?;
+    simulation.advance()?;
+    let opened = simulation.download()?;
+    assert_eq!(
+        opened.get(Field::ProjectStatus, farm),
+        ProjectStatus::Completed as u64
+    );
+    assert_eq!(opened.get(Field::InstalledTools, farm), 6);
+    assert_eq!(opened.get(Field::OccupiedPlots, farm), 2);
     Ok(())
 }

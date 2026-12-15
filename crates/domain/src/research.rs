@@ -60,6 +60,14 @@ pub struct ResearchLab {
     pub projects: Vec<ResearchProject>,
 }
 
+impl ResearchLab {
+    pub fn grants(&self, method: super::ProductionMethod) -> bool {
+        let usable = self.discovered & self.mastered & self.permitted & self.adopted;
+        let required = super::codes::WordCode::word(method.technology());
+        self.methods.contains(&method) && usable & required == required
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Equipment {

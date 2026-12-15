@@ -153,7 +153,7 @@ impl PurchaseRequest {
                     economy.ledger.number(Field::InputTicks, id),
                 );
                 let replenishment_days = select(mill, 2u32, 1u32);
-                let capacity = times32(economy.actors.capacity(id), units);
+                let capacity = times32(firms::staffing(&*economy, id), units);
                 let replenishment = times(capacity, replenishment_days).record(control);
                 let bought = select(mill, economy.ledger.value(Field::Purchased, id), zero());
                 let lot = positive(replenishment, bought);
@@ -211,7 +211,7 @@ impl PurchaseRequest {
             && (economy.ledger.number(Field::FirstInput, id) == good
                 || economy.ledger.number(Field::SecondInput, id) == good);
         let mut wanted = ticks(
-            economy.actors.capacity(id)
+            firms::staffing(&*economy, id)
                 * economy.ledger.number(Field::InputTicks, id)
                 * consumption::input_coverage(config, k.bits()),
             0u32,
@@ -276,7 +276,9 @@ impl PurchaseRequest {
             && comptime!(config.home_production == HomeProduction::Available)
         {
             let tools = ticks(HOME_FIRM_TOOL_UNITS, 0);
-            wanted = select(search, maximum(wanted, tools), tools);
+            let kept = select(search, maximum(wanted, tools), tools);
+            let machines = ticks(firms::machine_shortfall(&*economy, id), 0);
+            wanted = plus(kept, machines).record(control);
             search = true;
         }
         if (good == good_word(Good::Grain) || good == good_word(Good::Coal))
@@ -336,7 +338,7 @@ impl ProducerReplenishment {
         ProducerReplenishment {
             forecast,
             trial: trial_packet(ledger, id, output_good),
-            capacity: times32(economy.actors.capacity(id), horizon),
+            capacity: times32(firms::staffing(economy, id), horizon),
             input: ledger.number(Field::InputTicks, id),
             profitable: comptime!(config.economy != Economy::Industrial)
                 || config.price_response == 0

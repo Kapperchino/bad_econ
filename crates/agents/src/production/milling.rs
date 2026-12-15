@@ -9,15 +9,40 @@ pub fn historical(economy: &EconomyView<'_>, firm: u32) -> bool {
 }
 
 #[cube]
-fn wind_or_water_shifts(capacity: u32) -> u32 {
+fn wind_or_water_shifts(crew: u32) -> u32 {
     select(
-        capacity >= comptime!(FlourMill::LARGE_CAPACITY),
+        crew >= comptime!(FlourMill::Watermill.crew()),
         comptime!(FlourMill::Watermill.weekly_shifts()),
         select(
-            capacity >= comptime!(FlourMill::MEDIUM_CAPACITY),
+            crew >= comptime!(FlourMill::TowerWindmill.crew()),
             comptime!(FlourMill::TowerWindmill.weekly_shifts()),
             comptime!(FlourMill::TraditionalWindmill.weekly_shifts()),
         ),
+    )
+}
+
+#[cube]
+fn installed_shifts(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    wind_or_water_shifts(crate::firms::unit_crew(&economy.ledger, firm))
+}
+
+#[cube]
+fn weekly_shifts(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    select(
+        economy
+            .ledger
+            .code::<ProductionMethod>(firm)
+            .is(ProductionMethod::SteamMilling),
+        comptime!(FlourMill::SteamMill.weekly_shifts()),
+        installed_shifts(economy, firm),
+    )
+}
+
+#[cube]
+pub fn unit_output(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    ceildiv(
+        weekly_shifts(economy, firm) * economy.ledger.number(Field::OutputTicks, firm),
+        7,
     )
 }
 
@@ -33,27 +58,28 @@ fn weekday(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
 
 #[cube]
 pub fn steam_eligible(economy: &EconomyView<'_>, firm: u32) -> bool {
-    economy.actors.capacity(firm) >= comptime!(FlourMill::MEDIUM_CAPACITY)
+    crate::firms::unit_crew(&economy.ledger, firm) >= comptime!(FlourMill::TowerWindmill.crew())
         && economy.ledger.number(Field::MillSteamAccess, firm) > 0
 }
 
 #[cube]
 pub fn select_method(economy: &mut EconomyView<'_>, firm: u32, day: u32) {
     let mut steam = false;
-    if steam_eligible(&*economy, firm) {
+    let steam_method = code_word::<ProductionMethod>(ProductionMethod::SteamMilling);
+    let eligible = steam_eligible(&*economy, firm);
+    economy
+        .ledger
+        .set_number(Field::PlantMethod, firm, select(eligible, steam_method, 0));
+    if eligible {
+        let equipped = crate::firms::fitted(&*economy, firm, steam_method);
         let ledger = &economy.ledger;
-        let equipped = !equal(ledger.value(Field::Tools, firm), zero())
-            || ledger.number(Field::InstalledCapital, firm) > 0;
         let start = weekday(&*economy, firm, day);
         let grain = ledger.value(Field::Grain, firm);
         let fuel = ledger.value(Field::Coal, firm);
-        let wind_or_water = scheduled_shifts(
-            start,
-            1,
-            wind_or_water_shifts(economy.actors.capacity(firm)),
-        );
+        let mills = crate::firms::installed_units(&*economy, firm);
+        let wind_or_water = mills * scheduled_shifts(start, 1, installed_shifts(&*economy, firm));
         let steam_shifts =
-            scheduled_shifts(start, 1, comptime!(FlourMill::SteamMill.weekly_shifts()));
+            mills * scheduled_shifts(start, 1, comptime!(FlourMill::SteamMill.weekly_shifts()));
         let basic_batches = minimum(
             divide(
                 grain,
@@ -102,19 +128,12 @@ pub fn select_method(economy: &mut EconomyView<'_>, firm: u32, day: u32) {
 #[cube]
 pub fn shift_limit(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
     let capacity = economy.actors.geographic_capacity(firm);
-    let mut limit = capacity;
+    let mut limit = crate::firms::staffing(economy, firm);
     if historical(economy, firm) {
-        let weekly = select(
-            economy
-                .ledger
-                .code::<ProductionMethod>(firm)
-                .is(ProductionMethod::SteamMilling),
-            comptime!(FlourMill::SteamMill.weekly_shifts()),
-            wind_or_water_shifts(capacity),
-        );
         limit = min(
             capacity,
-            scheduled_shifts(weekday(economy, firm, day), 1, weekly),
+            crate::firms::installed_units(economy, firm)
+                * scheduled_shifts(weekday(economy, firm, day), 1, weekly_shifts(economy, firm)),
         );
     }
     limit
@@ -130,15 +149,16 @@ pub fn input_limit(economy: &EconomyView<'_>, firm: u32, good: u32, day: u32, da
     let weekly = select(
         steam,
         comptime!(FlourMill::SteamMill.weekly_shifts()),
-        wind_or_water_shifts(economy.actors.capacity(firm)),
+        installed_shifts(economy, firm),
     );
     let input = select(
         steam,
         comptime!(FlourMill::SteamMill.grain_per_batch()),
         comptime!(FlourMill::TraditionalWindmill.grain_per_batch()),
     );
-    ticks(
-        scheduled_shifts(weekday(economy, firm, day), days, weekly) * input,
-        0,
+    times32(
+        crate::firms::installed_units(economy, firm)
+            * scheduled_shifts(weekday(economy, firm, day), days, weekly),
+        input,
     )
 }

@@ -8,6 +8,37 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub use super::calendar::DAYS_PER_YEAR;
 pub const PROBABILITY_SCALE: u64 = 1_000_000_000_000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgeShare {
+    pub years: u32,
+    pub per_mille: u32,
+}
+
+pub const STARTING_AGES: [AgeShare; 5] = [
+    AgeShare {
+        years: 0,
+        per_mille: 29,
+    },
+    AgeShare {
+        years: 7,
+        per_mille: 332,
+    },
+    AgeShare {
+        years: 28,
+        per_mille: 450,
+    },
+    AgeShare {
+        years: 54,
+        per_mille: 144,
+    },
+    AgeShare {
+        years: 72,
+        per_mille: 45,
+    },
+];
+
+const AGE_DRAW_STRIDE: u32 = 619;
+
 word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DeathCause {
@@ -221,6 +252,49 @@ impl TryFrom<DemographicDocument> for DemographicPolicy {
 }
 
 impl DemographicPolicy {
+    pub fn starting_ages(&self, people: u32, draw: u32) -> [u32; 5] {
+        let phase = u64::from(draw.wrapping_mul(AGE_DRAW_STRIDE) % 1000);
+        let people = u64::from(people);
+        STARTING_AGES
+            .iter()
+            .scan(0u64, |cumulative, share| {
+                let before = (people * *cumulative + phase) / 1000;
+                *cumulative += u64::from(share.per_mille);
+                let after = (people * *cumulative + phase) / 1000;
+                Some((
+                    self.cohort_band(share.years * DAYS_PER_YEAR),
+                    (after - before) as u32,
+                ))
+            })
+            .fold([0; 5], |mut bands, (band, count)| {
+                bands[band] += count;
+                bands
+            })
+    }
+
+    pub fn adult_ages(&self, people: u32, draw: u32) -> [u32; 5] {
+        let band = self.cohort_band((20 + draw % 25) * DAYS_PER_YEAR);
+        std::array::from_fn(|index| match index == band {
+            true => people,
+            false => 0,
+        })
+    }
+
+    pub fn starting_food_per_mille(&self) -> u64 {
+        STARTING_AGES
+            .iter()
+            .map(|share| {
+                let band = self.cohort_band(share.years * DAYS_PER_YEAR);
+                let work = match band {
+                    2 | 3 => self.work_food_per_mille.get(),
+                    _ => 0,
+                };
+                u64::from(share.per_mille) * u64::from(self.food_requirement_per_mille[band] + work)
+            })
+            .sum::<u64>()
+            .div_ceil(1000)
+    }
+
     pub fn cohort_band(&self, age_days: u32) -> usize {
         let years = age_days / DAYS_PER_YEAR;
         match years {

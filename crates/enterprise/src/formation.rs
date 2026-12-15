@@ -5,7 +5,8 @@ use bad_econ_domain::{
     Actor, ActorKind, AssignedRow, Field, Identity, Row, Scenario, State,
     demography::PersonIdentity,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
-    property::{AssignedRegion, CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
+    industry::Plant,
+    property::{AssignedRegion, ProjectStatus, PropertyUse},
 };
 use bad_econ_world::registry::HouseholdFormation;
 use bad_econ_world::registry::request::{HouseholdSplit, RequestKind, RequestWord};
@@ -80,7 +81,7 @@ pub fn enter(state: &mut State, scenario: &Scenario, requests: &[RequestWord]) -
                 position: entry.position,
                 kind: ActorKind::Firm(entry.good),
                 owner: Row(entry.owner),
-                capacity: 1,
+                capacity: entry.crew,
             }
         },
     )?;
@@ -102,6 +103,7 @@ fn open_enterprise(
     state.set(Field::Cash, firm, invested);
     state.set_code(firm, entry.model);
     let usage = PropertyUse::for_site(state, firm);
+    let work = u64::from(entry.crew * Plant::HANDICRAFT.building_work);
     let project = match &scenario.config().property {
         Some(property) => {
             state.set(
@@ -111,17 +113,16 @@ fn open_enterprise(
             );
             state.set_code(firm, usage);
             state.set(Field::RequestedPlots, firm, 1);
-            state.set(Field::WorkersPerPlot, firm, 1);
+            state.set(Field::RequestedWork, firm, work);
             ProjectStatus::Requested
         }
-        None => ProjectStatus::Building,
+        None => {
+            state.set(Field::ConstructionRemaining, firm, work);
+            ProjectStatus::Building
+        }
     };
     state.set_code(firm, project);
-    state.set(
-        Field::ConstructionRemaining,
-        firm,
-        CONSTRUCTION_WORK_PER_PLOT.into(),
-    );
+    state.set(Field::WorkersPerPlot, firm, entry.crew.into());
     state.set(
         Field::ConstructionDaysRemaining,
         firm,

@@ -293,7 +293,10 @@ fn rental_income_funds_paid_housing_and_replays_on_gpu() -> Result<()> {
             ordered.get(Field::Cash, 10),
             initial.get(Field::Cash, 10) + 100
         );
-        assert_eq!(ordered.get(Field::ConstructionRemaining, 10), 20);
+        assert_eq!(
+            ordered.get(Field::ConstructionRemaining, 10) + ordered.get(Field::RequestedWork, 10),
+            20
+        );
         assert_eq!(ordered.get(Field::OutputTicks, 10), 8);
         assert_eq!(ordered.get(Field::RentalIncome, 1), 0);
         for actor in 0..ordered.actors.len() {

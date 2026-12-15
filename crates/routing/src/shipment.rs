@@ -1,5 +1,5 @@
 use crate::modes;
-use bad_econ_cartage::FreightPayment;
+use bad_econ_cartage::route_fare;
 use bad_econ_world::state::EconomyView;
 use bad_econ_world::transport::{Delivery, Route};
 use cubecl::prelude::*;
@@ -16,7 +16,7 @@ impl Shipment {
         let config = economy.ledger.config;
         let route = modes::route(config, delivery);
         Shipment {
-            fare: FreightPayment::fare(config, delivery.trip, &route),
+            fare: route_fare(config, delivery.trip, &route),
             route,
         }
     }

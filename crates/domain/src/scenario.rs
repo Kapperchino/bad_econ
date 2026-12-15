@@ -12,7 +12,7 @@ use crate::{
     calendar, cohorts, enterprise, finance, food, industry, landlords, railway, research,
 };
 use anyhow::{Context, Result, anyhow};
-pub use config::{Experiment, MillModel, ScenarioConfig, StoreNetwork};
+pub use config::{Experiment, MillModel, ScenarioConfig, StoreNetwork, UnitSizing};
 use generation::IndustrialPopulation;
 pub(super) use generation::{generated_firm_identity, generated_good};
 use opening::Opening;
@@ -435,7 +435,7 @@ impl Scenario {
             }),
             Some(ProductionMethod::SteamMilling)
                 if self.basis.config.mill_model() == MillModel::Historical
-                    && actor.capacity < food::FlourMill::MEDIUM_CAPACITY =>
+                    && !food::FlourMill::steam_capable(self.unit_crew(index)) =>
             {
                 Err(anyhow!("steam milling requires a medium or large mill"))
             }
@@ -452,6 +452,51 @@ impl Scenario {
                 })
                 .then(|| food::upgraded_recipe(&self.basis.config, method, good, technique))
                 .context("production method is not configured for this firm"),
+        }
+    }
+    pub fn opening_method(&self, index: usize) -> Option<ProductionMethod> {
+        let actor = self.actor(index);
+        let crew = self.unit_crew(index);
+        let historical = self.basis.config.mill_model() == MillModel::Historical;
+        self.basis
+            .config
+            .research
+            .iter()
+            .flat_map(|research| &research.labs)
+            .filter(|lab| lab.owner == actor.identity)
+            .flat_map(|lab| lab.methods.iter().filter(|&&method| lab.grants(method)))
+            .copied()
+            .rfind(|&method| {
+                method != ProductionMethod::SteamMilling
+                    || !historical
+                    || food::FlourMill::steam_capable(crew)
+            })
+    }
+
+    pub fn machine_tools(&self, index: usize, method: Option<ProductionMethod>) -> u32 {
+        let actor = self.actor(index);
+        match (actor.kind, self.merchant(actor.identity)) {
+            (ActorKind::Firm(Good::Housing | Good::Railway), _)
+            | (ActorKind::Household, _)
+            | (_, Some(_)) => 0,
+            (ActorKind::Firm(_), None) => {
+                let crew = self.unit_crew(index).max(1);
+                actor.capacity.div_ceil(crew) * crew * industry::Plant::of(method).tools
+            }
+        }
+    }
+
+    pub fn unit_crew(&self, index: usize) -> u32 {
+        let actor = self.actor(index);
+        let config = &self.basis.config;
+        match (config.unit_sizing(), actor.kind) {
+            (_, ActorKind::Household) => 0,
+            (UnitSizing::Crews, ActorKind::Firm(good)) => self
+                .basis
+                .production
+                .model(self.merchant(actor.identity))
+                .unit_crew(good),
+            (UnitSizing::Establishments, ActorKind::Firm(_)) => actor.capacity,
         }
     }
     pub(super) fn actor(&self, index: usize) -> Actor {

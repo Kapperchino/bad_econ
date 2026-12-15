@@ -241,11 +241,10 @@ impl Bookings {
         quantity: Ticks,
     ) -> Ticks {
         let economy = EconomyView::new(&self.state, &self.actors, config);
-        let payment =
-            cartage::FreightPayment::new(&economy, buyer, economy.actors.distance(buyer, seller));
+        let fare = cartage::trip_rate(config, economy.actors.distance(buyer, seller));
         minimum(
             economy.ledger.value(Field::DeliveryEscrow, buyer),
-            times(quantity, payment.buyer_rate).record(control),
+            times(quantity, fare).record(control),
         )
     }
 
@@ -306,11 +305,9 @@ struct Deliveries<'a> {
 #[cube]
 impl<'a> Deliveries<'a> {
     fn charges(&mut self, booking: &ReadyBooking) -> DeliveryCharges {
-        let economy = EconomyView::new(&self.state, &self.actors, self.config);
-        let payment = cartage::FreightPayment::new(
-            &economy,
-            booking.buyer,
-            economy.actors.distance(booking.buyer, booking.seller),
+        let fare = cartage::trip_rate(
+            self.config,
+            self.actors.distance(booking.buyer, booking.seller),
         );
         let cost = times(booking.quantity, booking.path.fee).record(&mut self.control);
         DeliveryCharges {
@@ -321,7 +318,7 @@ impl<'a> Deliveries<'a> {
                 booking.path.units(&self.config.transport.rail),
             )
             .record(&mut self.control),
-            pickup: payment.buyer_rate > 0,
+            pickup: fare > 0,
         }
     }
 

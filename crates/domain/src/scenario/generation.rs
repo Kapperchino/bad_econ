@@ -66,11 +66,12 @@ impl IndustrialPopulation {
             ..
         } = &mut config.household_production
         {
-            *annual_yield_per_plot = food::FoodPolicy::default().wheat_kg_per_hectare;
+            *annual_yield_per_plot = food::FoodPolicy::industrial().rotated_wheat_per_hectare();
         }
         config.prices = prices::StartingPrices::production(&config).food();
         config.household_liquidity = HouseholdLiquidity::PaycheckToPaycheck;
-        let commercial_farm_spacing = employment::InitialSettlement::new(&config).spacing();
+        let commercial_farm_spacing =
+            employment::InitialSettlement::new(&config).commercial_farm_spacing();
         let mut grain_businesses = 0usize;
         (config.stores, config.distributors) = (0..config.firms)
             .map(|firm| (firm, generated_good(&config, firm as usize)))

@@ -1477,6 +1477,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rail_returns_the_unused_road_fare_a_household_reserved_on_gpu() -> Result<()> {
+        const ROAD_FARE: u64 = 27;
+        let fixture =
+            FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Available, 8, 64)?;
+        let device = &fixture.device;
+        let world = &fixture.simulation.world;
+        let kind = bad_econ_economy::layout::ActorLayout::KIND * fixture.count;
+        let mut actors = device.read(&world.economy.actors)?;
+        actors[kind..kind + fixture.shipments].fill(bad_econ_domain::ActorKind::HOUSEHOLD_WORD);
+        device.write(&world.economy.actors, &actors);
+        let mut reserved = fixture.state.clone();
+        for &buyer in &fixture.accepted {
+            reserved.set(Field::CartagePayable, buyer, 0);
+            reserved.set(Field::DeliveryEscrow, buyer, ROAD_FARE);
+        }
+        world.write_state(&reserved.values);
+        for stage in [
+            Stage::Snapshot,
+            Stage::Initialize,
+            Stage::Queue,
+            Stage::Propose,
+            Stage::CountClaims,
+            Stage::AdmitClaims,
+            Stage::EmitClaims,
+            Stage::SortClaims,
+            Stage::Resolve,
+            Stage::Commit,
+            Stage::Release,
+            Stage::Accounts,
+            Stage::Deliver,
+        ] {
+            fixture.advance(stage, Execution::Buffered(Wave::Initial));
+        }
+        assert_eq!(
+            FaultFlags::read(&device.read(&world.economy.control)?)?,
+            FaultFlags::empty()
+        );
+        let mut settled = reserved.clone();
+        settled.values = world.read_state()?;
+        assert_eq!(fixture.delivered_buyers, fixture.accepted);
+        for &buyer in &fixture.delivered_buyers {
+            assert_eq!(settled.get(Field::RoadFreight, buyer), 0);
+            assert_eq!(settled.get(Field::DeliveryEscrow, buyer), 0);
+            assert_eq!(settled.get(Field::CartagePayable, buyer), 0);
+            assert_eq!(
+                settled.get(Field::Cash, buyer),
+                reserved.get(Field::Cash, buyer) + ROAD_FARE - ROUTE_FEE
+            );
+        }
+        assert_eq!(
+            settled.get(Field::Cash, fixture.seller),
+            reserved.get(Field::Cash, fixture.seller)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn carrier_revenue_overflow_disables_the_retry_wave_on_gpu() -> Result<()> {
         let fixture =
             FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Constrained, 389, 64)?;

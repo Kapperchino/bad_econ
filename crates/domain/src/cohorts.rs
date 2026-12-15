@@ -167,11 +167,16 @@ impl CohortRows {
         }
         let cohort = &mut self.rows[row];
         cohort.count += weight;
-        let band = config
-            .demography
-            .cohort_band((20 + source % 25) * DAYS_PER_YEAR);
-        cohort.ages[band] += weight;
-        cohort.female[band] += weight / 2 + (weight % 2) * u32::from(source.is_multiple_of(2));
+        let ages = match &config.population {
+            None => config.demography.starting_ages(weight, source),
+            Some(_) => config.demography.adult_ages(weight, source),
+        };
+        cohort.ages = std::array::from_fn(|band| cohort.ages[band] + ages[band]);
+        cohort.female = std::array::from_fn(|band| {
+            cohort.female[band]
+                + ages[band] / 2
+                + (ages[band] % 2) * u32::from((source + band as u32).is_multiple_of(2))
+        });
         cohort.farmers += weight * u32::from(settled_farmer);
         if config.population.is_none() {
             let cash = basis.initial_employment.cash(config, index)?;
@@ -438,7 +443,7 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
     let basis = plan.basis;
     let config = &basis.config;
     let sizes = plan.sizes;
-    let spacing = plan.settlement.spacing() as u32;
+    let block = plan.settlement.block();
     match config.household_production {
         HouseholdProduction::Unavailable => (start..end)
             .step_by(sizes.workers.get() as usize)
@@ -448,8 +453,8 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
             })
             .collect(),
         HouseholdProduction::Available { .. } => {
-            let farmer_start = start - start / spacing;
-            let farmer_end = end - end / spacing;
+            let farmer_start = block.farmers_before(start);
+            let farmer_end = block.farmers_before(end);
             let size = match config.land_access {
                 Some(_) => sizes.workers.get(),
                 None => sizes.farmers.get(),
@@ -457,11 +462,12 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
             let farmers = (farmer_start..farmer_end)
                 .step_by(size as usize)
                 .map(|ordinal| Group {
-                    first: ordinal + ordinal / (spacing - 1),
+                    first: block.farmer_source(ordinal),
                     count: (farmer_end - ordinal).min(size),
                 });
-            let workers_end = end / spacing;
-            let source = move |ordinal: u32, offset: u32| (ordinal + offset + 1) * spacing - 1;
+            let workers_start = block.workers_before(start);
+            let workers_end = block.workers_before(end);
+            let source = move |ordinal: u32, offset: u32| block.worker_source(ordinal + offset);
             let worker_run = |ordinal: u32| {
                 let employer = basis
                     .initial_employment
@@ -479,7 +485,7 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
                 WorkerRun { ordinal, count }
             };
             let workers = std::iter::successors(
-                (start / spacing < workers_end).then(|| worker_run(start / spacing)),
+                (workers_start < workers_end).then(|| worker_run(workers_start)),
                 |run| {
                     let next = run.ordinal + run.count;
                     (next < workers_end).then(|| worker_run(next))

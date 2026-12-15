@@ -122,7 +122,7 @@ impl Inspection {
                 ActorKind::Firm(Good::Flour),
                 MillModel::Historical,
             ) => Some(super::food::FlourMill::installed(
-                actor.capacity,
+                value(Field::WorkersPerPlot) as u32,
                 production_method,
             )),
             _ => None,

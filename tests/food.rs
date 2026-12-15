@@ -255,10 +255,11 @@ fn farms_plant_to_fund_meals_and_reserve_only_seed_on_gpu() -> Result<()> {
     config.prices[2] = 100;
     config.household_production = HouseholdProduction::industrial();
     let population = config.population.as_mut().unwrap();
-    for (household, grain) in population.households.iter_mut().zip([92, 375]) {
+    for (household, grain) in population.households.iter_mut().zip([92, 120]) {
         household.inventories[Good::Grain] = grain;
         household.inventories[Good::Tools] = 1;
     }
+    population.households[1].cash = 0;
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     initial.day = 168;

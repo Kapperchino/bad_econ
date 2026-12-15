@@ -81,7 +81,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - People are grouped into cohorts. A cohort shares a budget, an inventory, a location and an employer.
 - People age, have children and form new households. They die of natural causes, dangerous work, hunger and cold.
 - Households buy bread and heating fuel first, then clothes, furniture and other goods.
-- Generated industrial populations start 90% rural. Farm households move to paid work when it pays for food, fuel, rent and the move.
+- Generated industrial populations start 40% rural, with about a third of people children. Farm households move to paid work when it pays for food, fuel, rent and the move.
 
 **Work**
 
@@ -118,7 +118,8 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 | Luxury clothes | Clothes and dye |
 | Luxury furniture | Furniture and glass |
 
-- Firms plan shifts from their orders, stock and cash.
+- Firms are built from production units, such as an oven, a colliery or a windmill, each with its own crew. They plan shifts from their orders, stock and cash.
+- Firms expand by adding units when demand outgrows them, as many as their cash can build. Each unit needs a building and machines (counted in tools) sized by its production method, and a firm runs a better method only once it has bought the machines. Not every owner wants to grow: by default 29.8% of small-business owners and 80% of industrial owners expand.
 - Firms can adopt better methods such as steam milling, the Bessemer process and power looms.
 - Scenarios can add research labs, equipment that wears out and natural resources that run down.
 

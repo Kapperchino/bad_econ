@@ -1,8 +1,9 @@
 use crate::*;
-use bad_econ_domain::food::FoodIncome;
+use bad_econ_domain::food::{FoodIncome, FoodPolicy};
 
 const BAKING_FLOUR_UNITS: u32 = 25;
 const BAKING_BREAD_UNITS: u32 = 64;
+const MAXIMUM_PORTIONS: u32 = FoodPolicy::MAXIMUM_PORTIONS;
 
 #[derive(CubeType)]
 pub(crate) struct ConvertedFood {
@@ -173,7 +174,7 @@ impl BreadDemand {
         let affordable = (salary / 5) * 4 / u64::cast_from(max(self.price, 1));
         let purchasing = max(
             max(self.minimum, portion),
-            min(affordable, u64::cast_from(portion * 10)) as u32,
+            min(affordable, u64::cast_from(portion * MAXIMUM_PORTIONS)) as u32,
         );
         config.food.rationed(
             select(

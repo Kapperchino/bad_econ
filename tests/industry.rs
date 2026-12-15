@@ -138,11 +138,11 @@ fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() ->
     assert_eq!(simulation.snapshot.transit[Good::Steel], 20);
     simulation.advance()?;
     let expected = simulation.download()?;
-    assert_eq!(expected.get(Field::Produced, 6), 12);
+    assert_eq!(expected.get(Field::Produced, 6), 6);
     assert_eq!(expected.get(Field::Iron, 6), 20);
     assert_eq!(simulation.snapshot.used[Good::Iron], 0);
-    assert_eq!(simulation.snapshot.used[Good::Steel], 4);
-    assert_eq!(simulation.snapshot.research.remaining_service, 8);
+    assert_eq!(simulation.snapshot.used[Good::Steel], 2);
+    assert_eq!(simulation.snapshot.research.remaining_service, 9);
     let mut restored = Simulation::new(scenario, support::device(64)?)?;
     restored.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
     restored.advance()?;
@@ -169,7 +169,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     config.packet_minutes = 20;
     config.firms = 8;
     let position = Position { x: 500, y: 500 };
-    let capacities = [1, 19, 20, 50, 20, 50, 20];
+    let capacities = [1, 3, 4, 9, 4, 9, 4];
     let mut inventory = Good::food([200_000, 0, 0]);
     inventory[Good::Coal] = 100_000;
     inventory[Good::Tools] = 50;
@@ -268,7 +268,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
         fuel_used(86) > 0,
         "the unfueled mill must purchase coal and run on steam"
     );
-    let rated = [2_000, 2_000, 10_000, 24_000, 32_000, 32_000];
+    let rated = [2_000, 2_000, 10_000, 24_000, 22_400, 32_000];
     for (i, kg) in rated.into_iter().enumerate() {
         let firm = 80 + i;
         assert_eq!(state.get(Field::Produced, firm), kg, "mill {i}");

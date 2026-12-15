@@ -12,29 +12,9 @@ pub fn trip_rate(config: &EconomyConfig, distance: u32) -> u32 {
     rate(config, ceildiv(distance, config.shipment_speed))
 }
 
-#[derive(CubeType)]
-pub struct FreightPayment {
-    pub account: LedgerField,
-    pub buyer_rate: u32,
-}
-
 #[cube]
-impl FreightPayment {
-    pub fn new(economy: &EconomyView<'_>, buyer: u32, distance: u32) -> Self {
-        let prepaid = !economy.actors.kind(buyer).is_household();
-        FreightPayment {
-            account: LedgerField::either(
-                prepaid,
-                LedgerField::of(economy.ledger.config, Field::DeliveryEscrow),
-                LedgerField::of(economy.ledger.config, Field::CartagePayable),
-            ),
-            buyer_rate: select(prepaid, trip_rate(economy.ledger.config, distance), 0),
-        }
-    }
-
-    pub fn fare(config: &EconomyConfig, trip: u32, route: &Route) -> u32 {
-        select(route.networked(), route.fee, trip_rate(config, trip))
-    }
+pub fn route_fare(config: &EconomyConfig, trip: u32, route: &Route) -> u32 {
+    select(route.networked(), route.fee, trip_rate(config, trip))
 }
 
 #[cube]

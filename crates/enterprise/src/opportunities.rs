@@ -8,12 +8,12 @@ use bad_econ_compute::storage::words::*;
 use bad_econ_compute::system::Members;
 use bad_econ_domain::GoodAccount;
 use bad_econ_domain::{
-    Field, Good, MillModel, Scenario, State, StoreNetwork, Technique,
+    Field, Good, MillModel, Scenario, State, StoreNetwork, Technique, UnitSizing,
     enterprise::{EnterpriseModel, EnterpriseState, MerchantSite},
     food::FlourMill,
-    industry::Recipe,
+    industry::{Plant, Recipe},
 };
-use bad_econ_world::configuration::{EconomyConfig, MarketTables};
+use bad_econ_world::configuration::{EconomyConfig, HomeProduction, MarketTables};
 use bad_econ_world::field::LedgerField;
 use bad_econ_world::policy::REVIEW_DAYS;
 use bad_econ_world::registry::request::{KernelRequest, RequestKind, RequestWord};
@@ -34,9 +34,21 @@ pub(crate) struct EntryPlan {
     pub second_cost: u64,
     pub mill_steam_access: u64,
     pub margin: u64,
+    pub crew: u32,
 }
 
 impl EntryPlan {
+    fn crew(scenario: &Scenario, model: EnterpriseModel, good: Good) -> u32 {
+        let config = scenario.config();
+        match (config.unit_sizing(), model, good, config.mill_model()) {
+            (UnitSizing::Crews, EnterpriseModel::Producer, Good::Flour, MillModel::Historical) => {
+                FlourMill::TraditionalWindmill.crew()
+            }
+            (UnitSizing::Crews, model, good, _) => model.unit_crew(good).max(1),
+            (UnitSizing::Establishments, ..) => 1,
+        }
+    }
+
     pub fn new(
         state: &State,
         scenario: &Scenario,
@@ -83,6 +95,7 @@ impl EntryPlan {
             first_cost: state.get(Field::ReplacementCost, owner),
             second_cost: 0,
             margin: 0,
+            crew: Self::crew(scenario, EnterpriseModel::Producer, good),
         })
     }
 
@@ -163,6 +176,7 @@ impl EntryPlan {
                 }
             },
             first_cost,
+            crew: Self::crew(scenario, model, good),
             second_cost: state.get(Field::SecondInputCost, owner),
             mill_steam_access: match (model, good) {
                 (EnterpriseModel::Producer, Good::Flour) => {
@@ -319,6 +333,24 @@ pub(super) fn prepare_quotes(
 }
 
 #[cube]
+fn founding_cost(tables: &MarketTables, config: &EconomyConfig, crew: u32) -> Ticks {
+    let staffed = match comptime!(config.units) {
+        UnitSizing::Crews => crew,
+        UnitSizing::Establishments => u32::new(1),
+    };
+    let tools = select(
+        comptime!(config.home_production == HomeProduction::Available),
+        staffed * comptime!(Plant::HANDICRAFT.tools),
+        0,
+    );
+    plus(
+        bad_econ_world::firms::cost(tables, staffed * comptime!(Plant::HANDICRAFT.building_work)),
+        bad_econ_world::firms::tools_cost(tables, tools),
+    )
+    .value
+}
+
+#[cube]
 pub(crate) fn discover(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
@@ -332,10 +364,6 @@ pub(crate) fn discover(
     let members = crate::founder_shares(&*economy, owner);
     let investment = divide(divide(cash, members), 2);
     let wage = config.starting_wage;
-    let construction = bad_econ_world::firms::cost(
-        tables,
-        comptime!(bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT),
-    );
     let mut selected = 0;
     let mut best = zero();
     let mut first_cost = 0;
@@ -385,9 +413,15 @@ pub(crate) fn discover(
                     let unserved = positive(economy.ledger.value(Field::Demand, source), supply);
                     let revenue = times(minimum(unserved, ticks(output, 0)), price).value;
                     let margin = minus(revenue, minimum(revenue, cost));
+                    let crew = select(
+                        kind == good_word(Good::Flour)
+                            && comptime!(config.mills == MillModel::Historical),
+                        comptime!(FlourMill::TraditionalWindmill.crew()),
+                        bad_econ_world::firms::unit_crew(&economy.ledger, source),
+                    );
                     let needed = plus(
                         times(cost, config.coverage + config.ring).value,
-                        construction,
+                        founding_cost(tables, config, crew),
                     )
                     .value;
                     if lt(best, margin) && !lt(investment, needed) {
@@ -443,10 +477,15 @@ pub(crate) fn discover(
                 )
                 .value;
                 let margin = minus(revenue, minimum(revenue, cost));
+                let crew = select(
+                    producer,
+                    comptime!(EnterpriseModel::DISTRIBUTOR_CREW),
+                    comptime!(EnterpriseModel::STORE_CREW),
+                );
                 let required = plus(
                     plus(
                         times32(24 * price, 3 + config.ring),
-                        plus(times32(60, wage), construction).value,
+                        plus(times32(60, wage), founding_cost(tables, config, crew)).value,
                     )
                     .value,
                     times32(config.firm_rent, 3 + config.ring),
