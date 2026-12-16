@@ -30,7 +30,9 @@ impl Technique {
             .contains(&units)
             .then_some(Self {
                 labor_minutes: 0,
-                input_ticks: 1,
+                input_ticks: crate::property::yearly_repairs(
+                    crate::property::CONSTRUCTION_WORK_PER_PLOT,
+                ),
                 output_ticks: units,
             })
             .context("housing requires one to one hundred units per plot")
@@ -205,7 +207,8 @@ impl Population {
                     _ => (1..=10_000).contains(&actor.capacity),
                 }
                 && (1..=10_000).contains(&actor.wage)
-                && (config.minimum_price.get()..=config.maximum_price).contains(&actor.price)
+                && (config.minimum_price.get()..=crate::arithmetic::PRICE_LIMIT)
+                    .contains(&actor.price)
                 && actor.technique.labor_minutes <= config.work_cap
                 && actor.technique.for_good(actor.good).is_ok()
                 && input

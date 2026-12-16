@@ -464,7 +464,7 @@ pub(crate) mod tests {
                 let (status, price, stock, demand) = match (good, builders) {
                     (Good::Bread, _) => (
                         EnterpriseState::Operating,
-                        u64::from(scenario.config().maximum_price),
+                        u64::from(bad_econ_domain::arithmetic::PRICE_LIMIT),
                         0,
                         supply + 1_000_000,
                     ),
@@ -547,7 +547,7 @@ pub(crate) mod tests {
                         initial.set(
                             Field::Price,
                             firm,
-                            u64::from(scenario.config().maximum_price),
+                            u64::from(bad_econ_domain::arithmetic::PRICE_LIMIT),
                         );
                         initial.set(Field::Bread, firm, 0);
                         let supply = u64::from(initial.actors.at(firm).capacity)

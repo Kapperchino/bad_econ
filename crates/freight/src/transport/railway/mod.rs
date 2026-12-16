@@ -34,7 +34,7 @@ pub mod regional;
 pub mod routing;
 
 use layout::*;
-use operations::{close, dormant_demand, infrastructure, record_use};
+use operations::{close, dormant_demand, fuel_burned, infrastructure, record_use};
 use rail_network::RouteSweep;
 use regional::RegionalCapacity;
 

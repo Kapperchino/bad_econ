@@ -65,9 +65,9 @@ impl LocalNeeds {
         let firms = sites.firms();
         let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
         let mut needs = LocalNeeds {
-            bread: config.maximum_price + 1,
-            coal: 2 * config.maximum_price + 1,
-            wood: config.maximum_price + 1,
+            bread: comptime!(PRICE_LIMIT) + 1,
+            coal: 2 * comptime!(PRICE_LIMIT) + 1,
+            wood: comptime!(PRICE_LIMIT) + 1,
         };
         for sample in 0..samples {
             let offset = sample_offset(sample, length, samples);
@@ -175,8 +175,8 @@ impl Mover {
         Relocation {
             daily,
             budget: plus(times(daily, days).value, ticks(fee, 0)).value,
-            supplied: needs.bread <= config.maximum_price
-                && (self.heat == 0 || min(needs.coal, needs.wood) <= config.maximum_price),
+            supplied: needs.bread <= comptime!(PRICE_LIMIT)
+                && (self.heat == 0 || min(needs.coal, needs.wood) <= comptime!(PRICE_LIMIT)),
         }
     }
 

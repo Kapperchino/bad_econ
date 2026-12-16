@@ -217,6 +217,7 @@ pub fn build_with_stations(
                     .quantities()
                     .into_iter()
                     .chain(config.maintenance.quantities())
+                    .chain([config.fuel])
                     .collect::<Vec<_>>(),
             ),
             routes: tables.routes,

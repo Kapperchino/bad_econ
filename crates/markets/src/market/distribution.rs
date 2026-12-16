@@ -268,8 +268,8 @@ impl RetailTerms {
         );
         let booked = ledger.number_at(pricing::cost_field(config, self.output, good), self.firm);
         let supply = select(booked > 0, booked, tables.opening_price(good - 1));
-        let handling = minimum(self.handling, ticks(config.maximum_price, 0)).extract(LOW_WORD);
-        max(rival, min(supply + handling, config.maximum_price))
+        let handling = minimum(self.handling, ticks(comptime!(PRICE_LIMIT), 0)).extract(LOW_WORD);
+        max(rival, min(supply + handling, comptime!(PRICE_LIMIT)))
     }
 
     fn reprice(
@@ -297,7 +297,7 @@ impl RetailTerms {
         );
         let bounded = min(
             max(next, u64::cast_from(config.minimum_price)),
-            u64::cast_from(config.maximum_price),
+            u64::cast_from(comptime!(PRICE_LIMIT)),
         );
         ledger.set_number_at(
             field,
@@ -497,7 +497,8 @@ pub fn close(
                     LedgerField::retail(config, good, comptime!(RetailAccount::Cost)),
                     firm,
                 ),
-                handling: minimum(terms.handling, ticks(config.maximum_price, 0)).extract(LOW_WORD),
+                handling: minimum(terms.handling, ticks(comptime!(PRICE_LIMIT), 0))
+                    .extract(LOW_WORD),
                 review: market::positions::reviewing(firm, good, day),
                 dormant: market::positions::dormant(config, good),
                 day,
@@ -559,5 +560,4 @@ pub fn close(
         firm,
         plus(wanted, primary).record(control),
     );
-    property::premises::maintain(economy, control, firm);
 }

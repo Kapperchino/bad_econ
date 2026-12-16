@@ -194,19 +194,6 @@ impl FirmPricing {
         cost
     }
 
-    pub fn builder_index(&self, tables: &MarketTables, ledger: &Ledger<'_>) -> u32 {
-        let response = ledger.config.price_response;
-        let offered = ledger.value(Field::FinishedToday, self.firm);
-        let idle = positive(offered, ledger.value(Field::Sales, self.firm));
-        let slack = fraction_index(idle, maximum(offered, ticks(1, 0))) * response / POLICY_SCALE;
-        let shortage = tables.construction_shortage() * response / POLICY_SCALE;
-        select(
-            equal(idle, zero()),
-            PRICE_INDEX_LIMIT + shortage,
-            PRICE_INDEX_LIMIT - slack,
-        )
-    }
-
     pub(crate) fn covers_batch(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
         let firm = self.firm;
         let revenue = times32(
@@ -250,11 +237,7 @@ impl FirmPricing {
                 code_word::<QuoteRule>(QuoteRule::Market),
             )
         };
-        Code::<QuoteRule>::load(select(
-            self.good == good_word(Good::Construction),
-            code_word::<QuoteRule>(QuoteRule::Market),
-            rule,
-        ))
+        Code::<QuoteRule>::load(rule)
     }
 
     fn response(
@@ -290,7 +273,7 @@ impl FirmPricing {
             let output = max(ledger.number(Field::OutputTicks, firm), 1);
             let quote = minimum(
                 divide(plus(target, ticks(output - 1, 0)).record(control), output),
-                ticks(config.maximum_price, 0),
+                ticks(comptime!(PRICE_LIMIT), 0),
             );
             let price = max(ledger.number(Field::Price, firm), 1);
             let next = plus(

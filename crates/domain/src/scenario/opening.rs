@@ -6,7 +6,9 @@ use crate::{
     codes::WordCode,
     company, employment, enterprise, industry, landlords,
     position::PositionState,
-    prices, storage, supply,
+    prices, railway,
+    service::Service,
+    storage, supply,
 };
 use anyhow::{Context, Result};
 
@@ -41,7 +43,7 @@ impl<'a> Opening<'a> {
             Self::open_unit_crews,
             Self::open_plants,
             Self::open_input_costs,
-            Self::open_builder_prices,
+            Self::open_service_prices,
             Self::open_land_access,
             Self::open_demography,
             Self::open_workplaces,
@@ -328,49 +330,66 @@ impl<'a> Opening<'a> {
         Ok(state)
     }
 
-    fn open_builder_prices(&self, mut state: State) -> Result<State> {
+    fn open_service_prices(&self, mut state: State) -> Result<State> {
         let firms = self.scenario.population_rows()..self.scenario.actors();
         let offers = prices::OpeningOffers::new(&state, self.config, firms.clone());
         let generated = self.config.population.is_none();
-        let builders = firms
+        let providers = firms
+            .filter(|_| generated)
             .filter(|&firm| {
-                generated
-                    && state.actors.kind(firm) == ActorKind::Firm(Good::Construction)
-                    && enterprise::EnterpriseModel::at(&state, firm)
-                        == enterprise::EnterpriseModel::Producer
+                enterprise::EnterpriseModel::at(&state, firm)
+                    == enterprise::EnterpriseModel::Producer
+            })
+            .filter_map(|firm| {
+                state
+                    .actors
+                    .kind(firm)
+                    .good()
+                    .and_then(Service::of)
+                    .map(|service| (firm, service))
             })
             .collect::<Vec<_>>();
-        for builder in builders {
-            let position = state.actors.at(builder).position;
-            let costs = [
-                (Field::FirstInputCost, Field::FirstInput),
-                (Field::SecondInputCost, Field::SecondInput),
-            ]
-            .into_iter()
-            .map(|(field, input)| {
-                Ok(Good::optional(state.get(input, builder))?.map(|good| {
-                    let cost = offers
-                        .delivered(position, good)
-                        .unwrap_or(state.get(field, builder));
-                    (field, cost)
-                }))
-            })
-            .collect::<Result<Vec<_>>>()?;
-            costs
-                .iter()
-                .flatten()
-                .for_each(|&(field, cost)| state.set(field, builder, cost));
-            let inputs = costs.iter().flatten().map(|&(_, cost)| cost).sum::<u64>();
-            let labor = u64::from(self.config.wage) * state.get(Field::LaborMinutes, builder);
-            let batch = labor + state.get(Field::InputTicks, builder) * inputs;
+        for (provider, service) in providers {
+            let position = state.actors.at(provider).position;
+            let materials = match service {
+                Service::Construction => {
+                    let costs = [
+                        (Field::FirstInputCost, Field::FirstInput),
+                        (Field::SecondInputCost, Field::SecondInput),
+                    ]
+                    .into_iter()
+                    .map(|(field, input)| {
+                        Ok(Good::optional(state.get(input, provider))?.map(|good| {
+                            let cost = offers
+                                .delivered(position, good)
+                                .unwrap_or(state.get(field, provider));
+                            (field, cost)
+                        }))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                    costs
+                        .iter()
+                        .flatten()
+                        .for_each(|&(field, cost)| state.set(field, provider, cost));
+                    state.get(Field::InputTicks, provider)
+                        * costs.iter().flatten().map(|&(_, cost)| cost).sum::<u64>()
+                }
+                Service::Haulage => {
+                    u64::from(railway::CART_FEED_PER_SHIFT)
+                        * offers
+                            .delivered(position, Good::Grain)
+                            .unwrap_or_else(|| u64::from(self.scenario.initial_price(Good::Grain)))
+                }
+            };
+            let labor = u64::from(self.config.wage) * state.get(Field::LaborMinutes, provider);
             state.set(
                 Field::Price,
-                builder,
-                batch
-                    .div_ceil(state.get(Field::OutputTicks, builder).max(1))
+                provider,
+                (labor + materials)
+                    .div_ceil(state.get(Field::OutputTicks, provider).max(1))
                     .clamp(
                         u64::from(self.config.minimum_price.get()),
-                        u64::from(self.config.maximum_price),
+                        u64::from(crate::arithmetic::PRICE_LIMIT),
                     ),
             );
         }
@@ -494,6 +513,11 @@ impl<'a> Opening<'a> {
                 state.get(Field::WorkersPerPlot, firm),
             );
             state.set(Field::PremisesRent, firm, units.rent(daily));
+            state.set(
+                Field::MaintenanceDays,
+                firm,
+                crate::property::first_repair_day(firm),
+            );
             if let (true, ActorKind::Firm(good)) = (
                 enterprise::EnterpriseModel::at(&state, firm).is_merchant(),
                 state.actors.kind(firm),
@@ -507,11 +531,6 @@ impl<'a> Opening<'a> {
                     .max(planned)
                     .space_per_unit(units);
                 state.set(Field::StorageSpace, firm, space);
-                state.set(
-                    Field::MaintenanceDays,
-                    firm,
-                    1 + firm as u64 % u64::from(storage::UPKEEP_CYCLE_DAYS),
-                );
             }
         }
         Ok(state)

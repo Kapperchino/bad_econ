@@ -129,11 +129,12 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - Buyers compare nearby sellers by delivered price. Sellers move their prices with stock and orders. Stores and distributors price by what sells, with no markup on what they paid: they raise prices when orders go unfilled, cut them when stock piles up, and never pay more for stock than their own selling price minus handling.
 - Warehouses and shops hold a limited amount, sized from their opening stock plus 25% spare, with bulky goods such as grain and wood taking more room than tools or iron. Merchants build more space one unit at a time when they run out, and pay yearly repairs on their buildings.
 - Firms remember good suppliers. Brokers connect buyers with distant suppliers for a commission.
-- Goods travel by road cart. Railway companies run the carts, hiring more crews when freight is left waiting, and households with spare time carry what remains. Railways also lay track and carry freight when rail is faster and cheaper.
+- Goods travel by road cart, about a ton a day's journey per carter, and each cart's horse eats 7 kg of grain a working day. Railway companies run the carts and set their own fares, hiring more crews when freight is left waiting, and households with spare time and spare grain carry what remains. Railways also lay track and carry freight when rail is faster and cheaper.
 
 **Property, ownership and finance**
 
-- Landlords rent out homes, opening with 47 empty homes per 1,000 occupied as in the 1851 census. Households can fall behind on rent or lose their home. Construction firms build housing and business expansions, pricing their work by supply and demand alone. Firms and landlords value construction at the going price.
+- Landlords rent out homes, opening with 47 empty homes per 1,000 occupied as in the 1851 census. Households can fall behind on rent or lose their home. Construction firms build housing and business expansions. A unit of construction is a builder's day, buildings take as many builder-days as they did around 1850, and every building needs yearly repairs.
+- Construction and carting are labor services that work the same way: providers raise their price when they turn work away and cut it when work goes idle, and clients value each service at its going price.
 - Households start firms, own shares and receive a share of each day's profit as dividends. Households with spare cash, mostly firm owners, buy luxury clothes and furniture. Firms grow, go dormant and close. Every firm pays rent for each building unit it occupies.
 - Estates pass to children or neighbours. Companies can buy other companies.
 - Scenarios can add banks, loans with interest, and a support fund for poor households.

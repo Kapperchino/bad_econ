@@ -6,7 +6,7 @@ use bad_econ_domain::{
     demography::PersonIdentity,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     industry::Plant,
-    property::{AssignedRegion, ProjectStatus, PropertyUse},
+    property::{AssignedRegion, ProjectStatus, PropertyUse, REPAIR_CYCLE_DAYS},
     storage,
 };
 use bad_econ_world::registry::HouseholdFormation;
@@ -151,6 +151,7 @@ fn open_enterprise(
     let units = storage::BuildingUnits::of(entry.crew, entry.crew.into());
     let daily_rent = scenario.config().rent.map_or(0, |rent| rent.firm_daily);
     state.set(Field::PremisesRent, firm, units.rent(daily_rent));
+    state.set(Field::MaintenanceDays, firm, REPAIR_CYCLE_DAYS.into());
     if entry.model != EnterpriseModel::Producer {
         let coverage = 3;
         let stocked = u64::from(entry.recipe.technique.output_ticks)
@@ -162,11 +163,6 @@ fn open_enterprise(
             Field::StorageSpace,
             firm,
             storage::Warehouse::stocking(entry.good, stocked).space_per_unit(units),
-        );
-        state.set(
-            Field::MaintenanceDays,
-            firm,
-            storage::UPKEEP_CYCLE_DAYS.into(),
         );
     }
     state.retain_basic_recipe(firm);

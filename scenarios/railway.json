@@ -13,7 +13,6 @@
   "household_need": 1,
   "households": 8,
   "map_size": 1000,
-  "maximum_price": 10000,
   "minimum_price": 1,
   "packet_minutes": 360,
   "packet_output": 3,
@@ -49,10 +48,10 @@
       "locomotives": 5
     },
     "maintenance": {
-      "coal": 100,
       "steel": 20,
       "locomotives": 2
     },
+    "fuel": 9,
     "companies": [
       {
         "firm": 11,

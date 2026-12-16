@@ -165,7 +165,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 comptime!(SearchLanes::Single),
             )
             .quote(tables, control, economy, household, good, comptime!(quotes));
-            let price = select(quote > 0, quote, config.maximum_price);
+            let price = select(quote > 0, quote, comptime!(PRICE_LIMIT));
             let interval = config.market_table.get(good - 1);
             let allowance = times(
                 divide_fixed(budget, 180u32),

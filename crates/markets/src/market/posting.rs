@@ -443,7 +443,7 @@ impl Receipt {
             self.units = plus(self.units, quantity).record(control);
             self.paid = plus(self.paid, times32(units, price)).record(control);
             self.escrow =
-                plus(self.escrow, times32(units, cartage::rate(config, days))).record(control);
+                plus(self.escrow, times32(units, cartage::deposit(config, days))).record(control);
             self.road = plus(self.road, select(days > 0, quantity, zero())).record(control);
         }
     }

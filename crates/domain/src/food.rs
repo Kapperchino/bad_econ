@@ -289,6 +289,11 @@ pub(super) fn technique(config: &ScenarioConfig, good: Good) -> Technique {
             output_ticks: 64,
             ..base
         },
+        (_, Good::Construction) => Technique {
+            input_ticks: 1,
+            output_ticks: 1,
+            ..base
+        },
         _ => base,
     }
 }

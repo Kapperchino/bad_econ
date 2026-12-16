@@ -8,7 +8,18 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const CONSTRUCTION_WORK_PER_PLOT: u32 = 20;
+pub const CONSTRUCTION_WORK_PER_PLOT: u32 = 263;
+pub const REPAIR_CYCLE_DAYS: u32 = 365;
+pub const REPAIRS_PER_MILLE: u32 = 15;
+pub const BUILDERS_PER_MILLION_PEOPLE: u64 = 24_190;
+
+pub const fn yearly_repairs(work: u32) -> u32 {
+    (work * REPAIRS_PER_MILLE).div_ceil(1000)
+}
+
+pub fn first_repair_day(site: usize) -> u64 {
+    1 + site as u64 % u64::from(REPAIR_CYCLE_DAYS)
+}
 
 word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

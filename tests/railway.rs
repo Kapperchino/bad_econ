@@ -29,11 +29,11 @@ fn network() -> Result<ScenarioConfig> {
             steel: 6,
             locomotives: 2,
         },
-        maintenance: RailMaterials {
-            coal: MAINTENANCE_TRACK_UNITS,
+        maintenance: RailUpkeep {
             steel: MAINTENANCE_TRACK_UNITS,
             locomotives: MAINTENANCE_TRACK_UNITS,
         },
+        fuel: FUEL_UNITS,
         companies: vec![
             RailwayCompany {
                 firm: Identity(11),

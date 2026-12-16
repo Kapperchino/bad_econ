@@ -498,7 +498,7 @@ fn requests(
 }
 
 pub fn propose(host: &EconomyHost<'_>, spatial: &CubeTensor, records: RecordBuffers<'_>) {
-    bad_econ_markets::market::construction::refresh(host);
+    bad_econ_markets::market::services::refresh(host);
     let device = host.device();
     let config = host.config();
     let elements = records.requests.meta.num_elements();

@@ -103,7 +103,7 @@ impl StartingPrices {
             .div_ceil(units * 1000)
             .clamp(
                 u64::from(config.minimum_price.get()),
-                u64::from(config.maximum_price),
+                u64::from(crate::arithmetic::PRICE_LIMIT),
             ) as u32
     }
 
@@ -198,8 +198,8 @@ fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 
                 .sum::<u64>();
             ((labor + inputs) * cycle.work_days * 5)
                 .div_ceil(u64::from(technique.output_ticks) * cycle.output_days * 4)
-                .min(u64::from(config.maximum_price)) as u32
+                .min(u64::from(crate::arithmetic::PRICE_LIMIT)) as u32
         }
     }
-    .clamp(config.minimum_price.get(), config.maximum_price)
+    .clamp(config.minimum_price.get(), crate::arithmetic::PRICE_LIMIT)
 }

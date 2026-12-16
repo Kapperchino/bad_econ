@@ -6,14 +6,14 @@ use bad_econ_compute::{
 use bad_econ_core::{
     schedule::{Gating, Schedule, tiled},
     system,
-    system::{Config, Constant, Res},
+    system::{Config, Constant},
 };
 use bad_econ_domain::{
-    landlords::{EXPANSION_OCCUPANCY_PERCENT, MAINTENANCE_DAYS},
-    property::CONSTRUCTION_WORK_PER_PLOT,
+    landlords::EXPANSION_OCCUPANCY_PERCENT,
+    property::{CONSTRUCTION_WORK_PER_PLOT, REPAIR_CYCLE_DAYS},
 };
 use bad_econ_world::{
-    configuration::{Configuration, MarketTables},
+    configuration::Configuration,
     host::{Books, Control},
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, actor},
@@ -82,7 +82,6 @@ fn open_rentals(books: Books, mut control: Control, members: Members) {
 )]
 fn allocate_rentals(
     books: Books,
-    tables: Res<MarketTables>,
     mut control: Control,
     scan: Config<RentalScan>,
     members: Members,
@@ -90,7 +89,6 @@ fn allocate_rentals(
     if members.group < books.config.rental_businesses {
         let mut economy = EconomyView::of(&books);
         RentalGroup::new(&books.config, members.group).allocate(
-            tables.get(),
             &mut control.words,
             &mut economy,
             comptime!(scan.value.mode),
@@ -134,11 +132,10 @@ fn allocate_rentals(
         Actor::unfilled
     )
 )]
-fn settle_rentals(books: Books, tables: Res<MarketTables>, mut control: Control, members: Members) {
+fn settle_rentals(books: Books, mut control: Control, members: Members) {
     if members.group < books.config.rental_businesses {
         let mut economy = EconomyView::of(&books);
         RentalGroup::new(&books.config, members.group).settle(
-            tables.get(),
             &mut control.words,
             &mut economy,
             &members,
@@ -221,13 +218,12 @@ fn maintenance(ledger: &Ledger<'_>, firm: u32) -> Ticks {
 }
 
 #[cube]
-fn upkeep_cost(
-    tables: &MarketTables,
-    ledger: &Ledger<'_>,
-    control: &mut [u32],
-    firm: u32,
-) -> Ticks {
-    times(maintenance(ledger, firm), firms::construction_price(tables)).record(control)
+fn upkeep_cost(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
+    times(
+        maintenance(ledger, firm),
+        firms::construction_price(ledger.config),
+    )
+    .record(control)
 }
 
 #[cube]
@@ -260,7 +256,7 @@ pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32) 
         ledger.increase(control, Field::MaintenanceWork, firm, work);
     }
     if maintenance_expired(&*ledger, firm) && equal(work, due) {
-        ledger.set_number(Field::MaintenanceDays, firm, MAINTENANCE_DAYS);
+        ledger.set_number(Field::MaintenanceDays, firm, REPAIR_CYCLE_DAYS);
         ledger.set(Field::MaintenanceWork, firm, zero());
     }
 }
@@ -335,7 +331,6 @@ impl RentalGroup {
 
     fn allocate(
         &self,
-        tables: &MarketTables,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
         #[comptime] scan: parallel::ScanMode,
@@ -374,41 +369,30 @@ impl RentalGroup {
         if members.unit == 0 {
             let occupied = minimum(supply, ticks(households, 0));
             economy.ledger.set(Field::Sales, firm, occupied);
-            self.post_rent(
-                tables,
-                control,
-                &mut economy.ledger,
-                occupied.extract(LOW_WORD),
-            );
+            self.post_rent(control, &mut economy.ledger, occupied.extract(LOW_WORD));
             economy
                 .ledger
                 .use_input(control, good_word(Good::Housing), firm, supply, occupied);
         }
     }
 
-    fn post_rent(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        ledger: &mut Ledger<'_>,
-        units: u32,
-    ) {
+    fn post_rent(&self, control: &mut [u32], ledger: &mut Ledger<'_>, units: u32) {
         let firm = self.firm;
         let config = ledger.config;
         let mut quote = config.household_rent;
         if units > 0 && quote > 0 {
-            let cycle = upkeep_cost(tables, &*ledger, control, firm);
-            let daily = CheckedTicks::ceiling_ratio(cycle, 1, MAINTENANCE_DAYS).record(control);
+            let cycle = upkeep_cost(&*ledger, control, firm);
+            let daily = CheckedTicks::ceiling_ratio(cycle, 1, REPAIR_CYCLE_DAYS).record(control);
             let unfunded = positive(cycle, ledger.value(Field::Cash, firm));
             let to_collect = minimum(daily, unfunded);
             let per_unit = CheckedTicks::ceiling_ratio(to_collect, 1, units).record(control);
-            let bounded = minimum(per_unit, ticks(config.maximum_price, 0));
+            let bounded = minimum(per_unit, ticks(comptime!(PRICE_LIMIT), 0));
             quote = max(quote, bounded.extract(LOW_WORD));
         }
         ledger.set_number(
             Field::Price,
             firm,
-            min(max(quote, config.minimum_price), config.maximum_price),
+            min(max(quote, config.minimum_price), comptime!(PRICE_LIMIT)),
         );
     }
 
@@ -449,26 +433,14 @@ impl RentalGroup {
         }
     }
 
-    pub fn settle(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &mut EconomyView<'_>,
-        members: &Members,
-    ) {
+    pub fn settle(&self, control: &mut [u32], economy: &mut EconomyView<'_>, members: &Members) {
         let collected = self.receipts(control, economy, members);
         if members.unit == 0 {
-            self.close(tables, control, economy, collected);
+            self.close(control, economy, collected);
         }
     }
 
-    fn close(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &mut EconomyView<'_>,
-        collected: RentalReceipts,
-    ) {
+    fn close(&self, control: &mut [u32], economy: &mut EconomyView<'_>, collected: RentalReceipts) {
         let firm = self.firm;
         economy
             .ledger
@@ -494,8 +466,8 @@ impl RentalGroup {
             firm,
             collected.households - min(collected.households, collected.served),
         );
-        let upkeep = upkeep_cost(tables, &economy.ledger, control, firm);
-        self.develop(tables, economy, collected.households, upkeep);
+        let upkeep = upkeep_cost(&economy.ledger, control, firm);
+        self.develop(economy, collected.households, upkeep);
         let project = ticks(
             crate::firms::construction_commitment(&economy.ledger, firm),
             0,
@@ -508,7 +480,7 @@ impl RentalGroup {
         );
         let reserve = plus(
             upkeep,
-            times(planned, firms::construction_price(tables)).record(control),
+            times(planned, firms::construction_price(economy.ledger.config)).record(control),
         )
         .record(control);
         economy.ledger.set(Field::OperatingReserve, firm, reserve);
@@ -521,20 +493,14 @@ impl RentalGroup {
         )
     }
 
-    fn develop(
-        &self,
-        tables: &MarketTables,
-        economy: &mut EconomyView<'_>,
-        demand: u32,
-        upkeep: Ticks,
-    ) {
+    fn develop(&self, economy: &mut EconomyView<'_>, demand: u32, upkeep: Ticks) {
         let firm = self.firm;
         let config = economy.ledger.config;
         let site = property::PropertySite::new(firm);
         let ready = !site.has_construction_project(&economy.ledger);
         let cost = times32(
             CONSTRUCTION_WORK_PER_PLOT,
-            firms::construction_price(tables),
+            firms::construction_price(config),
         );
         let available = positive(economy.ledger.value(Field::Cash, firm), upkeep);
         let owner = economy.actors.owner(firm);
@@ -585,21 +551,17 @@ mod tests {
         host.run_tiled(open_rentals, per_business(device, config));
         host.launch_stage(StageLaunch {
             systems: &[host.core().instance(allocate_rentals)],
-            configs: vec![
-                ConfigId::argument::<RentalScan>(RentalScanLaunch {
-                    mode: parallel::ScanMode::new(device),
-                }),
-                ConfigId::argument::<MarketTables>(config.tables()),
-            ],
+            configs: vec![ConfigId::argument::<RentalScan>(RentalScanLaunch {
+                mode: parallel::ScanMode::new(device),
+            })],
             tiling: StageTiling::Stated(group_per_business(device, config)),
         });
     }
 
     fn collect_rents(host: &EconomyHost<'_>) {
-        host.supply::<_, MarketTables>(
+        host.run_tiled(
             settle_rentals,
             group_per_business(host.device(), host.config()),
-            host.config().tables(),
         );
     }
 

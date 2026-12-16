@@ -19,6 +19,7 @@ pub mod recovery;
 pub mod regions;
 pub mod registry;
 pub mod scratch;
+pub mod service;
 pub mod shape;
 pub mod spatial;
 pub mod state;

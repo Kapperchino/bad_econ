@@ -1,0 +1,74 @@
+use crate::configuration::SERVICE_QUOTES_START;
+use crate::firms::PriceQuote;
+use crate::*;
+pub use bad_econ_domain::service::Service;
+
+pub const fn quote_word(service: Service) -> usize {
+    SERVICE_QUOTES_START + service as usize
+}
+
+#[cube]
+fn quote_index(#[comptime] service: Service) -> u32 {
+    comptime!(quote_word(service) as u32)
+}
+
+#[cube]
+pub fn going_price(config: &EconomyConfig, #[comptime] service: Service) -> u32 {
+    config.market_table.get(quote_index(service))
+}
+
+#[cube]
+pub fn post_going_price(table: &mut Words, #[comptime] service: Service, price: u32) {
+    table.set(quote_index(service), price);
+}
+
+#[derive(CubeType)]
+pub struct ServiceBook {
+    pub offered: Ticks,
+    pub served: Ticks,
+    pub turned_away: Ticks,
+}
+
+#[cube]
+impl ServiceBook {
+    pub fn new(offered: Ticks, served: Ticks, turned_away: Ticks) -> Self {
+        ServiceBook {
+            offered,
+            served,
+            turned_away,
+        }
+    }
+
+    pub fn requested(&self, control: &mut [u32]) -> Ticks {
+        plus(self.served, self.turned_away).record(control)
+    }
+
+    pub fn price_index(&self, response: u32) -> u32 {
+        let requested = plus(self.served, self.turned_away).value;
+        let idle = positive(self.offered, self.served);
+        let shortage = fraction_index(self.turned_away, maximum(requested, ticks(1, 0))) * response
+            / POLICY_SCALE;
+        let slack =
+            fraction_index(idle, maximum(self.offered, ticks(1, 0))) * response / POLICY_SCALE;
+        select(
+            equal(self.turned_away, zero()),
+            PRICE_INDEX_LIMIT - slack,
+            PRICE_INDEX_LIMIT + shortage,
+        )
+    }
+
+    pub fn reprice(
+        &self,
+        tables: &MarketTables,
+        ledger: &mut Ledger<'_>,
+        control: &mut [u32],
+        provider: u32,
+    ) {
+        let index = self.price_index(ledger.config.price_response);
+        PriceQuote::load(&*ledger, provider).adjust(
+            ledger,
+            control,
+            tables.price_table[index as usize],
+        );
+    }
+}

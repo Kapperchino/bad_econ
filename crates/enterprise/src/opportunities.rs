@@ -9,6 +9,7 @@ use bad_econ_compute::system::Members;
 use bad_econ_domain::GoodAccount;
 use bad_econ_domain::{
     Field, Good, MillModel, Scenario, State, StoreNetwork, Technique, UnitSizing,
+    arithmetic::PRICE_LIMIT,
     enterprise::{EnterpriseModel, EnterpriseState, MerchantSite},
     food::FlourMill,
     industry::{Plant, Recipe},
@@ -202,7 +203,7 @@ impl EntryPlan {
             && state.get(Field::Cash, owner) >= u64::from(ENTRY_CAPITAL)
             && state.get(Field::RentArrears, owner) == 0
             && self.landowner_site(state, scenario)
-            && (u64::from(config.minimum_price.get())..=u64::from(config.maximum_price))
+            && (u64::from(config.minimum_price.get())..=u64::from(PRICE_LIMIT))
                 .contains(&self.price)
         {
             true => Ok(self),
@@ -344,7 +345,7 @@ fn founding_cost(tables: &MarketTables, config: &EconomyConfig, crew: u32) -> Ti
         0,
     );
     plus(
-        bad_econ_world::firms::cost(tables, staffed * comptime!(Plant::HANDICRAFT.building_work)),
+        bad_econ_world::firms::cost(config, staffed * comptime!(Plant::HANDICRAFT.building_work)),
         bad_econ_world::firms::tools_cost(tables, tools),
     )
     .value
@@ -491,7 +492,8 @@ pub(crate) fn discover(
                     times32(config.firm_rent, 3 + config.ring),
                 )
                 .value;
-                if lt(best, margin) && !lt(investment, required) && quote <= config.maximum_price {
+                if lt(best, margin) && !lt(investment, required) && quote <= comptime!(PRICE_LIMIT)
+                {
                     selected = select(
                         producer,
                         KernelRequest::bare(RequestKind::DistributorEntry).bits(),

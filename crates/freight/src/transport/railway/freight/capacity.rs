@@ -684,6 +684,12 @@ impl<'a> AccountSettlement<'a> {
             let stock = ledger.value(Field::Railway, id);
             ledger.set(Field::Railway, id, minus(stock, sold));
             ledger.increase(&mut self.control, Field::Sales, id, sold);
+            if !equal(sold, zero()) {
+                let coal = good_word(Good::Coal);
+                let fuel = ledger.good_value(GoodAccount::Inventory, coal, id);
+                let burned = minimum(fuel_burned(self.config, sold), fuel);
+                ledger.use_input(&mut self.control, coal, id, fuel, burned);
+            }
         }
     }
 }

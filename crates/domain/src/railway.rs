@@ -8,10 +8,25 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_CREW_CAPACITY: u32 = 32;
 pub const MAXIMUM_CREW_CAPACITY: u32 = 10_000;
-pub const CART_MINUTES_PER_UNIT_DAY: u32 = 2;
-pub const CART_BILLABLE_MINUTES_PER_UNIT_DAY: u32 = 3;
+pub const CART_LOAD_UNITS: u32 = 1_000;
+pub const CART_MINUTES_PER_LOAD_DAY: u32 = 60;
+pub const CART_BILLABLE_MINUTES_PER_LOAD_DAY: u32 = 90;
+pub const CART_FEED_PER_SHIFT: u32 = 7;
+
+pub const fn opening_feed(days: u32) -> u64 {
+    DEFAULT_CREW_CAPACITY as u64 * CART_FEED_PER_SHIFT as u64 * days as u64
+}
+
+pub const fn nominal_fare(wage: u32) -> u32 {
+    CART_BILLABLE_MINUTES_PER_LOAD_DAY * wage
+}
+
+pub const fn cart_fare(wage: u32, days: u32) -> u64 {
+    (days as u64 * nominal_fare(wage) as u64).div_ceil(CART_LOAD_UNITS as u64)
+}
 pub const SEGMENTS_PER_CREW: u32 = 4;
 pub const MAINTENANCE_TRACK_UNITS: u32 = 1000;
+pub const FUEL_UNITS: u32 = 1000;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum RouteStorage {
@@ -30,6 +45,19 @@ pub struct RailMaterials {
 impl RailMaterials {
     pub fn quantities(self) -> [u32; 3] {
         [self.coal, self.steel, self.locomotives]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RailUpkeep {
+    pub steel: u32,
+    pub locomotives: u32,
+}
+
+impl RailUpkeep {
+    pub fn quantities(self) -> [u32; 3] {
+        [0, self.steel, self.locomotives]
     }
 }
 
@@ -80,7 +108,8 @@ pub struct RailwayConfig {
     pub length_unit: u32,
     pub units_per_level: u32,
     pub construction: RailMaterials,
-    pub maintenance: RailMaterials,
+    pub maintenance: RailUpkeep,
+    pub fuel: u32,
     pub companies: Vec<RailwayCompany>,
     pub segments: Vec<RailSegment>,
     pub connections: Vec<RailConnection>,
@@ -98,11 +127,11 @@ impl Default for RailwayConfig {
                 steel: 40,
                 locomotives: 5,
             },
-            maintenance: RailMaterials {
-                coal: 100,
+            maintenance: RailUpkeep {
                 steel: 20,
                 locomotives: 2,
             },
+            fuel: 9,
             companies: Vec::new(),
             segments: Vec::new(),
             connections: Vec::new(),
@@ -240,14 +269,21 @@ impl RailwayConfig {
                 && to.on_map(map_size)
                 && edges.insert((segment.company, from.min(to), from.max(to)))
         });
-        let materials = config
-            .construction
-            .quantities()
-            .into_iter()
-            .zip(config.maintenance.quantities())
-            .all(|(build, upkeep)| {
-                (1..build * MAINTENANCE_TRACK_UNITS).contains(&upkeep) && build <= 1000
-            });
+        let materials = [
+            (config.construction.steel, config.maintenance.steel),
+            (
+                config.construction.locomotives,
+                config.maintenance.locomotives,
+            ),
+        ]
+        .into_iter()
+        .all(|(build, upkeep)| (1..build * MAINTENANCE_TRACK_UNITS).contains(&upkeep))
+            && config
+                .construction
+                .quantities()
+                .into_iter()
+                .all(|build| build <= 1000)
+            && (1..=FUEL_UNITS).contains(&config.fuel);
         let units = config
             .segments
             .iter()

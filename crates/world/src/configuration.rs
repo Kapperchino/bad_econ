@@ -6,6 +6,7 @@ use crate::commerce::{
     directory::BrokerDirectory,
 };
 use crate::fatigue::FatigueConfig;
+use crate::service::Service;
 use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
 use crate::transport::{Transport, TransportNetworks, TransportTables, rail::RAIL_BUFFERS};
 use crate::{
@@ -30,19 +31,20 @@ use bad_econ_domain::{
     enterprise::{CommercialNetworks, HouseholdProduction},
     food::{FoodIncome, FoodPolicy, WheatHusbandry},
     landlords::{RentalChanges, RentalRefresh, RentalRegistry},
+    railway,
 };
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
 use cubecl::prelude::*;
 
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
-const CONSTRUCTION_QUOTE_WORD: usize = Good::COUNT;
-const TOOLS_QUOTE_WORD: usize = CONSTRUCTION_QUOTE_WORD + 1;
-const CONSTRUCTION_SHORTAGE_WORD: usize = TOOLS_QUOTE_WORD + 1;
-const OPENING_PRICE_WORDS: usize = (CONSTRUCTION_SHORTAGE_WORD + 1).next_multiple_of(4);
+const TOOLS_QUOTE_WORD: usize = Good::COUNT;
+const OPENING_PRICE_WORDS: usize = (TOOLS_QUOTE_WORD + 1).next_multiple_of(4);
 pub const HARVEST_CALENDAR_START: usize = MarketClockLayout::END;
 pub const STORAGE_TABLE_START: usize =
     HARVEST_CALENDAR_START + bad_econ_domain::calendar::DAYS_PER_YEAR as usize;
+pub const SERVICE_QUOTES_START: usize = STORAGE_TABLE_START + Good::COUNT;
+pub const SERVICE_QUOTES_END: usize = SERVICE_QUOTES_START + Service::ALL.len();
 
 #[macro_export]
 macro_rules! scalar_launch {
@@ -315,7 +317,6 @@ pub struct EconomyConfig {
     pub coverage: u32,
     pub distribution_rate: u32,
     pub minimum_price: u32,
-    pub maximum_price: u32,
     pub delivery_penalty: u32,
     pub reserve_low: u32,
     pub reserve_high: u32,
@@ -401,28 +402,12 @@ impl MarketTables {
         self.opening[good as usize]
     }
 
-    pub fn construction_quote(&self) -> u32 {
-        self.opening[comptime!(CONSTRUCTION_QUOTE_WORD)]
-    }
-
-    pub fn set_construction_quote(&mut self, price: u32) {
-        self.opening[comptime!(CONSTRUCTION_QUOTE_WORD)] = price;
-    }
-
     pub fn tools_quote(&self) -> u32 {
         self.opening[comptime!(TOOLS_QUOTE_WORD)]
     }
 
     pub fn set_tools_quote(&mut self, price: u32) {
         self.opening[comptime!(TOOLS_QUOTE_WORD)] = price;
-    }
-
-    pub fn construction_shortage(&self) -> u32 {
-        self.opening[comptime!(CONSTRUCTION_SHORTAGE_WORD)]
-    }
-
-    pub fn set_construction_shortage(&mut self, index: u32) {
-        self.opening[comptime!(CONSTRUCTION_SHORTAGE_WORD)] = index;
     }
 
     pub fn ring_occupied(&self, actor: u32, good: u32) -> bool {
@@ -480,7 +465,6 @@ impl MarketOpening {
         for (price, good) in prices.iter_mut().zip(Good::ALL) {
             *price = scenario.initial_price(good);
         }
-        prices[CONSTRUCTION_QUOTE_WORD] = u32::MAX;
         prices[TOOLS_QUOTE_WORD] = u32::MAX;
         Self::Prices(device.tensor(&prices))
     }
@@ -553,7 +537,6 @@ pub struct Configuration {
     pub coverage: u32,
     pub distribution_rate: u32,
     pub minimum_price: u32,
-    pub maximum_price: u32,
     pub delivery_penalty: u32,
     pub reserve_low: u32,
     pub reserve_high: u32,
@@ -1004,6 +987,10 @@ impl Configuration {
                 prefix.extend(harvest_calendar);
                 prefix.resize(STORAGE_TABLE_START, 0);
                 prefix.extend(Good::ALL.map(Good::storage_decilitres));
+                prefix.extend(Service::ALL.map(|service| match service {
+                    Service::Construction => scenario.initial_price(Good::Construction),
+                    Service::Haulage => railway::nominal_fare(config.wage),
+                }));
                 prefix.resize(Self::market_table_words(state.actors.len()), 0);
                 device.tensor(&prefix)
             },
@@ -1013,7 +1000,6 @@ impl Configuration {
             coverage: config.coverage,
             distribution_rate: config.distribution_rate.get(),
             minimum_price: config.minimum_price.get(),
-            maximum_price: config.maximum_price,
             delivery_penalty: config.delivery_penalty,
             reserve_low: config.reserve as u32,
             reserve_high: (config.reserve >> WORD_BITS) as u32,
@@ -1119,7 +1105,6 @@ impl Configuration {
             coverage,
             distribution_rate,
             minimum_price,
-            maximum_price,
             delivery_penalty,
             reserve_low,
             reserve_high,

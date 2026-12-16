@@ -483,7 +483,6 @@ impl State {
         wage: u32,
     ) -> anyhow::Result<()> {
         let count = self.actors.len();
-        let rate = u64::from(wage * super::railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY);
         for actor in 0..count {
             let stock = self.get(Field::Construction, actor);
             let transit = self.get(StateColumn::Transit(Good::Construction), actor);
@@ -498,7 +497,10 @@ impl State {
                     self.set(shipment, actor, 0);
                     self.set(cartage, actor, 0);
                     accumulate(&mut road, waiting)?;
-                    accumulate(&mut payable, mul(waiting, slot as u64 * rate)?)?;
+                    accumulate(
+                        &mut payable,
+                        mul(waiting, super::railway::cart_fare(wage, slot as u32))?,
+                    )?;
                 }
                 self.set(Field::Construction, actor, 0);
                 self.set(StateColumn::Transit(Good::Construction), actor, 0);

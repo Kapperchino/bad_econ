@@ -1,4 +1,5 @@
 use crate::configuration::HomeProduction;
+use crate::service::{Service, going_price};
 use crate::*;
 use bad_econ_domain::RetailAccount;
 use bad_econ_domain::enterprise::{BusinessScale, EnterpriseModel};
@@ -312,7 +313,7 @@ impl PriceQuote {
         let next = divide(times(quote, multiplier).record(control), PRICE_SCALE);
         let next = minimum(
             maximum(next, times32(config.minimum_price, PRICE_SCALE)),
-            times32(config.maximum_price, PRICE_SCALE),
+            times32(comptime!(PRICE_LIMIT), PRICE_SCALE),
         );
         ledger.set(Field::PriceQuote, actor, next);
         ledger.set(Field::Price, actor, rounded_price(next, control));
@@ -385,23 +386,21 @@ pub fn capital_commitment(
     firm: u32,
 ) -> Ticks {
     plus(
-        cost(tables, construction_commitment(&economy.ledger, firm)),
+        cost(
+            economy.ledger.config,
+            construction_commitment(&economy.ledger, firm),
+        ),
         tools_cost(tables, machine_shortfall(economy, firm)),
     )
     .record(control)
 }
 
 #[cube]
-pub fn construction_price(tables: &MarketTables) -> u32 {
-    let quote = tables.construction_quote();
-    select(
-        quote == u32::MAX,
-        tables.opening_price(comptime!(Good::Construction as u32 - 1)),
-        quote,
-    )
+pub fn construction_price(config: &EconomyConfig) -> u32 {
+    going_price(config, comptime!(Service::Construction))
 }
 
 #[cube]
-pub fn cost(tables: &MarketTables, units: u32) -> Ticks {
-    times32(units, construction_price(tables))
+pub fn cost(config: &EconomyConfig, units: u32) -> Ticks {
+    times32(units, construction_price(config))
 }

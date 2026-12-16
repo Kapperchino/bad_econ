@@ -97,7 +97,6 @@ scenario_config! {
     pub forecast_weight: PerMille,
     pub coverage: u32,
     pub minimum_price: NonZeroU32,
-    pub maximum_price: u32,
     pub delivery_penalty: u32,
     pub experiment: Experiment,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,12 +249,11 @@ impl ScenarioConfig {
             config.work_cap <= 1440,
             config.reserved_minutes <= 1440,
             (1..=10_000).contains(&config.wage),
-            config.maximum_price <= 100_000,
-            config.minimum_price.get() <= config.maximum_price,
+            config.minimum_price.get() <= crate::arithmetic::PRICE_LIMIT,
             config
                 .prices
                 .iter()
-                .all(|p| (config.minimum_price.get()..=config.maximum_price).contains(p)),
+                .all(|p| (config.minimum_price.get()..=crate::arithmetic::PRICE_LIMIT).contains(p)),
             (1..=30).contains(&config.coverage),
             config.buffer_days <= 30,
             config.producer_buffer_days.is_none_or(|days| days <= 30),
@@ -315,7 +313,6 @@ impl ScenarioConfig {
             forecast_weight: PerMille::literal(250),
             coverage: 2,
             minimum_price: NonZeroU32::MIN,
-            maximum_price: 10_000,
             delivery_penalty: 5,
             experiment,
             population: None,

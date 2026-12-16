@@ -1,8 +1,6 @@
 use crate::{Good, State, StateColumn};
 
 pub const SPARE_PER_MILLE: u64 = 250;
-pub const UPKEEP_CYCLE_DAYS: u32 = 365;
-pub const REPAIRS_PER_MILLE: u32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Warehouse {

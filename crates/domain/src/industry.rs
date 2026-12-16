@@ -84,7 +84,7 @@ pub struct Plant {
 
 impl Plant {
     pub const HANDICRAFT: Self = Self {
-        building_work: crate::property::CONSTRUCTION_WORK_PER_PLOT,
+        building_work: 40,
         tools: 1,
     };
 
@@ -111,34 +111,34 @@ impl ProductionMethod {
     pub const fn plant(self) -> Plant {
         match self {
             Self::SewingMachines => Plant {
-                building_work: 20,
+                building_work: 40,
                 tools: 2,
             },
             Self::MechanicalHarvesting
             | Self::MechanicalBaking
             | Self::FurnitureWorkshops
             | Self::MechanizedConstruction => Plant {
-                building_work: 20,
+                building_work: 40,
                 tools: 3,
             },
             Self::Sawmills => Plant {
-                building_work: 25,
+                building_work: 50,
                 tools: 4,
             },
             Self::Glassworks => Plant {
-                building_work: 30,
+                building_work: 60,
                 tools: 4,
             },
             Self::SteamMining | Self::MachineTools => Plant {
-                building_work: 30,
+                building_work: 60,
                 tools: 5,
             },
             Self::SteamMilling | Self::PowerLooms => Plant {
-                building_work: 30,
+                building_work: 60,
                 tools: 6,
             },
             Self::BessemerProcess => Plant {
-                building_work: 40,
+                building_work: 80,
                 tools: 8,
             },
         }

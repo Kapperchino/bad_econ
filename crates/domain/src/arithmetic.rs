@@ -3,6 +3,7 @@ use anyhow::{Context, Result, anyhow};
 use sha2::{Digest, Sha256};
 
 pub const SCALE: u64 = 1_000;
+pub const PRICE_LIMIT: u32 = 1 << 24;
 pub const PROFILE: &str = "DeterministicV1";
 pub const PRICE_TABLE: [u32; 65] = [
     951230, 952717, 954207, 955699, 957194, 958691, 960190, 961691, 963195, 964701, 966210, 967720,

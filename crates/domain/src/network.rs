@@ -3,7 +3,7 @@ use crate::codes::WordCode;
 use crate::commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, RELATIONSHIP_WORDS, TURNOVER};
 use crate::enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState};
 use crate::position::PositionState;
-use crate::railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY;
+use crate::railway::cart_fare;
 use crate::state::{ColumnIndex, Field, LayoutColumn, RetailAccount, State, StateLayout};
 use crate::{Good, PerGood};
 use anyhow::Result;
@@ -52,9 +52,7 @@ pub struct Geometry {
 
 impl Geometry {
     pub fn freight(self, distance: u32) -> u64 {
-        u64::from(distance.div_ceil(self.shipment_speed.max(1)))
-            * u64::from(CART_BILLABLE_MINUTES_PER_UNIT_DAY)
-            * u64::from(self.wage)
+        cart_fare(self.wage, distance.div_ceil(self.shipment_speed.max(1)))
     }
 
     fn region(self, position: Position) -> u32 {

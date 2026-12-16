@@ -37,6 +37,7 @@ pub use bad_econ_compute::{
 pub use bad_econ_domain::{
     ActorKind, BASE_FIELDS, Field, Good, GoodAccount, MillModel, PRODUCTION_FIELDS, Phase,
     StoreNetwork, TRANSIT_FIELDS,
+    arithmetic::PRICE_LIMIT,
     enterprise::EnterpriseState,
     ledger::{AuthorizationFlags, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS},
 };

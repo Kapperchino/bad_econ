@@ -3,7 +3,7 @@ use super::{
     Actor, ActorKind, ColumnIndex, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good,
     HiringTerm, HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig,
     State, StateColumn, Technique, company, demography, employment, enterprise, food::FlourMill,
-    industry, landlords, property, railway, research, storage,
+    industry, property, railway, research,
 };
 use anyhow::{Context, Result, anyhow};
 
@@ -201,8 +201,7 @@ impl<'s> ActorRow<'s> {
                     .get(Field::LivingMembers)
                     .max(u64::from(self.actor.capacity))
                     .max(1)
-            && self.get(Field::MaintenanceDays)
-                <= u64::from(landlords::MAINTENANCE_DAYS.max(storage::UPKEEP_CYCLE_DAYS))
+            && self.get(Field::MaintenanceDays) <= u64::from(property::REPAIR_CYCLE_DAYS)
             && self.get(Field::Construction) == 0
             && self.get(StateColumn::Transit(Good::Construction)) == 0
             && self.get(Field::RentOverdueDays) <= u64::from(FIRM_RENT_GRACE_DAYS)
@@ -310,12 +309,12 @@ impl<'s> ActorRow<'s> {
     }
 
     fn quotes(&self) -> bool {
-        let maximum_price = u64::from(self.config.maximum_price);
+        let limit = u64::from(crate::arithmetic::PRICE_LIMIT);
         match self.actor.kind {
-            ActorKind::Household => self.get(Field::GrainQuote) <= maximum_price,
+            ActorKind::Household => self.get(Field::GrainQuote) <= limit,
             ActorKind::Firm(_) => {
                 (1..=10_000).contains(&self.get(Field::Wage))
-                    && (u64::from(self.config.minimum_price.get())..=maximum_price)
+                    && (u64::from(self.config.minimum_price.get())..=limit)
                         .contains(&self.get(Field::Price))
             }
         }

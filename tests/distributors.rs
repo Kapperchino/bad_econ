@@ -372,7 +372,7 @@ fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result
     let opened = simulation.download()?;
     assert_eq!(opened.get(Field::Price, dealer), 110);
     let handling = 60u64.div_ceil(24);
-    let delivery = u64::from(railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY);
+    let delivery = railway::cart_fare(1, 1);
     assert_eq!(
         opened.values[secondary(RetailAccount::Quote)],
         100 + handling + delivery
@@ -494,8 +494,7 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
             after.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * after.actors.len() + shop];
         assert!(incoming > 0, "capacity {capacity}");
         let wholesale = capacity < 50;
-        let factory_freight = u64::from(scenario.config().wage)
-            * u64::from(railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY);
+        let factory_freight = railway::cart_fare(scenario.config().wage, 1);
         assert_eq!(
             after.get(Field::ReplacementCost, shop),
             if wholesale { 60 } else { 10 + factory_freight }

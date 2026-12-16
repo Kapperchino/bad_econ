@@ -2,7 +2,7 @@ use super::{
     Actor, ActorKind, ActorRows, Field, Good, Position, Row, Scenario, State, Technique,
     actors::Axis,
     enterprise::{EnterpriseState, Ownership},
-    property::{AssignedRegion, PropertyUse, RegionIndex},
+    property::{AssignedRegion, PropertyUse, RegionIndex, first_repair_day},
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const HOUSEHOLDS_PER_BUILDING: usize = 32;
-pub const MAINTENANCE_DAYS: u32 = 30;
 pub const DEFAULT_HOUSING_UNITS: u32 = 8;
 pub const EXPANSION_OCCUPANCY_PERCENT: u32 = 95;
 pub const UNINHABITED_PER_THOUSAND_INHABITED: u64 = 47;
@@ -528,7 +527,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                 .rent
                 .map_or(1, |rent| {
                     rent.household_daily
-                        .clamp(config.minimum_price.get(), config.maximum_price)
+                        .clamp(config.minimum_price.get(), crate::arithmetic::PRICE_LIMIT)
                 })
                 .into(),
         );
@@ -578,7 +577,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             (false, None) => state.get(Field::OccupiedPlots, site).max(1),
         };
         state.set(Field::OccupiedPlots, site, occupied);
-        state.set(Field::MaintenanceDays, site, MAINTENANCE_DAYS.into());
+        state.set(Field::MaintenanceDays, site, first_repair_day(site));
         state.set(
             Field::Demand,
             site,

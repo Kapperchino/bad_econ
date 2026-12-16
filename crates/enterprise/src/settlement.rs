@@ -10,7 +10,7 @@ use bad_econ_domain::{
     enterprise::{EnterpriseState, EstateStatus, Ownership, OwnershipShare},
     finance::{LoanField, LoanStatus},
     property::PropertyConfig,
-    railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY,
+    railway::cart_fare,
 };
 use bad_econ_world::registry::request::{RequestKind, RequestWord};
 use std::{
@@ -297,7 +297,7 @@ struct Freight {
 impl Freight {
     fn recount(state: &mut State, scenario: &Scenario, actor: usize) -> Result<Self> {
         let layout = scenario.layout();
-        let wage = u64::from(scenario.config().wage);
+        let wage = scenario.config().wage;
         Good::ALL
             .into_iter()
             .try_fold(Self::default(), |freight, good| {
@@ -308,8 +308,7 @@ impl Freight {
                             actor,
                         );
                         let awaiting = add(freight.awaiting, waiting)?;
-                        let rate =
-                            slot as u64 * u64::from(CART_BILLABLE_MINUTES_PER_UNIT_DAY) * wage;
+                        let rate = cart_fare(wage, slot as u32);
                         let payable = add(freight.payable, mul(waiting, rate)?)?;
                         let shipped =
                             state.get(layout.column(LayoutColumn::Shipment { good, slot }), actor);

@@ -1,5 +1,6 @@
 use super::*;
 use bad_econ_domain::codes::word_codes;
+use bad_econ_domain::railway::FUEL_UNITS;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +110,32 @@ fn wear(config: &EconomyConfig, units: u32, index: u32, phase: u32) -> Ticks {
 }
 
 #[cube]
+fn fuel_rate(config: &EconomyConfig) -> u32 {
+    config
+        .transport
+        .rail
+        .materials
+        .get(comptime!(2 * MATERIALS))
+}
+
+#[cube]
+fn fuel_reach(config: &EconomyConfig, coal: Ticks) -> u32 {
+    minimum(
+        divide(
+            times(coal, comptime!(FUEL_UNITS)).value,
+            max(fuel_rate(config), 1),
+        ),
+        ticks(u32::MAX, 0),
+    )
+    .extract(LOW_WORD)
+}
+
+#[cube]
+pub fn fuel_burned(config: &EconomyConfig, units: Ticks) -> Ticks {
+    CheckedTicks::ceiling_ratio(units, fuel_rate(config), comptime!(FUEL_UNITS)).value
+}
+
+#[cube]
 fn supplied(ledger: &Ledger<'_>, firm: u32, units: u32, #[comptime] plan: MaterialPlan) -> bool {
     let config = ledger.config;
     let mut funded = true;
@@ -200,6 +227,7 @@ pub fn infrastructure(
         let mut service = Shared::<u32>::new();
         let mut budget = Shared::<u32>::new();
         let mut kept = Shared::<u32>::new();
+        let mut fueled = Shared::<u32>::new();
         if members.unit == 0 {
             let active = economy
                 .ledger
@@ -234,6 +262,12 @@ pub fn infrastructure(
             if build {
                 construct(&mut economy.ledger, control, firm, next);
             }
+            *fueled = fuel_reach(
+                config,
+                economy
+                    .ledger
+                    .good_value(GoodAccount::Inventory, good_word(Good::Coal), firm),
+            );
             let rail_crews = select(maintained, upkeep_crew, 0) + u32::cast_from(build);
             let shift = economy.ledger.number(Field::LaborMinutes, firm);
             economy
@@ -273,6 +307,7 @@ pub fn infrastructure(
         let expanding = crate::firms::expands(&*economy, firm);
         let maintained = *service != 0;
         let mut upkeep = *kept;
+        let mut fuel = *fueled;
         let complete = upkeep == levels;
         let mut remaining = *budget;
         let mut upgrades = 0u32;
@@ -321,12 +356,16 @@ pub fn infrastructure(
             let applied = min(remaining, prefix.total);
             remaining -= applied;
             upgrades += applied;
+            let served =
+                select(level > 0, 1 + upkept + upgraded, 0) * config.transport.rail.units_per_level;
+            let offered = select(maintained, served, 0);
+            let lit = parallel::prefix_sum::<u32>(offered, members);
+            let earlier = lit.inclusive - offered;
+            let available = min(offered, max(fuel, earlier) - earlier);
+            fuel -= min(fuel, lit.total);
             if own {
                 let region_capacity = RegionalCapacity::new(&config.transport.rail, region);
                 let units = level * config.transport.rail.units_per_level;
-                let served = select(level > 0, 1 + upkept + upgraded, 0)
-                    * config.transport.rail.units_per_level;
-                let available = select(maintained, served, 0);
                 region_capacity.set(
                     &mut economy.ledger,
                     comptime!(RailCapacityField::Level),
@@ -388,12 +427,14 @@ pub fn demand(economy: &mut EconomyView<'_>, firm: u32, good: u32) -> Ticks {
                 }
                 let expanding = crate::firms::expands(&*economy, firm);
                 let owned = rail_network::owned_regions(&config.transport.rail, company);
+                let mut carried = 0u32;
                 for slot in owned.start..owned.end {
                     let capacity = RegionalCapacity::new(
                         &config.transport.rail,
                         config.transport.rail.regions.get(slot),
                     );
                     let level = capacity.level(&economy.ledger);
+                    carried += level * config.transport.rail.units_per_level;
                     let demand =
                         capacity.value(&economy.ledger, comptime!(RailCapacityField::Demand));
                     tally.add_level(level);
@@ -421,6 +462,12 @@ pub fn demand(economy: &mut EconomyView<'_>, firm: u32, good: u32) -> Ticks {
                         wanted = plus(construction, upkeep).value;
                     }
                 }
+                let running = fuel_burned(config, times32(carried, config.coverage + config.ring));
+                wanted = select(
+                    good == good_word(Good::Coal),
+                    plus(wanted, running).value,
+                    wanted,
+                );
             }
         }
     }

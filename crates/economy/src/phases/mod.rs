@@ -8,6 +8,15 @@ const CONSTRUCTION_KIND: u32 = Good::Construction as u32;
 
 word_codes! {
     #[derive(Clone, Copy)]
+    enum PriceSetting {
+        Product = 0,
+        Merchant = 1 => MERCHANT_WORD,
+        Service = 2 => SERVICE_WORD,
+    }
+}
+
+word_codes! {
+    #[derive(Clone, Copy)]
     enum RevenueSource {
         Sales = 0,
         Rentals = 1 => RENTALS_WORD,
@@ -400,6 +409,12 @@ impl ActorDay {
         }
         let firm = enterprises::FirmPolicy::new(id);
         if kind.produces(Good::Railway) {
+            routing::cartage::haulage_book(&*economy, id).reprice(
+                tables,
+                &mut economy.ledger,
+                control,
+                id,
+            );
             let forecast = blend(
                 economy.ledger.value(Field::Demand, id),
                 ticks(routing::operator_workload(&*economy, id), 0),
@@ -457,25 +472,40 @@ impl ActorDay {
             let scaled =
                 fraction_index(magnitude, denominator) * config.price_response / POLICY_SCALE;
             let table_index = select(
-                kind.produces(Good::Construction),
-                pricing.builder_index(tables, &economy.ledger),
-                select(
-                    positive_sign,
-                    PRICE_INDEX_LIMIT + scaled,
-                    PRICE_INDEX_LIMIT - scaled,
+                positive_sign,
+                PRICE_INDEX_LIMIT + scaled,
+                PRICE_INDEX_LIMIT - scaled,
+            );
+            let setting = Code::<PriceSetting>::select(
+                pricing::merchant(&economy.ledger, id),
+                Code::<PriceSetting>::of(PriceSetting::Merchant),
+                Code::<PriceSetting>::load(
+                    code_word::<PriceSetting>(PriceSetting::Service)
+                        * u32::cast_from(kind.produces(Good::Construction)),
                 ),
             );
-            if pricing::merchant(&economy.ledger, id) {
-                market::distribution::close(tables, economy, control, id, day);
-            } else {
-                pricing.reprice(
-                    tables,
-                    control,
-                    &mut economy.ledger,
-                    excess,
-                    &orders,
-                    tables.price_table[table_index as usize],
-                );
+            match setting.bits() {
+                PriceSetting::MERCHANT_WORD => {
+                    market::distribution::close(tables, economy, control, id, day);
+                }
+                PriceSetting::SERVICE_WORD => {
+                    market::services::construction_book(&economy.ledger, id).reprice(
+                        tables,
+                        &mut economy.ledger,
+                        control,
+                        id,
+                    );
+                }
+                _ => {
+                    pricing.reprice(
+                        tables,
+                        control,
+                        &mut economy.ledger,
+                        excess,
+                        &orders,
+                        tables.price_table[table_index as usize],
+                    );
+                }
             }
             firm.reserve_operating_costs(tables, control, economy);
 

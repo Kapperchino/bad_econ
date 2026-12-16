@@ -3,7 +3,7 @@ use super::{
     StoreNetwork, calendar,
     employment::InitialSettlement,
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
-    food, landlords, railway,
+    food, property, railway,
     scenario::{generated_firm_identity, generated_good},
 };
 use crate::arithmetic::accumulate;
@@ -354,6 +354,10 @@ impl StartingProduction {
                 Economy::Industrial => reserves.inputs(output, daily),
             },
         }))
+        .chain((output == Good::Railway).then(|| StartingStock {
+            good: Good::Grain,
+            units: railway::opening_feed(config.buffer_days),
+        }))
         .chain(
             Good::ALL
                 .into_iter()
@@ -480,9 +484,7 @@ impl StartingDemand {
             demand.daily[Good::Housing] = households;
             demand.include(
                 Good::Construction,
-                households
-                    .div_ceil(u64::from(landlords::DEFAULT_HOUSING_UNITS))
-                    .div_ceil(u64::from(landlords::MAINTENANCE_DAYS)),
+                (households * property::BUILDERS_PER_MILLION_PEOPLE).div_ceil(1_000_000),
             );
         }
         for good in Good::ALL {

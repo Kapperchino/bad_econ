@@ -56,7 +56,7 @@ impl Expansion {
         let price = max(
             native(
                 plus(
-                    crate::firms::cost(tables, work),
+                    crate::firms::cost(ledger.config, work),
                     crate::firms::tools_cost(tables, machines),
                 )
                 .record(control),

@@ -5,7 +5,6 @@ use bad_econ_world::host::{Books, Control, EconomyHost};
 use burn_wgpu::CubeTensor;
 pub mod alarms;
 pub mod assignment;
-pub mod construction;
 pub mod demand;
 pub mod distribution;
 pub mod earmarks;
@@ -24,6 +23,7 @@ pub mod proposals;
 pub mod purses;
 pub mod rivals;
 pub mod search;
+pub mod services;
 pub mod sorting;
 pub mod work;
 

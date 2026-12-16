@@ -125,7 +125,7 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
     let Row(landlord) = scenario.row_of(Identity(103)).unwrap();
     let Row(contractor) = scenario.row_of(Identity(101)).unwrap();
     let good = Good::Construction;
-    for starting_days in [0, u64::from(landlords::MAINTENANCE_DAYS)] {
+    for starting_days in [0, u64::from(property::REPAIR_CYCLE_DAYS)] {
         let mut initial = scenario.initial()?;
         initial.set(Field::OccupiedPlots, landlord, 3);
         initial.set(Field::MaintenanceDays, landlord, starting_days);

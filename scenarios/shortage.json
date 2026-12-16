@@ -13,7 +13,6 @@
   "household_need": 1,
   "people": 1000000,
   "map_size": 10000,
-  "maximum_price": 10000,
   "minimum_price": 1,
   "packet_minutes": 360,
   "packet_output": 3,

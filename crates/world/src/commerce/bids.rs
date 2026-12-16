@@ -4,7 +4,7 @@ use bad_econ_compute::Device;
 use bad_econ_domain::{ActorRows, enterprise::CommercialNetworks};
 use burn_wgpu::CubeTensor;
 
-pub const MAILBOX_START: usize = configuration::STORAGE_TABLE_START + bad_econ_domain::Good::COUNT;
+pub const MAILBOX_START: usize = configuration::SERVICE_QUOTES_END;
 
 pub struct ProducerBids {
     pub firms: CubeTensor,

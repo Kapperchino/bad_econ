@@ -241,7 +241,7 @@ impl Bookings {
         quantity: Ticks,
     ) -> Ticks {
         let economy = EconomyView::new(&self.state, &self.actors, config);
-        let fare = cartage::trip_rate(config, economy.actors.distance(buyer, seller));
+        let fare = cartage::trip_deposit(config, economy.actors.distance(buyer, seller));
         minimum(
             economy.ledger.value(Field::DeliveryEscrow, buyer),
             times(quantity, fare).record(control),
@@ -343,7 +343,7 @@ impl<'a> Deliveries<'a> {
         let payable = ledger.value(Field::CartagePayable, buyer);
         let waived = times(
             booking.quantity,
-            cartage::rate(self.config, booking.road_days),
+            cartage::deposit(self.config, booking.road_days),
         )
         .record(&mut self.control);
         ledger.set(

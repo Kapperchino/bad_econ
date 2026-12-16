@@ -828,6 +828,7 @@ impl PropertySite {
         if economy.actors.kind(actor).produces(Good::Housing) {
             landlords::maintain(&mut economy.ledger, control, actor);
         }
+        premises::maintain(economy, control, actor);
         self.install_machines(economy, control);
         let stock = economy.ledger.value(Field::Construction, actor);
         let work = if self.building(&economy.ledger) {

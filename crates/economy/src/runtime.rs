@@ -1,6 +1,6 @@
 use super::{
     EconomyStage,
-    market::{construction, feedback, pricing::REPLACEMENT_QUOTES, search::quotes::SEARCH_PLANE},
+    market::{feedback, pricing::REPLACEMENT_QUOTES, search::quotes::SEARCH_PLANE, services},
     parameters::EconomyParameters,
     policy::{self, MATCHING_ROUNDS},
     recovery::CopyDirection,
@@ -79,7 +79,7 @@ impl EconomyRuntime {
                 .stage("set_weather", weather_stage())
                 .within(phase, Slot::Prepare);
             schedule
-                .stage("quote_construction", construction_stage())
+                .stage("quote_services", services_stage())
                 .within(phase, Slot::Prepare);
         });
         Self::schedule_opening(schedule, scenario);
@@ -206,12 +206,15 @@ fn weather_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
     )
 }
 
-fn construction_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::launching(construction::systems(), |context: &mut C| {
-        construction::refresh(&context.world().hosted()?);
+fn services_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
+    HostStage::launching(services::systems(), |context: &mut C| {
+        services::refresh(&context.world().hosted()?);
         Ok(())
     })
-    .touching([market_tables(Sharing::Write)])
+    .touching([
+        market_tables(Sharing::Write),
+        economy_config(Sharing::Write),
+    ])
 }
 
 fn reset_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {

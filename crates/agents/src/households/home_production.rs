@@ -87,12 +87,15 @@ impl GrainReview {
         let earnings = native(self.earnings);
         let denominator = max(minutes * comptime!(u64::from(SEED_RETURN - 1)), 1);
         let cultivation = u64::cast_from(config.home.cultivation_minutes * comptime!(SEED_RETURN));
-        let whole = min(earnings / denominator, u64::cast_from(config.maximum_price));
+        let whole = min(
+            earnings / denominator,
+            u64::cast_from(comptime!(PRICE_LIMIT)),
+        );
         let remainder = (earnings % denominator) * cultivation;
         let cost = whole * cultivation
             + remainder / denominator
             + u64::cast_from(!remainder.is_multiple_of(denominator));
-        let floor = u32::cast_from(min(cost, u64::cast_from(config.maximum_price)));
+        let floor = u32::cast_from(min(cost, u64::cast_from(comptime!(PRICE_LIMIT))));
         select(
             minutes == 0,
             config.minimum_price,
@@ -234,7 +237,7 @@ impl<'a> HouseholdFarm<'a> {
             );
             let floor = min(quote, review.markdown_floor(config));
             let cheaper = max(quote, step + floor) - step;
-            let dearer = min(quote + step, config.maximum_price);
+            let dearer = min(quote + step, comptime!(PRICE_LIMIT));
             let sold = !equal(review.sales, zero());
             let next = select(
                 lt(expected, for_sale) && !equal(offered, zero()) && !sold,
