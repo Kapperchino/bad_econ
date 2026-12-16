@@ -133,6 +133,8 @@ scenario_config! {
     #[serde(default)]
     pub land_access: Option<enterprise::LandAccess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landless_share: Option<PerMille>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property: Option<property::PropertyConfig>,
     #[serde(default)]
     pub working_conditions: Vec<enterprise::FirmConditions>,
@@ -332,6 +334,7 @@ impl ScenarioConfig {
             ownership: Vec::new(),
             companies: Vec::new(),
             land_access: None,
+            landless_share: None,
             property: None,
             working_conditions: Vec::new(),
         };

@@ -1,5 +1,5 @@
 use super::{
-    Economy, Good, Identity, ScenarioConfig, State,
+    Economy, Good, Identity, PerMille, ScenarioConfig, State,
     calendar::{CalendarDate, DAYS_PER_YEAR, HarvestSeason, growing_days},
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     prices::StartingPrices,
@@ -40,27 +40,30 @@ impl HiringTerm {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InitialSettlement {
-    #[default]
-    Mixed,
-    Rural,
+    Mixed(SettlementMix),
+    Rural(SettlementMix),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SettlementBlock {
-    households: u32,
-    farmers: u32,
+pub(super) struct SettlementMix {
+    landless: PerMille,
 }
 
-impl SettlementBlock {
-    fn workers(self) -> u32 {
-        self.households - self.farmers
+impl SettlementMix {
+    const SCALE: u64 = PerMille::SCALE as u64;
+
+    fn farm(self) -> u64 {
+        Self::SCALE - u64::from(self.landless)
+    }
+
+    fn farmers_within(self, households: u64) -> u64 {
+        (households * self.farm()).div_ceil(Self::SCALE)
     }
 
     pub fn farmers_before(self, households: u32) -> u32 {
-        households / self.households * self.farmers
-            + (households % self.households).min(self.farmers)
+        self.farmers_within(u64::from(households)) as u32
     }
 
     pub fn workers_before(self, households: u32) -> u32 {
@@ -68,24 +71,36 @@ impl SettlementBlock {
     }
 
     pub fn worker(self, household: usize) -> Option<usize> {
-        let size = self.households as usize;
-        let farmers = self.farmers as usize;
-        let position = household % size;
-        (position >= farmers)
-            .then(|| household / size * self.workers() as usize + position - farmers)
+        let index = household as u64;
+        let farmers = self.farmers_within(index);
+        (self.farmers_within(index + 1) == farmers).then(|| (index - farmers) as usize)
     }
 
     pub fn farmer_source(self, ordinal: u32) -> u32 {
-        ordinal / self.farmers * self.households + ordinal % self.farmers
+        (u64::from(ordinal) * Self::SCALE / self.farm()) as u32
     }
 
     pub fn worker_source(self, ordinal: u32) -> u32 {
-        ordinal / self.workers() * self.households + self.farmers + ordinal % self.workers()
+        ((u64::from(ordinal) + 1) * Self::SCALE).div_ceil(u64::from(self.landless)) as u32 - 1
+    }
+}
+
+impl Default for InitialSettlement {
+    fn default() -> Self {
+        Self::Mixed(SettlementMix {
+            landless: Self::MIXED_LANDLESS,
+        })
     }
 }
 
 impl InitialSettlement {
+    const MIXED_LANDLESS: PerMille = PerMille::literal(500);
+    const RURAL_LANDLESS: PerMille = PerMille::literal(511);
+
     pub fn new(config: &ScenarioConfig) -> Self {
+        let mix = |landless: PerMille| SettlementMix {
+            landless: config.landless_share.unwrap_or(landless),
+        };
         match (
             config.economy,
             config.household_production,
@@ -99,41 +114,34 @@ impl InitialSettlement {
                 None,
                 None,
                 Some(super::food::FoodIncome::PurchasingPower),
-            ) => Self::Rural,
-            _ => Self::Mixed,
+            ) => Self::Rural(mix(Self::RURAL_LANDLESS)),
+            _ => Self::Mixed(mix(Self::MIXED_LANDLESS)),
         }
     }
 
-    pub(super) fn block(self) -> SettlementBlock {
+    pub(super) fn mix(self) -> SettlementMix {
         match self {
-            Self::Mixed => SettlementBlock {
-                households: 2,
-                farmers: 1,
-            },
-            Self::Rural => SettlementBlock {
-                households: 5,
-                farmers: 2,
-            },
+            Self::Mixed(mix) | Self::Rural(mix) => mix,
         }
     }
 
     pub(super) fn commercial_farm_spacing(self) -> usize {
         match self {
-            Self::Mixed => 2,
-            Self::Rural => 10,
+            Self::Mixed(_) => 2,
+            Self::Rural(_) => 10,
         }
     }
 
     pub fn worker(self, household: SourceIndex) -> Option<usize> {
-        self.block().worker(household.0)
+        self.mix().worker(household.0)
     }
 
     pub fn farmers(self, households: u32) -> u32 {
-        self.block().farmers_before(households)
+        self.mix().farmers_before(households)
     }
 
     pub fn workers(self, households: u32) -> u32 {
-        self.block().workers_before(households)
+        self.mix().workers_before(households)
     }
 }
 
@@ -251,5 +259,58 @@ impl InitialEmployment {
             _ => 0,
         };
         add(cash, self.household_daily * u64::from(days))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCES: u32 = 2000;
+
+    fn mix(landless: u32) -> SettlementMix {
+        SettlementMix {
+            landless: PerMille::literal(landless),
+        }
+    }
+
+    #[test]
+    fn settlement_mix_numbers_farmers_and_workers_in_source_order() {
+        for landless in [0, 100, 400, 500, 511, 600, 999, 1000] {
+            let mix = mix(landless);
+            let roles = (0..SOURCES as usize)
+                .map(|source| mix.worker(source))
+                .collect::<Vec<_>>();
+            let farmers = roles
+                .iter()
+                .enumerate()
+                .filter(|(_, role)| role.is_none())
+                .map(|(source, _)| source as u32)
+                .collect::<Vec<_>>();
+            let workers = roles
+                .iter()
+                .enumerate()
+                .filter_map(|(source, role)| role.map(|ordinal| (source as u32, ordinal)))
+                .collect::<Vec<_>>();
+            assert_eq!(mix.workers_before(1000), landless);
+            assert_eq!(mix.farmers_before(SOURCES) as usize, farmers.len());
+            assert_eq!(mix.workers_before(SOURCES) as usize, workers.len());
+            for (ordinal, &source) in farmers.iter().enumerate() {
+                assert_eq!(mix.farmer_source(ordinal as u32), source);
+            }
+            for (ordinal, &(source, recorded)) in workers.iter().enumerate() {
+                assert_eq!(recorded, ordinal);
+                assert_eq!(mix.worker_source(ordinal as u32), source);
+            }
+        }
+    }
+
+    #[test]
+    fn an_even_mix_alternates_from_a_farmer() {
+        let mix = mix(500);
+        assert_eq!(
+            (0..6).map(|source| mix.worker(source)).collect::<Vec<_>>(),
+            [None, Some(0), None, Some(1), None, Some(2)]
+        );
     }
 }

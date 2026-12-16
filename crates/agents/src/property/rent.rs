@@ -91,16 +91,12 @@ pub fn collect(
             let mut available = cash;
             if comptime!(tenants == Tenants::Households) {
                 let ledger = &economy.ledger;
-                let ration = food::HouseholdRation::new(ledger, actor);
-                let reserve = times32(
-                    ration.reserve(config),
-                    food::HouseholdRation::shopping_days(config),
-                );
                 let uncommitted = positive(cash, ledger.value(Field::CartagePayable, actor));
                 let mut funded = uncommitted;
                 if comptime!(config.food.income == FoodIncome::PurchasingPower)
                     && quote > config.household_rent
                 {
+                    let ration = food::HouseholdRation::new(ledger, actor);
                     let next_order = times(
                         times32(ration.minimum(), config.coverage),
                         ledger.number(Field::FoodPrice, actor),
@@ -112,8 +108,7 @@ pub fn collect(
                         maximum(base_rent, positive(uncommitted, next_order)),
                     );
                 }
-                let food = ledger.stock_with_transit(good_word(Good::Bread), actor);
-                available = select(lt(food.record(control), reserve), zero(), funded);
+                available = funded;
             }
             available = select(assigned, available, zero());
             let mut housing = 0u32;
@@ -222,9 +217,7 @@ mod tests {
             Actor::cartage_payable,
             Actor::food_need,
             Actor::food_price,
-            Actor::goods_transit,
             Actor::housing_available,
-            Actor::inventory,
             Actor::land_plots,
             Actor::landlord,
             Actor::living_members,
@@ -305,11 +298,6 @@ mod tests {
         initial.set(Field::HousingAvailable, tenant, 1);
         initial.set(Field::NutritionNeed, tenant, 2);
         initial.set(Field::FoodPrice, tenant, 5);
-        initial.set(
-            Field::Bread,
-            tenant,
-            2 * (coverage + scenario.ring() as u64),
-        );
         let bread_cash = 2 * 5 * coverage;
         let freight = 10;
         initial.set(Field::Cash, tenant, bread_cash + freight + 8);
@@ -345,7 +333,7 @@ mod tests {
             },
             TenantCase {
                 actor: 1,
-                remaining: 60,
+                paid: 60,
                 ..TENANT
             },
             TenantCase {
@@ -420,19 +408,6 @@ mod tests {
             initial.set(Field::Cash, case.actor, case.cash);
             initial.set(Field::RentArrears, case.actor, case.arrears);
             initial.set(Field::RentTreasury, case.actor, 1 << 32);
-            let food = initial.get(Field::NutritionNeed, case.actor)
-                * (2 * u64::from(scenario.config().coverage));
-            let stock = match case.actor {
-                1 => food - 1,
-                4 => 0,
-                _ => food,
-            };
-            initial.set(Field::Bread, case.actor, stock);
-            if case.actor == 4 {
-                initial.values[(TRANSIT_FIELDS + Good::Bread as usize - 1)
-                    * initial.actors.len()
-                    + case.actor] = food;
-            }
         }
         for workgroup in [32, 128] {
             let actual = collect_rent(workgroup, &scenario, &initial)?;
@@ -446,7 +421,7 @@ mod tests {
             }
             for (actor, housing) in [
                 HousingState::Housed,
-                HousingState::Homeless,
+                HousingState::Housed,
                 HousingState::Homeless,
                 HousingState::Housed,
                 HousingState::Homeless,

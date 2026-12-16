@@ -443,7 +443,7 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
     let basis = plan.basis;
     let config = &basis.config;
     let sizes = plan.sizes;
-    let block = plan.settlement.block();
+    let mix = plan.settlement.mix();
     match config.household_production {
         HouseholdProduction::Unavailable => (start..end)
             .step_by(sizes.workers.get() as usize)
@@ -453,8 +453,8 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
             })
             .collect(),
         HouseholdProduction::Available { .. } => {
-            let farmer_start = block.farmers_before(start);
-            let farmer_end = block.farmers_before(end);
+            let farmer_start = mix.farmers_before(start);
+            let farmer_end = mix.farmers_before(end);
             let size = match config.land_access {
                 Some(_) => sizes.workers.get(),
                 None => sizes.farmers.get(),
@@ -462,12 +462,12 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
             let farmers = (farmer_start..farmer_end)
                 .step_by(size as usize)
                 .map(|ordinal| Group {
-                    first: block.farmer_source(ordinal),
+                    first: mix.farmer_source(ordinal),
                     count: (farmer_end - ordinal).min(size),
                 });
-            let workers_start = block.workers_before(start);
-            let workers_end = block.workers_before(end);
-            let source = move |ordinal: u32, offset: u32| block.worker_source(ordinal + offset);
+            let workers_start = mix.workers_before(start);
+            let workers_end = mix.workers_before(end);
+            let source = move |ordinal: u32, offset: u32| mix.worker_source(ordinal + offset);
             let worker_run = |ordinal: u32| {
                 let employer = basis
                     .initial_employment

@@ -164,6 +164,63 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
 }
 
 #[test]
+fn landlords_value_upkeep_at_the_order_weighted_going_price_on_gpu() -> Result<()> {
+    let mut config = rentals()?;
+    config.expansion = enterprise::ExpansionPolicy {
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
+    };
+    config.rent = Some(RentPolicy {
+        household_daily: 1,
+        firm_daily: 0,
+    });
+    config.firms = 4;
+    let population = config.population.as_mut().unwrap();
+    population.firms[0].price = 1200;
+    population.firms[2].cash = 0;
+    let dearer = FirmSeed {
+        identity: Identity(104),
+        price: 3600,
+        ..population.firms[0].clone()
+    };
+    population.firms.push(dearer);
+    let scenario = Scenario::new(config)?;
+    let Row(landlord) = scenario.row_of(Identity(103)).unwrap();
+    let Row(cheaper) = scenario.row_of(Identity(101)).unwrap();
+    let Row(dearer) = scenario.row_of(Identity(104)).unwrap();
+    for (orders, rent) in [([0, 0], 5), ([30, 10], 8)] {
+        let mut initial = scenario.initial()?;
+        initial.set(Field::OccupiedPlots, landlord, 3);
+        initial.set(Field::Demand, cheaper, orders[0]);
+        initial.set(Field::Demand, dearer, orders[1]);
+        let mut simulation = resume_state(&scenario, &initial)?;
+        simulation.advance()?;
+        assert_eq!(simulation.download()?.get(Field::Price, landlord), rent);
+    }
+    Ok(())
+}
+
+#[test]
+fn idle_builders_cut_their_price_by_the_unsold_share_on_gpu() -> Result<()> {
+    let mut config = rentals()?;
+    config.expansion = enterprise::ExpansionPolicy {
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
+    };
+    config.behavior.price_response = PerMille::WHOLE;
+    config.population.as_mut().unwrap().firms[0].price = 1200;
+    let scenario = Scenario::new(config)?;
+    let Row(contractor) = scenario.row_of(Identity(101)).unwrap();
+    let mut simulation = resume_state(&scenario, &scenario.initial()?)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    assert_eq!(state.get(Field::Sales, contractor), 0);
+    assert!(state.get(Field::FinishedToday, contractor) > 0);
+    assert_eq!(state.get(Field::Price, contractor), 1141);
+    Ok(())
+}
+
+#[test]
 fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> Result<()> {
     let mut config = rentals()?;
     config.expansion = enterprise::ExpansionPolicy {

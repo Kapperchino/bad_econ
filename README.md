@@ -81,7 +81,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - People are grouped into cohorts. A cohort shares a budget, an inventory, a location and an employer.
 - People age, have children and form new households. They die of natural causes, dangerous work, hunger and cold.
 - Households buy bread and heating fuel first, then clothes, furniture and other goods.
-- Generated industrial populations start 40% rural, with about a third of people children. Farm households move to paid work when it pays for food, fuel, rent and the move.
+- Generated industrial populations start 51.1% landless, the urban share of England and Wales in 1851. `landless_share` changes it. About a third of people are children. Farm households move to paid work when it pays for food, fuel, rent and the move.
 
 **Work**
 
@@ -119,7 +119,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 | Luxury furniture | Furniture and glass |
 
 - Firms are built from production units, such as an oven, a colliery or a windmill, each with its own crew. They plan shifts from their orders, stock and cash.
-- Firms expand by adding units when demand outgrows them, as many as their cash can build. Each unit needs a building and machines (counted in tools) sized by its production method, and a firm runs a better method only once it has bought the machines. Not every owner wants to grow: by default 29.8% of small-business owners and 80% of industrial owners expand.
+- Firms expand by adding units when demand outgrows them, as many as their cash can build. Each unit needs a building and machines (counted in tools) sized by its production method, and a firm runs a better method only once it has bought the machines. Not every owner wants to grow: by default 29.8% of small-business owners and 46.0% of industrial owners expand, after the 1851–61 careers of English and Welsh proprietors.
 - Firms can adopt better methods such as steam milling, the Bessemer process and power looms.
 - Scenarios can add research labs, equipment that wears out and natural resources that run down.
 
@@ -132,7 +132,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 
 **Property, ownership and finance**
 
-- Landlords rent out homes. Households can fall behind on rent or lose their home. Construction firms build housing and business expansions.
+- Landlords rent out homes, opening with 47 empty homes per 1,000 occupied as in the 1851 census. Households can fall behind on rent or lose their home. Construction firms build housing and business expansions, pricing their work by supply and demand alone. Firms and landlords value construction at the going price.
 - Households start firms, own shares and receive a share of each day's profit as dividends. Households with spare cash, mostly firm owners, buy luxury clothes and furniture. Firms grow, go dormant and close.
 - Estates pass to children or neighbours. Companies can buy other companies.
 - Scenarios can add banks, loans with interest, and a support fund for poor households.

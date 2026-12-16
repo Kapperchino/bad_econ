@@ -358,14 +358,16 @@ pub fn capital_commitment(
 }
 
 #[cube]
-pub fn cost(tables: &MarketTables, units: u32) -> Ticks {
+pub fn construction_price(tables: &MarketTables) -> u32 {
     let quote = tables.construction_quote();
-    times32(
-        units,
-        select(
-            quote == u32::MAX,
-            tables.opening_price(comptime!(Good::Construction as u32 - 1)),
-            quote,
-        ),
+    select(
+        quote == u32::MAX,
+        tables.opening_price(comptime!(Good::Construction as u32 - 1)),
+        quote,
     )
+}
+
+#[cube]
+pub fn cost(tables: &MarketTables, units: u32) -> Ticks {
+    times32(units, construction_price(tables))
 }

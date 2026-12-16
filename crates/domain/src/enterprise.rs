@@ -79,7 +79,7 @@ impl Default for ExpansionPolicy {
     fn default() -> Self {
         Self {
             small_business_per_mille: PerMille::literal(298),
-            industrial_per_mille: PerMille::literal(800),
+            industrial_per_mille: PerMille::literal(460),
         }
     }
 }

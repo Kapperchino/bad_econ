@@ -189,6 +189,7 @@ impl ActorDay {
                 completed,
             );
             economy.ledger.set(Field::Pipeline, id, available);
+            economy.ledger.set(Field::FinishedToday, id, available);
             economy
                 .ledger
                 .increase(control, Field::Produced, id, available);
@@ -456,9 +457,13 @@ impl ActorDay {
             let scaled =
                 fraction_index(magnitude, denominator) * config.price_response / POLICY_SCALE;
             let table_index = select(
-                positive_sign,
-                PRICE_INDEX_LIMIT + scaled,
-                PRICE_INDEX_LIMIT - scaled,
+                kind.produces(Good::Construction),
+                pricing.builder_index(tables, &economy.ledger),
+                select(
+                    positive_sign,
+                    PRICE_INDEX_LIMIT + scaled,
+                    PRICE_INDEX_LIMIT - scaled,
+                ),
             );
             if pricing::merchant(&economy.ledger, id) {
                 market::distribution::close(tables, economy, control, id, day);

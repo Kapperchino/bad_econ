@@ -31,7 +31,7 @@ word_codes! {
 word_codes! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum QuoteRule {
-        Inventory = 0,
+        Market = 0,
         DiscountToCost = 1 => DISCOUNT_TO_COST_WORD,
         CostPlusMargin = 2 => COST_PLUS_MARGIN_WORD,
         Scarcity = 3,
@@ -186,6 +186,19 @@ impl FirmPricing {
         cost
     }
 
+    pub fn builder_index(&self, tables: &MarketTables, ledger: &Ledger<'_>) -> u32 {
+        let response = ledger.config.price_response;
+        let offered = ledger.value(Field::FinishedToday, self.firm);
+        let idle = positive(offered, ledger.value(Field::Sales, self.firm));
+        let slack = fraction_index(idle, maximum(offered, ticks(1, 0))) * response / POLICY_SCALE;
+        let shortage = tables.construction_shortage() * response / POLICY_SCALE;
+        select(
+            equal(idle, zero()),
+            PRICE_INDEX_LIMIT + shortage,
+            PRICE_INDEX_LIMIT - slack,
+        )
+    }
+
     pub(crate) fn covers_batch(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
         let firm = self.firm;
         let revenue = times32(
@@ -226,10 +239,14 @@ impl FirmPricing {
             select(
                 operating,
                 code_word::<QuoteRule>(QuoteRule::DiscountToCost),
-                code_word::<QuoteRule>(QuoteRule::Inventory),
+                code_word::<QuoteRule>(QuoteRule::Market),
             )
         };
-        Code::<QuoteRule>::load(rule)
+        Code::<QuoteRule>::load(select(
+            self.good == good_word(Good::Construction),
+            code_word::<QuoteRule>(QuoteRule::Market),
+            rule,
+        ))
     }
 
     fn response(
@@ -247,7 +264,7 @@ impl FirmPricing {
         if comptime!(config.economy == Economy::Industrial)
             && comptime!(config.home_production == HomeProduction::Available)
             && config.price_response > 0
-            && repricing.is_not(QuoteRule::Inventory)
+            && repricing.is_not(QuoteRule::Market)
         {
             let cost = self.packet_cost(control, ledger);
             let labor = batch_pay(ledger, firm);

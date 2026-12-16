@@ -13,6 +13,7 @@ pub const HOUSEHOLDS_PER_BUILDING: usize = 32;
 pub const MAINTENANCE_DAYS: u32 = 30;
 pub const DEFAULT_HOUSING_UNITS: u32 = 8;
 pub const EXPANSION_OCCUPANCY_PERCENT: u32 = 95;
+pub const UNINHABITED_PER_THOUSAND_INHABITED: u64 = 47;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct RentalBusiness {
@@ -204,6 +205,10 @@ impl RentalRegion {
             )
             .account
     }
+}
+
+fn opening_homes(occupants: u64) -> u64 {
+    (occupants * (1000 + UNINHABITED_PER_THOUSAND_INHABITED)).div_ceil(1000)
 }
 
 fn region(scenario: &Scenario, position: Position) -> RegionIndex {
@@ -568,7 +573,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
         let site = account.landlord;
         let occupied = match (automatic, &config.property) {
             (true, Some(_)) => plots,
-            (true, None) => plots.div_ceil(state.get(Field::OutputTicks, site)),
+            (true, None) => opening_homes(plots).div_ceil(state.get(Field::OutputTicks, site)),
             (false, Some(_)) => state.get(Field::OccupiedPlots, site),
             (false, None) => state.get(Field::OccupiedPlots, site).max(1),
         };

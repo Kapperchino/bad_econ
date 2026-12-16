@@ -38,7 +38,8 @@ use cubecl::prelude::*;
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const CONSTRUCTION_QUOTE_WORD: usize = Good::COUNT;
 const TOOLS_QUOTE_WORD: usize = CONSTRUCTION_QUOTE_WORD + 1;
-const OPENING_PRICE_WORDS: usize = (TOOLS_QUOTE_WORD + 1).next_multiple_of(4);
+const CONSTRUCTION_SHORTAGE_WORD: usize = TOOLS_QUOTE_WORD + 1;
+const OPENING_PRICE_WORDS: usize = (CONSTRUCTION_SHORTAGE_WORD + 1).next_multiple_of(4);
 pub const HARVEST_CALENDAR_START: usize = MarketClockLayout::END;
 
 #[macro_export]
@@ -412,6 +413,14 @@ impl MarketTables {
 
     pub fn set_tools_quote(&mut self, price: u32) {
         self.opening[comptime!(TOOLS_QUOTE_WORD)] = price;
+    }
+
+    pub fn construction_shortage(&self) -> u32 {
+        self.opening[comptime!(CONSTRUCTION_SHORTAGE_WORD)]
+    }
+
+    pub fn set_construction_shortage(&mut self, index: u32) {
+        self.opening[comptime!(CONSTRUCTION_SHORTAGE_WORD)] = index;
     }
 
     pub fn ring_occupied(&self, actor: u32, good: u32) -> bool {
