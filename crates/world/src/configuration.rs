@@ -41,6 +41,8 @@ const TOOLS_QUOTE_WORD: usize = CONSTRUCTION_QUOTE_WORD + 1;
 const CONSTRUCTION_SHORTAGE_WORD: usize = TOOLS_QUOTE_WORD + 1;
 const OPENING_PRICE_WORDS: usize = (CONSTRUCTION_SHORTAGE_WORD + 1).next_multiple_of(4);
 pub const HARVEST_CALENDAR_START: usize = MarketClockLayout::END;
+pub const STORAGE_TABLE_START: usize =
+    HARVEST_CALENDAR_START + bad_econ_domain::calendar::DAYS_PER_YEAR as usize;
 
 #[macro_export]
 macro_rules! scalar_launch {
@@ -1000,6 +1002,8 @@ impl Configuration {
                 let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
                 prefix.resize(HARVEST_CALENDAR_START, 0);
                 prefix.extend(harvest_calendar);
+                prefix.resize(STORAGE_TABLE_START, 0);
+                prefix.extend(Good::ALL.map(Good::storage_decilitres));
                 prefix.resize(Self::market_table_words(state.actors.len()), 0);
                 device.tensor(&prefix)
             },

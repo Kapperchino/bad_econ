@@ -79,12 +79,15 @@ pub fn collect(
                     select(
                         economy.actors.kind(actor).produces(Good::Housing),
                         zero(),
-                        ticks(config.firm_rent, 0),
+                        crate::firms::premises_rent(&*economy, actor),
                     ),
                     zero(),
                 ),
             };
             daily = select(assigned, daily, zero());
+            if comptime!(tenants == Tenants::Firms) {
+                economy.ledger.set(Field::PremisesRent, actor, daily);
+            }
             let arrears = economy.ledger.value(Field::RentArrears, actor);
             let obligation = plus(arrears, daily).record(control);
             let cash = economy.ledger.value(Field::Cash, actor);

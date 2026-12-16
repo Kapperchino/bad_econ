@@ -1,5 +1,6 @@
 pub use bad_econ_world::configuration::PropertyRegionRecord;
 pub mod landlords;
+pub mod premises;
 pub mod rent;
 
 use crate::*;

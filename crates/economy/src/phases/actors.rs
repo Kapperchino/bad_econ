@@ -14,6 +14,7 @@ use bad_econ_world::{
 #[system(over = Actor)]
 #[access(
     reads(
+        Actor::premises_rent,
         installed_tools,
         reserved_plots,
         basic_first_input,
@@ -46,6 +47,7 @@ use bad_econ_world::{
         replacement_cost,
         Firm::retail_cost,
         Firm::retail_demand,
+        Firm::retail_rival,
         retail_margin,
         Firm::retail_position,
         Firm::retail_quote,
@@ -89,6 +91,9 @@ pub fn plan_production(
 #[system(over = Actor)]
 #[access(
     reads(
+        Actor::storage_space,
+        Actor::storage_wanted,
+        Actor::premises_rent,
         installed_tools,
         plant_method,
         active_method,
@@ -123,6 +128,7 @@ pub fn plan_production(
         reserved_plots,
         Firm::retail_cost,
         Firm::retail_demand,
+        Firm::retail_rival,
         retail_margin,
         slots,
         stock_coverage,
@@ -155,7 +161,6 @@ pub fn plan_production(
         Firm::prior_unfilled,
         produced,
         project_status,
-        Firm::replacement_expense,
         requested_plots,
         requested_work,
         retail_open,
@@ -232,6 +237,7 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
 #[system(over = Actor)]
 #[access(
     reads(
+        Actor::premises_rent,
         installed_tools,
         plant_method,
         pending_capacity,
@@ -269,13 +275,11 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
         rent_arrears,
         rental_income,
         replacement_cost,
-        Firm::replacement_expense,
         requested_work,
         Firm::retail_cost,
         Firm::retail_orders,
         Firm::retail_rival,
         Firm::retail_sold,
-        rival_freight,
         sales,
         second_input,
         second_input_cost,
@@ -285,6 +289,9 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
         workers_per_plot
     ),
     writes(
+        Actor::maintenance_days,
+        Actor::maintenance_work,
+        Actor::storage_wanted,
         business_closing_cash,
         business_revenue,
         demand,
@@ -328,8 +335,9 @@ pub fn update_accounts(
 
 #[system(over = Actor)]
 #[access(
-    reads(land_plots, landlord, living_members),
+    reads(Actor::workers_per_plot, land_plots, landlord, living_members),
     writes(
+        Actor::premises_rent,
         cash,
         enterprise_status,
         rent_arrears,
@@ -388,7 +396,7 @@ pub fn collect_household_rent(id: RowId, books: Books, mut control: Control) {
         retail_demand,
         retail_quote
     ),
-    writes(retail_rival, Actor::rival_freight)
+    writes(retail_rival)
 )]
 pub fn survey_rivals(
     id: RowId,

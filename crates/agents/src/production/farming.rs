@@ -262,13 +262,16 @@ impl<'a, 'b> FarmPlan<'a, 'b> {
         let actor = self.site.actor;
         let ledger = self.ledger;
         let good = self.site.good;
-        let config = ledger.config;
         let mut funded = divide(budget.cash, budget.pay);
         if self.day.rotates_seasonal_wheat(good)
             && self.day.cultivating()
             && self.site.is_farm(ledger)
         {
-            let rent = times32(config.firm_rent, self.day.days_to_harvest());
+            let rent = times(
+                ledger.value(Field::PremisesRent, actor),
+                self.day.days_to_harvest(),
+            )
+            .record(control);
             let shifts = divide(positive(budget.cash, rent), budget.pay);
             let units = ledger.number(Field::OutputTicks, actor);
             let standing = ledger.value(Field::CropWork, actor);

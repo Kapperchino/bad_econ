@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v51";
-pub const USED_FIELDS: usize = Field::RivalFreight as usize + 1;
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v52";
+pub const USED_FIELDS: usize = Field::PremisesRent as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
 pub const PRODUCTION_FIELDS: usize = CONSUMPTION_FIELDS + Good::COUNT;
@@ -43,7 +43,6 @@ enumerated! {
 pub enum RetailHistory {
     PriorSales,
     PriorUnfilled,
-    ReplacementExpense,
 }
 }
 
@@ -385,7 +384,9 @@ pub enum Field {
     OutboundFreight,
     MillSteamAccess,
     BreadShop,
-    RivalFreight,
+    StorageSpace,
+    StorageWanted,
+    PremisesRent,
 }
 impl Field {
     pub fn inventory(good: Good) -> Self {

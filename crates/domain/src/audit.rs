@@ -3,7 +3,7 @@ use super::{
     Actor, ActorKind, ColumnIndex, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good,
     HiringTerm, HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig,
     State, StateColumn, Technique, company, demography, employment, enterprise, food::FlourMill,
-    industry, landlords, property, railway, research,
+    industry, landlords, property, railway, research, storage,
 };
 use anyhow::{Context, Result, anyhow};
 
@@ -201,7 +201,8 @@ impl<'s> ActorRow<'s> {
                     .get(Field::LivingMembers)
                     .max(u64::from(self.actor.capacity))
                     .max(1)
-            && self.get(Field::MaintenanceDays) <= u64::from(landlords::MAINTENANCE_DAYS)
+            && self.get(Field::MaintenanceDays)
+                <= u64::from(landlords::MAINTENANCE_DAYS.max(storage::UPKEEP_CYCLE_DAYS))
             && self.get(Field::Construction) == 0
             && self.get(StateColumn::Transit(Good::Construction)) == 0
             && self.get(Field::RentOverdueDays) <= u64::from(FIRM_RENT_GRACE_DAYS)

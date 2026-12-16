@@ -6,7 +6,7 @@ use crate::{
     codes::WordCode,
     company, employment, enterprise, industry, landlords,
     position::PositionState,
-    supply,
+    prices, storage, supply,
 };
 use anyhow::{Context, Result};
 
@@ -41,6 +41,7 @@ impl<'a> Opening<'a> {
             Self::open_unit_crews,
             Self::open_plants,
             Self::open_input_costs,
+            Self::open_builder_prices,
             Self::open_land_access,
             Self::open_demography,
             Self::open_workplaces,
@@ -48,6 +49,7 @@ impl<'a> Opening<'a> {
             Self::open_identities,
             Self::open_property,
             Self::open_landlords,
+            Self::open_premises,
             Self::open_farm_land,
             Self::retire_construction_stock,
         ]
@@ -326,6 +328,53 @@ impl<'a> Opening<'a> {
         Ok(state)
     }
 
+    fn open_builder_prices(&self, mut state: State) -> Result<State> {
+        let firms = self.scenario.population_rows()..self.scenario.actors();
+        let offers = prices::OpeningOffers::new(&state, self.config, firms.clone());
+        let builders = firms
+            .filter(|&firm| {
+                state.actors.kind(firm) == ActorKind::Firm(Good::Construction)
+                    && enterprise::EnterpriseModel::at(&state, firm)
+                        == enterprise::EnterpriseModel::Producer
+            })
+            .collect::<Vec<_>>();
+        for builder in builders {
+            let position = state.actors.at(builder).position;
+            let costs = [
+                (Field::FirstInputCost, Field::FirstInput),
+                (Field::SecondInputCost, Field::SecondInput),
+            ]
+            .into_iter()
+            .map(|(field, input)| {
+                Ok(Good::optional(state.get(input, builder))?.map(|good| {
+                    let cost = offers
+                        .delivered(position, good)
+                        .unwrap_or(state.get(field, builder));
+                    (field, cost)
+                }))
+            })
+            .collect::<Result<Vec<_>>>()?;
+            costs
+                .iter()
+                .flatten()
+                .for_each(|&(field, cost)| state.set(field, builder, cost));
+            let inputs = costs.iter().flatten().map(|&(_, cost)| cost).sum::<u64>();
+            let labor = u64::from(self.config.wage) * state.get(Field::LaborMinutes, builder);
+            let batch = labor + state.get(Field::InputTicks, builder) * inputs;
+            state.set(
+                Field::Price,
+                builder,
+                batch
+                    .div_ceil(state.get(Field::OutputTicks, builder).max(1))
+                    .clamp(
+                        u64::from(self.config.minimum_price.get()),
+                        u64::from(self.config.maximum_price),
+                    ),
+            );
+        }
+        Ok(state)
+    }
+
     fn open_land_access(&self, mut state: State) -> Result<State> {
         if let Some(land) = &self.config.land_access {
             for index in 0..state.actors.len() {
@@ -429,6 +478,40 @@ impl<'a> Opening<'a> {
 
     fn open_landlords(&self, mut state: State) -> Result<State> {
         landlords::initialize(self.scenario, &mut state)?;
+        Ok(state)
+    }
+
+    fn open_premises(&self, mut state: State) -> Result<State> {
+        let daily = self.config.rent.map_or(0, |rent| rent.firm_daily);
+        let firms = (self.scenario.population_rows()..state.actors.len())
+            .filter(|&firm| state.actors.kind(firm) != ActorKind::Firm(Good::Housing))
+            .collect::<Vec<_>>();
+        for firm in firms {
+            let units = storage::BuildingUnits::of(
+                state.actors.at(firm).capacity,
+                state.get(Field::WorkersPerPlot, firm),
+            );
+            state.set(Field::PremisesRent, firm, units.rent(daily));
+            if let (true, ActorKind::Firm(good)) = (
+                enterprise::EnterpriseModel::at(&state, firm).is_merchant(),
+                state.actors.kind(firm),
+            ) {
+                let planned = storage::Warehouse::stocking(
+                    good,
+                    state.get(Field::Demand, firm)
+                        * (state.get(Field::StockCoverage, firm) + self.config.ring() as u64),
+                );
+                let space = storage::Warehouse::holding(&state, firm)
+                    .max(planned)
+                    .space_per_unit(units);
+                state.set(Field::StorageSpace, firm, space);
+                state.set(
+                    Field::MaintenanceDays,
+                    firm,
+                    1 + firm as u64 % u64::from(storage::UPKEEP_CYCLE_DAYS),
+                );
+            }
+        }
         Ok(state)
     }
 

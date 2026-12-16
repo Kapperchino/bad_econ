@@ -4,7 +4,6 @@ use bad_econ_domain::{RetailAccount, position::PositionState};
 pub const TRIAL_DAYS: u32 = 14;
 pub const REVIEW_DAYS: u32 = 7;
 pub const DEAD_STOCK_DAYS: u32 = 60;
-pub const CLEARANCE_DAYS: u32 = 60;
 
 #[cube]
 fn position_field(config: &EconomyConfig, good: u32) -> LedgerField {
@@ -57,15 +56,6 @@ impl Position {
 
     pub fn liquidating(&self) -> bool {
         self.state.is(PositionState::Liquidating)
-    }
-
-    pub fn clearance_floor(&self, config: &EconomyConfig, cost: u32, day: u32) -> u32 {
-        let age = day - min(day, self.since);
-        select(
-            age >= comptime!(CLEARANCE_DAYS),
-            config.minimum_price,
-            max(cost, config.minimum_price),
-        )
     }
 }
 

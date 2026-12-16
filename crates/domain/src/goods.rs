@@ -116,6 +116,24 @@ impl Good {
             _ => None,
         }
     }
+    pub const fn storage_decilitres(self) -> u32 {
+        match self {
+            Self::Grain | Self::Dye => 13,
+            Self::Flour => 17,
+            Self::Bread => 16,
+            Self::Iron | Self::Steel => 2,
+            Self::Coal => 19,
+            Self::Flax | Self::Cotton => 25,
+            Self::Linen | Self::Cloth => 5,
+            Self::Clothes | Self::LuxuryClothes => 40,
+            Self::Wood | Self::Tools => 30,
+            Self::Glass => 20,
+            Self::Furniture => 3_000,
+            Self::LuxuryFurniture => 4_000,
+            Self::Locomotives => 500_000,
+            Self::Construction | Self::Housing | Self::Railway => 0,
+        }
+    }
     pub fn initial_price(self) -> u32 {
         [
             150, 300, 450, 160, 100, 350, 100, 220, 260, 600, 100, 320, 500, 100, 120, 250, 120,

@@ -181,19 +181,53 @@ impl ShiftBudget {
 
 #[cube]
 pub fn obligation(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
-    let config = ledger.config;
     plus(
         ledger.value(Field::RentArrears, firm),
-        ticks(
-            select(
-                ledger.number(Field::LaborMinutes, firm) == 0,
-                0,
-                config.firm_rent,
-            ),
-            0,
+        select(
+            ledger.number(Field::LaborMinutes, firm) == 0,
+            zero(),
+            ledger.value(Field::PremisesRent, firm),
         ),
     )
     .record(control)
+}
+
+#[cube]
+pub fn premises_rent(economy: &EconomyView<'_>, firm: u32) -> Ticks {
+    times32(
+        installed_units(economy, firm),
+        economy.ledger.config.firm_rent,
+    )
+}
+
+#[cube]
+pub fn storage_decilitres(config: &EconomyConfig, good: u32) -> u32 {
+    config
+        .market_table
+        .get(comptime!(crate::configuration::STORAGE_TABLE_START as u32) + good - 1)
+}
+
+#[cube]
+pub fn storage_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
+    times32(
+        installed_units(economy, firm),
+        economy.ledger.number(Field::StorageSpace, firm),
+    )
+}
+
+#[cube]
+pub fn storage_used(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Ticks {
+    let config = economy.ledger.config;
+    let mut used = zero();
+    for good in 1..Good::COUNT as u32 + 1 {
+        let held = economy
+            .ledger
+            .stock_with_transit(good, firm)
+            .record(control);
+        let space = times(held, storage_decilitres(config, good)).record(control);
+        used = plus(used, space).record(control);
+    }
+    used
 }
 
 #[cube]

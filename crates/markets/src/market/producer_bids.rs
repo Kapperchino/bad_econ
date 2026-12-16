@@ -416,6 +416,10 @@ struct OrderInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::premises_rent,
+    Actor::storage_space,
+    Actor::maintenance_work,
+    Actor::maintenance_days,
     Actor::installed_tools,
     Actor::plant_method,
     Actor::pending_capacity,
@@ -506,7 +510,7 @@ fn list_orders(
                 let price = pricing::posted_price(&economy, buyer, good);
                 limit = select(
                     price > 0,
-                    market::distribution::restock_ceiling(&economy, buyer, good),
+                    market::distribution::resale_ceiling(&economy, buyer, good),
                     input.value.tables.opening_price(good - 1),
                 );
                 amount = min(

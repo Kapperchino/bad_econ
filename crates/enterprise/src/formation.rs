@@ -7,6 +7,7 @@ use bad_econ_domain::{
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     industry::Plant,
     property::{AssignedRegion, ProjectStatus, PropertyUse},
+    storage,
 };
 use bad_econ_world::registry::HouseholdFormation;
 use bad_econ_world::registry::request::{HouseholdSplit, RequestKind, RequestWord};
@@ -147,10 +148,26 @@ fn open_enterprise(
     state.set(Field::MillSteamAccess, firm, entry.mill_steam_access);
     state.set(Field::FirstInputCost, firm, entry.first_cost);
     state.set(Field::SecondInputCost, firm, entry.second_cost);
+    let units = storage::BuildingUnits::of(entry.crew, entry.crew.into());
+    let daily_rent = scenario.config().rent.map_or(0, |rent| rent.firm_daily);
+    state.set(Field::PremisesRent, firm, units.rent(daily_rent));
     if entry.model != EnterpriseModel::Producer {
+        let coverage = 3;
+        let stocked = u64::from(entry.recipe.technique.output_ticks)
+            * (coverage + scenario.config().ring() as u64);
         state.set(Field::ReplacementCost, firm, entry.first_cost);
-        state.set(Field::StockCoverage, firm, 3);
+        state.set(Field::StockCoverage, firm, coverage);
         state.set(Field::RetailMargin, firm, entry.margin);
+        state.set(
+            Field::StorageSpace,
+            firm,
+            storage::Warehouse::stocking(entry.good, stocked).space_per_unit(units),
+        );
+        state.set(
+            Field::MaintenanceDays,
+            firm,
+            storage::UPKEEP_CYCLE_DAYS.into(),
+        );
     }
     state.retain_basic_recipe(firm);
     state.ownership.push(Ownership::new(Ownership {

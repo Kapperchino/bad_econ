@@ -426,7 +426,6 @@ pub type Distributor = MerchantSite;
 impl MerchantSite {
     pub const BULK_MARGIN: u32 = 50;
     pub const RETAIL_MARGIN: u32 = 250;
-    pub const MARGIN_CEILING: u32 = 500;
     pub const MARGIN_REVIEW_DAYS: u32 = 7;
 
     pub const fn starting_margin(model: EnterpriseModel, good: Good) -> u32 {

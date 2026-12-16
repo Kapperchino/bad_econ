@@ -41,10 +41,15 @@ impl Expansion {
             crate::firms::handling_demand(economy, control, firm),
             ledger.value(Field::Demand, firm),
         );
-        let missing = positive(
-            divide_up(demand, max(output, 1), control),
-            ticks(planned, 0),
+        let throughput = divide_up(demand, max(output, 1), control);
+        let room = positive(
+            crate::firms::storage_capacity(economy, firm),
+            crate::firms::storage_used(economy, control, firm),
         );
+        let cramped = merchant && lt(room, ledger.value(Field::StorageWanted, firm));
+        let stored = ticks(select(cramped, installed + 1, 0u32), 0);
+        let needed = maximum(throughput, stored);
+        let missing = positive(needed, ticks(planned, 0));
         let method = ledger.number(Field::PlantMethod, firm);
         let work = crate::firms::unit_building(ledger, firm, method);
         let machines = crate::firms::machine_tools(economy, firm, 1, method);
@@ -148,13 +153,6 @@ impl ProductionRecipe {
 }
 
 #[derive(CubeType)]
-pub struct RetailBooks {
-    pub revenue: Ticks,
-    pub costs: Ticks,
-    pub overhead: Ticks,
-}
-
-#[derive(CubeType)]
 pub struct FirmPolicy {
     firm: u32,
 }
@@ -213,39 +211,6 @@ impl FirmPolicy {
         }
     }
 
-    pub fn retail_books(&self, control: &mut [u32], ledger: &Ledger<'_>) -> RetailBooks {
-        let firm = self.firm;
-        let config = ledger.config;
-        let replacement = ledger.value_at(
-            LedgerField::history(config, bad_econ_domain::RetailHistory::ReplacementExpense),
-            firm,
-        );
-        let shifts = ledger.number(Field::Plan, firm) - ledger.number(Field::Slots, firm);
-        let payroll = times(
-            times32(
-                ledger.number(Field::Wage, firm),
-                ledger.number(Field::LaborMinutes, firm),
-            ),
-            shifts,
-        )
-        .record(control);
-        let overhead = plus(
-            plus(payroll, ledger.value(Field::OutboundFreight, firm)).record(control),
-            ticks(config.firm_rent, 0),
-        )
-        .record(control);
-        RetailBooks {
-            revenue: ledger.value(Field::BusinessRevenue, firm),
-            costs: plus(replacement, overhead).record(control),
-            overhead,
-        }
-    }
-
-    fn retail_viable(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
-        let books = self.retail_books(control, ledger);
-        !equal(ledger.value(Field::Sales, self.firm), zero()) && !lt(books.revenue, books.costs)
-    }
-
     pub fn advance_lifecycle(
         &self,
         tables: &MarketTables,
@@ -278,23 +243,19 @@ impl FirmPolicy {
                 ));
         let arrears = economy.ledger.value(Field::RentArrears, firm);
         let current = equal(arrears, zero());
-        let funded = current && !lt(cash, plus(payroll, ticks(config.firm_rent, 0)).value);
+        let rent = economy.ledger.value(Field::PremisesRent, firm);
+        let funded = current && !lt(cash, plus(payroll, rent).value);
         let financed = current
             && !lt(
                 cash,
                 plus(
                     crate::firms::capital_commitment(tables, &*economy, control, firm),
-                    ticks(config.firm_rent, 0),
+                    rent,
                 )
                 .value,
             );
         let sales = !equal(economy.ledger.value(Field::Sales, firm), zero());
-        let established = if crate::firms::merchant(&economy.ledger, firm) {
-            (good == good_word(Good::Grain) && funded)
-                || self.retail_viable(control, &economy.ledger)
-        } else {
-            sales || funded || carrying
-        };
+        let established = sales || funded || carrying;
         let viable = select(status.is(EnterpriseState::Forming), financed, established);
         let inactive = economy.ledger.number(Field::IdleDays, firm);
         let days = select(viable && current, 0, min(inactive + 1, 365));
@@ -516,7 +477,8 @@ impl FirmPolicy {
                 let shifts = maximum(handling, times(planned, days).record(control));
                 payroll = plus(
                     times(shifts, labor.extract(LOW_WORD)).record(control),
-                    times32(days - 1, config.firm_rent),
+                    times(economy.ledger.value(Field::PremisesRent, firm), days - 1)
+                        .record(control),
                 )
                 .record(control);
             }

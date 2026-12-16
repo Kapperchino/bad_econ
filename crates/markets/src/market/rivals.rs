@@ -6,7 +6,6 @@ use bad_econ_domain::enterprise::{CommercialNetworks, EnterpriseState};
 pub struct Rivals {
     pub count: u32,
     pub delivered: u32,
-    pub nearest: u32,
 }
 
 #[cube]
@@ -22,7 +21,6 @@ impl Rivals {
         let mut rivals = Rivals {
             count: 0u32,
             delivered: u32::MAX,
-            nearest: u32::MAX,
         };
         match comptime!(config.commercial_networks) {
             CommercialNetworks::Enabled => {
@@ -44,7 +42,6 @@ impl Rivals {
         Rivals {
             count: group.sum(rivals.count),
             delivered: group.minimum(rivals.delivered),
-            nearest: group.minimum(rivals.nearest),
         }
     }
 
@@ -59,9 +56,12 @@ impl Rivals {
         {
             let ask = pricing::posted_price(economy, firm, good);
             let distance = economy.actors.distance(site, firm);
-            if ask > 0 && distance <= ledger.config.search_radius {
+            let stocked = !equal(
+                ledger.good_value(GoodAccount::Inventory, good, firm),
+                zero(),
+            );
+            if ask > 0 && stocked && distance <= ledger.config.search_radius {
                 let landed = ask + cartage::trip_rate(ledger.config, distance);
-                self.nearest = min(distance, self.nearest);
                 self.delivered = min(landed, self.delivered);
                 self.count += 1;
             }

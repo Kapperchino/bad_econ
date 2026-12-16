@@ -189,10 +189,14 @@ impl BuyerTerms {
         if good == good_word(Good::Construction) {
             terms.access = comptime!(SellerKind::PRODUCERS);
             terms.rate = 0;
-        } else if pricing::distributor(&economy.ledger, buyer) {
+        } else if pricing::merchant(&economy.ledger, buyer) {
             let ceiling = market::distribution::resale_ceiling(economy, buyer, good);
             terms.limit = ceiling - min(ceiling, 1);
-            terms.access |= comptime!(Welcome::exempt(SellerKind::EVERYONE & !SellerKind::DEALERS));
+            terms.access |= select(
+                pricing::distributor(&economy.ledger, buyer),
+                comptime!(Welcome::exempt(SellerKind::EVERYONE & !SellerKind::DEALERS)),
+                0u32,
+            );
         } else {
             terms.limit = processing_limit(economy, control, parameters, buyer);
         }

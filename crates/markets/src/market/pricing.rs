@@ -131,6 +131,14 @@ impl MerchantCoverage {
     pub fn secondary_days(&self, good: u32) -> u32 {
         self.days(good, self.secondary)
     }
+
+    pub fn season(&self, good: u32) -> u32 {
+        select(
+            farming::harvested_crop(good) && self.harvest > 0,
+            self.harvest,
+            0u32,
+        )
+    }
 }
 
 #[derive(CubeType)]

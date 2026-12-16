@@ -123,7 +123,6 @@ fn join_order_ranges(
         Actor::primary_retail_unfilled,
         Firm::prior_sales,
         Firm::prior_unfilled,
-        Firm::replacement_expense,
         Firm::retail_orders,
         Firm::retail_sold
     )

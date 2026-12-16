@@ -73,12 +73,13 @@ impl PurchaseRequest {
         };
         match comptime!(parameters.market) {
             MarketFlag::Input(InputMarket::Construction) => {
+                let upkeep = property::premises::maintenance_due(&*economy, id);
                 let ledger = &economy.ledger;
                 let project = property::PropertySite::new(id).construction_due(ledger);
                 let maintenance = select(
                     kind.bits() == good_word(Good::Housing),
                     landlords::maintenance_due(ledger, id),
-                    zero(),
+                    upkeep,
                 );
                 order.wanted = plus(project, maintenance).record(control);
                 order.search = !equal(order.wanted, zero());
@@ -164,6 +165,18 @@ impl PurchaseRequest {
                     select(dealer || mill, minimum(order.wanted, lot), order.wanted),
                 );
             }
+            if pricing::merchant(&economy.ledger, id) && good != good_word(Good::Construction) {
+                let room = select(
+                    property::premises::neglected(&*economy, id),
+                    zero(),
+                    positive(
+                        firms::storage_capacity(&*economy, id),
+                        firms::storage_used(&*economy, control, id),
+                    ),
+                );
+                let bulk = max(firms::storage_decilitres(config, good), 1);
+                order.wanted = minimum(order.wanted, divide(room, bulk));
+            }
             order.search = order.search && !equal(order.wanted, zero());
             if comptime!(matches!(parameters.market, MarketFlag::Input(_))) && order.search {
                 let policy = enterprises::FirmPolicy::new(id);
@@ -182,6 +195,7 @@ impl PurchaseRequest {
             }
             if comptime!(quotes.purse == PurseRule::Earmarked)
                 && pricing::merchant(&economy.ledger, id)
+                && good != good_word(Good::Construction)
             {
                 order.purchasing_power = market::earmarks::spendable(
                     &economy.ledger,

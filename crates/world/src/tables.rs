@@ -231,7 +231,9 @@ pub struct Actor {
     outbound_freight: Ticks,
     mill_steam_access: Ticks,
     bread_shop: Ticks,
-    rival_freight: Ticks,
+    storage_space: Ticks,
+    storage_wanted: Ticks,
+    premises_rent: Ticks,
     goods_used: Indexed<EachGood, Ticks>,
     #[underflow(TransitUnderflow)]
     goods_transit: Indexed<EachGood, Ticks>,
@@ -259,7 +261,6 @@ pub struct Firm {
     #[policy(Reset<Daily>)]
     prior_sales: Ticks,
     prior_unfilled: Ticks,
-    replacement_expense: Ticks,
 }
 
 fn brokerages(ring: usize, fields: usize) -> usize {
@@ -339,7 +340,6 @@ pub fn history_column(history: RetailHistory) -> ColumnId {
     match history {
         RetailHistory::PriorSales => firm::prior_sales::ID,
         RetailHistory::PriorUnfilled => firm::prior_unfilled::ID,
-        RetailHistory::ReplacementExpense => firm::replacement_expense::ID,
     }
 }
 
@@ -362,7 +362,7 @@ mod tests {
         Firm::schema().layout(&extents(layout.ring(), layout.fields()))
     }
 
-    const FIELDS: [Field; 184] = [
+    const FIELDS: [Field; 186] = [
         Field::Cash,
         Field::Grain,
         Field::Flour,
@@ -546,7 +546,9 @@ mod tests {
         Field::OutboundFreight,
         Field::MillSteamAccess,
         Field::BreadShop,
-        Field::RivalFreight,
+        Field::StorageSpace,
+        Field::StorageWanted,
+        Field::PremisesRent,
     ];
 
     fn snake(field: Field) -> String {
@@ -641,10 +643,6 @@ mod tests {
         [
             (RetailHistory::PriorSales, firm::prior_sales::ID),
             (RetailHistory::PriorUnfilled, firm::prior_unfilled::ID),
-            (
-                RetailHistory::ReplacementExpense,
-                firm::replacement_expense::ID,
-            ),
         ]
         .into_iter()
         .for_each(|(history, column)| {

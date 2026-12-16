@@ -1,9 +1,11 @@
 use super::{
-    Economy, Good, MillModel, PerGood, ScenarioConfig,
+    ActorKind, Economy, Field, Good, MillModel, PerGood, Position, ScenarioConfig, State,
     calendar::{self, DAYS_PER_YEAR},
-    enterprise::{HouseholdProduction, MerchantSite},
+    enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     food,
+    network::Geometry,
 };
+use std::ops::Range;
 
 #[derive(Clone, Copy)]
 enum FoodPricing {
@@ -117,6 +119,53 @@ impl StartingPrices {
         u64::from(config.household_need) * u64::from(members) * u64::from(bread)
             + u64::from(heat.div_ceil(2)) * u64::from(self.good(Good::Coal))
             + u64::from(config.rent.map_or(0, |rent| rent.household_daily))
+    }
+}
+
+struct Offer {
+    position: Position,
+    price: u64,
+}
+
+pub(super) struct OpeningOffers {
+    geometry: Geometry,
+    sellers: PerGood<Vec<Offer>>,
+}
+
+impl OpeningOffers {
+    pub fn new(state: &State, config: &ScenarioConfig, firms: Range<usize>) -> Self {
+        let sellers = PerGood::from_fn(|good| {
+            firms
+                .clone()
+                .filter(|&firm| {
+                    state.actors.kind(firm) == ActorKind::Firm(good)
+                        && EnterpriseModel::at(state, firm) != EnterpriseModel::Store
+                })
+                .map(|firm| Offer {
+                    position: state.actors.at(firm).position,
+                    price: state.get(Field::Price, firm),
+                })
+                .collect()
+        });
+        Self {
+            geometry: Geometry {
+                map_size: config.map_size,
+                search_radius: config.search_radius,
+                shipment_speed: config.shipment_speed,
+                wage: config.wage,
+                first_firm: firms.start,
+            },
+            sellers,
+        }
+    }
+
+    pub fn delivered(&self, buyer: Position, good: Good) -> Option<u64> {
+        self.sellers[good]
+            .iter()
+            .map(|offer| (offer.price, buyer.distance(offer.position)))
+            .filter(|&(_, distance)| distance <= self.geometry.search_radius)
+            .map(|(price, distance)| price + self.geometry.freight(distance))
+            .min()
     }
 }
 

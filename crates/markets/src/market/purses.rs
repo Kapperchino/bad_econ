@@ -428,6 +428,8 @@ struct CostInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::premises_rent,
+    Actor::storage_space,
     Actor::installed_tools,
     Actor::plant_method,
     Actor::pending_capacity,

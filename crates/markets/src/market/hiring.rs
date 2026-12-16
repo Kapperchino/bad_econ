@@ -100,6 +100,7 @@ struct SeekerInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::premises_rent,
     Actor::baking_remainder,
     Actor::basic_output_ticks,
     Actor::business_opening_cash,

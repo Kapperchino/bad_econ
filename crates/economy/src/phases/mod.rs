@@ -171,7 +171,7 @@ impl ActorDay {
             farming::FarmSite::new(id, kind.bits()).offer_wheat(&mut economy.ledger, control, day);
         }
         if pricing::merchant(&economy.ledger, id) {
-            market::distribution::open(tables, economy, control, id);
+            market::distribution::open(tables, economy, id);
             let services = economy.ledger.value(Field::Pipeline, id);
             let services = property::PropertySite::new(id).scale_output(
                 &mut economy.ledger,
