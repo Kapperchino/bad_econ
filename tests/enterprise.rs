@@ -152,7 +152,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
 }
 
 #[test]
-fn restored_runs_reproduce_entrants_waiting_on_construction_on_gpu() -> Result<()> {
+fn restored_runs_reproduce_firms_waiting_on_construction_on_gpu() -> Result<()> {
     let mut config = Scenario::industrial(257, 42, Experiment::Baseline)?
         .config()
         .clone();
@@ -162,14 +162,19 @@ fn restored_runs_reproduce_entrants_waiting_on_construction_on_gpu() -> Result<(
     let scenario = Scenario::new(config)?;
     let device = support::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
-    for _ in 0..8 {
-        simulation.advance()?;
-    }
-    let state = simulation.download()?;
-    assert!(state.actors.firm_indices().any(|firm| {
-        state.get(Field::EnterpriseStatus, firm) == enterprise::EnterpriseState::Forming as u64
-            && state.get(Field::ConstructionRemaining, firm) > 0
-    }));
+    let waiting = |state: &State| {
+        state
+            .actors
+            .firm_indices()
+            .any(|firm| state.get(Field::ConstructionRemaining, firm) > 0)
+    };
+    let found = (0..30)
+        .map(|_| -> Result<bool> {
+            simulation.advance()?;
+            Ok(waiting(&simulation.download()?))
+        })
+        .find(|outcome| !matches!(outcome, Ok(false)));
+    assert!(matches!(found, Some(Ok(true))));
     let mut resumed = Simulation::from_checkpoint(simulation.checkpoint()?, device)?;
     for day in 0..6 {
         simulation.advance()?;

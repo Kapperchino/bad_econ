@@ -622,6 +622,8 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
     let population = config.population.as_mut().unwrap();
     population.firms[1].position.x = 550;
     population.firms[2].good = Good::Grain;
+    population.firms[2].price = population.firms[1].price;
+    population.firms[2].wage = population.firms[1].wage;
     let nearer = population.firms[2].identity;
     config.distributors.push(enterprise::Distributor {
         firm: nearer,
@@ -1053,6 +1055,7 @@ fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Resul
     shop.good = Good::Bread;
     shop.technique = Technique::new(60, 1, 1)?;
     shop.position.x = 500;
+    shop.price = 600;
     shop.inventories = PerGood::default();
     shop.cash = 100_000;
     let customer = &mut config.population.as_mut().unwrap().households[2];

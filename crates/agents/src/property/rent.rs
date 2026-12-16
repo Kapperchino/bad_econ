@@ -225,12 +225,14 @@ mod tests {
             Actor::landlord,
             Actor::living_members,
             Actor::nutrition_need,
-            Actor::price
+            Actor::price,
+            Actor::workers_per_plot
         ),
         writes(
             Actor::cash,
             Actor::enterprise_status,
             Actor::housing_status,
+            Actor::premises_rent,
             Actor::rent_arrears,
             Actor::rent_overdue_days,
             Actor::rent_pending,

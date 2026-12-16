@@ -132,7 +132,7 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
             .push(super::fixtures::merchant_site(Identity(6), Good::Flour));
         population.firms[2].good = Good::Flour;
         population.firms[2].cash = 10_000;
-        population.firms[2].price = 3;
+        population.firms[2].price = 10;
         population.firms[2].capacity = 50;
         let mill = &mut population.firms[1];
         mill.inventories = Good::food([5, 0, 0]);

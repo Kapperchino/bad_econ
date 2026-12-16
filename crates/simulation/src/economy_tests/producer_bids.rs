@@ -19,7 +19,7 @@ mod tests {
         config.firms = device.workgroup() + 1;
         let site = Position { x: 500, y: 500 };
         let technique = Technique::new(60, 1, 10)?;
-        let quote = 137;
+        let quote = 150;
         config.population = Some(Population {
             households: vec![HouseholdSeed {
                 identity: Identity(1),

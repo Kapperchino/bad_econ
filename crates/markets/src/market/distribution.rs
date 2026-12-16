@@ -260,11 +260,16 @@ impl RetailTerms {
         }
     }
 
-    fn going(&self, ledger: &Ledger<'_>, good: u32) -> u32 {
-        ledger.number_at(
-            LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Rival)),
+    fn going(&self, tables: &MarketTables, ledger: &Ledger<'_>, good: u32) -> u32 {
+        let config = ledger.config;
+        let rival = ledger.number_at(
+            LedgerField::retail(config, good, comptime!(RetailAccount::Rival)),
             self.firm,
-        )
+        );
+        let booked = ledger.number_at(pricing::cost_field(config, self.output, good), self.firm);
+        let supply = select(booked > 0, booked, tables.opening_price(good - 1));
+        let handling = minimum(self.handling, ticks(config.maximum_price, 0)).extract(LOW_WORD);
+        max(rival, min(supply + handling, config.maximum_price))
     }
 
     fn reprice(
@@ -281,7 +286,7 @@ impl RetailTerms {
             tables,
             config.price_response,
             price,
-            self.going(&*ledger, good),
+            self.going(tables, &*ledger, good),
         );
         let scaled = u64::cast_from(price) * u64::cast_from(multiplier);
         let scale = u64::cast_from(PRICE_SCALE);
@@ -309,11 +314,7 @@ impl RetailTerms {
         volumes: &RetailVolumes,
     ) {
         let price = ledger.number(Field::Price, self.firm);
-        let replacement = ledger.number(Field::ReplacementCost, self.firm);
-        let handling =
-            minimum(self.handling, ticks(ledger.config.maximum_price, 0)).extract(LOW_WORD);
-        let restock = select(replacement > 0, replacement + handling, 0u32);
-        let going = max(self.going(&*ledger, self.output), restock);
+        let going = self.going(tables, &*ledger, self.output);
         let multiplier = volumes.multiplier(tables, ledger.config.price_response, price, going);
         let quote = pricing::PriceQuote::load(&*ledger, self.firm);
         quote.adjust(ledger, control, multiplier);
@@ -321,8 +322,9 @@ impl RetailTerms {
 }
 
 #[cube]
-pub fn open(tables: &MarketTables, economy: &mut EconomyView<'_>, firm: u32) {
-    let output = economy.actors.kind(firm).bits();
+pub fn open(tables: &MarketTables, economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
+    let terms = RetailTerms::new(&*economy, control, firm);
+    let output = terms.output;
     let ledger = &mut economy.ledger;
     let config = ledger.config;
     ledger.set_number_at(
@@ -341,12 +343,8 @@ pub fn open(tables: &MarketTables, economy: &mut EconomyView<'_>, firm: u32) {
             LedgerField::retail(config, good, comptime!(RetailAccount::Quote)),
         );
         let posted = ledger.number_at(field, firm);
-        let going = ledger.number_at(
-            LedgerField::retail(config, good, comptime!(RetailAccount::Rival)),
-            firm,
-        );
-        let opening = select(going > 0, going, tables.opening_price(good - 1));
-        ledger.set_number_at(field, firm, select(posted == 0, opening, posted));
+        let going = terms.going(tables, &*ledger, good);
+        ledger.set_number_at(field, firm, select(posted == 0, going, posted));
     }
 }
 

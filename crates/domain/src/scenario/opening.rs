@@ -331,9 +331,11 @@ impl<'a> Opening<'a> {
     fn open_builder_prices(&self, mut state: State) -> Result<State> {
         let firms = self.scenario.population_rows()..self.scenario.actors();
         let offers = prices::OpeningOffers::new(&state, self.config, firms.clone());
+        let generated = self.config.population.is_none();
         let builders = firms
             .filter(|&firm| {
-                state.actors.kind(firm) == ActorKind::Firm(Good::Construction)
+                generated
+                    && state.actors.kind(firm) == ActorKind::Firm(Good::Construction)
                     && enterprise::EnterpriseModel::at(&state, firm)
                         == enterprise::EnterpriseModel::Producer
             })

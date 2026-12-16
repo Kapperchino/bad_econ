@@ -2205,7 +2205,7 @@ pub(crate) mod tests {
                 capacity: 1,
                 technique: Technique::new(1, 1, 1)?,
                 wage: 1,
-                price: 10,
+                price: 20,
             });
             config.distributors.push(Distributor {
                 firm: Identity(identity),
