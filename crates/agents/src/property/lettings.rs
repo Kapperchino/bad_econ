@@ -267,7 +267,7 @@ fn keep_tenancies(books: Books, mut input: Config<TenureInput>, members: Members
     let config = &books.config;
     if row < config.actors {
         let economy = EconomyView::of(&books);
-        let household = row < config.first_firm;
+        let household = economy.actors.kind(row).is_household();
         let tenancy = Tenancy::kept(&books, &economy, row);
         let slots = ScatterSlots::new(config.actors);
         let mut ledger = Ledger::new(&books.words, config);
@@ -315,7 +315,7 @@ fn list_seekers(books: Books, mut input: Config<SeekerInput>, clock: Clock, memb
     if row < config.actors {
         let economy = EconomyView::of(&books);
         let tenancy = Tenancy::current(&economy.ledger, &economy, row);
-        let seeking = row < config.first_firm && tenancy.need > tenancy.kept;
+        let seeking = economy.actors.kind(row).is_household() && tenancy.need > tenancy.kept;
         input.value.flags.set(row, u32::cast_from(seeking));
         if seeking {
             let site = job_site(&economy.ledger, row);
@@ -515,7 +515,7 @@ fn book_lettings(books: Books, mut input: Config<BookingInput>, members: Members
     let config = &books.config;
     if row < config.actors {
         let economy = EconomyView::of(&books);
-        let household = row < config.first_firm;
+        let household = economy.actors.kind(row).is_household();
         let tenancy = Tenancy::current(&economy.ledger, &economy, row);
         let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
         let choice = Choice::among(config, &trades, row, tenancy.landlord);
@@ -620,14 +620,24 @@ struct RentInput {
 }
 
 #[system(threads)]
-#[access(reads(Actor::landlord), writes(Actor::rent_pending))]
+#[access(
+    reads(Actor::land_plots, Actor::landlord, Actor::living_members),
+    writes(Actor::housing_available, Actor::rent_pending)
+)]
 fn gather_rents(books: Books, mut input: Config<RentInput>, members: Members) {
     let row = members.item;
     let config = &books.config;
     if row < config.actors {
+        let economy = EconomyView::of(&books);
+        let occupants = rental_units(&economy, row);
         let mut ledger = Ledger::new(&books.words, config);
         let landlord = ledger.number(Field::Landlord, row);
-        let tenant = row < config.first_firm && landlord > 0;
+        let household = economy.actors.kind(row).is_household();
+        let tenant = household && landlord > 0;
+        if household {
+            let housed = ledger.number(Field::HousingAvailable, row);
+            ledger.set_number(Field::HousingAvailable, row, min(housed, occupants));
+        }
         let slots = ScatterSlots::new(config.actors);
         if tenant {
             slots.store(

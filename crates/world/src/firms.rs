@@ -339,18 +339,7 @@ pub fn handling_demand(economy: &EconomyView<'_>, control: &mut [u32], firm: u32
     let ledger = &economy.ledger;
     let primary = economy.actors.kind(firm).bits();
     let stock = ledger.good_value(GoodAccount::Inventory, primary, firm);
-    let mut demand = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
-    if primary == good_word(Good::Grain) {
-        let days = max(
-            min(
-                ledger.number(Field::StockCoverage, firm),
-                ledger.config.coverage,
-            ),
-            1,
-        );
-        let daily_stock = CheckedTicks::ceiling_ratio(stock, 1, days).record(control);
-        demand = maximum(demand, daily_stock);
-    }
+    let demand = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
     let mut total = minimum(stock, demand);
     for good in 1..Good::COUNT as u32 + 1 {
         if good != primary {

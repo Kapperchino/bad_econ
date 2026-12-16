@@ -30,7 +30,7 @@ word_layout!(RentalAccountRecord {
 fn reset_rentals(books: Books, members: Members) {
     let row = members.item;
     let config = &books.config;
-    if row >= config.first_firm && row < config.actors {
+    if row < config.actors && !books.actors.kind(row).is_household() {
         let mut ledger = Ledger::new(&books.words, config);
         ledger.set_number(Field::HousingAvailable, row, 0);
         ledger.set_number(Field::Landlord, row, 0);
@@ -60,12 +60,8 @@ fn open_rentals(books: Books, mut control: Control, members: Members) {
 #[access(writes(Actor::landlord))]
 fn register_premises(books: Books, members: Members) {
     if members.group < books.config.rental_businesses {
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        RentalGroup::new(&books.config, members.group).register(
-            &mut ledger,
-            &books.config,
-            &members,
-        );
+        let mut economy = EconomyView::of(&books);
+        RentalGroup::new(&books.config, members.group).register(&mut economy, &members);
     }
 }
 
@@ -357,12 +353,15 @@ impl RentalGroup {
         ledger.increase(control, Field::UnscaledProduced, firm, supply);
     }
 
-    fn register(&self, ledger: &mut Ledger<'_>, config: &EconomyConfig, members: &Members) {
+    fn register(&self, economy: &mut EconomyView<'_>, members: &Members) {
+        let config = economy.ledger.config;
         let mut entry = self.start + members.unit;
         while entry < self.end {
             let tenant = config.rental_accounts.get(entry);
-            if tenant >= config.first_firm {
-                ledger.set_number(Field::Landlord, tenant, self.firm + 1);
+            if !economy.actors.kind(tenant).is_household() {
+                economy
+                    .ledger
+                    .set_number(Field::Landlord, tenant, self.firm + 1);
             }
             entry += members.width;
         }
@@ -380,7 +379,7 @@ impl RentalGroup {
         let mut entry = self.start + members.unit;
         while entry < self.end {
             let tenant = config.rental_accounts.get(entry);
-            let premises = tenant >= config.first_firm;
+            let premises = !economy.actors.kind(tenant).is_household();
             receipts = plus(
                 receipts,
                 select(
