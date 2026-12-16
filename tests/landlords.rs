@@ -88,6 +88,125 @@ fn rentals() -> Result<ScenarioConfig> {
     Ok(config)
 }
 
+#[test]
+fn willing_landlords_build_for_the_tenants_they_turn_away_on_gpu() -> Result<()> {
+    let mut config = two_landlords(16, 1)?;
+    config.population.as_mut().context("population")?.firms[2].cash = 1_000_000;
+    let scenario = Scenario::new(config)?;
+    let Row(near) = scenario.row_of(Identity(103)).context("near landlord")?;
+    let Row(far) = scenario.row_of(Identity(104)).context("far landlord")?;
+    let mut initial = scenario.initial()?;
+    for landlord in [near, far] {
+        initial.set(Field::OccupiedPlots, landlord, 1);
+    }
+    let mut simulation = resume_state(&scenario, &initial)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    let turned_away = state.get(Field::Demand, near) - state.get(Field::Sales, near);
+    let plots = turned_away.div_ceil(state.get(Field::OutputTicks, near));
+    assert!(plots > 0);
+    assert_eq!(
+        state.get(Field::ConstructionRemaining, near) + state.get(Field::RequestedWork, near),
+        plots * u64::from(property::CONSTRUCTION_WORK_PER_PLOT)
+    );
+    assert_eq!(state.get(Field::ConstructionRemaining, far), 0);
+    Ok(())
+}
+
+fn two_landlords(households: u64, commute_speed: u32) -> Result<ScenarioConfig> {
+    let mut config = rentals()?;
+    config.commute_speed = commute_speed;
+    config.households = households as u32;
+    config.firms = 4;
+    let population = config.population.as_mut().context("population")?;
+    population.households = (1..=households)
+        .map(|identity| HouseholdSeed {
+            identity: Identity(identity),
+            position: Position { x: 250, y: 250 },
+            cash: 3000,
+            inventories: Good::food([0, 0, 100]),
+            fatigue: 0,
+        })
+        .collect();
+    let mut far = population.firms[2].clone();
+    far.identity = Identity(104);
+    far.position = Position { x: 700, y: 700 };
+    population.firms.push(far);
+    Ok(config)
+}
+
+#[test]
+fn households_rent_spare_homes_within_an_hour_of_work_on_gpu() -> Result<()> {
+    let scenario = Scenario::new(two_landlords(16, 50)?)?;
+    let Row(near) = scenario.row_of(Identity(103)).context("near landlord")?;
+    let Row(far) = scenario.row_of(Identity(104)).context("far landlord")?;
+    let mut initial = scenario.initial()?;
+    for landlord in [near, far] {
+        initial.set(Field::OccupiedPlots, landlord, 1);
+    }
+    let mut simulation = resume_state(&scenario, &initial)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    let households = 0..scenario.population_rows();
+    let tenants = |landlord: usize| {
+        households
+            .clone()
+            .filter(|&household| state.get(Field::Landlord, household) == landlord as u64 + 1)
+            .count()
+    };
+    assert!(
+        households
+            .clone()
+            .all(|household| state.get(Field::HousingAvailable, household)
+                == state.get(Field::LivingMembers, household))
+    );
+    assert_eq!(tenants(near) + tenants(far), 16);
+    assert!(tenants(far) > 0);
+    assert!(state.get(Field::RentalIncome, near) > 0);
+    assert!(state.get(Field::RentalIncome, far) > 0);
+    Ok(())
+}
+
+#[test]
+fn homes_beyond_an_hour_from_work_stay_empty_on_gpu() -> Result<()> {
+    let scenario = Scenario::new(two_landlords(16, 1)?)?;
+    let Row(near) = scenario.row_of(Identity(103)).context("near landlord")?;
+    let Row(far) = scenario.row_of(Identity(104)).context("far landlord")?;
+    let mut initial = scenario.initial()?;
+    for landlord in [near, far] {
+        initial.set(Field::OccupiedPlots, landlord, 1);
+    }
+    let mut simulation = resume_state(&scenario, &initial)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    assert!(
+        (0..scenario.population_rows())
+            .all(|household| state.get(Field::Landlord, household) != far as u64 + 1)
+    );
+    assert_eq!(state.get(Field::Sales, far), 0);
+    assert!(
+        state.get(Field::Demand, near) > state.get(Field::Sales, near),
+        "{:?} {:?}",
+        [
+            Field::Sales,
+            Field::Unfilled,
+            Field::Demand,
+            Field::Housing,
+            Field::OccupiedPlots,
+            Field::Price
+        ]
+        .map(|field| state.get(field, near)),
+        (0..scenario.population_rows())
+            .map(|household| (
+                state.get(Field::LivingMembers, household),
+                state.get(Field::HousingAvailable, household),
+                state.get(Field::Landlord, household)
+            ))
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
 fn region(plots: u32) -> PropertyConfig {
     PropertyConfig {
         regions: vec![PropertyRegion {

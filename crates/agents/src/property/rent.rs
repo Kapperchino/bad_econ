@@ -10,12 +10,13 @@ pub enum Tenants {
 
 #[cube]
 pub fn household_quote(ledger: &Ledger<'_>, actor: u32) -> u32 {
-    let mut quote = ledger.config.household_rent;
+    let quote = ledger.config.household_rent;
     let landlord = ledger.number(Field::Landlord, actor);
-    if quote > 0 && landlord > 0 {
-        quote = max(quote, ledger.number(Field::Price, landlord - 1));
-    }
-    quote
+    select(
+        quote > 0 && landlord > 0,
+        ledger.number(Field::Price, max(landlord, 1) - 1),
+        quote,
+    )
 }
 
 #[cube]

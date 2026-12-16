@@ -1,22 +1,22 @@
+use super::lettings;
 use crate::*;
+use bad_econ_compute::system::Sharing;
 use bad_econ_compute::{
     Device,
     storage::rows::{RecordView, word_layout},
 };
 use bad_econ_core::{
-    schedule::{Gating, Schedule, tiled},
+    schedule::{Gating, HostStage, Schedule, tiled},
     system,
-    system::{Config, Constant},
+    system::Config,
 };
-use bad_econ_domain::{
-    landlords::EXPANSION_OCCUPANCY_PERCENT,
-    property::{CONSTRUCTION_WORK_PER_PLOT, REPAIR_CYCLE_DAYS},
-};
+use bad_econ_domain::property::{CONSTRUCTION_WORK_PER_PLOT, REPAIR_CYCLE_DAYS};
 use bad_econ_world::{
-    configuration::Configuration,
-    host::{Books, Control},
+    configuration::{Configuration, market_tables},
+    host::{Books, Control, EconomyHost, control, economy_config},
+    service::ServiceBook,
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, ActorRow, actor},
+    tables::actor,
 };
 
 word_layout!(RentalAccountRecord {
@@ -25,19 +25,16 @@ word_layout!(RentalAccountRecord {
     end: u32 => END,
 });
 
-#[derive(CubeType, CubeLaunch)]
-struct RentalScan {
-    #[cube(comptime)]
-    mode: parallel::ScanMode,
-}
-
-impl Constant for RentalScan {}
-
-#[system(over = Actor)]
-#[access(writes(housing_available, landlord))]
-fn reset_rentals(mut row: ActorRow) {
-    row.set_housing_available(zero());
-    row.set_landlord(zero());
+#[system(threads)]
+#[access(writes(Actor::housing_available, Actor::landlord))]
+fn reset_rentals(books: Books, members: Members) {
+    let row = members.item;
+    let config = &books.config;
+    if row >= config.first_firm && row < config.actors {
+        let mut ledger = Ledger::new(&books.words, config);
+        ledger.set_number(Field::HousingAvailable, row, 0);
+        ledger.set_number(Field::Landlord, row, 0);
+    }
 }
 
 #[system(threads)]
@@ -60,38 +57,13 @@ fn open_rentals(books: Books, mut control: Control, members: Members) {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::cash,
-        Actor::first_input_cost,
-        Actor::input_ticks,
-        Actor::land_plots,
-        Actor::living_members,
-        Actor::occupied_plots,
-        Actor::output_ticks
-    ),
-    writes(
-        Actor::goods_used,
-        Actor::housing_available,
-        Actor::inventory,
-        Actor::landlord,
-        Actor::price,
-        Actor::sales,
-        Actor::used
-    )
-)]
-fn allocate_rentals(
-    books: Books,
-    mut control: Control,
-    scan: Config<RentalScan>,
-    members: Members,
-) {
+#[access(writes(Actor::landlord))]
+fn register_premises(books: Books, members: Members) {
     if members.group < books.config.rental_businesses {
-        let mut economy = EconomyView::of(&books);
-        RentalGroup::new(&books.config, members.group).allocate(
-            &mut control.words,
-            &mut economy,
-            comptime!(scan.value.mode),
+        let mut ledger = Ledger::new(&books.words, &books.config);
+        RentalGroup::new(&books.config, members.group).register(
+            &mut ledger,
+            &books.config,
             &members,
         );
     }
@@ -111,7 +83,9 @@ fn allocate_rentals(
         Actor::maintenance_work,
         Actor::occupied_plots,
         Actor::output_ticks,
-        Actor::property_region
+        Actor::property_region,
+        Actor::demand,
+        Actor::sales
     ),
     writes(
         Actor::business_closing_cash,
@@ -119,7 +93,6 @@ fn allocate_rentals(
         Actor::cash,
         Actor::construction_days_remaining,
         Actor::construction_remaining,
-        Actor::demand,
         Actor::housing_available,
         Actor::operating_reserve,
         Actor::project_status,
@@ -127,20 +100,45 @@ fn allocate_rentals(
         Actor::rental_income,
         Actor::requested_plots,
         Actor::requested_work,
-        Actor::reserved_plots,
-        Actor::sales,
-        Actor::unfilled
+        Actor::price,
+        Actor::price_quote,
+        Actor::reserved_plots
     )
 )]
-fn settle_rentals(books: Books, mut control: Control, members: Members) {
+fn settle_rentals(
+    books: Books,
+    mut control: Control,
+    input: Config<SettleInput>,
+    members: Members,
+) {
     if members.group < books.config.rental_businesses {
         let mut economy = EconomyView::of(&books);
         RentalGroup::new(&books.config, members.group).settle(
+            &input.value,
             &mut control.words,
             &mut economy,
             &members,
         );
     }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct SettleInput {
+    tables: MarketTables,
+    rents: Words,
+}
+
+pub fn settle_rents(host: &EconomyHost<'_>) {
+    let rents = lettings::collect_rents(host);
+    let config = host.config();
+    host.dispatch::<_, SettleInput>(
+        settle_rentals,
+        group_per_business(host.device(), config),
+        |_| SettleInputLaunch {
+            tables: config.tables(),
+            rents: rents.buffer_arg(),
+        },
+    );
 }
 
 fn letting<C: Hosted>(context: &C) -> Gating {
@@ -172,14 +170,13 @@ fn businesses<C: Hosted>(
     }
 }
 
+fn per_actor(device: &Device, config: &Configuration) -> Tiling {
+    Tiling::whole(ITEMS, config.actors as usize, device.workgroup())
+}
+
 pub fn schedule_rentals<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
-        .config::<RentalScan>(|context: &mut C| {
-            Ok(RentalScanLaunch {
-                mode: parallel::ScanMode::new(&context.world().device),
-            })
-        })
-        .stage("reset_rentals", reset_rentals)
+        .stage("reset_rentals", tiled(reset_rentals, businesses(per_actor)))
         .within(Phase::Observation, Slot::Main)
         .when(letting)
         .stage(
@@ -189,8 +186,22 @@ pub fn schedule_rentals<C: Hosted>(schedule: &mut Schedule<C>) {
         .within(Phase::Observation, Slot::Main)
         .when(letting)
         .stage(
-            "allocate_rentals",
-            tiled(allocate_rentals, businesses(group_per_business)),
+            "register_premises",
+            tiled(register_premises, businesses(group_per_business)),
+        )
+        .within(Phase::Observation, Slot::Main)
+        .when(letting)
+        .stage(
+            "let_homes",
+            HostStage::launching(lettings::systems(), |context: &mut C| {
+                let world = context.world();
+                lettings::let_homes(&world.hosted()?, world.scenario.config().seed as u32)
+            })
+            .touching([
+                economy_config(Sharing::Write),
+                market_tables(Sharing::Read),
+                control(Sharing::Write),
+            ]),
         )
         .within(Phase::Observation, Slot::Main)
         .when(letting);
@@ -200,7 +211,18 @@ pub fn schedule_settlement<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "settle_rentals",
-            tiled(settle_rentals, businesses(group_per_business)),
+            HostStage::launching(
+                lettings::systems().and(settle_rentals),
+                |context: &mut C| {
+                    settle_rents(&context.world().hosted()?);
+                    Ok(())
+                },
+            )
+            .touching([
+                economy_config(Sharing::Write),
+                market_tables(Sharing::Read),
+                control(Sharing::Write),
+            ]),
         )
         .within(Phase::AccountsDecisions, Slot::Main)
         .when(letting);
@@ -270,7 +292,20 @@ fn homes(ledger: &Ledger<'_>, firm: u32) -> Ticks {
 }
 
 #[cube]
-fn rental_units(economy: &EconomyView<'_>, tenant: u32) -> u32 {
+fn turned_away(ledger: &Ledger<'_>, firm: u32) -> Ticks {
+    positive(
+        ledger.value(Field::Demand, firm),
+        ledger.value(Field::Sales, firm),
+    )
+}
+
+#[cube]
+pub(super) fn landlord_firm(config: &EconomyConfig, group: u32) -> u32 {
+    RentalGroup::new(config, group).firm
+}
+
+#[cube]
+pub(super) fn rental_units(economy: &EconomyView<'_>, tenant: u32) -> u32 {
     let renter = economy.actors.kind(tenant).is_household()
         && economy.ledger.number(Field::LandPlots, tenant) == 0
         && economy.ledger.number(Field::LivingMembers, tenant) > 0;
@@ -279,13 +314,6 @@ fn rental_units(economy: &EconomyView<'_>, tenant: u32) -> u32 {
         crate::households::consumers(&economy.ledger, tenant),
         0,
     )
-}
-
-#[derive(CubeType)]
-struct RentalReceipts {
-    cash: Ticks,
-    households: u32,
-    served: u32,
 }
 
 #[derive(CubeType)]
@@ -329,125 +357,78 @@ impl RentalGroup {
         ledger.increase(control, Field::UnscaledProduced, firm, supply);
     }
 
-    fn allocate(
-        &self,
-        control: &mut [u32],
-        economy: &mut EconomyView<'_>,
-        #[comptime] scan: parallel::ScanMode,
-        members: &Members,
-    ) {
-        let firm = self.firm;
-        let config = economy.ledger.config;
-        let start = self.start;
-        let end = self.end;
-        let supply = economy.ledger.value(Field::Housing, firm);
-        let mut households = 0u32;
-        let mut offset = start;
-        while offset < end {
-            let entry = offset + members.unit;
-            let mut tenant = 0u32;
-            let mut units = 0u32;
-            if entry < end {
-                tenant = config.rental_accounts.get(entry);
-                units = rental_units(&*economy, tenant);
+    fn register(&self, ledger: &mut Ledger<'_>, config: &EconomyConfig, members: &Members) {
+        let mut entry = self.start + members.unit;
+        while entry < self.end {
+            let tenant = config.rental_accounts.get(entry);
+            if tenant >= config.first_firm {
+                ledger.set_number(Field::Landlord, tenant, self.firm + 1);
             }
-            let prefix = parallel::scan_prefix(units, scan, members);
-            let preceding = households + prefix.inclusive - units;
-            let housed =
-                minimum(ticks(units, 0), positive(supply, ticks(preceding, 0))).extract(LOW_WORD);
-            if entry < end {
-                economy
-                    .ledger
-                    .set_number(Field::HousingAvailable, tenant, housed);
-                economy.ledger.set_number(Field::Landlord, tenant, firm + 1);
-            }
-            households += prefix.total;
-            offset += members.width;
-            sync_cube();
+            entry += members.width;
         }
-        sync_cube();
-        if members.unit == 0 {
-            let occupied = minimum(supply, ticks(households, 0));
-            economy.ledger.set(Field::Sales, firm, occupied);
-            self.post_rent(control, &mut economy.ledger, occupied.extract(LOW_WORD));
-            economy
-                .ledger
-                .use_input(control, good_word(Good::Housing), firm, supply, occupied);
-        }
-    }
-
-    fn post_rent(&self, control: &mut [u32], ledger: &mut Ledger<'_>, units: u32) {
-        let firm = self.firm;
-        let config = ledger.config;
-        let mut quote = config.household_rent;
-        if units > 0 && quote > 0 {
-            let cycle = upkeep_cost(&*ledger, control, firm);
-            let daily = CheckedTicks::ceiling_ratio(cycle, 1, REPAIR_CYCLE_DAYS).record(control);
-            let unfunded = positive(cycle, ledger.value(Field::Cash, firm));
-            let to_collect = minimum(daily, unfunded);
-            let per_unit = CheckedTicks::ceiling_ratio(to_collect, 1, units).record(control);
-            let bounded = minimum(per_unit, ticks(comptime!(PRICE_LIMIT), 0));
-            quote = max(quote, bounded.extract(LOW_WORD));
-        }
-        ledger.set_number(
-            Field::Price,
-            firm,
-            min(max(quote, config.minimum_price), comptime!(PRICE_LIMIT)),
-        );
     }
 
     fn receipts(
         &self,
+        input: &SettleInput,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
         members: &Members,
-    ) -> RentalReceipts {
+    ) -> Ticks {
         let config = economy.ledger.config;
-        let start = self.start;
-        let end = self.end;
         let mut receipts = zero();
-        let mut households = 0u32;
-        let mut served = 0u32;
-        let mut entry = start + members.unit;
-        while entry < end {
+        let mut entry = self.start + members.unit;
+        while entry < self.end {
             let tenant = config.rental_accounts.get(entry);
-            receipts =
-                plus(receipts, economy.ledger.value(Field::RentPending, tenant)).record(control);
-            economy.ledger.set_number(Field::RentPending, tenant, 0);
-            let occupants = rental_units(&*economy, tenant);
-            let allocated = economy.ledger.number(Field::HousingAvailable, tenant);
-            households += occupants;
-            served += allocated;
-            economy
-                .ledger
-                .set_number(Field::HousingAvailable, tenant, min(occupants, allocated));
+            let premises = tenant >= config.first_firm;
+            receipts = plus(
+                receipts,
+                select(
+                    premises,
+                    economy.ledger.value(Field::RentPending, tenant),
+                    zero(),
+                ),
+            )
+            .record(control);
+            if premises {
+                economy.ledger.set_number(Field::RentPending, tenant, 0);
+            }
             entry += members.width;
         }
         let mut cash = TickTree::new(receipts, members);
         WorkgroupTree::reduce::<TickTree>(&mut cash, members);
         cash.faults.record(control);
-        RentalReceipts {
-            cash: cash.values[0],
-            households: parallel::reduce::<u32>(households, comptime!(Reduction::Sum), members),
-            served: parallel::reduce::<u32>(served, comptime!(Reduction::Sum), members),
-        }
+        let homes = input.rents.get(2 * (self.firm - config.first_firm));
+        plus(cash.values[0], ticks(homes, 0)).record(control)
     }
 
-    pub fn settle(&self, control: &mut [u32], economy: &mut EconomyView<'_>, members: &Members) {
-        let collected = self.receipts(control, economy, members);
+    pub fn settle(
+        &self,
+        input: &SettleInput,
+        control: &mut [u32],
+        economy: &mut EconomyView<'_>,
+        members: &Members,
+    ) {
+        let collected = self.receipts(input, control, economy, members);
         if members.unit == 0 {
-            self.close(control, economy, collected);
+            self.close(&input.tables, control, economy, collected);
         }
     }
 
-    fn close(&self, control: &mut [u32], economy: &mut EconomyView<'_>, collected: RentalReceipts) {
+    fn close(
+        &self,
+        tables: &MarketTables,
+        control: &mut [u32],
+        economy: &mut EconomyView<'_>,
+        collected: Ticks,
+    ) {
         let firm = self.firm;
         economy
             .ledger
-            .increase(control, Field::Cash, firm, collected.cash);
+            .increase(control, Field::Cash, firm, collected);
         economy
             .ledger
-            .increase(control, Field::RentalIncome, firm, collected.cash);
+            .increase(control, Field::RentalIncome, firm, collected);
         let cash = economy.ledger.value(Field::Cash, firm);
         let revenue = minus(
             economy.ledger.value(Field::RentalIncome, firm),
@@ -455,231 +436,62 @@ impl RentalGroup {
         );
         economy.ledger.set(Field::BusinessClosingCash, firm, cash);
         economy.ledger.set(Field::BusinessRevenue, firm, revenue);
-        economy
-            .ledger
-            .set_number(Field::Sales, firm, collected.served);
-        economy
-            .ledger
-            .set_number(Field::Demand, firm, collected.households);
-        economy.ledger.set_number(
-            Field::Unfilled,
-            firm,
-            collected.households - min(collected.households, collected.served),
-        );
+        ServiceBook::new(
+            homes(&economy.ledger, firm),
+            economy.ledger.value(Field::Sales, firm),
+            turned_away(&economy.ledger, firm),
+        )
+        .reprice(tables, &mut economy.ledger, control, firm);
         let upkeep = upkeep_cost(&economy.ledger, control, firm);
-        self.develop(economy, collected.households, upkeep);
-        let project = ticks(
-            crate::firms::construction_commitment(&economy.ledger, firm),
-            0,
-        );
-        let interested = enterprises::expands(&*economy, firm);
-        let planned = select(
-            interested && self.expansion_demand(&economy.ledger, collected.households),
-            maximum(project, ticks(CONSTRUCTION_WORK_PER_PLOT, 0)),
-            project,
-        );
+        self.develop(economy, upkeep);
+        let price = firms::construction_price(economy.ledger.config);
         let reserve = plus(
             upkeep,
-            times(planned, firms::construction_price(economy.ledger.config)).record(control),
+            times32(
+                crate::firms::construction_commitment(&economy.ledger, firm),
+                price,
+            ),
         )
         .record(control);
         economy.ledger.set(Field::OperatingReserve, firm, reserve);
     }
 
-    fn expansion_demand(&self, ledger: &Ledger<'_>, demand: u32) -> bool {
-        !lt(
-            divide(times32(demand, 100), EXPANSION_OCCUPANCY_PERCENT),
-            maximum(homes(ledger, self.firm), ticks(1, 0)),
-        )
-    }
-
-    fn develop(&self, economy: &mut EconomyView<'_>, demand: u32, upkeep: Ticks) {
+    fn develop(&self, economy: &mut EconomyView<'_>, upkeep: Ticks) {
         let firm = self.firm;
         let config = economy.ledger.config;
         let site = property::PropertySite::new(firm);
-        let ready = !site.has_construction_project(&economy.ledger);
-        let cost = times32(
-            CONSTRUCTION_WORK_PER_PLOT,
-            firms::construction_price(config),
-        );
-        let available = positive(economy.ledger.value(Field::Cash, firm), upkeep);
+        let ledger = &economy.ledger;
+        let per_plot = max(ledger.number(Field::OutputTicks, firm), 1);
+        let underway = (ledger.number(Field::RequestedPlots, firm)
+            + ledger.number(Field::ReservedPlots, firm))
+            * per_plot;
+        let turned_away = turned_away(ledger, firm).extract(LOW_WORD);
+        let wanted = ceildiv(turned_away - min(turned_away, underway), per_plot);
+        let price = firms::construction_price(config);
+        let cost = times32(CONSTRUCTION_WORK_PER_PLOT, price);
+        let committed = times32(crate::firms::construction_commitment(ledger, firm), price);
+        let available = positive(positive(ledger.value(Field::Cash, firm), upkeep), committed);
+        let affordable = minimum(
+            bounded_product_ratio(available, ticks(1, 0), maximum(cost, ticks(1, 0))),
+            ticks(wanted, 0),
+        )
+        .extract(LOW_WORD);
         let owner = economy.actors.owner(firm);
-        let interested = enterprises::expands(&*economy, firm);
-        let operating = economy
-            .ledger
-            .code::<EnterpriseState>(firm)
-            .is(EnterpriseState::Operating);
-        if ready
-            && operating
-            && interested
-            && equal(maintenance_due(&economy.ledger, firm), zero())
-            && self.expansion_demand(&economy.ledger, demand)
-            && !lt(available, cost)
-            && site.authorized(&economy.ledger, owner)
-        {
-            site.request_construction(economy);
+        let willing = enterprises::expands(&*economy, firm)
+            && ledger
+                .code::<EnterpriseState>(firm)
+                .is(EnterpriseState::Operating)
+            && equal(maintenance_due(ledger, firm), zero())
+            && site.authorized(ledger, owner);
+        let plots = select(willing, affordable, 0u32);
+        if plots > 0 {
+            let reserved = economy.ledger.number(Field::ReservedPlots, firm);
+            site.extend_construction(economy, plots, plots * CONSTRUCTION_WORK_PER_PLOT);
             if comptime!(config.property == PropertyModel::Implicit) {
-                economy.ledger.set_number(Field::ReservedPlots, firm, 1);
+                economy
+                    .ledger
+                    .set_number(Field::ReservedPlots, firm, reserved + plots);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::buffers::DeviceEconomy;
-    use anyhow::Result;
-    use bad_econ_compute::{
-        gpu::control::ControlBuffer,
-        storage::layout::{decode, encode},
-        testing::device,
-    };
-    use bad_econ_core::{
-        schedule::{StageLaunch, StageTiling},
-        system::ConfigId,
-    };
-    use bad_econ_domain::{
-        Experiment, Scenario, enterprise::ExpansionPolicy, landlords::RentalRegistry,
-    };
-    use bad_econ_world::host::EconomyHost;
-    use burn_wgpu::CubeTensor;
-
-    fn assign_rentals(host: &EconomyHost<'_>) {
-        let (device, config) = (host.device(), host.config());
-        host.run(reset_rentals);
-        host.run_tiled(open_rentals, per_business(device, config));
-        host.launch_stage(StageLaunch {
-            systems: &[host.core().instance(allocate_rentals)],
-            configs: vec![ConfigId::argument::<RentalScan>(RentalScanLaunch {
-                mode: parallel::ScanMode::new(device),
-            })],
-            tiling: StageTiling::Stated(group_per_business(device, config)),
-        });
-    }
-
-    fn collect_rents(host: &EconomyHost<'_>) {
-        host.run_tiled(
-            settle_rentals,
-            group_per_business(host.device(), host.config()),
-        );
-    }
-
-    #[test]
-    fn rental_batches_preserve_tenant_priority_wide_payments_and_overflow_on_gpu() -> Result<()> {
-        let mut policy = Scenario::industrial(1031, 42, Experiment::Concentrated)?
-            .config()
-            .clone();
-        policy.expansion = ExpansionPolicy {
-            small_business_per_mille: bad_econ_domain::PerMille::ZERO,
-            industrial_per_mille: bad_econ_domain::PerMille::ZERO,
-        };
-        let scenario = Scenario::new(policy)?;
-        let mut initial = scenario.initial()?;
-        let rentals = RentalRegistry::new(&scenario, &initial);
-        assert!(!rentals.accounts.is_empty());
-        let account = &rentals.accounts[0];
-        let firm = account.landlord;
-        let tenants = account
-            .tenants
-            .iter()
-            .copied()
-            .filter(|&tenant| initial.actors.kind(tenant).is_household())
-            .collect::<Vec<_>>();
-        for &tenant in &tenants {
-            initial.set(Field::LandPlots, tenant, u64::from(tenant % 3 == 0));
-            initial.set(Field::LivingMembers, tenant, u64::from(tenant % 5 != 0));
-        }
-        let eligible = tenants
-            .into_iter()
-            .filter(|&tenant| tenant % 3 != 0 && tenant % 5 != 0)
-            .collect::<Vec<_>>();
-        for &tenant in &account.tenants {
-            initial.set(Field::RentPending, tenant, (1 << 32) + tenant as u64 + 1);
-        }
-        initial.set(Field::OccupiedPlots, firm, 1);
-        initial.set(Field::MaintenanceDays, firm, 1);
-        initial.set(Field::Housing, firm, 7);
-        let payments = account
-            .tenants
-            .iter()
-            .map(|&tenant| initial.get(Field::RentPending, tenant))
-            .sum::<u64>();
-        let workgroup = 64;
-        let device = device(workgroup)?;
-        let config =
-            Configuration::new(&device, &scenario, &initial, &bad_econ_routing::Transports);
-        let metadata = ActorMetadataRows::from_actors(&scenario, &initial.actors);
-        let actors = device.tensor(&metadata.words());
-        let run = |state: &CubeTensor, control: &ControlBuffer, step: fn(&EconomyHost<'_>)| {
-            let economy = DeviceEconomy {
-                device: &device,
-                state,
-                actors: &actors,
-                config: &config,
-            };
-            step(&economy.hosted(control.tensor(), 0));
-        };
-        for capacity in [0, 65, 257, u32::MAX] {
-            initial.set(Field::OutputTicks, firm, u64::from(capacity));
-            let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-            let control = ControlBuffer::new(&device);
-            let mut actual = initial.clone();
-            run(&state, &control, assign_rentals);
-            actual.values = decode(&device.read(&state)?);
-            let departed = eligible[0];
-            actual.set(Field::LivingMembers, departed, 0);
-            device.write(&state, bytemuck::cast_slice(&encode(&actual.values)));
-            run(&state, &control, collect_rents);
-            actual.values = decode(&device.read(&state)?);
-            control.check(&device)?;
-            let housed = eligible
-                .iter()
-                .copied()
-                .take(capacity as usize)
-                .collect::<Vec<_>>();
-            for &tenant in &account.tenants {
-                assert_eq!(
-                    actual.get(Field::HousingAvailable, tenant),
-                    u64::from(housed.contains(&tenant) && tenant != departed)
-                );
-                assert_eq!(actual.get(Field::Landlord, tenant), firm as u64 + 1);
-                assert_eq!(actual.get(Field::RentPending, tenant), 0);
-            }
-            assert_eq!(
-                actual.get(Field::Housing, firm),
-                u64::from(capacity) - housed.len() as u64
-            );
-            assert_eq!(
-                actual.get(Field::Used, firm) - initial.get(Field::Used, firm),
-                7 + housed.len() as u64
-            );
-            assert_eq!(
-                actual.get(Field::Cash, firm),
-                initial.get(Field::Cash, firm) + payments
-            );
-            assert_eq!(
-                actual.get(Field::RentalIncome, firm),
-                initial.get(Field::RentalIncome, firm) + payments
-            );
-            assert_eq!(actual.get(Field::Demand, firm), eligible.len() as u64 - 1);
-            assert_eq!(actual.get(Field::Sales, firm), housed.len() as u64);
-            assert_eq!(
-                actual.get(Field::Unfilled, firm),
-                (eligible.len() - 1).saturating_sub(housed.len()) as u64
-            );
-        }
-        let mut overflow = initial.clone();
-        overflow.set(Field::RentPending, account.tenants[0], u64::MAX);
-        let state = device.tensor(bytemuck::cast_slice(&encode(&overflow.values)));
-        let control = ControlBuffer::new(&device);
-        run(&state, &control, collect_rents);
-        assert!(
-            control
-                .read(&device)?
-                .fault_flags()?
-                .contains(FaultFlags::ARITHMETIC_OVERFLOW)
-        );
-        Ok(())
     }
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub const HOUSEHOLDS_PER_BUILDING: usize = 32;
 pub const DEFAULT_HOUSING_UNITS: u32 = 8;
-pub const EXPANSION_OCCUPANCY_PERCENT: u32 = 95;
+pub const COMMUTE_LIMIT_MINUTES: u32 = 60;
 pub const UNINHABITED_PER_THOUSAND_INHABITED: u64 = 47;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]

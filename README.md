@@ -133,8 +133,8 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 
 **Property, ownership and finance**
 
-- Landlords rent out homes, opening with 47 empty homes per 1,000 occupied as in the 1851 census. Households can fall behind on rent or lose their home. Construction firms build housing and business expansions. A unit of construction is a builder's day, buildings take as many builder-days as they did around 1850, and every building needs yearly repairs.
-- Construction and carting are labor services that work the same way: providers raise their price when they turn work away and cut it when work goes idle, and clients value each service at its going price.
+- Landlords rent out homes, opening with 47 empty homes per 1,000 occupied as in the 1851 census. Households rent from any landlord within an hour's commute of their job, cheapest first, and lose their home when they fall behind on rent. Construction firms build housing and business expansions. A unit of construction is a builder's day, buildings take as many builder-days as they did around 1850, and every building needs yearly repairs.
+- Construction and carting are labor services that work the same way: providers raise their price when they turn work away and cut it when work goes idle, and clients value each service at its going price. Landlords set rent by the same rule, and those willing to expand build for the tenants they turn away.
 - Households start firms, own shares and receive a share of each day's profit as dividends. Households with spare cash, mostly firm owners, buy luxury clothes and furniture. Firms grow, go dormant and close. Every firm pays rent for each building unit it occupies.
 - Estates pass to children or neighbours. Companies can buy other companies.
 - Scenarios can add banks, loans with interest, and a support fund for poor households.

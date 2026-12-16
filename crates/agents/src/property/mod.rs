@@ -1,5 +1,6 @@
 pub use bad_econ_world::configuration::PropertyRegionRecord;
 pub mod landlords;
+pub mod lettings;
 pub mod premises;
 pub mod rent;
 
@@ -17,7 +18,7 @@ use bad_econ_domain::{
     enterprise::{EnterpriseModel, HouseholdProduction},
     food::WheatHusbandry,
     industry::ProductionScale,
-    property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
+    property::{ProjectStatus, PropertyUse},
 };
 use bad_econ_world::{
     host::{Books, Control},
@@ -686,10 +687,6 @@ impl PropertySite {
     pub fn has_construction_project(&self, ledger: &Ledger<'_>) -> bool {
         let status = ledger.code::<ProjectStatus>(self.actor);
         status.is(ProjectStatus::Requested) || status.is(ProjectStatus::Building)
-    }
-
-    pub(crate) fn request_construction(&self, economy: &mut EconomyView<'_>) {
-        self.extend_construction(economy, 1, comptime!(CONSTRUCTION_WORK_PER_PLOT));
     }
 
     pub(crate) fn extend_construction(&self, economy: &mut EconomyView<'_>, plots: u32, work: u32) {
