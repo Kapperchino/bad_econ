@@ -84,7 +84,13 @@ impl SettlementRuntimes {
         let device = &world.device;
         let mut staged = None;
         let mut metadata = || world.metadata.clone();
-        let management = (!batch.owners.is_empty()).then(|| {
+        if let Some(companies) = &batch.companies {
+            staged
+                .get_or_insert_with(&mut metadata)
+                .companies
+                .clone_from(companies);
+        }
+        let management = (!batch.owners.is_empty() || batch.companies.is_some()).then(|| {
             let actors = plan
                 .actors
                 .get_or_insert_with(|| world.metadata.actors.clone());
@@ -103,9 +109,8 @@ impl SettlementRuntimes {
             })
             .transpose()?;
         let config = &world.economy.config;
-        let transport = batch.companies.as_ref().map(|companies| {
+        let transport = batch.companies.as_ref().map(|_| {
             let state = staged.get_or_insert_with(&mut metadata);
-            state.companies.clone_from(companies);
             config
                 .modes()
                 .updated(&config.transport, device, &world.scenario, state)

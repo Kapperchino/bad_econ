@@ -1,4 +1,5 @@
 use super::ENTRY_CAPITAL;
+use crate::companies::CompanyHoldings;
 use crate::placement::MerchantMarket;
 use anyhow::{Context, anyhow};
 use bad_econ_agents::production::farming::{CropCalendar, harvested_crop};
@@ -226,12 +227,14 @@ fn firm_at(firms: &SpatialView, offset: u32) -> u32 {
 pub(super) fn purchase(
     economy: &EconomyView<'_>,
     spatial: &Words,
+    companies: &Words,
     buyer: u32,
     day: u32,
     available: Ticks,
 ) -> u32 {
     let config = economy.ledger.config;
     let owner = economy.actors.owner(buyer);
+    let holdings = CompanyHoldings::of(companies, economy, buyer);
     let draw = economy.actors.expansion_draw(buyer);
     let product = economy.actors.kind(buyer).bits();
     let model = economy.ledger.number(Field::EnterpriseModel, buyer);
@@ -248,6 +251,7 @@ pub(super) fn purchase(
             && economy.actors.owner(site) != owner
             && (status.is(EnterpriseState::Operating) || status.is(EnterpriseState::Dormant))
             && !lt(available, maximum(ticks(1, 0), divide(cash, 2)))
+            && holdings.permits(&CompanyHoldings::of(companies, economy, site))
         {
             let request = KernelRequest::targeting(RequestKind::Purchase, site).bits();
             let similar = economy.actors.kind(site).bits() == product

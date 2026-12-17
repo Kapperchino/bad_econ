@@ -1,3 +1,4 @@
+use crate::companies::CompanyRoster;
 use bad_econ_compute::{
     Device,
     storage::{codes::code_word, layout::LOW_WORD, words::*},
@@ -35,6 +36,7 @@ struct Holding {
 pub struct EnterpriseManagement {
     owners: TableStore,
     firms: TableStore,
+    companies: CompanyRoster,
 }
 
 impl EnterpriseManagement {
@@ -68,7 +70,12 @@ impl EnterpriseManagement {
                     firms.set_firm(row, holding.firm);
                 },
             ),
+            companies: CompanyRoster::new(device, state),
         }
+    }
+
+    pub fn companies(&self) -> &CompanyRoster {
+        &self.companies
     }
 
     pub fn tables(&self) -> [TableStore; 2] {

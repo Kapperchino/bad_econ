@@ -1,10 +1,14 @@
-use super::{assets::SiteBook, reserve_floor, shares::ProRata};
+use super::{
+    assets::SiteBook,
+    reserve_floor,
+    shares::{ProRata, SHARE_UNITS},
+};
 use anyhow::Result;
 use bad_econ_domain::{
-    AssignedRow, Field, Identity, Row, Scenario, State,
+    ActorKind, AssignedRow, Field, Identity, Row, Scenario, State,
     arithmetic::add,
     company::{AcquisitionScope, BusinessLine, Company, CompanySize, OwnerStubbornness},
-    enterprise::{EnterpriseModel, EnterpriseState, Ownership},
+    enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
 };
 use bad_econ_world::registry::request::{Request, RequestWord};
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,11 +144,142 @@ impl CompanyIndex {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Bidder {
+    Company {
+        buyer: Identity,
+        site: usize,
+        manager: Row,
+    },
+    Entrepreneur {
+        household: usize,
+    },
+}
+
+impl Bidder {
+    fn new(state: &State, index: &CompanyIndex, row: usize) -> Self {
+        match state.actors.kind(row) {
+            ActorKind::Household => Self::Entrepreneur { household: row },
+            ActorKind::Firm(_) => {
+                let buyer = index.founder(state, row);
+                Self::Company {
+                    buyer,
+                    site: row,
+                    manager: state.actors.at(index.actors[&buyer]).owner,
+                }
+            }
+        }
+    }
+
+    fn identity(self, state: &State) -> Identity {
+        match self {
+            Self::Company { buyer, .. } => buyer,
+            Self::Entrepreneur { household } => state.actors.at(household).identity,
+        }
+    }
+
+    fn manager(self) -> Row {
+        match self {
+            Self::Company { manager, .. } => manager,
+            Self::Entrepreneur { household } => Row(household),
+        }
+    }
+
+    fn payer(self) -> usize {
+        match self {
+            Self::Company { site, .. } => site,
+            Self::Entrepreneur { household } => household,
+        }
+    }
+
+    fn admits(self, state: &State, index: &CompanyIndex, seller: Identity) -> bool {
+        match self {
+            Self::Company { buyer, site, .. } => {
+                buyer != seller
+                    && index.holdings[&buyer].permits(&index.holdings[&seller])
+                    && state.get(Field::EnterpriseStatus, site)
+                        == u64::from(EnterpriseState::Operating)
+                    && index.issued(state, buyer).shares != index.issued(state, seller).shares
+            }
+            Self::Entrepreneur { .. } => true,
+        }
+    }
+
+    fn funds(self, state: &State, scenario: &Scenario) -> u64 {
+        match self {
+            Self::Company { site, .. } => {
+                let reserve = state.get(Field::OperatingReserve, site).max(reserve_floor(
+                    state.actors.kind(site),
+                    scenario.config().reserve,
+                ));
+                state.get(Field::Cash, site).saturating_sub(reserve)
+            }
+            Self::Entrepreneur { household } => state.get(Field::Cash, household) / 2,
+        }
+    }
+
+    fn shares(self, state: &State, index: &CompanyIndex) -> Vec<OwnershipShare> {
+        match self {
+            Self::Company { buyer, .. } => index.issued(state, buyer).shares.clone(),
+            Self::Entrepreneur { household } => vec![OwnershipShare {
+                household: state.actors.at(household).identity,
+                units: SHARE_UNITS,
+            }],
+        }
+    }
+
+    fn take_over(self, state: &mut State, firm: usize) {
+        match self {
+            Self::Company { .. } => (),
+            Self::Entrepreneur { household } => {
+                state.set(
+                    Field::InvestmentFirm,
+                    household,
+                    AssignedRow::from(Some(firm)).word(),
+                );
+            }
+        }
+    }
+
+    fn merger(self, state: &State, index: &CompanyIndex, seller: Identity) -> Option<Merger> {
+        match self {
+            Self::Company { buyer, .. } => {
+                let mut sites = index.holdings[&buyer]
+                    .sites
+                    .iter()
+                    .chain(&index.holdings[&seller].sites)
+                    .map(|&row| state.actors.at(row).identity)
+                    .collect::<Vec<_>>();
+                sites.sort_unstable();
+                Some(Merger {
+                    company: Company {
+                        identity: buyer,
+                        sites,
+                    },
+                    seller,
+                })
+            }
+            Self::Entrepreneur { .. } => None,
+        }
+    }
+
+    fn conclude(self, state: &mut State) {
+        match self {
+            Self::Company { .. } => (),
+            Self::Entrepreneur { household } => state.set(Field::InvestmentGood, household, 0),
+        }
+    }
+}
+
+struct Merger {
+    company: Company,
+    seller: Identity,
+}
+
 struct Purchase {
     buyer: Identity,
     seller: Identity,
-    bidder: usize,
-    manager: Row,
+    bidder: Bidder,
     price: u64,
 }
 
@@ -154,19 +289,17 @@ impl Purchase {
         scenario: &Scenario,
         index: &CompanyIndex,
         traded: &BTreeSet<Identity>,
-        bidder: usize,
+        bidder: Bidder,
         target: usize,
     ) -> Option<Self> {
-        let buyer = index.founder(state, bidder);
+        let buyer = bidder.identity(state);
         let seller = index.founder(state, target);
-        let manager = state.actors.at(index.actors[&buyer]).owner;
+        let manager = bidder.manager();
         let owners = &index.issued(state, seller).shares;
         let status = state.code::<EnterpriseState>(target).ok()?;
-        let eligible = buyer != seller
-            && !traded.contains(&buyer)
+        let eligible = !traded.contains(&buyer)
             && !traded.contains(&seller)
-            && index.holdings[&buyer].permits(&index.holdings[&seller])
-            && state.get(Field::EnterpriseStatus, bidder) == u64::from(EnterpriseState::Operating)
+            && bidder.admits(state, index, seller)
             && matches!(
                 status,
                 EnterpriseState::Operating | EnterpriseState::Dormant
@@ -175,27 +308,18 @@ impl Purchase {
             && state.actors.at(index.actors[&seller]).owner != manager
             && owners
                 .iter()
-                .all(|share| state.get(Field::LivingMembers, index.actors[&share.household]) > 0)
-            && index.issued(state, buyer).shares != *owners;
+                .all(|share| state.get(Field::LivingMembers, index.actors[&share.household]) > 0);
         eligible.then_some(())?;
-        let reserve = state
-            .get(Field::OperatingReserve, bidder)
-            .max(reserve_floor(
-                state.actors.kind(bidder),
-                scenario.config().reserve,
-            ));
-        let available = state.get(Field::Cash, bidder).saturating_sub(reserve);
         let stubbornness = owners
             .iter()
             .map(|owner| OwnerStubbornness::from_seed(scenario.config().seed, owner.household))
             .max()?;
         let price = TargetValue::new(state, &index.holdings[&seller].sites)
-            .agreed_price(available, stubbornness)?;
+            .agreed_price(bidder.funds(state, scenario), stubbornness)?;
         Some(Self {
             buyer,
             seller,
             bidder,
-            manager,
             price,
         })
     }
@@ -205,11 +329,12 @@ impl Purchase {
         state: &mut State,
         index: &CompanyIndex,
         global_row: &impl Fn(usize) -> usize,
-    ) -> Result<Company> {
+    ) -> Result<Option<Merger>> {
+        let payer = self.bidder.payer();
         state.set(
             Field::Cash,
-            self.bidder,
-            state.get(Field::Cash, self.bidder) - self.price,
+            payer,
+            state.get(Field::Cash, payer) - self.price,
         );
         let sellers = index.issued(state, self.seller).shares.clone();
         ProRata::new(&sellers)
@@ -223,30 +348,22 @@ impl Purchase {
                 );
                 anyhow::Ok(())
             })?;
-        let shares = index.issued(state, self.buyer).shares.clone();
+        let shares = self.bidder.shares(state, index);
         for &site in &index.holdings[&self.seller].sites {
             let mut actor = state.actors.at(site);
             let Row(former) = actor.owner;
             if state.assigned(Field::InvestmentFirm, former).row() == Some(global_row(site)) {
                 state.set(Field::InvestmentFirm, former, AssignedRow::NONE.word());
             }
-            actor.owner = self.manager;
+            actor.owner = self.bidder.manager();
             state.ownership[index.ownership[&actor.identity]]
                 .shares
                 .clone_from(&shares);
             state.actors.set(site, actor);
         }
-        let mut sites = index.holdings[&self.buyer]
-            .sites
-            .iter()
-            .chain(&index.holdings[&self.seller].sites)
-            .map(|&row| state.actors.at(row).identity)
-            .collect::<Vec<_>>();
-        sites.sort_unstable();
-        Ok(Company {
-            identity: self.buyer,
-            sites,
-        })
+        self.bidder
+            .take_over(state, global_row(index.actors[&self.seller]));
+        Ok(self.bidder.merger(state, index, self.seller))
     }
 }
 
@@ -267,19 +384,27 @@ pub(super) fn settle(
     if bids.peek().is_some() {
         let index = CompanyIndex::new(state);
         let mut traded = BTreeSet::new();
-        let mut merged = Vec::new();
-        for (bidder, target) in bids {
+        let mut mergers = Vec::new();
+        for (row, target) in bids {
+            let bidder = Bidder::new(state, &index, row);
             if let Some(sale) =
                 Purchase::negotiate(state, scenario, &index, &traded, bidder, target)
             {
-                merged.push(sale.complete(state, &index, &global_row)?);
+                mergers.extend(sale.complete(state, &index, &global_row)?);
                 traded.extend([sale.buyer, sale.seller]);
             }
+            bidder.conclude(state);
         }
+        let retired = mergers
+            .iter()
+            .flat_map(|merger| [merger.company.identity, merger.seller])
+            .collect::<BTreeSet<_>>();
         state
             .companies
-            .retain(|company| !traded.contains(&company.identity));
-        state.companies.extend(merged);
+            .retain(|company| !retired.contains(&company.identity));
+        state
+            .companies
+            .extend(mergers.into_iter().map(|merger| merger.company));
     }
     Ok(())
 }

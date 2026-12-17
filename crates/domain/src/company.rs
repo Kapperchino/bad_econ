@@ -69,6 +69,9 @@ impl std::fmt::Display for BusinessLine {
     }
 }
 
+pub const DIVERSIFYING_WORKERS: u32 = 250;
+pub const DIVERSIFYING_SITES: u32 = 25;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CompanySize {
     pub sites: usize,
@@ -88,9 +91,12 @@ impl CompanySize {
     }
 
     pub fn acquisition_scope(self) -> AcquisitionScope {
-        match (self.worker_capacity, self.sites) {
-            (250.., _) | (_, 25..) => AcquisitionScope::MayDiversify,
-            _ => AcquisitionScope::ExistingLines,
+        match (
+            self.worker_capacity >= u64::from(DIVERSIFYING_WORKERS),
+            self.sites >= DIVERSIFYING_SITES as usize,
+        ) {
+            (false, false) => AcquisitionScope::ExistingLines,
+            _ => AcquisitionScope::MayDiversify,
         }
     }
 }

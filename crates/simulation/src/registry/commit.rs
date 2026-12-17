@@ -105,7 +105,12 @@ impl<'a> EnterpriseCommit<'a> {
             scratch: &market.work.scratch,
             records: &self.simulation.enterprise_records,
         };
-        bad_econ_enterprise::propose(&world.hosted()?, &world.economy.spatial, buffers);
+        bad_econ_enterprise::propose(
+            &world.hosted()?,
+            &world.economy.spatial,
+            self.simulation.subsystems.enterprise.management.companies(),
+            buffers,
+        );
         let records = buffers.read(&world.device)?;
         let requests = records
             .iter()

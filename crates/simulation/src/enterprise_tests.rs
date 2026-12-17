@@ -9,7 +9,7 @@ use bad_econ_enterprise::*;
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
-    use crate::registry::request::{HouseholdSplit, RequestKind, RequestWord};
+    use crate::registry::request::{HouseholdSplit, Request, RequestKind, RequestWord};
     use anyhow::{Context, Result};
     use bad_econ_compute::Device;
     use bad_econ_compute::testing::device;
@@ -71,6 +71,7 @@ pub(crate) mod tests {
             }
             .hosted(&simulation.world.economy.control, day),
             &simulation.world.economy.spatial,
+            simulation.subsystems.enterprise.management.companies(),
             records(simulation),
         );
     }
@@ -848,6 +849,188 @@ pub(crate) mod tests {
             );
             if let Target::FamiliarAlternative = target {
                 assert_eq!(bought, vec![7]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn small_companies_bid_only_for_companies_in_their_lines_on_gpu() -> Result<()> {
+        use bad_econ_domain::company::Company;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Case {
+            Unfamiliar,
+            Familiar,
+            Diversified,
+            SecondLine,
+            MixedTarget,
+        }
+
+        let device = device(64)?;
+        for (case, targets) in [
+            (Case::Unfamiliar, vec![]),
+            (Case::Familiar, vec![6]),
+            (Case::Diversified, vec![5, 6]),
+            (Case::SecondLine, vec![5, 6]),
+            (Case::MixedTarget, vec![]),
+        ] {
+            let mut config = acquisition_config(2)?;
+            let population = config
+                .population
+                .as_mut()
+                .context("acquisition population")?;
+            let base = population.firms[0].clone();
+            population.firms[1].good = Good::Flour;
+            match case {
+                Case::Unfamiliar => population.firms[2].good = Good::Flour,
+                Case::Familiar => (),
+                Case::Diversified => {
+                    population.firms[0].capacity = 250;
+                    population.firms[2].good = Good::Flour;
+                }
+                Case::SecondLine => {
+                    population.firms[2].good = Good::Flour;
+                    population.firms.push(FirmSeed {
+                        identity: Identity(8),
+                        good: Good::Flour,
+                        cash: 0,
+                        ..base
+                    });
+                    config.companies = vec![Company {
+                        identity: Identity(5),
+                        sites: vec![Identity(5), Identity(8)],
+                    }];
+                }
+                Case::MixedTarget => {
+                    config.companies = vec![Company {
+                        identity: Identity(6),
+                        sites: vec![Identity(6), Identity(7)],
+                    }];
+                }
+            }
+            config.firms = population.firms.len() as u32;
+            let scenario = Scenario::new(config)?;
+            let initial = monthly_review_state(&scenario)?;
+            let simulation = Simulation::from_state(scenario, initial, device.clone())?;
+            propose(&simulation, &device, 30);
+            let requests = device.read(&simulation.enterprise_requests)?;
+            let bid = match RequestWord::from_bits(requests[4]).decode() {
+                Request::Purchase(target) => Some(target),
+                _ => None,
+            };
+            assert_eq!(bid.is_some(), !targets.is_empty(), "{case:?} bid {bid:?}");
+            assert!(
+                bid.is_none_or(|target| targets.contains(&target)),
+                "{case:?} bid {bid:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn entrepreneurs_buy_whole_businesses_in_any_line_on_gpu() -> Result<()> {
+        use bad_econ_domain::{company::Company, enterprise::OwnershipShare};
+
+        #[derive(Clone, Copy, Debug)]
+        enum Funds {
+            Ample,
+            Short,
+        }
+
+        let device = device(64)?;
+        for funds in [Funds::Ample, Funds::Short] {
+            let mut config = acquisition_config(2)?;
+            config.entrepreneurship.interested_per_mille = bad_econ_domain::PerMille::WHOLE;
+            config.household_production =
+                bad_econ_domain::enterprise::HouseholdProduction::industrial();
+            config.companies = vec![Company {
+                identity: Identity(6),
+                sites: vec![Identity(6), Identity(7)],
+            }];
+            let population = config
+                .population
+                .as_mut()
+                .context("acquisition population")?;
+            population.households[3].cash = match funds {
+                Funds::Ample => 100_000,
+                Funds::Short => 30_000,
+            };
+            population.firms[1].good = Good::Flour;
+            population
+                .firms
+                .iter_mut()
+                .enumerate()
+                .for_each(|(offset, firm)| {
+                    firm.cash = match (funds, offset) {
+                        (Funds::Ample, 0) => 200_000,
+                        (Funds::Ample, _) => firm.cash,
+                        (Funds::Short, _) => 30_000,
+                    }
+                });
+            let scenario = Scenario::new(config)?;
+            let mut initial = monthly_review_state(&scenario)?;
+            initial.day = 27;
+            for firm in 4..7 {
+                initial.set(Field::Demand, firm, 0);
+            }
+            let mut simulation = Simulation::from_state(scenario, initial.clone(), device.clone())?;
+            propose(&simulation, &device, 27);
+            let requests = device.read(&simulation.enterprise_requests)?;
+            assert!(
+                matches!(
+                    RequestWord::from_bits(requests[3]).decode(),
+                    Request::Purchase(_)
+                ),
+                "{funds:?} request {:?}",
+                RequestWord::from_bits(requests[3]).decode()
+            );
+            simulation.enterprises().commit_enterprises()?;
+            observed(&mut simulation)?;
+            let state = simulation.download()?;
+            let bought = (4..7)
+                .filter(|&firm| state.actors.at(firm).owner == Row(3))
+                .collect::<Vec<_>>();
+            let paid = initial.get(Field::Cash, 3) - state.get(Field::Cash, 3);
+            let received = (0..2)
+                .map(|household| {
+                    state.get(Field::Cash, household) - initial.get(Field::Cash, household)
+                })
+                .sum::<u64>();
+            assert_eq!(paid, received, "{funds:?}");
+            assert_eq!(state.get(Field::InvestmentGood, 3), 0, "{funds:?}");
+            match funds {
+                Funds::Ample => {
+                    assert_eq!(bought, vec![5, 6]);
+                    assert!(paid > 0);
+                    assert_eq!(
+                        state.company_sites(Identity(7)),
+                        vec![Identity(6), Identity(7)]
+                    );
+                    assert!(bought.iter().all(|&firm| {
+                        state
+                            .ownership
+                            .iter()
+                            .find(|ownership| ownership.firm == state.actors.at(firm).identity)
+                            .is_some_and(|ownership| {
+                                ownership.shares
+                                    == vec![OwnershipShare {
+                                        household: Identity(4),
+                                        units: 1_000_000,
+                                    }]
+                            })
+                    }));
+                    assert!(
+                        state
+                            .assigned(Field::InvestmentFirm, 3)
+                            .row()
+                            .is_some_and(|firm| bought.contains(&firm))
+                    );
+                }
+                Funds::Short => {
+                    assert!(bought.is_empty());
+                    assert_eq!(paid, 0);
+                }
             }
         }
         Ok(())

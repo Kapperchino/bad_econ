@@ -9,6 +9,7 @@ use bad_econ_world::state::*;
 use bad_econ_world::tables::{actor, firm};
 pub mod acquisitions;
 mod assets;
+pub mod companies;
 pub mod formation;
 pub mod management;
 mod opportunities;
@@ -132,6 +133,7 @@ pub(crate) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
 struct ProposalInput {
     tables: MarketTables,
     spatial: Words,
+    companies: Words,
     output: Words,
     records: RecordCountBuffers,
     entrepreneurship: u32,
@@ -273,6 +275,7 @@ fn propose_enterprises(
                 &proposal.tables,
                 &mut economy,
                 &proposal.spatial,
+                &proposal.companies,
                 &proposal.records.scratch,
                 &mut proposal.output,
                 clock.day(),
@@ -308,6 +311,7 @@ fn requests(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
     spatial: &Words,
+    companies: &Words,
     quotes: &Words,
     output: &mut Words,
     day: u32,
@@ -350,8 +354,8 @@ fn requests(
         let mut proposal = 0;
         let review = !equal(target, zero()) || interest.reviews(actor, day);
         if eligible && review {
-            proposal = opportunities::discover(tables, economy, spatial, quotes, actor, day);
-            let discovered = KernelRequest::load(proposal);
+            let founding = opportunities::discover(tables, economy, spatial, quotes, actor, day);
+            let discovered = KernelRequest::load(founding);
             let source = select(
                 discovered.is(RequestKind::ProducerEntry),
                 discovered.target(),
@@ -361,9 +365,12 @@ fn requests(
             let authorized = located
                 && bad_econ_agents::property::PropertySite::new(select(located, source, actor))
                     .authorized(&economy.ledger, actor);
-            if !authorized {
-                proposal = 0;
-            }
+            let founded = select(authorized, founding, 0u32);
+            proposal = select(
+                founded > 0,
+                founded,
+                opportunities::purchase(&*economy, spatial, companies, actor, day, divide(cash, 2)),
+            );
             action = KernelRequest::load(proposal);
         }
         economy
@@ -475,6 +482,7 @@ fn requests(
             action = KernelRequest::load(opportunities::purchase(
                 &*economy,
                 spatial,
+                companies,
                 actor,
                 day,
                 positive(cash, firm_reserve(config, kind, reserve)),
@@ -497,7 +505,12 @@ fn requests(
     action.bits()
 }
 
-pub fn propose(host: &EconomyHost<'_>, spatial: &CubeTensor, records: RecordBuffers<'_>) {
+pub fn propose(
+    host: &EconomyHost<'_>,
+    spatial: &CubeTensor,
+    companies: &companies::CompanyRoster,
+    records: RecordBuffers<'_>,
+) {
     bad_econ_markets::market::services::refresh(host);
     let device = host.device();
     let config = host.config();
@@ -505,6 +518,7 @@ pub fn propose(host: &EconomyHost<'_>, spatial: &CubeTensor, records: RecordBuff
     let input = |_: &Binder<'_>| ProposalInputLaunch {
         tables: config.tables(),
         spatial: spatial.buffer_arg(),
+        companies: companies.words().buffer_arg(),
         output: records.requests.buffer_arg(),
         records: RecordCountBuffersLaunch {
             births: records.births.buffer_arg(),
