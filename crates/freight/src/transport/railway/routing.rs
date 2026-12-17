@@ -43,6 +43,7 @@ impl FreightRoute {
 #[derive(CubeType)]
 pub struct FreightRequest {
     pub(super) animal_days: u32,
+    good: u32,
     origin: u32,
     destination: u32,
     access_days: u32,
@@ -50,29 +51,44 @@ pub struct FreightRequest {
 
 #[cube]
 impl FreightRequest {
-    pub fn new(actors: &ActorTable, config: &EconomyConfig, buyer: u32, seller: u32) -> Self {
+    pub fn new(
+        actors: &ActorTable,
+        config: &EconomyConfig,
+        buyer: u32,
+        seller: u32,
+        good: u32,
+    ) -> Self {
         let animal_days = travel_days(actors.distance(buyer, seller), config.shipment_speed);
         let mut origin = 0u32;
         let mut destination = 0u32;
         let mut access_days = 0u32;
         if rail_network::has_routes(&config.transport.rail) {
-            let stations = FreightRequest::between_stations(config, animal_days, buyer, seller);
+            let stations =
+                FreightRequest::between_stations(config, animal_days, buyer, seller, good);
             origin = stations.origin;
             destination = stations.destination;
             access_days = stations.access_days;
         }
         FreightRequest {
             animal_days,
+            good,
             origin,
             destination,
             access_days,
         }
     }
 
-    fn between_stations(config: &EconomyConfig, animal_days: u32, buyer: u32, seller: u32) -> Self {
+    fn between_stations(
+        config: &EconomyConfig,
+        animal_days: u32,
+        buyer: u32,
+        seller: u32,
+        good: u32,
+    ) -> Self {
         let network = &config.transport.rail;
         FreightRequest {
             animal_days,
+            good,
             origin: rail_network::station_access(network, seller, StationAccess::STATION),
             destination: rail_network::station_access(network, buyer, StationAccess::STATION),
             access_days: ceildiv(
@@ -89,6 +105,7 @@ impl FreightRequest {
             travel_days(delivery.trip, config.shipment_speed),
             delivery.buyer,
             delivery.seller,
+            delivery.good,
         )
     }
 
@@ -131,7 +148,10 @@ impl FreightRequest {
                 );
             let faster = carrier < network.company_count
                 && days < self.animal_days
-                && fee < cartage::rate(config, self.animal_days);
+                && lt(
+                    cartage::rail_cost(config, self.good, fee),
+                    cartage::road_cost(config, self.good, self.animal_days),
+                );
             result.days = select(faster, days, self.animal_days);
             result.fee = select(faster, fee, 0);
             result.origin = self.origin;

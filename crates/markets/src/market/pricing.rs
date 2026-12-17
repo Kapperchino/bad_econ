@@ -636,6 +636,7 @@ impl<'a> ReplacementMarket<'a> {
                                         buyer,
                                         seller,
                                         trip,
+                                        good,
                                     },
                                 );
                                 days = shipment.route.days;

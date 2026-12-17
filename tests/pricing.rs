@@ -294,7 +294,8 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
     let mill = &mut population.firms[1];
     mill.price = 200;
     mill.position.x += 10;
-    let delivered = u64::from(mill.price) + railway::cart_fare(config.wage, 1);
+    let delivered = u64::from(mill.price)
+        + railway::Carting::of(config.shifts).fare(config.wage, Good::Flour, 1);
     let bakery_seed = &mut population.firms[2];
     bakery_seed.cash = 100_000;
     bakery_seed.wage = 2;

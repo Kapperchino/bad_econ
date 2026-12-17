@@ -8,21 +8,44 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_CREW_CAPACITY: u32 = 32;
 pub const MAXIMUM_CREW_CAPACITY: u32 = 10_000;
-pub const CART_LOAD_UNITS: u32 = 1_000;
-pub const CART_MINUTES_PER_LOAD_DAY: u32 = 60;
-pub const CART_BILLABLE_MINUTES_PER_LOAD_DAY: u32 = 90;
+pub const CART_LOAD_KILOGRAMS: u32 = crate::Vehicle::Cart.payload_kilograms();
 pub const CART_FEED_PER_SHIFT: u32 = 7;
+pub const GENERATED_FREIGHT_RATE: u32 = 2;
 
 pub const fn opening_feed(days: u32) -> u64 {
     DEFAULT_CREW_CAPACITY as u64 * CART_FEED_PER_SHIFT as u64 * days as u64
 }
 
-pub const fn nominal_fare(wage: u32) -> u32 {
-    CART_BILLABLE_MINUTES_PER_LOAD_DAY * wage
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Carting {
+    minutes: u32,
 }
 
-pub const fn cart_fare(wage: u32, days: u32) -> u64 {
-    (days as u64 * nominal_fare(wage) as u64).div_ceil(CART_LOAD_UNITS as u64)
+impl Carting {
+    pub const fn of(shifts: crate::shifts::ShiftLengths) -> Self {
+        Self {
+            minutes: shifts.railway_minutes(),
+        }
+    }
+
+    pub const fn minutes(self) -> u32 {
+        self.minutes
+    }
+
+    pub const fn billable_minutes(self) -> u32 {
+        self.minutes * 3 / 2
+    }
+
+    pub const fn nominal_fare(self, wage: u32) -> u32 {
+        self.billable_minutes() * wage
+    }
+
+    pub fn fare(self, wage: u32, good: Good, days: u32) -> u64 {
+        (u64::from(days)
+            * u64::from(self.nominal_fare(wage))
+            * u64::from(crate::Vehicle::Cart.freight_grams(good)))
+        .div_ceil(u64::from(CART_LOAD_KILOGRAMS) * u64::from(crate::measures::GRAMS_PER_KILOGRAM))
+    }
 }
 pub const SEGMENTS_PER_CREW: u32 = 4;
 pub const MAINTENANCE_TRACK_UNITS: u32 = 1000;
@@ -144,6 +167,7 @@ impl RailwayConfig {
     pub fn generated(actors: &ActorRows, map_size: u32) -> Self {
         let mut config = Self {
             length_unit: (map_size / 10).max(1),
+            units_per_level: crate::Vehicle::goods_train_kilograms(),
             ..Self::default()
         };
         let sites = actors.firm_actors().collect::<Vec<_>>();
@@ -159,7 +183,7 @@ impl RailwayConfig {
             .iter()
             .map(|firm| RailwayCompany {
                 firm: firm.identity,
-                freight_rate: 1,
+                freight_rate: GENERATED_FREIGHT_RATE,
                 access_fee: 1,
                 sharing: RailSharing::Shared,
             })

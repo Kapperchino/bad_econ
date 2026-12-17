@@ -486,6 +486,7 @@ impl State {
         &mut self,
         layout: StateLayout,
         wage: u32,
+        carting: super::railway::Carting,
     ) -> anyhow::Result<()> {
         let count = self.actors.len();
         for actor in 0..count {
@@ -504,7 +505,7 @@ impl State {
                     accumulate(&mut road, waiting)?;
                     accumulate(
                         &mut payable,
-                        mul(waiting, super::railway::cart_fare(wage, slot as u32))?,
+                        mul(waiting, carting.fare(wage, good, slot as u32))?,
                     )?;
                 }
                 self.set(Field::Construction, actor, 0);

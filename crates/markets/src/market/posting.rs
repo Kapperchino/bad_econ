@@ -442,8 +442,14 @@ impl Receipt {
             economy.ledger.increase_at(control, field, buyer, quantity);
             self.units = plus(self.units, quantity).record(control);
             self.paid = plus(self.paid, times32(units, price)).record(control);
-            self.escrow =
-                plus(self.escrow, times32(units, cartage::deposit(config, days))).record(control);
+            self.escrow = plus(
+                self.escrow,
+                times32(
+                    units,
+                    cartage::deposit(config, parameters.traded_good(), days),
+                ),
+            )
+            .record(control);
             self.road = plus(self.road, select(days > 0, quantity, zero())).record(control);
         }
     }

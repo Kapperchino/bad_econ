@@ -1,7 +1,6 @@
 use crate::*;
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::enterprise::{EnterpriseModel, EnterpriseState};
-use bad_econ_domain::railway::CART_BILLABLE_MINUTES_PER_LOAD_DAY;
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
     service::{Service, ServiceBook, post_going_price},
@@ -246,7 +245,7 @@ fn fold_service_quotes(
         );
         let haulage = reduced.haulage.going_price(
             ceiling,
-            books.config.starting_wage * comptime!(CART_BILLABLE_MINUTES_PER_LOAD_DAY),
+            books.config.starting_wage * books.config.cart_minutes * 3 / 2,
             &mut control.words,
         );
         post_going_price(

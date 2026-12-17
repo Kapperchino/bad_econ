@@ -1,58 +1,152 @@
-use bad_econ_domain::railway::{
-    CART_BILLABLE_MINUTES_PER_LOAD_DAY, CART_FEED_PER_SHIFT, CART_LOAD_UNITS,
-    CART_MINUTES_PER_LOAD_DAY, MAXIMUM_CREW_CAPACITY,
-};
+use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
+use bad_econ_domain::railway::{CART_FEED_PER_SHIFT, CART_LOAD_KILOGRAMS, MAXIMUM_CREW_CAPACITY};
+use bad_econ_world::configuration::{CART_FREIGHT_TABLE_START, WAGON_FREIGHT_TABLE_START};
 use bad_econ_world::service::{Service, ServiceBook, going_price};
 use bad_econ_world::transport::Route;
 use bad_econ_world::*;
 
+const GRAMS: u32 = GRAMS_PER_KILOGRAM;
+const CART_GRAMS: u32 = CART_LOAD_KILOGRAMS * GRAMS_PER_KILOGRAM;
+
 #[cube]
-pub fn rate(config: &EconomyConfig, days: u32) -> u32 {
-    ceildiv(
-        days * going_price(config, comptime!(Service::Haulage)),
-        comptime!(CART_LOAD_UNITS),
+pub fn cart_grams(config: &EconomyConfig, good: u32) -> u32 {
+    config
+        .market_table
+        .get(comptime!(CART_FREIGHT_TABLE_START as u32) + good - 1)
+}
+
+#[cube]
+pub fn wagon_grams(config: &EconomyConfig, good: u32) -> u32 {
+    config
+        .market_table
+        .get(comptime!(WAGON_FREIGHT_TABLE_START as u32) + good - 1)
+}
+
+#[cube]
+pub fn freight_load(
+    config: &EconomyConfig,
+    good: u32,
+    quantity: Ticks,
+    control: &mut [u32],
+) -> Ticks {
+    CheckedTicks::ceiling_ratio(quantity, cart_grams(config, good), comptime!(GRAMS))
+        .record(control)
+}
+
+#[cube]
+pub fn rail_load(config: &EconomyConfig, good: u32, quantity: Ticks, control: &mut [u32]) -> Ticks {
+    CheckedTicks::ceiling_ratio(quantity, wagon_grams(config, good), comptime!(GRAMS))
+        .record(control)
+}
+
+#[cube]
+pub fn load_rate(config: &EconomyConfig, days: u32) -> u32 {
+    days * max(
+        going_price(config, comptime!(Service::Haulage)),
+        billable_minutes(config) * config.starting_wage,
     )
 }
 
 #[cube]
-pub fn deposit(config: &EconomyConfig, days: u32) -> u32 {
-    ceildiv(
-        days * comptime!(CART_BILLABLE_MINUTES_PER_LOAD_DAY) * config.starting_wage,
-        comptime!(CART_LOAD_UNITS),
+pub fn kilogram_rate(config: &EconomyConfig, days: u32) -> u32 {
+    ceildiv(load_rate(config, days), comptime!(CART_LOAD_KILOGRAMS))
+}
+
+#[cube]
+fn per_unit(value: u32, grams: u32, divisor: u32) -> u32 {
+    minimum(
+        CheckedTicks::ceiling_ratio(ticks(value, 0), grams, divisor).value,
+        ticks(u32::MAX, 0),
+    )
+    .extract(LOW_WORD)
+}
+
+#[cube]
+pub fn rate(config: &EconomyConfig, good: u32, days: u32) -> u32 {
+    per_unit(
+        load_rate(config, days),
+        cart_grams(config, good),
+        comptime!(CART_GRAMS),
     )
 }
 
 #[cube]
-pub fn charge(load: Ticks, days: u32, price: u32, control: &mut [u32]) -> Ticks {
-    divide_up(
-        times(times(load, days).record(control), price).record(control),
-        comptime!(CART_LOAD_UNITS),
-        control,
-    )
+pub fn rail_fare(config: &EconomyConfig, good: u32, fee: u32) -> u32 {
+    per_unit(fee, wagon_grams(config, good), comptime!(GRAMS))
 }
 
 #[cube]
-pub fn affordable(funds: Ticks, days: u32, price: u32, control: &mut [u32]) -> Ticks {
+pub fn road_cost(config: &EconomyConfig, good: u32, days: u32) -> Ticks {
     divide(
-        times(funds, comptime!(CART_LOAD_UNITS)).record(control),
-        max(days * price, 1),
+        times32(load_rate(config, days), cart_grams(config, good)),
+        comptime!(CART_LOAD_KILOGRAMS),
     )
 }
 
 #[cube]
-pub fn haul_minutes(unit_days: Ticks, control: &mut [u32]) -> Ticks {
-    divide_up(
-        times(unit_days, comptime!(CART_MINUTES_PER_LOAD_DAY)).record(control),
-        comptime!(CART_LOAD_UNITS),
-        control,
+pub fn rail_cost(config: &EconomyConfig, good: u32, fee: u32) -> Ticks {
+    times32(fee, wagon_grams(config, good))
+}
+
+#[cube]
+pub fn deposit(config: &EconomyConfig, good: u32, days: u32) -> u32 {
+    per_unit(
+        days * billable_minutes(config) * config.starting_wage,
+        cart_grams(config, good),
+        comptime!(CART_GRAMS),
     )
 }
 
 #[cube]
-pub fn haul_capacity(minutes: u32, days: u32) -> Ticks {
+pub fn charge(
+    config: &EconomyConfig,
+    good: u32,
+    load: Ticks,
+    days: u32,
+    price: u32,
+    control: &mut [u32],
+) -> Ticks {
+    let carried = freight_load(config, good, times(load, days).record(control), control);
+    CheckedTicks::ceiling_ratio(carried, price, comptime!(CART_LOAD_KILOGRAMS)).record(control)
+}
+
+#[cube]
+pub fn affordable(
+    config: &EconomyConfig,
+    good: u32,
+    funds: Ticks,
+    days: u32,
+    price: u32,
+    control: &mut [u32],
+) -> Ticks {
+    let kilograms =
+        ratio(funds, comptime!(CART_LOAD_KILOGRAMS), max(days * price, 1)).record(control);
+    ratio(kilograms, comptime!(GRAMS), cart_grams(config, good)).record(control)
+}
+
+#[cube]
+pub fn billable_minutes(config: &EconomyConfig) -> u32 {
+    config.cart_minutes * 3 / 2
+}
+
+#[cube]
+pub fn haul_minutes(config: &EconomyConfig, kilogram_days: Ticks, control: &mut [u32]) -> Ticks {
+    CheckedTicks::ceiling_ratio(
+        kilogram_days,
+        config.cart_minutes,
+        comptime!(CART_LOAD_KILOGRAMS),
+    )
+    .record(control)
+}
+
+#[cube]
+pub fn haul_capacity(config: &EconomyConfig, good: u32, minutes: u32, days: u32) -> Ticks {
     divide(
-        times32(minutes, comptime!(CART_LOAD_UNITS)),
-        days * comptime!(CART_MINUTES_PER_LOAD_DAY),
+        divide(
+            times32(minutes, comptime!(CART_GRAMS)),
+            cart_grams(config, good),
+        ),
+        max(days * config.cart_minutes, 1),
     )
 }
 
@@ -99,7 +193,7 @@ pub fn feed(ledger: &Ledger<'_>, carter: u32) -> Ticks {
 pub fn fed_minutes(ledger: &Ledger<'_>, carter: u32) -> u32 {
     minimum(
         divide(
-            times(feed(ledger, carter), comptime!(CART_MINUTES_PER_LOAD_DAY)).value,
+            times(feed(ledger, carter), ledger.config.cart_minutes).value,
             comptime!(CART_FEED_PER_SHIFT),
         ),
         ticks(u32::MAX, 0),
@@ -113,7 +207,7 @@ pub fn eaten(ledger: &Ledger<'_>, carter: u32, minutes: u32) -> Ticks {
         ticks(
             ceildiv(
                 minutes * comptime!(CART_FEED_PER_SHIFT),
-                comptime!(CART_MINUTES_PER_LOAD_DAY),
+                ledger.config.cart_minutes,
             ),
             0,
         ),
@@ -137,18 +231,22 @@ pub fn haulage_book(economy: &EconomyView<'_>, firm: u32) -> ServiceBook {
 }
 
 #[cube]
-pub fn trip_rate(config: &EconomyConfig, distance: u32) -> u32 {
-    rate(config, ceildiv(distance, config.shipment_speed))
+pub fn trip_rate(config: &EconomyConfig, good: u32, distance: u32) -> u32 {
+    rate(config, good, ceildiv(distance, config.shipment_speed))
 }
 
 #[cube]
-pub fn trip_deposit(config: &EconomyConfig, distance: u32) -> u32 {
-    deposit(config, ceildiv(distance, config.shipment_speed))
+pub fn trip_deposit(config: &EconomyConfig, good: u32, distance: u32) -> u32 {
+    deposit(config, good, ceildiv(distance, config.shipment_speed))
 }
 
 #[cube]
-pub fn route_fare(config: &EconomyConfig, trip: u32, route: &Route) -> u32 {
-    select(route.networked(), route.fee, trip_rate(config, trip))
+pub fn route_fare(config: &EconomyConfig, good: u32, trip: u32, route: &Route) -> u32 {
+    select(
+        route.networked(),
+        rail_fare(config, good, route.fee),
+        trip_rate(config, good, trip),
+    )
 }
 
 #[cube]

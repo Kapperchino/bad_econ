@@ -3,7 +3,7 @@ use crate::codes::WordCode;
 use crate::commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, RELATIONSHIP_WORDS, TURNOVER};
 use crate::enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState};
 use crate::position::PositionState;
-use crate::railway::cart_fare;
+use crate::railway::Carting;
 use crate::state::{ColumnIndex, Field, LayoutColumn, RetailAccount, State, StateLayout};
 use crate::{Good, PerGood};
 use anyhow::Result;
@@ -47,12 +47,17 @@ pub struct Geometry {
     pub search_radius: u32,
     pub shipment_speed: u32,
     pub wage: u32,
+    pub carting: Carting,
     pub first_firm: usize,
 }
 
 impl Geometry {
-    pub fn freight(self, distance: u32) -> u64 {
-        cart_fare(self.wage, distance.div_ceil(self.shipment_speed.max(1)))
+    pub fn freight(self, good: Good, distance: u32) -> u64 {
+        self.carting.fare(
+            self.wage,
+            good,
+            distance.div_ceil(self.shipment_speed.max(1)),
+        )
     }
 
     fn region(self, position: Position) -> u32 {
@@ -535,12 +540,12 @@ impl NetworkProbe {
             }),
             sellers: offers.len() as u32,
             mean_ask: (weighted / u128::from(offered.max(1))) as u64,
-            gaps: self.gaps(&offers),
+            gaps: self.gaps(good, &offers),
             positions: Positions::count(&observation.firms, good),
         }
     }
 
-    fn gaps(&self, offers: &[(&Firm, u64)]) -> Option<PriceGaps> {
+    fn gaps(&self, good: Good, offers: &[(&Firm, u64)]) -> Option<PriceGaps> {
         let asks = offers
             .iter()
             .fold(BTreeMap::new(), |mut asks, (firm, ask)| {
@@ -563,8 +568,12 @@ impl NetworkProbe {
                     .geometry
                     .centre(*from)
                     .distance(self.geometry.centre(*to));
-                (distance <= self.geometry.search_radius)
-                    .then(|| (self.geometry.freight(distance).max(1), low.abs_diff(*high)))
+                (distance <= self.geometry.search_radius).then(|| {
+                    (
+                        self.geometry.freight(good, distance).max(1),
+                        low.abs_diff(*high),
+                    )
+                })
             })
             .collect::<Vec<_>>();
         (!pairs.is_empty()).then(|| {

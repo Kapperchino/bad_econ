@@ -50,7 +50,9 @@ pub struct ReadyBooking {
     pub(super) order: u32,
     pub(super) buyer: u32,
     pub(super) seller: u32,
+    pub(super) good: u32,
     pub(super) quantity: Ticks,
+    pub(super) load: Ticks,
     pub(super) path: FreightRoute,
     road_days: u32,
     pub(super) deposit: Ticks,
@@ -127,6 +129,10 @@ impl Orders {
 
     pub(super) fn quantity(&self, order: u32) -> Ticks {
         proposal_quantity(&self.proposals, order)
+    }
+
+    pub(super) fn load(&self, config: &EconomyConfig, control: &mut [u32], order: u32) -> Ticks {
+        cartage::rail_load(config, self.good(order), self.quantity(order), control)
     }
 
     pub(super) fn seller(&self, order: u32) -> u32 {
@@ -229,6 +235,7 @@ impl Bookings {
             config,
             self.orders.buyer(order),
             self.orders.seller(order),
+            self.orders.good(order),
         )
     }
 
@@ -238,10 +245,11 @@ impl Bookings {
         control: &mut [u32],
         buyer: u32,
         seller: u32,
+        good: u32,
         quantity: Ticks,
     ) -> Ticks {
         let economy = EconomyView::new(&self.state, &self.actors, config);
-        let fare = cartage::trip_deposit(config, economy.actors.distance(buyer, seller));
+        let fare = cartage::trip_deposit(config, good, economy.actors.distance(buyer, seller));
         minimum(
             economy.ledger.value(Field::DeliveryEscrow, buyer),
             times(quantity, fare).record(control),
@@ -257,16 +265,19 @@ impl Bookings {
     ) -> ReadyBooking {
         let buyer = self.orders.buyer(order);
         let seller = self.orders.seller(order);
-        let request = FreightRequest::new(&self.actors, config, buyer, seller);
         let quantity = self.orders.quantity(order);
-        let deposit = self.deposit(config, control, buyer, seller, quantity);
+        let good = self.orders.good(order);
+        let request = FreightRequest::new(&self.actors, config, buyer, seller, good);
+        let deposit = self.deposit(config, control, buyer, seller, good, quantity);
         ReadyBooking {
             deposit,
             priority,
             order,
             buyer,
             seller,
+            good,
             quantity,
+            load: self.orders.load(config, control, order),
             path: request.candidate(config, self.records.word(order, BookingWords::CARRIER)),
             road_days: request.animal_days,
         }
@@ -307,14 +318,15 @@ impl<'a> Deliveries<'a> {
     fn charges(&mut self, booking: &ReadyBooking) -> DeliveryCharges {
         let fare = cartage::trip_rate(
             self.config,
+            booking.good,
             self.actors.distance(booking.buyer, booking.seller),
         );
-        let cost = times(booking.quantity, booking.path.fee).record(&mut self.control);
+        let cost = times(booking.load, booking.path.fee).record(&mut self.control);
         DeliveryCharges {
             due: positive(cost, booking.deposit),
             refund: positive(booking.deposit, cost),
             used: times(
-                booking.quantity,
+                booking.load,
                 booking.path.units(&self.config.transport.rail),
             )
             .record(&mut self.control),
@@ -343,7 +355,7 @@ impl<'a> Deliveries<'a> {
         let payable = ledger.value(Field::CartagePayable, buyer);
         let waived = times(
             booking.quantity,
-            cartage::deposit(self.config, booking.road_days),
+            cartage::deposit(self.config, booking.good, booking.road_days),
         )
         .record(&mut self.control);
         ledger.set(
@@ -611,11 +623,21 @@ impl<'a> BookingRound<'a> {
     fn open_choice(&mut self, order: u32) -> CarrierChoice {
         let buyer = self.bookings.orders.buyer(order);
         let seller = self.bookings.orders.seller(order);
-        let amount = self.bookings.orders.quantity(order);
-        let deposit = self
+        let amount = self
             .bookings
-            .deposit(self.config, &mut self.control, buyer, seller, amount);
-        let request = FreightRequest::new(&self.bookings.actors, self.config, buyer, seller);
+            .orders
+            .load(self.config, &mut self.control, order);
+        let good = self.bookings.orders.good(order);
+        let quantity = self.bookings.orders.quantity(order);
+        let deposit = self.bookings.deposit(
+            self.config,
+            &mut self.control,
+            buyer,
+            seller,
+            good,
+            quantity,
+        );
+        let request = FreightRequest::new(&self.bookings.actors, self.config, buyer, seller, good);
         let quoted = request.quoted_carrier(self.config);
         let preferred = request.candidate(self.config, quoted);
         self.bookings.records.set_word(
@@ -831,7 +853,10 @@ impl<'a> BookingRound<'a> {
 
     fn claim_shares(&mut self, lane: &ShareLane, buyer: u32) {
         let request = self.bookings.request(self.config, buyer);
-        let amount = self.bookings.orders.quantity(buyer);
+        let amount = self
+            .bookings
+            .orders
+            .load(self.config, &mut self.control, buyer);
         let preferred = self.bookings.records.word(buyer, BookingWords::PREFERRED);
         if preferred < self.config.transport.rail.company_count {
             let path = request.candidate(self.config, preferred);
@@ -870,7 +895,10 @@ impl<'a> BookingRound<'a> {
                 self.config,
                 self.bookings.records.word(buyer, BookingWords::CARRIER),
             );
-            let amount = self.bookings.orders.quantity(buyer);
+            let amount = self
+                .bookings
+                .orders
+                .load(self.config, &mut self.control, buyer);
             let regions = self.config.transport.rail.region_count;
             let mut units = 0u32;
             let mut walk = RouteWalk::new(&path);

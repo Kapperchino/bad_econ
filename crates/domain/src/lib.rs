@@ -68,6 +68,8 @@ pub mod industry;
 pub mod inputs;
 pub use inputs::InputTicks;
 pub mod landlords;
+pub mod measures;
+pub use measures::{Bulk, Vehicle};
 pub mod network;
 mod payroll;
 pub mod position;

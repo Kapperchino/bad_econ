@@ -405,8 +405,11 @@ impl Scenario {
             }
             _ => match self.actor(index).kind {
                 ActorKind::Firm(Good::Railway) => Technique {
-                    labor_minutes: Technique::railway()
-                        .labor_minutes
+                    labor_minutes: self
+                        .basis
+                        .config
+                        .shifts
+                        .railway_minutes()
                         .min(self.basis.config.work_cap),
                     ..Technique::railway()
                 },

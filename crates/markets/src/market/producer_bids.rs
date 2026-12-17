@@ -538,7 +538,7 @@ fn list_orders(
                     rank: dearest_first(limit, buyer),
                     access: 1u32,
                     limit,
-                    rate: cartage::rate(&books.config, 1),
+                    rate: cartage::rate(&books.config, parameters.traded_good(), 1),
                     x,
                     y,
                     amount: ticks(amount, 0),

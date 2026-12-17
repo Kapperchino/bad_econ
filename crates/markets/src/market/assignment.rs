@@ -184,7 +184,7 @@ impl BuyerTerms {
         let mut terms = BuyerTerms {
             access: permitted(economy, buyer, good),
             limit: comptime!(LIMITLESS),
-            rate: cartage::rate(config, 1),
+            rate: cartage::rate(config, good, 1),
             keenness: 0u32,
         };
         if good == good_word(Good::Construction) {
@@ -1172,7 +1172,12 @@ fn flag_carriage(mut books: Books, mut input: Config<CarriageInput>, members: Me
         let trade = TradeRows::new(&input.value.trades, input.value.trade_count).trade(row);
         let buyer = input.value.buyers.get(trade.claim);
         let seller = input.value.first_seller + trade.offer;
-        let delivery = routing::Delivery::new(buyer, seller, books.actors.distance(buyer, seller));
+        let delivery = routing::Delivery::new(
+            buyer,
+            seller,
+            books.actors.distance(buyer, seller),
+            input.value.parameters.traded_good(),
+        );
         let networked = routing::route(&books.config, &delivery).networked();
         input.value.flags.set(row, u32::cast_from(networked));
     }

@@ -107,20 +107,24 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             let interval = config.market_table.get(good - 1);
             let until_due =
                 (interval - (parameters.day + id) % max(interval, 1)) % max(interval, 1);
-            order.search = until_due <= food::HouseholdRation::shopping_days(config) + 1
-                || (luxury && comptime!(config.food.income == FoodIncome::PurchasingPower));
+            let wants = ticks(consumers(&economy.ledger, id), 0);
+            let held = economy.ledger.stock_with_transit(good, id).record(control);
+            order.search = (luxury
+                && (until_due <= food::HouseholdRation::shopping_days(config) + 1
+                    || comptime!(config.food.income == FoodIncome::PurchasingPower)))
+                || (!luxury && lt(held, wants));
             let reserve =
                 ConsumerFoodReserve::calculate(&economy.ledger, control, id, parameters.day);
             order.search = order.search
                 && living_household(&economy.ledger, &economy.actors, id)
                 && reserve.food_available
                 && lt(reserve.cash, order.purchasing_power);
-            order.purchasing_power = positive(order.purchasing_power, reserve.required);
-            if luxury {
-                order.purchasing_power = minimum(order.purchasing_power, self.budget(control));
-            }
+            order.purchasing_power = minimum(
+                positive(order.purchasing_power, reserve.required),
+                self.budget(control),
+            );
             order.search = order.search && !equal(order.purchasing_power, zero());
-            order.wanted = ticks(consumers(&economy.ledger, id), 0);
+            order.wanted = positive(wants, held);
             if luxury && order.search {
                 let target = self.durable_target(
                     tables,

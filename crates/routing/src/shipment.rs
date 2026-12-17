@@ -16,7 +16,7 @@ impl Shipment {
         let config = economy.ledger.config;
         let route = modes::route(config, delivery);
         Shipment {
-            fare: route_fare(config, delivery.trip, &route),
+            fare: route_fare(config, delivery.good, delivery.trip, &route),
             route,
         }
     }

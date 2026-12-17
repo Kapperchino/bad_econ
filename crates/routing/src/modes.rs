@@ -1,5 +1,5 @@
 use anyhow::Result;
-use bad_econ_cartage::{Roads, rate};
+use bad_econ_cartage::{Roads, rail_cost, road_cost};
 use bad_econ_domain::Scenario;
 use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
@@ -106,8 +106,13 @@ where
 fn consider<M: TransportMode>(config: &EconomyConfig, delivery: &Delivery, best: &mut Route) {
     if M::networked(config) {
         let offer = M::offer(config, delivery);
-        let cost = select(best.networked(), best.fee, rate(config, best.days));
-        if offer.networked() && offer.days < best.days && offer.fee < cost {
+        let cheaper = (best.networked() && offer.fee < best.fee)
+            || (!best.networked()
+                && lt(
+                    rail_cost(config, delivery.good, offer.fee),
+                    road_cost(config, delivery.good, best.days),
+                ));
+        if offer.networked() && offer.days < best.days && cheaper {
             best.replace(&offer);
         }
     }

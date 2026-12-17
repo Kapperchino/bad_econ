@@ -19,7 +19,7 @@ pub(crate) fn profitable_resale(
     trip: u32,
 ) -> bool {
     let ledger = &economy.ledger;
-    let request = routing::Delivery::new(buyer, seller, trip);
+    let request = routing::Delivery::new(buyer, seller, trip, good);
     let cost = routing::Shipment::new(economy, &request).buyer_price(quote);
     buyer != seller
         && quote > 0

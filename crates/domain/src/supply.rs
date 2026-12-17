@@ -15,6 +15,7 @@ pub(super) struct StartingReserves {
     household_stock: u64,
     coal: u64,
     wood: u64,
+    economy: Economy,
     days: u32,
     buffer_days: u32,
     food: Option<food::FoodPolicy>,
@@ -36,13 +37,18 @@ impl StartingReserves {
                 * config.food.map_or(1, |food| food.reserve_portions(config)),
             coal: u64::from(heat / 2) * u64::from(days),
             wood: u64::from(heat % 2) * u64::from(days),
+            economy: config.economy,
             days,
             buffer_days: config.buffer_days,
             food: config.food,
         }
     }
 
-    pub fn household(&self, members: u64) -> [StartingStock; 3] {
+    pub fn household(&self, members: u64) -> impl Iterator<Item = StartingStock> + use<> {
+        let wants = match self.economy {
+            Economy::Industrial => members,
+            Economy::Agrarian => 0,
+        };
         [
             StartingStock {
                 good: Good::Coal,
@@ -57,6 +63,13 @@ impl StartingReserves {
                 units: self.household_stock * members,
             },
         ]
+        .into_iter()
+        .chain(
+            Good::ALL
+                .into_iter()
+                .filter(|good| good.consumption_interval() > 1 && good.luxury_basic().is_none())
+                .map(move |good| StartingStock { good, units: wants }),
+        )
     }
 
     fn inputs(&self, output: Good, daily: u64) -> u64 {

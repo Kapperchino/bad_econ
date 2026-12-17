@@ -60,6 +60,7 @@ pub fn geometry(simulation: &Simulation) -> Geometry {
         search_radius: config.search_radius,
         shipment_speed: config.shipment_speed,
         wage: config.starting_wage,
+        carting: bad_econ_domain::railway::Carting::of(simulation.world.scenario.config().shifts),
         first_firm: config.first_firm as usize,
     }
 }

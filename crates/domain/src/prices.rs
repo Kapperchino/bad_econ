@@ -153,6 +153,7 @@ impl OpeningOffers {
                 search_radius: config.search_radius,
                 shipment_speed: config.shipment_speed,
                 wage: config.wage,
+                carting: crate::railway::Carting::of(config.shifts),
                 first_firm: firms.start,
             },
             sellers,
@@ -164,7 +165,7 @@ impl OpeningOffers {
             .iter()
             .map(|offer| (offer.price, buyer.distance(offer.position)))
             .filter(|&(_, distance)| distance <= self.geometry.search_radius)
-            .map(|(price, distance)| price + self.geometry.freight(distance))
+            .map(|(price, distance)| price + self.geometry.freight(good, distance))
             .min()
     }
 }

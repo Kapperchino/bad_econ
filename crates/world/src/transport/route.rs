@@ -22,15 +22,17 @@ pub struct Delivery {
     pub buyer: u32,
     pub seller: u32,
     pub trip: u32,
+    pub good: u32,
 }
 
 #[cube]
 impl Delivery {
-    pub fn new(buyer: u32, seller: u32, trip: u32) -> Delivery {
+    pub fn new(buyer: u32, seller: u32, trip: u32, good: u32) -> Delivery {
         Delivery {
             buyer,
             seller,
             trip,
+            good,
         }
     }
 }

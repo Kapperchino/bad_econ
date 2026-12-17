@@ -1,6 +1,6 @@
 use crate::road::{
-    affordable, charge, deposit, eaten, fed_minutes, haul_capacity, haul_minutes, rate,
-    waiting_field,
+    affordable, charge, deposit, eaten, fed_minutes, freight_load, haul_capacity, haul_minutes,
+    kilogram_rate, waiting_field,
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -280,15 +280,17 @@ fn waiting_minutes(
         for days in 1..config.ring {
             let mut goods = candidates;
             while goods != 0 {
-                let field = waiting_field(config, goods.trailing_zeros() + 1, days);
+                let good = goods.trailing_zeros() + 1;
+                let field = waiting_field(config, good, days);
                 let unit_days = times(economy.ledger.value_at(field, client), days).record(control);
-                effort = plus(effort, unit_days).record(control);
+                effort =
+                    plus(effort, freight_load(config, good, unit_days, control)).record(control);
                 goods &= goods - 1;
             }
         }
     }
-    let affordable = divide(funds, rate(config, 1));
-    let needed = haul_minutes(minimum(effort, affordable), control);
+    let affordable = divide(funds, kilogram_rate(config, 1));
+    let needed = haul_minutes(config, minimum(effort, affordable), control);
     minimum(needed, ticks(u32::MAX, 0)).extract(LOW_WORD)
 }
 
@@ -533,11 +535,18 @@ impl Haul {
                         let load = minimum(
                             order,
                             minimum(
-                                haul_capacity(minutes, days),
-                                affordable(purse.funds(control), days, price, control),
+                                haul_capacity(config, good, minutes, days),
+                                affordable(
+                                    config,
+                                    good,
+                                    purse.funds(control),
+                                    days,
+                                    price,
+                                    control,
+                                ),
                             ),
                         );
-                        let fee = charge(load, days, price, control);
+                        let fee = charge(config, good, load, days, price, control);
                         let slot = LedgerField::shipment(
                             config,
                             good - 1,
@@ -546,9 +555,11 @@ impl Haul {
                         economy.ledger.increase_at(control, slot, client, load);
                         economy.ledger.set_at(field, client, minus(order, load));
                         waiting = minus(waiting, load);
-                        let used = haul_minutes(times(load, days).record(control), control);
+                        let carried =
+                            freight_load(config, good, times(load, days).record(control), control);
+                        let used = haul_minutes(config, carried, control);
                         minutes -= min(minutes, used.extract(LOW_WORD));
-                        let reserved = times(load, deposit(config, days)).record(control);
+                        let reserved = times(load, deposit(config, good, days)).record(control);
                         purse.pay(control, fee, reserved);
                         income = plus(income, fee).record(control);
                     }

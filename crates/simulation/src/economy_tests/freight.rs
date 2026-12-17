@@ -188,8 +188,14 @@ pub(crate) mod tests {
         let worker = members.item;
         if worker < workers {
             let seller = freight.config.actors - 9;
-            let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
-                .candidate(&freight.config, 0);
+            let path = FreightRequest::new(
+                &freight.actors,
+                &freight.config,
+                0,
+                seller,
+                good_word(Good::Grain),
+            )
+            .candidate(&freight.config, 0);
             let allowed = match comptime!(method) {
                 FitMethod::Tracked => CapacityRequest::new(
                     &freight.config,
@@ -254,8 +260,14 @@ pub(crate) mod tests {
         let mut freight = input.freight;
         if members.item == 0 {
             let seller = freight.config.actors - 9;
-            let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
-                .candidate(&freight.config, input.company);
+            let path = FreightRequest::new(
+                &freight.actors,
+                &freight.config,
+                0,
+                seller,
+                good_word(Good::Grain),
+            )
+            .candidate(&freight.config, input.company);
             let mut walk = RouteWalk::new(&path);
             let mut record = walk.next_region(&freight.config.transport.rail);
             let mut count = 0u32;

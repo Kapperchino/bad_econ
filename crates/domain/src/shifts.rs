@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAXIMUM_SHIFT_UNITS: u32 = 10_000;
 pub const MAXIMUM_BATCH_UNITS: u32 = 1_000_000;
+pub const RAILWAY_PACKET_MINUTES: u32 = 60;
 
 #[derive(Clone, Copy, Debug, Default, Hash, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ShiftLengths {
@@ -36,6 +37,13 @@ impl ShiftLengths {
             Self::Historical => Trade::FlourMill.minutes(),
         }
     }
+
+    pub const fn railway_minutes(self) -> u32 {
+        match self {
+            Self::Packets => RAILWAY_PACKET_MINUTES,
+            Self::Historical => Trade::Railway.minutes(),
+        }
+    }
 }
 
 enumerated! {
@@ -54,6 +62,7 @@ enumerated! {
         Building,
         Shop,
         Warehouse,
+        Railway,
     }
 }
 
@@ -87,7 +96,11 @@ impl Trade {
         match self {
             Self::Farm | Self::TextileMill => 630,
             Self::Building | Self::Woodworking | Self::Engineering | Self::Glasshouse => 600,
-            Self::Colliery | Self::Ironworks | Self::FlourMill | Self::Warehouse => 720,
+            Self::Colliery
+            | Self::Ironworks
+            | Self::FlourMill
+            | Self::Warehouse
+            | Self::Railway => 720,
             Self::Bakehouse | Self::Needlework | Self::Shop => 840,
         }
     }

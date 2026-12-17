@@ -61,7 +61,7 @@ impl Rivals {
                 zero(),
             );
             if ask > 0 && stocked && distance <= ledger.config.search_radius {
-                let landed = ask + cartage::trip_rate(ledger.config, distance);
+                let landed = ask + cartage::trip_rate(ledger.config, good, distance);
                 self.delivered = min(landed, self.delivered);
                 self.count += 1;
             }

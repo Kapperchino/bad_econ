@@ -10,8 +10,6 @@ A simulation of an economy on a map, written in Rust.
 - At the end of every day an audit checks that no money or goods appeared or vanished. If the check fails, the day is undone.
 - A desktop viewer charts prices, jobs, population and companies while the simulation runs.
 
-The [codebase guide](CODEBASE.md) explains how the code is organized, how one day is computed, and the detailed rules of the model.
-
 ## Run the viewer
 
 You need:
@@ -120,6 +118,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 
 - Firms are built from production units, such as an oven, a colliery or a windmill, each with its own crew. They plan shifts from their orders, stock and cash. A shift is the trade's working day around 1850, from 10 hours in building to 14 in shops and bakehouses.
 - Each industry has one recipe per building and day, in abstract units, with its inputs sized to what they cost Britain's 1850 industries as a share of output: ore and coal for iron, cotton and dyes for cloth, cloth and linen for clothes, timber for furniture and building.
+- Every unit has a weight and a packed volume: it weighs what its opening price bought at 1850 prices. A unit of coal weighs 16 kg, a unit of cloth 2.5 kg (about a 25-yard piece) and a unit of raw cotton 10 g.
 - Firms expand by adding units when demand outgrows them, as many as their cash can build. Each unit needs a building and machines (counted in tools) sized by its production method, and a firm runs a better method only once it has bought the machines. Not every owner wants to grow: by default 29.8% of small-business owners and 46.0% of industrial owners expand, after the 1851–61 careers of English and Welsh proprietors.
 - Firms can adopt better methods such as steam milling, the Bessemer process and power looms.
 - Scenarios can add research labs, equipment that wears out and natural resources that run down.
@@ -130,13 +129,13 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - Buyers compare nearby sellers by delivered price. Sellers move their prices with stock and orders. Stores and distributors price by what sells, with no markup on what they paid: they raise prices when orders go unfilled, cut them when stock piles up, and never pay more for stock than their own selling price minus handling.
 - Warehouses and shops hold a limited amount, sized from their opening stock plus 25% spare, with bulky goods such as grain and wood taking more room than tools or iron. Merchants build more space one unit at a time when they run out, and pay yearly repairs on their buildings.
 - Firms remember good suppliers. Brokers connect buyers with distant suppliers for a commission.
-- Goods travel by road cart, about a ton a day's journey per carter, and each cart's horse eats 7 kg of grain a working day. Railway companies run the carts and set their own fares, hiring more crews when freight is left waiting, and households with spare time and spare grain carry what remains. Railways also lay track and carry freight when rail is faster and cheaper.
+- Goods travel by road cart, and each cart's horse eats 7 kg of grain a working day. A carter takes one cart-load a day's journey in a working day: a ton, or 40 cubic feet of bulky goods, so a cart takes 850 kg of loose coal but only 250 kg of raw cotton. Rail wagons hold 4½ tons or 271 cubic feet, and a level of track carries one average goods train of 1849 a day. Railway companies run the carts and set their own fares, hiring more crews when freight is left waiting, and households with spare time and spare grain carry what remains. Railways also lay track and carry freight when rail is faster and cheaper.
 
 **Property, ownership and finance**
 
 - Landlords rent out homes, opening with 47 empty homes per 1,000 occupied as in the 1851 census. Households rent from any landlord within an hour's commute of their job, cheapest first, and lose their home when they fall behind on rent. Construction firms build housing and business expansions. A unit of construction is a builder's day, buildings take as many builder-days as they did around 1850, and every building needs yearly repairs.
 - Construction and carting are labor services that work the same way: providers raise their price when they turn work away and cut it when work goes idle, and clients value each service at its going price. Landlords set rent by the same rule, and those willing to expand build for the tenants they turn away.
-- Households start firms, own shares and receive a share of each day's profit as dividends. Households with spare cash, mostly firm owners, buy luxury clothes and furniture. Firms grow, go dormant and close. Every firm pays rent for each building unit it occupies.
+- Households start firms, own shares and receive a share of each day's profit as dividends. Every household wants cloth, linen, clothes, furniture and glass for each member and replaces what wears out once it has cash beyond a month of food and rent, so poorer households wait for lower prices or higher pay. Households with more spare cash, mostly firm owners, buy luxury clothes and furniture. Firms grow, go dormant and close. Every firm pays rent for each building unit it occupies.
 - Estates pass to children or neighbours. Companies and entrepreneurs can buy businesses.
 - Scenarios can add banks, loans with interest, and a support fund for poor households.
 

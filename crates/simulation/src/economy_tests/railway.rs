@@ -750,19 +750,35 @@ pub(crate) mod tests {
             if actors.distance(buyer, seller) <= input.config.search_radius {
                 let mut expected = FreightRoute::by_road(&actors, &input.config, buyer, seller);
                 for company in 0..input.config.transport.rail.company_count {
-                    let path = FreightRequest::new(&actors, &input.config, buyer, seller)
-                        .candidate(&input.config, company);
+                    let path = FreightRequest::new(
+                        &actors,
+                        &input.config,
+                        buyer,
+                        seller,
+                        good_word(Good::Grain),
+                    )
+                    .candidate(&input.config, company);
                     if path.preferred_to(&expected) {
                         expected.replace(&path);
                     }
                 }
-                let delivery =
-                    bad_econ_routing::Delivery::new(buyer, seller, actors.distance(buyer, seller));
+                let delivery = bad_econ_routing::Delivery::new(
+                    buyer,
+                    seller,
+                    actors.distance(buyer, seller),
+                    good_word(Good::Grain),
+                );
                 let actual = bad_econ_routing::route(&input.config, &delivery);
                 let doubled =
                     bad_econ_routing::Both::<Railways, Railways>::offer(&input.config, &delivery);
-                let quoted = FreightRequest::new(&actors, &input.config, buyer, seller)
-                    .quoted(&input.config);
+                let quoted = FreightRequest::new(
+                    &actors,
+                    &input.config,
+                    buyer,
+                    seller,
+                    good_word(Good::Grain),
+                )
+                .quoted(&input.config);
                 let wanted = expected.route(&input.config.transport.rail);
                 let node =
                     rail_network::nearest_station(&input.config.transport.rail, &actors, buyer);

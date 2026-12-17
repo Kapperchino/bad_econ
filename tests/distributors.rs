@@ -372,7 +372,7 @@ fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result
     let opened = simulation.download()?;
     assert_eq!(opened.get(Field::Price, dealer), 110);
     let handling = 60u64.div_ceil(24);
-    let delivery = railway::cart_fare(1, 1);
+    let delivery = railway::Carting::of(shifts::ShiftLengths::Packets).fare(1, Good::Bread, 1);
     assert_eq!(
         opened.values[secondary(RetailAccount::Quote)],
         100 + handling + delivery
@@ -494,7 +494,11 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
             after.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * after.actors.len() + shop];
         assert!(incoming > 0, "capacity {capacity}");
         let wholesale = capacity < 50;
-        let factory_freight = railway::cart_fare(scenario.config().wage, 1);
+        let factory_freight = railway::Carting::of(scenario.config().shifts).fare(
+            scenario.config().wage,
+            Good::Bread,
+            1,
+        );
         assert_eq!(
             after.get(Field::ReplacementCost, shop),
             if wholesale { 60 } else { 10 + factory_freight }
@@ -807,7 +811,7 @@ fn rival_survey_matches_the_cheapest_delivered_stocked_dealer_ask_per_good_on_gp
                         })
                         .map(|firm| (firm, origin.distance(state.actors.at(firm).position)))
                         .filter(|&(_, distance)| distance <= geometry.search_radius)
-                        .map(|(firm, distance)| ask(firm, good) + geometry.freight(distance))
+                        .map(|(firm, distance)| ask(firm, good) + geometry.freight(good, distance))
                         .min()
                         .unwrap_or(0);
                     assert_eq!(

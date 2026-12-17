@@ -329,7 +329,11 @@ impl FreightTally {
             let in_transit = state.get(layout.column(LayoutColumn::Shipment { good, slot }), i);
             let awaiting_carriage =
                 state.get(layout.column(LayoutColumn::Cartage { good, days: slot }), i);
-            let rate = railway::cart_fare(scenario.config().wage, slot as u32);
+            let rate = railway::Carting::of(scenario.config().shifts).fare(
+                scenario.config().wage,
+                good,
+                slot as u32,
+            );
             accumulate(&mut self.shipped, in_transit)?;
             accumulate(&mut self.payable, mul(awaiting_carriage, rate)?)?;
             add(total, add(in_transit, awaiting_carriage)?)

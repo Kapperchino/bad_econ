@@ -576,7 +576,11 @@ impl<'a> Opening<'a> {
     }
 
     fn retire_construction_stock(&self, mut state: State) -> Result<State> {
-        state.retire_construction_stock(self.scenario.layout(), self.config.wage)?;
+        state.retire_construction_stock(
+            self.scenario.layout(),
+            self.config.wage,
+            crate::railway::Carting::of(self.config.shifts),
+        )?;
         Ok(state)
     }
 }

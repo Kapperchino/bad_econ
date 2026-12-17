@@ -24,7 +24,7 @@ use bad_econ_compute::{
 };
 use bad_econ_domain::{
     ActorKind, ActorRows, Economy, Good, MillModel, RetailAccount, Scenario, State, StoreNetwork,
-    UnitSizing,
+    UnitSizing, Vehicle,
     arithmetic::PRICE_TABLE,
     calendar::{self, DAYS_PER_YEAR, Weather},
     commerce::PORTFOLIO_WORDS,
@@ -45,6 +45,9 @@ pub const STORAGE_TABLE_START: usize =
     HARVEST_CALENDAR_START + bad_econ_domain::calendar::DAYS_PER_YEAR as usize;
 pub const SERVICE_QUOTES_START: usize = STORAGE_TABLE_START + Good::COUNT;
 pub const SERVICE_QUOTES_END: usize = SERVICE_QUOTES_START + Service::ALL.len();
+pub const CART_FREIGHT_TABLE_START: usize = SERVICE_QUOTES_END;
+pub const WAGON_FREIGHT_TABLE_START: usize = CART_FREIGHT_TABLE_START + Good::COUNT;
+pub const FREIGHT_TABLE_END: usize = WAGON_FREIGHT_TABLE_START + Good::COUNT;
 
 #[macro_export]
 macro_rules! scalar_launch {
@@ -324,6 +327,7 @@ pub struct EconomyConfig {
     pub fatigue: FatigueConfig,
     pub wage_increment: u32,
     pub starting_wage: u32,
+    pub cart_minutes: u32,
     pub price_response: u32,
     pub shop_discovery: u32,
     #[cube(comptime)]
@@ -544,6 +548,7 @@ pub struct Configuration {
     pub fatigue: FatigueConfig,
     pub wage_increment: u32,
     pub starting_wage: u32,
+    pub cart_minutes: u32,
     pub price_response: u32,
     pub shop_discovery: u32,
     pub payroll: PayrollTax,
@@ -989,8 +994,12 @@ impl Configuration {
                 prefix.extend(Good::ALL.map(Good::storage_decilitres));
                 prefix.extend(Service::ALL.map(|service| match service {
                     Service::Construction => scenario.initial_price(Good::Construction),
-                    Service::Haulage => railway::nominal_fare(config.wage),
+                    Service::Haulage => {
+                        railway::Carting::of(config.shifts).nominal_fare(config.wage)
+                    }
                 }));
+                prefix.extend(Good::ALL.map(|good| Vehicle::Cart.freight_grams(good)));
+                prefix.extend(Good::ALL.map(|good| Vehicle::Wagon.freight_grams(good)));
                 prefix.resize(Self::market_table_words(state.actors.len()), 0);
                 device.tensor(&prefix)
             },
@@ -1007,6 +1016,7 @@ impl Configuration {
             fatigue: FatigueConfig::new(config),
             wage_increment: config.behavior.wage_increment,
             starting_wage: config.wage,
+            cart_minutes: railway::Carting::of(config.shifts).minutes(),
             price_response: config.behavior.price_response.get(),
             shop_discovery: state.shop_discovery.per_mille(),
             bargaining: BargainingConfig::new(config.bargaining.as_ref()),
@@ -1111,6 +1121,7 @@ impl Configuration {
             spatial_side,
             wage_increment,
             starting_wage,
+            cart_minutes,
             price_response,
             shop_discovery,
             payroll,
