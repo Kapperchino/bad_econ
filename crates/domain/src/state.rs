@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v52";
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v53";
 pub const USED_FIELDS: usize = Field::PremisesRent as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
@@ -224,6 +224,7 @@ pub enum Field {
     Railway,
     LuxuryClothes,
     LuxuryFurniture,
+    Fodder,
     Escrow,
     Slots,
     Wage,
@@ -418,6 +419,7 @@ impl Field {
             Good::Railway => Self::Railway,
             Good::LuxuryClothes => Self::LuxuryClothes,
             Good::LuxuryFurniture => Self::LuxuryFurniture,
+            Good::Fodder => Self::Fodder,
         }
     }
 }

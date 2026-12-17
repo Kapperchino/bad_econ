@@ -52,7 +52,8 @@ impl BuildingRecipe {
             | Good::Cotton
             | Good::Dye
             | Good::Housing
-            | Good::Railway => None,
+            | Good::Railway
+            | Good::Fodder => None,
         }
     }
 

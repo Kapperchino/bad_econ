@@ -101,7 +101,7 @@ impl StartingStock {
 
 pub(super) struct StartingFarm {
     pub plots: u64,
-    pub inventory: [StartingStock; 2],
+    pub inventory: [StartingStock; 3],
 }
 
 impl StartingFarm {
@@ -114,12 +114,17 @@ impl StartingFarm {
                 let farmers = u64::from(farmers);
                 let plots =
                     farmers * u64::from(config.demography.initial_household_members.div_ceil(2));
+                let grain = u64::from(annual_yield_per_plot) * plots;
                 Some(Self {
                     plots,
                     inventory: [
                         StartingStock {
                             good: Good::Grain,
-                            units: u64::from(annual_yield_per_plot) * plots,
+                            units: grain,
+                        },
+                        StartingStock {
+                            good: Good::Fodder,
+                            units: grain * u64::from(food::WheatHusbandry::FODDER_PER_WHEAT),
                         },
                         StartingStock {
                             good: Good::Tools,
@@ -172,18 +177,27 @@ impl StartingProduction {
             .div_ceil(u64::from(firm_counts[good].max(1)))
             .max(1)
         });
+        let feed = u64::from(firm_counts[Good::Railway])
+            * u64::from(railway::DEFAULT_CREW_CAPACITY)
+            * u64::from(railway::CART_FEED_PER_SHIFT);
+        let carried = |good: Good| {
+            good.by_product_of()
+                .map(|source| feed.div_ceil(distributor_counts[source].max(1)).max(1))
+        };
         let distributor_daily = PerGood::from_fn(|good| {
-            match (
-                good,
-                household_grain,
-                config.version.supports(ScenarioFeature::DistributorDemand),
-            ) {
-                (Good::Grain, 1.., _) => household_grain.div_ceil(grain_dealers),
-                (_, _, true) => demand.daily[good]
-                    .div_ceil(distributor_counts[good].max(1))
-                    .max(1),
-                _ => daily[good],
-            }
+            carried(good).unwrap_or_else(|| {
+                match (
+                    good,
+                    household_grain,
+                    config.version.supports(ScenarioFeature::DistributorDemand),
+                ) {
+                    (Good::Grain, 1.., _) => household_grain.div_ceil(grain_dealers),
+                    (_, _, true) => demand.daily[good]
+                        .div_ceil(distributor_counts[good].max(1))
+                        .max(1),
+                    _ => daily[good],
+                }
+            })
         });
         let production = PerGood::from_fn(|good| {
             match good {
@@ -196,7 +210,7 @@ impl StartingProduction {
             .max(1)
         });
         let capacities = PerGood::from_fn(|good| match (good, config.economy) {
-            (Good::Housing, _) => 0,
+            (Good::Housing | Good::Fodder, _) => 0,
             (Good::Railway, _) => railway::DEFAULT_CREW_CAPACITY,
             (_, Economy::Agrarian) => config.capacity,
             (_, Economy::Industrial) => {
@@ -382,8 +396,17 @@ impl StartingProduction {
                 Economy::Industrial => reserves.inputs(output, daily),
             },
         }))
+        .chain(output.by_product().map(|good| StartingStock {
+            good,
+            units: match merchant {
+                Some(store) => {
+                    self.distributor_daily[good] * u64::from(opening_days(config, store))
+                }
+                None => units * u64::from(food::WheatHusbandry::FODDER_PER_WHEAT),
+            },
+        }))
         .chain((output == Good::Railway).then(|| StartingStock {
-            good: Good::Grain,
+            good: Good::Fodder,
             units: railway::opening_feed(config.buffer_days),
         }))
         .chain(

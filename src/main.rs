@@ -381,12 +381,11 @@ impl RunArgs {
         let mut simulation = launch.simulation(Device::headless(self.workgroup)?)?;
         let startup_seconds = startup.elapsed().as_secs_f64();
         let mut trajectory = create(self.trajectory.as_deref())?;
-        let mut network = create(self.network.as_deref())?.map(|writer| {
-            (
-                writer,
-                NetworkReport::new(&simulation, self.structure_every),
-            )
-        });
+        let mut network = create(self.network.as_deref())?
+            .map(|writer| {
+                NetworkReport::new(&simulation, self.structure_every).map(|report| (writer, report))
+            })
+            .transpose()?;
         let start = Instant::now();
         (0..self.days).try_for_each(|_| -> Result<()> {
             simulation.advance()?;

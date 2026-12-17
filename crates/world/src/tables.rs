@@ -367,7 +367,7 @@ mod tests {
         Firm::schema().layout(&extents(layout.ring(), layout.fields()))
     }
 
-    const FIELDS: [Field; 191] = [
+    const FIELDS: [Field; 192] = [
         Field::Cash,
         Field::Grain,
         Field::Flour,
@@ -391,6 +391,7 @@ mod tests {
         Field::Railway,
         Field::LuxuryClothes,
         Field::LuxuryFurniture,
+        Field::Fodder,
         Field::Escrow,
         Field::Slots,
         Field::Wage,

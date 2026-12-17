@@ -478,7 +478,13 @@ pub fn close(
             LedgerField::retail(config, good, comptime!(RetailAccount::Sold)),
             firm,
         );
-        let observed = minimum(pricing::sensed_demand(control, requested, sold), capacity);
+        let stock = economy
+            .ledger
+            .good_value(GoodAccount::Inventory, good, firm);
+        let observed = minimum(
+            pricing::sensed_demand(control, requested, sold, stock),
+            capacity,
+        );
         let prior = economy.ledger.value_at(field, firm);
         let forecast = blend(prior, observed, max(config.forecast_weight, 1), control);
         let demand = maximum(observed, forecast);

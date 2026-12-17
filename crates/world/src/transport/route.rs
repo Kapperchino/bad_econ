@@ -1,6 +1,6 @@
 use crate::configuration::EconomyConfig;
 use crate::state::{EconomyView, Ledger};
-use bad_econ_compute::storage::words::{Ticks, ceildiv};
+use bad_econ_compute::storage::words::{Ticks, ceildiv, plus, zero};
 use bad_econ_domain::codes::word_codes;
 use cubecl::prelude::*;
 
@@ -73,13 +73,43 @@ pub fn travel_days(distance: u32, speed: u32) -> u32 {
     max(ceildiv(distance, speed), 1)
 }
 
+#[derive(CubeType, Clone, Copy)]
+pub struct OperatorDemand {
+    pub wanted: Ticks,
+    pub needed: Ticks,
+}
+
+#[cube]
+impl OperatorDemand {
+    pub fn running(wanted: Ticks) -> OperatorDemand {
+        OperatorDemand {
+            wanted,
+            needed: wanted,
+        }
+    }
+
+    pub fn deferrable(wanted: Ticks) -> OperatorDemand {
+        OperatorDemand {
+            wanted,
+            needed: zero(),
+        }
+    }
+
+    pub fn and(&self, other: &OperatorDemand) -> OperatorDemand {
+        OperatorDemand {
+            wanted: plus(self.wanted, other.wanted).value,
+            needed: plus(self.needed, other.needed).value,
+        }
+    }
+}
+
 #[cube]
 pub trait TransportMode: Send + Sync + 'static {
     fn networked(config: &EconomyConfig) -> bool;
 
     fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route;
 
-    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> Ticks;
+    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand;
 
     fn crews(economy: &EconomyView<'_>, firm: u32) -> u32;
 

@@ -3,7 +3,7 @@ use bad_econ_domain::{
     RetailAccount,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
-pub use bad_econ_world::columns::{TradeFields, trade_stock_field};
+pub use bad_econ_world::columns::{TradeFields, by_product, trade_stock_field};
 
 #[cube]
 pub(crate) fn reserve(
@@ -39,16 +39,25 @@ pub(crate) fn reserve(
 pub(crate) fn supplier(economy: &EconomyView<'_>, actor: u32, good: u32) -> bool {
     let config = economy.ledger.config;
     let k = economy.actors.kind(actor);
+    let farming = comptime!(config.home_production == HomeProduction::Available)
+        && economy.ledger.number(Field::LivingMembers, actor) > 0;
+    let fodder_quote = economy.ledger.number_at(
+        LedgerField::retail(config, good, comptime!(RetailAccount::Quote)),
+        actor,
+    );
     let household_good = good == good_word(Good::Bread)
-        || (comptime!(config.home_production == HomeProduction::Available)
+        || (farming
             && good == good_word(Good::Grain)
-            && economy.ledger.number(Field::LivingMembers, actor) > 0
-            && economy.ledger.number(Field::GrainQuote, actor) > 0);
+            && economy.ledger.number(Field::GrainQuote, actor) > 0)
+        || (farming && good == good_word(Good::Fodder) && fodder_quote > 0);
     let dealer = pricing::merchant(&economy.ledger, actor);
     if good == good_word(Good::Construction) {
         k.bits() == good && !dealer
     } else {
-        dealer || k.bits() == good || (k.is_household() && household_good)
+        dealer
+            || k.bits() == good
+            || by_product(k.bits()) == good
+            || (k.is_household() && household_good)
     }
 }
 

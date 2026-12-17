@@ -41,8 +41,12 @@ impl Carting {
     }
 
     pub fn fare(self, wage: u32, good: Good, days: u32) -> u64 {
+        Self::carriage(self.nominal_fare(wage), good, days)
+    }
+
+    pub fn carriage(load_fare: u32, good: Good, days: u32) -> u64 {
         (u64::from(days)
-            * u64::from(self.nominal_fare(wage))
+            * u64::from(load_fare)
             * u64::from(crate::Vehicle::Cart.freight_grams(good)))
         .div_ceil(u64::from(CART_LOAD_KILOGRAMS) * u64::from(crate::measures::GRAMS_PER_KILOGRAM))
     }

@@ -128,7 +128,11 @@ impl ObservationSnapshot {
             let transit = freight.include_good(scenario, state, i, actor, good)?;
             accumulate(&mut self.transit[good], transit)?;
             let output = value(StateColumn::HouseholdOutput(good));
-            accumulate(&mut self.household_production[good], output)?;
+            let home = match actor.kind {
+                ActorKind::Household => output,
+                ActorKind::Firm(_) => 0,
+            };
+            accumulate(&mut self.household_production[good], home)?;
             accumulate(&mut self.produced[good], output)?;
             accumulate(&mut self.used[good], value(StateColumn::Used(good)))?;
             accumulate(

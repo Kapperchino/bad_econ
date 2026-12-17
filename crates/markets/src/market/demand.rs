@@ -315,8 +315,10 @@ impl PurchaseRequest {
             wanted = minimum(wanted, milling::input_limit(&*economy, id, good, day, days));
         }
         let operated = routing::operator_demand(economy, id, good);
-        self.search = search || !equal(operated, zero());
-        self.wanted = maximum(wanted, operated);
+        let held = economy.ledger.stock_with_transit(good, id).record(control);
+        self.search = search || !equal(operated.wanted, zero());
+        self.wanted = maximum(wanted, operated.wanted);
+        self.needed = positive(operated.needed, held);
     }
 }
 

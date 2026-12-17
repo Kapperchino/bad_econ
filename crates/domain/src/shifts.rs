@@ -80,7 +80,7 @@ impl Trade {
             Good::Tools | Good::Locomotives => Some(Self::Engineering),
             Good::Glass => Some(Self::Glasshouse),
             Good::Construction => Some(Self::Building),
-            Good::Housing | Good::Railway => None,
+            Good::Housing | Good::Railway | Good::Fodder => None,
         }
     }
 

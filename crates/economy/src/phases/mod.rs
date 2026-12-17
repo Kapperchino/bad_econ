@@ -188,7 +188,9 @@ impl ActorDay {
             employment::finish_day(economy, control, id);
         }
         if kind.produces(Good::Grain) {
-            farming::FarmSite::new(id, kind.bits()).offer_wheat(&mut economy.ledger, control, day);
+            let farm = farming::FarmSite::new(id, kind.bits());
+            farm.offer_wheat(&mut economy.ledger, control, day);
+            farm.quote_fodder(&mut economy.ledger);
         }
         if pricing::merchant(&economy.ledger, id) {
             market::distribution::open(tables, economy, control, id);
@@ -225,6 +227,7 @@ impl ActorDay {
             let has_kitchen = food::HomeKitchen::available(&economy.ledger, id);
             let mut farm = home_production::HouseholdFarm::new(&mut economy.ledger, id, day);
             farm.open_grain_quote();
+            farm.quote_fodder();
             if has_kitchen {
                 farm.produce(control);
                 farm.reserve_grain(control);

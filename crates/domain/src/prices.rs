@@ -152,8 +152,7 @@ impl OpeningOffers {
                 map_size: config.map_size,
                 search_radius: config.search_radius,
                 shipment_speed: config.shipment_speed,
-                wage: config.wage,
-                carting: crate::railway::Carting::of(config.shifts),
+                fare: crate::railway::Carting::of(config.shifts).nominal_fare(config.wage),
                 first_firm: firms.start,
             },
             sellers,
@@ -181,6 +180,9 @@ fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 
         }
         (_, Good::Housing, _) => config.rent.map_or(1, |rent| rent.household_daily),
         (_, Good::Railway, _) => good.initial_price(),
+        (_, Good::Fodder, _) => {
+            price(config, Good::Grain, food_pricing) * food::WheatHusbandry::FODDER_PRICE_THIRDS / 3
+        }
         (Economy::Agrarian, _, _) => good.initial_price(),
         (Economy::Industrial, _, _) => {
             let technique = match (good, config.mill_model()) {

@@ -62,7 +62,8 @@ impl ProductOrders {
                 firm,
             );
             unfilled = ledger.value(Field::PrimaryRetailUnfilled, firm);
-            requested = sensed_demand(control, ordered, positive(ordered, unfilled));
+            let stock = ledger.good_value(GoodAccount::Inventory, primary, firm);
+            requested = sensed_demand(control, ordered, positive(ordered, unfilled), stock);
         }
         ProductOrders {
             requested,
@@ -72,9 +73,14 @@ impl ProductOrders {
 }
 
 #[cube]
-pub fn sensed_demand(control: &mut [u32], ordered: Ticks, sold: Ticks) -> Ticks {
+pub fn sensed_demand(control: &mut [u32], ordered: Ticks, sold: Ticks, stock: Ticks) -> Ticks {
     let doubled = plus(sold, sold).record(control);
-    minimum(ordered, plus(doubled, ticks(1, 0)).record(control))
+    let stocked = !lt(stock, positive(ordered, sold));
+    select(
+        stocked,
+        ordered,
+        minimum(ordered, plus(doubled, ticks(1, 0)).record(control)),
+    )
 }
 
 #[cube]
@@ -119,7 +125,7 @@ impl MerchantCoverage {
 
     fn days(&self, good: u32, ordinary: u32) -> u32 {
         select(
-            farming::harvested_crop(good) && self.harvest > 0,
+            farming::harvested(good) && self.harvest > 0,
             self.harvest,
             ordinary,
         ) + self.delivery
@@ -131,7 +137,7 @@ impl MerchantCoverage {
 
     pub fn season(&self, good: u32) -> u32 {
         select(
-            farming::harvested_crop(good) && self.harvest > 0,
+            farming::harvested(good) && self.harvest > 0,
             self.harvest,
             0u32,
         )

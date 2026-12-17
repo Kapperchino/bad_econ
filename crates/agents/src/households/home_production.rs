@@ -1,6 +1,6 @@
 use crate::*;
 use bad_econ_domain::{
-    Economy,
+    Economy, RetailAccount,
     enterprise::HouseholdProduction,
     food::{FoodIncome, WheatHusbandry},
 };
@@ -167,6 +167,20 @@ impl<'a> HouseholdFarm<'a> {
         }
     }
 
+    pub fn quote_fodder(&mut self) {
+        let config = self.ledger.config;
+        let quote = self.ledger.number(Field::GrainQuote, self.actor);
+        self.ledger.set_number_at(
+            LedgerField::retail(
+                config,
+                good_word(Good::Fodder),
+                comptime!(RetailAccount::Quote),
+            ),
+            self.actor,
+            farming::fodder_price(quote),
+        );
+    }
+
     pub fn reserve_grain(&mut self, control: &mut [u32]) {
         let actor = self.actor;
         let seed = seed_reserve(&self.ledger, control, actor);
@@ -316,6 +330,12 @@ impl<'a> HouseholdFarm<'a> {
             times32(plots, config.home.annual_yield_per_plot),
         );
         self.output(control, good_word(Good::Grain), yield_ticks);
+        let carried = self.ledger.value(Field::Fodder, actor);
+        self.ledger
+            .use_input(control, good_word(Good::Fodder), actor, carried, carried);
+        let fodder =
+            times(yield_ticks, comptime!(WheatHusbandry::FODDER_PER_WHEAT)).record(control);
+        self.output(control, good_word(Good::Fodder), fodder);
         self.ledger.set(
             Field::CropWork,
             actor,

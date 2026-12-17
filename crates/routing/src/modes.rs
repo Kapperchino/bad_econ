@@ -7,8 +7,8 @@ use bad_econ_freight::Railways;
 use bad_econ_world::configuration::Configuration;
 use bad_econ_world::firms::ShiftBudget;
 use bad_econ_world::transport::{
-    BookingPlan, BookingStorage, Delivery, NetworkActivity, Route, TradeBooking, TradeSession,
-    TransportMode, TransportRuntime, TransportStage, travel_days,
+    BookingPlan, BookingStorage, Delivery, NetworkActivity, OperatorDemand, Route, TradeBooking,
+    TradeSession, TransportMode, TransportRuntime, TransportStage, travel_days,
 };
 use bad_econ_world::world::World;
 use bad_econ_world::*;
@@ -33,10 +33,10 @@ impl<A: TransportMode, B: TransportMode> TransportMode for Both<A, B> {
         best
     }
 
-    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> Ticks {
+    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand {
         let first = A::demand(economy, actor, good);
         let second = B::demand(economy, actor, good);
-        plus(first, second).value
+        first.and(&second)
     }
 
     fn crews(economy: &EconomyView<'_>, firm: u32) -> u32 {
@@ -124,7 +124,7 @@ pub fn route(config: &EconomyConfig, delivery: &Delivery) -> Route {
 }
 
 #[cube]
-pub fn operator_demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> Ticks {
+pub fn operator_demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand {
     Modes::demand(economy, actor, good)
 }
 

@@ -273,6 +273,20 @@ impl<'a> Opening<'a> {
                     }
                 }
             }
+            if let Some(good) = merchant.good.by_product() {
+                let layout = self.scenario.layout();
+                let line = |account| layout.column(LayoutColumn::Retail { account, good });
+                state.set(
+                    line(RetailAccount::Demand),
+                    firm,
+                    self.basis.production.daily(good, Some(merchant)),
+                );
+                state.set(
+                    line(RetailAccount::Position),
+                    firm,
+                    PositionState::Trading.opening_word(),
+                );
+            }
             state.set_recipe(
                 firm,
                 industry::Recipe {
@@ -390,8 +404,8 @@ impl<'a> Opening<'a> {
                 Service::Haulage => {
                     u64::from(railway::CART_FEED_PER_SHIFT)
                         * offers
-                            .delivered(position, Good::Grain)
-                            .unwrap_or_else(|| u64::from(self.scenario.initial_price(Good::Grain)))
+                            .delivered(position, Good::Fodder)
+                            .unwrap_or_else(|| u64::from(self.scenario.initial_price(Good::Fodder)))
                 }
             };
             let labor = u64::from(self.config.wage) * state.get(Field::LaborMinutes, provider);

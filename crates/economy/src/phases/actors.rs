@@ -244,6 +244,7 @@ pub fn produce_batches(id: RowId, books: Books, mut control: Control, clock: Clo
         harvest_year,
         harvested_this_year,
         heating_served,
+        household_output,
         income_forecast,
         inventory,
         pipeline,

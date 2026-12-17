@@ -290,3 +290,62 @@ fn households_with_bread_meet_the_calibrated_minimum_even_at_zero_income_on_gpu(
     assert_eq!(state.get(Field::Consumed, 0), 1);
     Ok(())
 }
+
+#[test]
+fn farms_open_with_fodder_beside_wheat_and_horses_eat_it() -> Result<()> {
+    let scenario = Scenario::for_people(
+        20_000,
+        CohortSizes::default(),
+        Economy::Industrial,
+        7,
+        Experiment::Baseline,
+    )?;
+    let state = scenario.initial()?;
+    let fodder_line = scenario.layout().column(LayoutColumn::Retail {
+        account: RetailAccount::Position,
+        good: Good::Fodder,
+    });
+    let rows = 0..state.actors.len();
+    let kind = |row: usize| state.actors.kind(row);
+    let farms = rows
+        .clone()
+        .filter(|&row| kind(row).is_household() && state.get(Field::LandPlots, row) > 0)
+        .collect::<Vec<_>>();
+    let carters = rows
+        .clone()
+        .filter(|&row| kind(row) == ActorKind::Firm(Good::Railway))
+        .collect::<Vec<_>>();
+    let wheat = rows
+        .clone()
+        .filter(|&row| kind(row) == ActorKind::Firm(Good::Grain))
+        .collect::<Vec<_>>();
+    let (dealers, growers): (Vec<usize>, Vec<usize>) = wheat.iter().partition(|&&row| {
+        enterprise::EnterpriseModel::at(&state, row) == enterprise::EnterpriseModel::Distributor
+    });
+    let ratio = u64::from(food::WheatHusbandry::FODDER_PER_WHEAT);
+    assert!(!farms.is_empty() && !carters.is_empty() && !dealers.is_empty());
+    assert!(
+        farms
+            .iter()
+            .chain(&growers)
+            .all(|&row| { state.get(Field::Fodder, row) == state.get(Field::Grain, row) * ratio })
+    );
+    assert!(
+        carters
+            .iter()
+            .all(|&row| { state.get(Field::Fodder, row) > 0 && state.get(Field::Grain, row) == 0 })
+    );
+    assert!(dealers.iter().all(|&row| {
+        state.get(Field::Fodder, row) > 0
+            && state.get(fodder_line, row) == position::PositionState::Trading.opening_word()
+    }));
+    assert!(
+        rows.clone()
+            .all(|row| kind(row) != ActorKind::Firm(Good::Fodder))
+    );
+    assert_eq!(
+        scenario.initial_price(Good::Fodder),
+        scenario.initial_price(Good::Grain) * food::WheatHusbandry::FODDER_PRICE_THIRDS / 3
+    );
+    Ok(())
+}

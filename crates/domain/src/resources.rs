@@ -69,8 +69,7 @@ impl ResourceGeography {
                 .collect::<Result<Vec<_>>>()?,
             ResourceMap::Generated => {
                 let side = (config.map_size / 4).max(1);
-                Good::ALL
-                    .into_iter()
+                Good::produced()
                     .filter(|good| good.kind() == GoodKind::Natural)
                     .flat_map(|good| (0..4).map(move |patch| (good, patch)))
                     .map(|(good, patch)| {
@@ -108,8 +107,7 @@ impl ResourceGeography {
                 super::Economy::Agrarian => 3,
                 super::Economy::Industrial => Good::COUNT,
             };
-            for good in Good::ALL
-                .into_iter()
+            for good in Good::produced()
                 .take(count.min(config.firms as usize))
                 .filter(|good| good.kind() == GoodKind::Natural)
             {

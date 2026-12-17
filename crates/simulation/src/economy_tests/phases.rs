@@ -56,6 +56,7 @@ pub(crate) mod tests {
             Actor::harvest_year,
             Actor::harvested_this_year,
             Actor::heating_served,
+            Actor::household_output,
             Actor::income_forecast,
             Actor::inventory,
             Actor::pipeline,

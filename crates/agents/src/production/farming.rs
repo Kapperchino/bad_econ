@@ -1,10 +1,12 @@
 use crate::*;
 use bad_econ_domain::{
+    RetailAccount,
     calendar::{DAYS_PER_YEAR, GROWING_DAYS},
     codes::word_codes,
     enterprise::EnterpriseModel,
     food::WheatHusbandry,
 };
+use bad_econ_world::columns::by_product;
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -166,6 +168,11 @@ pub fn harvested_crop(good: u32) -> bool {
 }
 
 #[cube]
+pub fn harvested(good: u32) -> bool {
+    ((1u32 << good) & comptime!(Good::HARVEST_MASK)) != 0
+}
+
+#[cube]
 impl FarmSite {
     pub fn new(actor: u32, good: u32) -> Self {
         FarmSite { actor, good }
@@ -185,6 +192,21 @@ impl FarmSite {
                 ledger.value(Field::OccupiedPlots, self.actor),
                 positive(required, ledger.value(Field::FarmHectares, self.actor)),
             )
+    }
+
+    pub fn quote_fodder(&self, ledger: &mut Ledger<'_>) {
+        if self.is_farm(&*ledger) && by_product(self.good) > 0 {
+            let price = ledger.number(Field::Price, self.actor);
+            ledger.set_number_at(
+                LedgerField::retail(
+                    ledger.config,
+                    by_product(self.good),
+                    comptime!(RetailAccount::Quote),
+                ),
+                self.actor,
+                fodder_price(price),
+            );
+        }
     }
 
     pub fn offer_wheat(&self, ledger: &mut Ledger<'_>, control: &mut [u32], day: u32) {
@@ -423,6 +445,11 @@ impl<'a> FarmProduction<'a> {
             && good == good_word(Good::Grain)
         {
             let previous = self.site.harvested(&*ledger, self.day.year);
+            let fodder = by_product(good);
+            let first_day = ledger.number(Field::HarvestYear, actor) != self.day.year;
+            let stored = ledger.good_value(GoodAccount::Inventory, fodder, actor);
+            let carried = select(first_day, stored, zero());
+            ledger.use_input(control, fodder, actor, stored, carried);
             let maximum = if self.day.rotates_wheat(good) {
                 self.site.rotation_yield(&*ledger, control)
             } else {
@@ -449,6 +476,9 @@ impl<'a> FarmProduction<'a> {
             )
             .record(control);
             ledger.set(Field::HarvestedThisYear, actor, total);
+            let husbandry =
+                times(finished, comptime!(WheatHusbandry::FODDER_PER_WHEAT)).record(control);
+            ledger.produce_at_home(control, fodder, actor, husbandry);
             finished
         } else if comptime!(config.mills == MillModel::Historical)
             && good == good_word(Good::Flour)
@@ -460,6 +490,14 @@ impl<'a> FarmProduction<'a> {
         };
         FarmOutput { unscaled, finished }
     }
+}
+
+#[cube]
+pub fn fodder_price(wheat: u32) -> u32 {
+    max(
+        wheat * comptime!(WheatHusbandry::FODDER_PRICE_THIRDS) / 3,
+        1u32,
+    )
 }
 
 #[cube]

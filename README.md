@@ -4,7 +4,7 @@ A simulation of an economy on a map, written in Rust.
 
 - People work, farm, shop, move, have children and die.
 - Farms, mills, factories, shops, wholesalers, landlords and railways hire them, make goods and trade with each other.
-- There are 22 goods and services, from grain and bread to steel, housing and rail transport.
+- There are 23 goods and services, from grain and bread to steel, housing, rail transport and horse fodder.
 - Time moves one day at a time. Each day is computed on the GPU, so the same model runs with a few households or with millions of people.
 - All money and goods are whole numbers. The same scenario and seed always give the same result.
 - At the end of every day an audit checks that no money or goods appeared or vanished. If the check fails, the day is undone.
@@ -92,6 +92,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 **Farming and food**
 
 - Farms grow grain, flax, cotton and dye. The year has seasons, weather and one harvest, from 28 September to 27 October.
+- Wheat farms also harvest fodder for horses, oats and beans from the barley course of the Norfolk rotation: one kilogram for every kilogram of wheat. They sell it to grain dealers at two-thirds of their wheat price, roughly what oats cost by weight around 1850, and grain dealers sell it on to carters. Dealers open with a season's stock of fodder sized to what the carting fleet eats. At the next harvest, farms feed any of last year's fodder still unsold to their own livestock.
 - Mills turn grain into flour. Bakeries turn flour into bread. Farmers bake at home.
 - Cold days raise the need for coal and wood.
 
@@ -100,6 +101,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 | Made | From |
 | --- | --- |
 | Grain, iron, coal, flax, wood, cotton, dye | Land and mines |
+| Fodder | Wheat farms, as a by-product |
 | Flour | Grain |
 | Bread | Flour |
 | Steel | Iron and coal |
@@ -129,7 +131,9 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - Buyers compare nearby sellers by delivered price. Sellers move their prices with stock and orders. Stores and distributors price by what sells, with no markup on what they paid: they raise prices when orders go unfilled, cut them when stock piles up, and never pay more for stock than their own selling price minus handling.
 - Warehouses and shops hold a limited amount, sized from their opening stock plus 25% spare, with bulky goods such as grain and wood taking more room than tools or iron. Merchants build more space one unit at a time when they run out, and pay yearly repairs on their buildings.
 - Firms remember good suppliers. Brokers connect buyers with distant suppliers for a commission.
-- Goods travel by road cart, and each cart's horse eats 7 kg of grain a working day. A carter takes one cart-load a day's journey in a working day: a ton, or 40 cubic feet of bulky goods, so a cart takes 850 kg of loose coal but only 250 kg of raw cotton. Rail wagons hold 4½ tons or 271 cubic feet, and a level of track carries one average goods train of 1849 a day. Railway companies run the carts and set their own fares, hiring more crews when freight is left waiting, and households with spare time and spare grain carry what remains. Railways also lay track and carry freight when rail is faster and cheaper.
+- Firms budget like the railways' double-account system of the 1860s: running costs come out of revenue before anything is spent on new works. A firm's cash first covers the inputs it needs to keep working, such as feed for its cart horses, and only what is left is shared among stock and construction materials in proportion to their cost. Households share their cash by cost.
+- Merchants learn demand from orders. When they held enough stock to fill the orders they missed, every order counts. When they ran short, they count at most twice what they sold plus one, because a buyer turned away may have ordered from several sellers.
+- Goods travel by road cart, and each cart's horse eats 7 kg of fodder a working day. A carter takes one cart-load a day's journey in a working day: a ton, or 40 cubic feet of bulky goods, so a cart takes 850 kg of loose coal but only 250 kg of raw cotton. Rail wagons hold 4½ tons or 271 cubic feet, and a level of track carries one average goods train of 1849 a day. Railway companies run the carts and set their own fares, hiring more crews when freight is left waiting, and farm households with spare time and their own fodder carry what remains. Shippers bid for carts with what each waiting load is worth to them at its destination, per cart-load and day: a merchant's selling price, a producer's revenue from the output it makes with the goods, or a carter's fare per kilogram of horse feed. Carters take the highest bids first and do not carry a load for less than their own fare. Railways also lay track and carry freight when rail is faster and cheaper.
 
 **Property, ownership and finance**
 

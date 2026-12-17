@@ -6,7 +6,7 @@ use crate::{
         assignment::{Assignment, Buyers, Homes, Introduced, JointMarkets, SellerRows},
         manifest::Carried,
         producer_bids::{self, BidMarket, SellerDirectory},
-        purses::{Budgeted, BuyerRows, Purses},
+        purses::{Budgeted, Budgeting, BuyerRows, Purses},
     },
     parameters::EconomyParameters,
     subsystem::Trace,
@@ -174,6 +174,10 @@ impl Party {
             match self.visit {
                 Provisioning::Minimum => Unspent::PassedOn,
                 Provisioning::Standard | Provisioning::Choice => Unspent::Kept,
+            },
+            match self.side {
+                Buyers::Shoppers => Budgeting::ByCost,
+                Buyers::Firms => Budgeting::NeedsFirst,
             },
         );
         let firms = BuyerRows::firms(config);

@@ -30,6 +30,8 @@ pub enum WheatHusbandry {
 }
 
 impl WheatHusbandry {
+    pub const FODDER_PER_WHEAT: u32 = 1;
+    pub const FODDER_PRICE_THIRDS: u32 = 2;
     pub const DIRECT_MILL_HECTARES: u32 = 100;
     pub const ROTATION_FIELDS: u32 = 4;
     pub const GROSS_PARTS: u32 = 8;

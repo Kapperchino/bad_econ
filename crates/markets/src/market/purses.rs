@@ -23,6 +23,12 @@ const PRECISE: u64 = 1 << 40;
 const HEADROOM: u64 = 3;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum Budgeting {
+    ByCost,
+    NeedsFirst,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum PurseRule {
     Earmarked,
     Shared,
@@ -202,6 +208,7 @@ impl Purses {
         markets: &[Budgeted],
         alarms: &Alarms,
         unspent: Unspent,
+        budgeting: Budgeting,
     ) -> Self {
         let device = host.device();
         let estimates = device.empty(markets.len() * buyers.count * Estimate::End as usize);
@@ -251,6 +258,7 @@ impl Purses {
                 first_needs: first_needs.buffer_arg(),
                 tiers: device.tensor(&tiers).buffer_arg(),
                 markets: markets.len() as u32,
+                budgeting,
             },
         );
         Self {
@@ -597,6 +605,20 @@ struct ShareInput {
     first_needs: Words,
     tiers: Words,
     markets: u32,
+    #[cube(comptime)]
+    budgeting: Budgeting,
+}
+
+#[cube]
+fn fraction(part: u64, whole: u64) -> u64 {
+    let shift = select(whole > comptime!(PRECISE), 20u64, 0u64);
+    (part >> shift) * u64::cast_from(WHOLE) / max(whole >> shift, 1u64)
+}
+
+#[cube]
+fn scaled(amount: u64, fraction: u64) -> u64 {
+    let whole = u64::cast_from(WHOLE);
+    (amount / whole) * fraction + (amount % whole) * fraction / whole
 }
 
 #[cube]
@@ -627,15 +649,37 @@ impl ShareInput {
         need
     }
 
-    fn split(&mut self, row: u32, first: u32, past: u32) {
+    fn need_cost(&self, market: u32, row: u32) -> u64 {
+        match comptime!(self.budgeting) {
+            Budgeting::ByCost => 0u64,
+            Budgeting::NeedsFirst => scaled(
+                self.estimates.cost(market, row),
+                fraction(
+                    native(self.estimates.needed_of(market, row)),
+                    native(self.estimates.wanted_of(market, row)),
+                ),
+            ),
+        }
+    }
+
+    fn split(&mut self, row: u32, cash: u64, first: u32, past: u32) {
         let mut cost = 0u64;
+        let mut needs = 0u64;
         for market in first..past {
             cost += self.estimates.cost(market, row);
+            needs += self.need_cost(market, row);
         }
-        let shift = select(cost > comptime!(PRECISE), 20u64, 0u64);
-        let whole = max(cost >> shift, 1u64);
+        let extras = cost - needs;
+        let covered = min(cash, needs);
+        let spare = min(cash - covered, extras);
+        let urgent = fraction(covered, covered + spare);
+        let whole = u64::cast_from(WHOLE);
         for market in first..past {
-            let share = (self.estimates.cost(market, row) >> shift) * u64::cast_from(WHOLE) / whole;
+            let need = self.need_cost(market, row);
+            let extra = self.estimates.cost(market, row) - need;
+            let share = (urgent * fraction(need, needs)
+                + (whole - urgent) * fraction(extra, extras))
+                / whole;
             self.shares
                 .set(market * self.estimates.buyers + row, u32::cast_from(share));
         }
@@ -675,7 +719,7 @@ fn share_purses(mut input: Config<ShareInput>, members: Members) {
         let mut first = 0u32;
         while first < input.value.markets {
             let past = input.value.past(first);
-            input.value.split(row, first, past);
+            input.value.split(row, cash, first, past);
             first = past;
         }
     }

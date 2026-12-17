@@ -732,7 +732,7 @@ fn shops_sell_every_consumer_good_to_final_users_on_gpu() -> Result<()> {
 fn network_probe_reads_match_the_downloaded_state_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(2_000, 7, Experiment::Baseline)?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    let mut report = NetworkReport::new(&simulation, 1);
+    let mut report = NetworkReport::new(&simulation, 1)?;
     let samples = (0..12)
         .map(|_| {
             simulation.advance()?;
@@ -745,7 +745,7 @@ fn network_probe_reads_match_the_downloaded_state_on_gpu() -> Result<()> {
         &mut StateColumns::new(&state),
         &state.actors,
         scenario.layout(),
-        geometry(&simulation),
+        geometry(&simulation)?,
         observed.day,
         Depth::Structure,
     )?;
@@ -770,7 +770,6 @@ fn rival_survey_matches_the_cheapest_delivered_stocked_dealer_ask_per_good_on_gp
     let scenario = Scenario::industrial(2_000, 11, Experiment::Baseline)?;
     let layout = scenario.layout();
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    let geometry = geometry(&simulation);
     let retail =
         |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
     let reviewed = (0..10)
@@ -779,6 +778,7 @@ fn rival_survey_matches_the_cheapest_delivered_stocked_dealer_ask_per_good_on_gp
             [Phase::Opening, Phase::Observation, Phase::Proposal]
                 .into_iter()
                 .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            let geometry = geometry(&simulation)?;
             let state = simulation.download()?;
             let firms = scenario.population_rows()..state.actors.len();
             let ask = |firm: usize, good: Good| match state.actors.kind(firm).good() == Some(good) {

@@ -105,7 +105,7 @@ impl Metric {
             S::HOUSEHOLD_PRODUCTION..S::DISTRIBUTORS => sum(
                 Source::Field,
                 account(GoodAccount::HouseholdOutput, S::HOUSEHOLD_PRODUCTION),
-                MetricScope::Everyone,
+                MetricScope::Households,
             ),
             S::DISTRIBUTORS => sum(Source::Distributor, 0, MetricScope::Firms),
             S::CLOSURES => sum(Source::Closure, 0, MetricScope::Firms),

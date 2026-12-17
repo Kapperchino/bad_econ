@@ -376,7 +376,7 @@ impl EnterpriseModel {
             Good::Linen | Good::Cloth | Good::Construction => 10,
             Good::Iron | Good::Glass => 30,
             Good::Coal | Good::Locomotives => 100,
-            Good::Housing | Good::Railway => 0,
+            Good::Housing | Good::Railway | Good::Fodder => 0,
         }
     }
 }

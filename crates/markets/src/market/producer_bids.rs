@@ -17,6 +17,7 @@ use bad_econ_domain::{
     Market,
     enterprise::{CommercialNetworks, EnterpriseState},
 };
+use bad_econ_world::columns::by_product;
 pub use bad_econ_world::commerce::bids::*;
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
@@ -41,7 +42,7 @@ impl SellerDirectory {
         home: HomeProduction,
     ) -> Option<Self> {
         match (market, home, networks) {
-            (Market::Input(Good::Grain), _, _)
+            (Market::Input(Good::Grain | Good::Fodder), _, _)
             | (Market::Input(Good::Bread), HomeProduction::Available, _) => {
                 Some(Self::FarmsAndFirms)
             }
@@ -613,7 +614,7 @@ fn surplus_offer(
             config.commercial_networks,
             CommercialNetworks::Enabled
         )))
-        && output == good
+        && (output == good || by_product(output) == good)
         && !pricing::merchant(&economy.ledger, seller);
     SurplusOffer {
         household,

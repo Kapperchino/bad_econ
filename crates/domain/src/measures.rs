@@ -37,6 +37,7 @@ impl Bulk {
             Good::Locomotives => Self::packed(1_780_000, 400),
             Good::LuxuryClothes => Self::packed(2_200, 200),
             Good::LuxuryFurniture => Self::packed(1_700, 80),
+            Good::Fodder => Self::packed(1_000, 500),
             Good::Construction | Good::Housing | Good::Railway => Self::SERVICE,
         }
     }

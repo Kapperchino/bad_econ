@@ -42,7 +42,7 @@ impl IndustrialPopulation {
             None => 3,
         };
         config.household_production = enterprise::HouseholdProduction::industrial();
-        config.firms = config.firms.max(3 * Good::COUNT as u32);
+        config.firms = config.firms.max(3 * Good::produced().count() as u32);
         config.capacity = 1000u32.max(households.div_ceil(100_000)).min(10_000);
         config.firm_cash = 1_000_000;
         config.reserve = config.firm_cash;
@@ -88,7 +88,7 @@ impl IndustrialPopulation {
                     merchant
                 }
                 Good::Construction | Good::Housing | Good::Railway => false,
-                _ => firm >= Good::COUNT as u32 && firm % 6 == 1,
+                _ => firm >= Good::produced().count() as u32 && firm % 6 == 1,
             })
             .map(|(firm, good)| (firm, good, generated_model(firm, good)))
             .map(|(firm, good, model)| (firm, good, model, merchant_shift(&config, model)))
@@ -192,17 +192,17 @@ pub(crate) fn generated_firm_identity(config: &ScenarioConfig, firm: usize) -> I
 }
 
 pub(crate) fn generated_good(config: &ScenarioConfig, firm: usize) -> Good {
+    let produced = Good::produced().collect::<Vec<_>>();
+    let count = produced.len();
     match config.economy {
         Economy::Agrarian => Good::ALL[firm % 3],
         Economy::Industrial => match firm {
-            index if index < Good::COUNT => Good::ALL[index],
-            _ => match (firm - Good::COUNT) % 20 {
+            index if index < count => produced[index],
+            _ => match (firm - count) % 20 {
                 0..=3 => Good::Grain,
                 4..=7 => Good::Flour,
                 8..=11 => Good::Bread,
-                slot => {
-                    Good::ALL[3 + ((firm - Good::COUNT) / 20 * 8 + slot - 12) % (Good::COUNT - 3)]
-                }
+                slot => produced[3 + ((firm - count) / 20 * 8 + slot - 12) % (count - 3)],
             },
         },
     }

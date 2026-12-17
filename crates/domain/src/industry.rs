@@ -179,7 +179,7 @@ impl ProductionMethod {
             Good::Furniture | Good::LuxuryFurniture => Some(Self::FurnitureWorkshops),
             Good::Glass => Some(Self::Glassworks),
             Good::Construction => Some(Self::MechanizedConstruction),
-            Good::Housing | Good::Locomotives | Good::Railway => None,
+            Good::Housing | Good::Locomotives | Good::Railway | Good::Fodder => None,
         }
     }
 

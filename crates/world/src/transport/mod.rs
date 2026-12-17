@@ -3,7 +3,8 @@ pub mod route;
 pub mod runtime;
 
 pub use route::{
-    Delivery, Mode, NO_OPERATOR, Route, RouteAvailability, TransportMode, travel_days,
+    Delivery, Mode, NO_OPERATOR, OperatorDemand, Route, RouteAvailability, TransportMode,
+    travel_days,
 };
 pub use runtime::{
     BookingExecution, BookingPlan, BookingStorage, Consignment, NetworkActivity, TradeBooking,

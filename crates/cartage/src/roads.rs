@@ -1,8 +1,10 @@
 use crate::haulage::haul;
-use crate::road::{carting_crews, fed_crews, feed_wanted};
+use crate::road::{carting_crews, fed_crews, feed_demand};
 use anyhow::Result;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
-use bad_econ_world::transport::{Delivery, Route, TransportMode, TransportRuntime, travel_days};
+use bad_econ_world::transport::{
+    Delivery, OperatorDemand, Route, TransportMode, TransportRuntime, travel_days,
+};
 use bad_econ_world::world::World;
 use bad_econ_world::*;
 
@@ -18,8 +20,8 @@ impl TransportMode for Roads {
         Route::road(travel_days(delivery.trip, config.shipment_speed))
     }
 
-    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> Ticks {
-        feed_wanted(&*economy, actor, good)
+    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand {
+        feed_demand(&*economy, actor, good)
     }
 
     fn crews(economy: &EconomyView<'_>, firm: u32) -> u32 {

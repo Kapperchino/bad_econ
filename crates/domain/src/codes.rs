@@ -239,7 +239,7 @@ mod tests {
             serde_json::from_str::<ActorKind>("0").unwrap(),
             ActorKind::Household
         );
-        assert!(serde_json::from_str::<ActorKind>("23").is_err());
+        assert!(serde_json::from_str::<ActorKind>(&(Good::COUNT + 1).to_string()).is_err());
     }
 
     #[test]

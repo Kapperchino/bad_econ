@@ -2,6 +2,15 @@ use crate::*;
 use bad_econ_domain::RetailAccount;
 
 #[cube]
+pub fn by_product(output: u32) -> u32 {
+    select(
+        output == good_word(Good::Grain),
+        good_word(Good::Fodder),
+        0u32,
+    )
+}
+
+#[cube]
 pub fn cost_field(config: &EconomyConfig, output: u32, good: u32) -> LedgerField {
     LedgerField::either(
         output == good,
@@ -28,8 +37,8 @@ impl TradeFields {
                 LedgerField::of(config, Field::GrainQuote),
                 LedgerField::either(
                     good > 0
-                        && !actors.kind(seller).is_household()
-                        && actors.kind(seller).bits() != good,
+                        && actors.kind(seller).bits() != good
+                        && (!actors.kind(seller).is_household() || good == good_word(Good::Fodder)),
                     LedgerField::retail(config, good, comptime!(RetailAccount::Quote)),
                     LedgerField::of(config, Field::Price),
                 ),

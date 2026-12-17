@@ -1,8 +1,8 @@
 use super::*;
 use crate::subsystem::Trace;
 use crate::transport::{
-    BookingExecution, BookingPlan, BookingStorage, NetworkActivity, RouteAvailability,
-    TradeBooking, TradeSession, TransportRuntime, TransportStage,
+    BookingExecution, BookingPlan, BookingStorage, NetworkActivity, OperatorDemand,
+    RouteAvailability, TradeBooking, TradeSession, TransportRuntime, TransportStage,
 };
 use anyhow::Result;
 use bad_econ_domain::Scenario;
@@ -20,8 +20,8 @@ impl TransportMode for Railways {
         FreightRequest::delivery(config, delivery).offer(config)
     }
 
-    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> Ticks {
-        demand(economy, actor, good)
+    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand {
+        OperatorDemand::deferrable(demand(economy, actor, good))
     }
 
     fn crews(economy: &EconomyView<'_>, firm: u32) -> u32 {

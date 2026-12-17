@@ -46,15 +46,14 @@ pub struct Geometry {
     pub map_size: u32,
     pub search_radius: u32,
     pub shipment_speed: u32,
-    pub wage: u32,
-    pub carting: Carting,
+    pub fare: u32,
     pub first_firm: usize,
 }
 
 impl Geometry {
     pub fn freight(self, good: Good, distance: u32) -> u64 {
-        self.carting.fare(
-            self.wage,
+        Carting::carriage(
+            self.fare,
             good,
             distance.div_ceil(self.shipment_speed.max(1)),
         )

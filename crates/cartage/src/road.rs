@@ -1,12 +1,87 @@
+use bad_econ_domain::arithmetic::PRICE_LIMIT;
+use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
 use bad_econ_domain::railway::{CART_FEED_PER_SHIFT, CART_LOAD_KILOGRAMS, MAXIMUM_CREW_CAPACITY};
+use bad_econ_world::columns::{TradeFields, input_ticks_of};
 use bad_econ_world::configuration::{CART_FREIGHT_TABLE_START, WAGON_FREIGHT_TABLE_START};
 use bad_econ_world::service::{Service, ServiceBook, going_price};
-use bad_econ_world::transport::Route;
+use bad_econ_world::transport::{OperatorDemand, Route};
 use bad_econ_world::*;
 
 const GRAMS: u32 = GRAMS_PER_KILOGRAM;
 const CART_GRAMS: u32 = CART_LOAD_KILOGRAMS * GRAMS_PER_KILOGRAM;
+
+word_codes! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Consignee {
+        Household = 0,
+        Merchant = 1 => MERCHANT_WORD,
+        Producer = 2 => PRODUCER_WORD,
+        Carter = 3 => CARTER_WORD,
+    }
+}
+
+#[cube]
+fn consignee(economy: &EconomyView<'_>, client: u32) -> Code<Consignee> {
+    let kind = economy.actors.kind(client);
+    let business = Code::<Consignee>::select(
+        firms::merchant(&economy.ledger, client),
+        Code::<Consignee>::of(Consignee::Merchant),
+        Code::<Consignee>::of(Consignee::Producer),
+    );
+    let firm = Code::<Consignee>::select(
+        kind.produces(Good::Railway),
+        Code::<Consignee>::of(Consignee::Carter),
+        business,
+    );
+    Code::<Consignee>::select(
+        kind.is_household(),
+        Code::<Consignee>::of(Consignee::Household),
+        firm,
+    )
+}
+
+#[cube]
+fn output_per_input(ledger: &Ledger<'_>, client: u32, good: u32) -> u32 {
+    let revenue = u64::cast_from(ledger.number(Field::Price, client))
+        * u64::cast_from(ledger.number(Field::OutputTicks, client));
+    let inputs = u64::cast_from(max(input_ticks_of(ledger, client, good), 1));
+    u32::cast_from(min(revenue / inputs, comptime!(PRICE_LIMIT as u64)))
+}
+
+#[cube]
+pub fn worth(tables: &MarketTables, economy: &EconomyView<'_>, client: u32, good: u32) -> u32 {
+    let ledger = &economy.ledger;
+    let opening = tables.opening_price(good - 1);
+    let value = match consignee(economy, client).bits() {
+        Consignee::MERCHANT_WORD => ledger.number_at(
+            TradeFields::new(&economy.actors, ledger.config, client, good).price,
+            client,
+        ),
+        Consignee::PRODUCER_WORD => select(
+            input_ticks_of(ledger, client, good) > 0,
+            output_per_input(ledger, client, good),
+            0u32,
+        ),
+        Consignee::CARTER_WORD => select(
+            good == good_word(Good::Fodder),
+            ledger.number(Field::Price, client) / comptime!(CART_FEED_PER_SHIFT),
+            0u32,
+        ),
+        _ => 0u32,
+    };
+    select(value > 0, value, opening)
+}
+
+#[cube]
+pub fn load_day_value(worth: Ticks, kilogram_days: Ticks) -> u32 {
+    let load_days = minimum(kilogram_days, ticks(u32::MAX, 0)).extract(LOW_WORD);
+    minimum(
+        ratio(worth, comptime!(CART_LOAD_KILOGRAMS), max(load_days, 1)).value,
+        ticks(comptime!(PRICE_LIMIT), 0),
+    )
+    .extract(LOW_WORD)
+}
 
 #[cube]
 pub fn cart_grams(config: &EconomyConfig, good: u32) -> u32 {
@@ -168,25 +243,22 @@ pub fn fed_crews(ledger: &Ledger<'_>, firm: u32) -> u32 {
 }
 
 #[cube]
-pub fn feed_wanted(economy: &EconomyView<'_>, firm: u32, good: u32) -> Ticks {
+pub fn feed_demand(economy: &EconomyView<'_>, firm: u32, good: u32) -> OperatorDemand {
     let carter =
-        good == good_word(Good::Grain) && economy.actors.kind(firm).produces(Good::Railway);
-    times32(
+        good == good_word(Good::Fodder) && economy.actors.kind(firm).produces(Good::Railway);
+    OperatorDemand::running(times32(
         select(
             carter,
             carting_crews(economy, firm) * comptime!(CART_FEED_PER_SHIFT),
             0u32,
         ),
         economy.ledger.config.coverage,
-    )
+    ))
 }
 
 #[cube]
 pub fn feed(ledger: &Ledger<'_>, carter: u32) -> Ticks {
-    positive(
-        ledger.good_value(GoodAccount::Inventory, good_word(Good::Grain), carter),
-        ledger.value(Field::GrainReserve, carter),
-    )
+    ledger.good_value(GoodAccount::Inventory, good_word(Good::Fodder), carter)
 }
 
 #[cube]

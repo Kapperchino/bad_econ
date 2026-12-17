@@ -34,6 +34,7 @@ pub enum Good {
     Railway = 20,
     LuxuryClothes = 21,
     LuxuryFurniture = 22,
+    Fodder = 23,
 }
 }
 
@@ -43,6 +44,18 @@ impl Good {
         | (1 << Self::Flax as u32)
         | (1 << Self::Cotton as u32)
         | (1 << Self::Dye as u32);
+    pub const HARVEST_MASK: u32 = {
+        let mut mask = Self::CROP_MASK;
+        let mut index = 0;
+        while index < Self::ALL.len() {
+            let good = Self::ALL[index];
+            if let Some(source) = good.by_product_of() {
+                mask |= ((Self::CROP_MASK >> source as u32) & 1) << good as u32;
+            }
+            index += 1;
+        }
+        mask
+    };
     pub const LUXURY_RESERVE_DAYS: u32 = 30;
     pub const CONSUMER_MASK: u32 = {
         let mut mask = 0;
@@ -64,7 +77,8 @@ impl Good {
             | Self::Flax
             | Self::Wood
             | Self::Cotton
-            | Self::Dye => GoodKind::Natural,
+            | Self::Dye
+            | Self::Fodder => GoodKind::Natural,
             Self::Flour
             | Self::Bread
             | Self::Steel
@@ -119,6 +133,7 @@ impl Good {
     pub const fn storage_decilitres(self) -> u32 {
         match self {
             Self::Grain | Self::Dye => 13,
+            Self::Fodder => 20,
             Self::Flour => 17,
             Self::Bread => 16,
             Self::Iron | Self::Steel => 2,
@@ -137,7 +152,7 @@ impl Good {
     pub fn initial_price(self) -> u32 {
         [
             150, 300, 450, 160, 100, 350, 100, 220, 260, 600, 100, 320, 500, 100, 120, 250, 120,
-            10, 800, 1, 1200, 1500,
+            10, 800, 1, 1200, 1500, 100,
         ][self.index()]
     }
     pub fn food<T: Default + Copy>(values: [T; 3]) -> PerGood<T> {
@@ -147,6 +162,23 @@ impl Good {
     }
     pub const fn index(self) -> usize {
         self as usize - 1
+    }
+    pub const fn by_product(self) -> Option<Self> {
+        match self {
+            Self::Grain => Some(Self::Fodder),
+            _ => None,
+        }
+    }
+    pub const fn by_product_of(self) -> Option<Self> {
+        match self {
+            Self::Fodder => Some(Self::Grain),
+            _ => None,
+        }
+    }
+    pub fn produced() -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|good| good.by_product_of().is_none())
     }
     pub fn is_crop(self) -> bool {
         Self::CROP_MASK & (1 << self.word()) != 0
@@ -219,7 +251,7 @@ impl<T: Default + Copy> PerGood<T> {
     {
         let values = Vec::<T>::deserialize(deserializer)?;
         match values.len() {
-            3 | 16 | 17 | 18 | 19 | 20 | Good::COUNT => {
+            3 | 16 | 17 | 18 | 19 | 20 | 22 | Good::COUNT => {
                 let mut result = [T::default(); Good::COUNT];
                 result[..values.len()].copy_from_slice(&values);
                 Ok(Self(result))
