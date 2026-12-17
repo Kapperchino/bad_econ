@@ -5,7 +5,12 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::device::WordRange,
-    parallel::group::{Grouped, GroupedOrder, KeyGroups},
+    parallel::{
+        crew::one_crew,
+        group::{
+            CrewKeys, CrewKeysExpand, Grouped, GroupedOrder, KeyGroups, SortRoute, sort_in_crew,
+        },
+    },
     storage::tiles::Words,
     system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
 };
@@ -32,19 +37,32 @@ pub enum OrderKey {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct KeyInput {
+struct KeySource {
     flags: Words,
     rows: Records,
     count: RowCount,
-    keys: Words,
     areas: Words,
     limit: u32,
     #[cube(comptime)]
     key: OrderKey,
 }
 
+#[derive(CubeType, CubeLaunch)]
+struct KeyInput {
+    source: KeySource,
+    keys: Words,
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct KeyedSortInput {
+    source: KeySource,
+    buffer: Words,
+    items: u32,
+    passes: u32,
+}
+
 #[cube]
-impl KeyInput {
+impl KeySource {
     fn stored(&self, row: u32, value: u32) -> u32 {
         select(row < self.count.get(), min(value, self.limit) + 1, 0u32)
     }
@@ -64,14 +82,38 @@ impl KeyInput {
     }
 }
 
+#[cube]
+impl CrewKeys for KeySource {
+    fn settle(&mut self, words: &mut Words, item: u32) -> u32 {
+        let mut stored = words.get(item);
+        if item < self.rows.capacity() {
+            stored = self.key(item);
+            words.set(item, stored);
+        }
+        stored
+    }
+}
+
 #[system(threads)]
 fn fill_keys(input: Config<KeyInput>, members: Members) {
     let mut input = input.value;
     let row = members.item;
-    if row < input.rows.capacity() {
-        let stored = input.key(row);
+    if row < input.source.rows.capacity() {
+        let stored = input.source.key(row);
         input.keys.set(row, stored);
     }
+}
+
+#[system(threads)]
+fn fill_and_sort_keys(input: Config<KeyedSortInput>, members: Members) {
+    let mut input = input.value;
+    sort_in_crew::<KeySource>(
+        &mut input.source,
+        &mut input.buffer,
+        input.items,
+        input.passes,
+        &members,
+    );
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -160,21 +202,39 @@ impl Ordering {
         groups: KeyGroups,
     ) -> Self {
         let (key, key_bits) = key;
-        dispatch::<_, KeyInput>(
-            device,
-            fill_keys,
-            Tiling::whole(ITEMS, stream.capacity, device.workgroup()),
-            |_| KeyInputLaunch {
-                flags: stream.flags().buffer_arg(),
-                rows: RecordsLaunch::of(stream),
-                count: RowCountLaunch::of(counts, stream),
-                keys: groups.keys.buffer_arg(),
-                areas: areas.buffer_arg(),
-                limit: key_limit(key_bits),
-                key,
-            },
-        );
-        let order = groups.sort(device, key_bits);
+        let source = || KeySourceLaunch {
+            flags: stream.flags().buffer_arg(),
+            rows: RecordsLaunch::of(stream),
+            count: RowCountLaunch::of(counts, stream),
+            areas: areas.buffer_arg(),
+            limit: key_limit(key_bits),
+            key,
+        };
+        let order = match groups.route(key_bits) {
+            SortRoute::Crew => {
+                dispatch::<_, KeyedSortInput>(device, fill_and_sort_keys, one_crew(), |_| {
+                    KeyedSortInputLaunch {
+                        source: source(),
+                        buffer: groups.buffer.buffer_arg(),
+                        items: groups.items() as u32,
+                        passes: KeyGroups::crew_passes(key_bits),
+                    }
+                });
+                groups.crew_order(key_bits)
+            }
+            SortRoute::Groups => {
+                dispatch::<_, KeyInput>(
+                    device,
+                    fill_keys,
+                    Tiling::whole(ITEMS, stream.capacity, device.workgroup()),
+                    |_| KeyInputLaunch {
+                        source: source(),
+                        keys: groups.keys.buffer_arg(),
+                    },
+                );
+                groups.sort(device, key_bits)
+            }
+        };
         Self { groups, order }
     }
 

@@ -18,10 +18,11 @@ mod placement;
 pub mod runtime;
 pub mod settlement;
 mod shares;
+pub mod succession;
 pub mod transitions;
 
 pub use formation::{enter, form_households};
-pub use settlement::nearest_living_household;
+pub use succession::LivingHouseholds;
 pub use transitions::{transitions, transitions_in_rows};
 
 use bad_econ_compute::gpu::random::mix;

@@ -11,8 +11,12 @@ use bad_econ_domain::{
     ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, company::Company, enterprise::Ownership,
 };
 use bad_econ_economy::buffers::DeviceEconomy;
+use bad_econ_enterprise::LivingHouseholds;
 use burn_wgpu::CubeTensor;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
 mod moves;
 mod tiles;
 
@@ -79,6 +83,7 @@ impl SettlementBatch {
             metadata,
             migrations,
             living: &living,
+            households: OnceCell::new(),
         };
         let selection = SettlementSelection::requested(&context, requests)?
             .with_inherited_firms(metadata)
@@ -249,6 +254,7 @@ struct SettlementContext<'a> {
     metadata: &'a State,
     migrations: &'a MigrationRegistry,
     living: &'a LivingRows,
+    households: OnceCell<LivingHouseholds>,
 }
 
 impl SettlementContext<'_> {
@@ -259,12 +265,15 @@ impl SettlementContext<'_> {
             .find(|&row| self.living.contains(row))
         {
             Some(heir) => Ok(Some(heir)),
-            None => bad_econ_enterprise::nearest_living_household(
-                &self.metadata.actors,
-                self.scenario.config().property.as_ref(),
-                estate,
-                |row| self.living.contains(row),
-            ),
+            None => self
+                .households
+                .get_or_init(|| {
+                    LivingHouseholds::new(&self.metadata.actors, |row| self.living.contains(row))
+                })
+                .nearest(
+                    self.scenario.config().property.as_ref(),
+                    self.metadata.actors.at(estate).position,
+                ),
         }
     }
 }

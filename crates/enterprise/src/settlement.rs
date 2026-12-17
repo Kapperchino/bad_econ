@@ -1,15 +1,14 @@
 use super::{
     assets::{SiteBook, TransferableAssets, forfeit_land},
     shares::{ProRata, SHARE_UNITS},
+    succession::LivingHouseholds,
 };
 use anyhow::{Context, Result};
 use bad_econ_domain::{
-    ActorKind, ActorRows, ColumnIndex, Field, Good, Identity, LayoutColumn, Row, Scenario, State,
-    StateColumn,
+    ActorKind, ColumnIndex, Field, Good, Identity, LayoutColumn, Row, Scenario, State, StateColumn,
     arithmetic::{add, mul},
     enterprise::{EnterpriseState, EstateStatus, Ownership, OwnershipShare},
     finance::{LoanField, LoanStatus},
-    property::PropertyConfig,
     railway::Carting,
 };
 use bad_econ_world::registry::request::{RequestKind, RequestWord};
@@ -22,6 +21,7 @@ pub(super) struct Settlement<'a> {
     scenario: &'a Scenario,
     successors: HashMap<usize, usize>,
     sites: OnceCell<SettlementSites>,
+    estate_columns: Vec<ColumnIndex>,
 }
 
 enum Claims {
@@ -54,34 +54,6 @@ impl Claims {
     }
 }
 
-pub fn nearest_living_household(
-    actors: &ActorRows,
-    property: Option<&PropertyConfig>,
-    estate: usize,
-    living: impl Fn(usize) -> bool,
-) -> Result<Option<usize>> {
-    let origin = actors.at(estate).position;
-    let region = property
-        .map(|property| property.region(origin).map(|region| property.at(region)))
-        .transpose()?;
-    let colocated = actors.iter().enumerate().position(|(row, actor)| {
-        actor.position == origin && actor.kind.is_household() && living(row)
-    });
-    Ok(colocated.or_else(|| {
-        actors
-            .iter()
-            .enumerate()
-            .filter(|(row, actor)| actor.kind.is_household() && living(*row))
-            .min_by_key(|(_, actor)| {
-                (
-                    region.is_some_and(|region| !region.contains(actor.position)),
-                    origin.distance(actor.position),
-                )
-            })
-            .map(|(row, _)| row)
-    }))
-}
-
 fn heirs(state: &State) -> HashMap<Identity, usize> {
     (0..state.actors.len())
         .filter_map(|actor| {
@@ -104,28 +76,34 @@ fn successor(
     scenario: &Scenario,
     state: &State,
     heirs: &HashMap<Identity, usize>,
+    households: &OnceCell<LivingHouseholds>,
     estate: usize,
 ) -> Result<Option<usize>> {
     match heirs.get(&state.actors.at(estate).identity) {
         Some(&heir) => Ok(Some(heir)),
-        None => nearest_living_household(
-            &state.actors,
-            scenario.config().property.as_ref(),
-            estate,
-            |candidate| state.get(Field::LivingMembers, candidate) > 0,
-        ),
+        None => households
+            .get_or_init(|| {
+                LivingHouseholds::new(&state.actors, |candidate| {
+                    state.get(Field::LivingMembers, candidate) > 0
+                })
+            })
+            .nearest(
+                scenario.config().property.as_ref(),
+                state.actors.at(estate).position,
+            ),
     }
 }
 
 impl<'a> Settlement<'a> {
     pub fn new(scenario: &'a Scenario, state: &State, requests: &[RequestWord]) -> Result<Self> {
         let heirs = heirs(state);
+        let households = OnceCell::new();
         let successors = requests
             .iter()
             .enumerate()
             .filter(|(_, request)| request.is(RequestKind::Estate))
             .filter_map(|(estate, _)| {
-                successor(scenario, state, &heirs, estate)
+                successor(scenario, state, &heirs, &households, estate)
                     .map(|found| found.map(|heir| (estate, heir)))
                     .transpose()
             })
@@ -134,6 +112,7 @@ impl<'a> Settlement<'a> {
             scenario,
             successors,
             sites: OnceCell::new(),
+            estate_columns: TransferableAssets::estate(scenario.layout()).collect(),
         })
     }
 
@@ -170,7 +149,7 @@ impl<'a> Settlement<'a> {
         state.set(Field::EstateSettled, actor, u64::from(status));
         match (Claims::new(self.scenario, state, actor)?, heir) {
             (Claims::Cleared, Some(receiver)) => {
-                transfer_estate(state, self.scenario, actor, receiver)?;
+                transfer_estate(state, self.scenario, &self.estate_columns, actor, receiver)?;
                 state.set(
                     Field::EstateSettled,
                     actor,
@@ -238,15 +217,25 @@ impl EstateRegion {
     }
 }
 
-fn transfer_estate(state: &mut State, scenario: &Scenario, from: usize, to: usize) -> Result<()> {
+fn transfer_estate(
+    state: &mut State,
+    scenario: &Scenario,
+    columns: &[ColumnIndex],
+    from: usize,
+    to: usize,
+) -> Result<()> {
     let region = EstateRegion::of(scenario, state, from, to)?;
-    TransferableAssets::estate(scenario.layout())
+    columns
+        .iter()
+        .copied()
         .filter(|&column| region.transfers(column))
-        .try_for_each(|column| {
-            let amount = state.get(column, from);
-            state.set(column, to, add(state.get(column, to), amount)?);
-            state.set(column, from, 0);
-            anyhow::Ok(())
+        .try_for_each(|column| match state.get(column, from) {
+            0 => anyhow::Ok(()),
+            amount => {
+                state.set(column, to, add(state.get(column, to), amount)?);
+                state.set(column, from, 0);
+                anyhow::Ok(())
+            }
         })?;
     match region {
         EstateRegion::Separate => forfeit_land(state, from),
