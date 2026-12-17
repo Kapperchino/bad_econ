@@ -88,6 +88,8 @@ scenario_config! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub durable_packet_output: Option<u32>,
     pub packet_minutes: u32,
+    #[serde(default, skip_serializing_if = "crate::shifts::ShiftLengths::is_packets")]
+    pub shifts: crate::shifts::ShiftLengths,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub wage: u32,
@@ -304,6 +306,7 @@ impl ScenarioConfig {
             packet_output: 3,
             durable_packet_output: None,
             packet_minutes: 360,
+            shifts: crate::shifts::ShiftLengths::Packets,
             work_cap: 480,
             reserved_minutes: 960,
             wage: 1,

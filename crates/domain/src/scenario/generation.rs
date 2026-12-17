@@ -1,7 +1,8 @@
 use super::{Experiment, Scenario, ScenarioConfig};
 use crate::{
     CohortSizes, Economy, Good, HouseholdLiquidity, Identity, PerMille, ProductionMethod,
-    RentPolicy, Technology, employment, enterprise, food, prices, railway, research,
+    RentPolicy, Technique, Technology, employment, enterprise, food, prices, railway, research,
+    shifts::{ShiftLengths, Trade},
 };
 use anyhow::{Result, anyhow};
 
@@ -52,6 +53,10 @@ impl IndustrialPopulation {
             _ => 6,
         };
         config.packet_minutes = 20;
+        config.shifts = ShiftLengths::Historical;
+        config.work_cap =
+            Trade::longest() + 2 * config.search_radius.div_ceil(config.commute_speed);
+        config.reserved_minutes = 1440 - config.work_cap;
         config.packet_output = 20;
         config.durable_packet_output = Some(1);
         config.wage = 12;
@@ -85,22 +90,20 @@ impl IndustrialPopulation {
                 Good::Construction | Good::Housing | Good::Railway => false,
                 _ => firm >= Good::COUNT as u32 && firm % 6 == 1,
             })
-            .map(|(firm, good)| enterprise::MerchantSite {
+            .map(|(firm, good)| (firm, good, generated_model(firm, good)))
+            .map(|(firm, good, model)| (firm, good, model, merchant_shift(&config, model)))
+            .map(|(firm, good, model, shift)| enterprise::MerchantSite {
                 firm: generated_firm_identity(&config, firm as usize),
                 good,
-                handling_minutes: 5,
-                units_per_shift: 24,
+                handling_minutes: shift.labor_minutes,
+                units_per_shift: shift.output_ticks,
                 reserve_days: match good {
                     Good::Grain => crate::calendar::DAYS_PER_YEAR,
                     _ if firm % 3 == 0 => 3,
                     _ => config.coverage,
                 },
                 margin_per_mille: PerMille::literal(enterprise::MerchantSite::starting_margin(
-                    match good == Good::Bread && firm % 3 == 0 {
-                        true => enterprise::EnterpriseModel::Store,
-                        false => enterprise::EnterpriseModel::Distributor,
-                    },
-                    good,
+                    model, good,
                 )),
             })
             .partition(|site| {
@@ -163,6 +166,24 @@ impl IndustrialPopulation {
         );
         scenario.with_railway(railway)
     }
+}
+
+fn generated_model(firm: u32, good: Good) -> enterprise::EnterpriseModel {
+    match good == Good::Bread && firm.is_multiple_of(3) {
+        true => enterprise::EnterpriseModel::Store,
+        false => enterprise::EnterpriseModel::Distributor,
+    }
+}
+
+fn merchant_shift(config: &ScenarioConfig, model: enterprise::EnterpriseModel) -> Technique {
+    config.shifts.merchant(
+        model,
+        Technique {
+            labor_minutes: 5,
+            input_ticks: 0,
+            output_ticks: 24,
+        },
+    )
 }
 
 pub(crate) fn generated_firm_identity(config: &ScenarioConfig, firm: usize) -> Identity {

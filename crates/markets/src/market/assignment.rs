@@ -35,8 +35,9 @@ use bad_econ_world::{
 use burn_wgpu::CubeTensor;
 
 const LIMITLESS: u32 = u32::MAX / 2;
-const PRICE_BITS: u32 = 20;
+const PRICE_BITS: u32 = 24;
 const HIGHEST_PRICE: u32 = (1 << PRICE_BITS) - 1;
+const _: () = assert!(PRICE_LIMIT <= HIGHEST_PRICE);
 const TURN_BITS: u32 = 8;
 const COMPARED_SHOPS: u32 = 8;
 const SHELF_WINDOW: u32 = 128;

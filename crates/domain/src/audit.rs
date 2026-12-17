@@ -356,7 +356,7 @@ impl<'s> ActorRow<'s> {
                 let batch_units = self.get(Field::BasicOutputTicks);
                 self.all_zero([Field::FirstInput, Field::SecondInput])
                     && (1..=1440).contains(&batch_minutes)
-                    && (1..=100).contains(&batch_units)
+                    && (1..=u64::from(crate::shifts::MAXIMUM_SHIFT_UNITS)).contains(&batch_units)
                     && (1..=workday.max(batch_minutes)).contains(&minutes)
                     && minutes.is_multiple_of(batch_minutes)
                     && self.get(Field::OutputTicks) == minutes / batch_minutes * batch_units

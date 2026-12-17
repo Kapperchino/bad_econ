@@ -76,6 +76,7 @@ pub use rent::{FIRM_RENT_GRACE_DAYS, HousingState, RentPolicy};
 pub mod railway;
 pub mod research;
 pub mod service;
+pub mod shifts;
 pub mod storage;
 pub use households::{HouseholdLiquidity, HouseholdPolicy, MOVING_FARE};
 pub use industry::{Economy, ProductionMethod, Technology};

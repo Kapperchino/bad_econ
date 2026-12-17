@@ -20,14 +20,14 @@ fn generated_industrial_wheat_budget_matches_its_land_and_opening_prices_on_gpu(
     let state = Simulation::new(scenario.clone(), support::device(64)?)?.download()?;
     let farm = 100;
     assert_eq!(state.actors.kind(farm), ActorKind::Firm(Good::Grain));
-    assert_eq!(state.get(Field::LaborMinutes, farm), 240);
-    assert_eq!(state.get(Field::OutputTicks, farm), 20);
-    let annual = u64::from(state.actors.at(farm).capacity) * 20 * 365;
+    assert_eq!(state.get(Field::LaborMinutes, farm), 630);
+    assert_eq!(state.get(Field::OutputTicks, farm), 52);
+    let annual = u64::from(state.actors.at(farm).capacity) * 52 * 365;
     assert_eq!(
         state.get(Field::FarmHectares, farm),
         (annual * 32).div_ceil(1601 * 7)
     );
-    assert_eq!(scenario.config().prices, [118, 200, 103]);
+    assert_eq!(scenario.config().prices, [119, 213, 109]);
     assert!(
         scenario
             .config()
@@ -120,7 +120,7 @@ fn industrial_workshop_batches_preserve_unit_inputs_and_saved_scenarios_on_gpu()
         .remove("durable_packet_output");
     let legacy = Scenario::new(serde_json::from_value(legacy)?)?;
     let device = support::device(64)?;
-    for (scenario, units) in [(scenario, 1), (legacy, 20)] {
+    for (scenario, units) in [(scenario, 30), (legacy, 600)] {
         let state = Simulation::new(scenario, device.clone())?.download()?;
         let workshop = state
             .actors
@@ -129,7 +129,7 @@ fn industrial_workshop_batches_preserve_unit_inputs_and_saved_scenarios_on_gpu()
             .unwrap();
         assert_eq!(state.get(Field::BasicOutputTicks, workshop), units);
         assert_eq!(state.get(Field::BasicInputTicks, workshop), units);
-        assert_eq!(state.get(Field::BasicLaborMinutes, workshop), 20);
+        assert_eq!(state.get(Field::BasicLaborMinutes, workshop), 600);
     }
     Ok(())
 }

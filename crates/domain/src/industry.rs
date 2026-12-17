@@ -192,7 +192,7 @@ impl ProductionMethod {
             technique: Technique {
                 labor_minutes: (base.labor_minutes * 2 / 3).max(1),
                 input_ticks: base.input_ticks.max(1),
-                output_ticks: (base.output_ticks * 2).min(100),
+                output_ticks: (base.output_ticks * 2).min(crate::shifts::MAXIMUM_SHIFT_UNITS),
             },
             inputs,
         }

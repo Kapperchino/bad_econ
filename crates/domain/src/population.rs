@@ -56,14 +56,14 @@ impl Technique {
 
     pub fn new(labor_minutes: u32, input_ticks: u32, output_ticks: u32) -> Result<Self> {
         ((1..=1440).contains(&labor_minutes)
-            && input_ticks <= 100
-            && (1..=100).contains(&output_ticks))
+            && input_ticks <= crate::shifts::MAXIMUM_SHIFT_UNITS
+            && (1..=crate::shifts::MAXIMUM_SHIFT_UNITS).contains(&output_ticks))
         .then_some(Self {
             labor_minutes,
             input_ticks,
             output_ticks,
         })
-        .context("technique exceeds packet bounds")
+        .context("technique exceeds shift bounds")
     }
 }
 

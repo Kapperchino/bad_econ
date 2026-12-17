@@ -446,8 +446,8 @@ impl TryFrom<MerchantDocument> for MerchantSite {
         } else {
             30
         };
-        ((1..=480).contains(&merchant.handling_minutes)
-            && (1..=100).contains(&merchant.units_per_shift)
+        ((1..=1440).contains(&merchant.handling_minutes)
+            && (1..=crate::shifts::MAXIMUM_SHIFT_UNITS).contains(&merchant.units_per_shift)
             && (1..=reserve_limit).contains(&merchant.reserve_days))
         .then_some(merchant)
         .context("merchant staffing, stock coverage, or margin is invalid")

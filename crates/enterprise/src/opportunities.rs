@@ -86,7 +86,7 @@ impl EntryPlan {
                     FlourMill::TraditionalWindmill.recipe(config)
                 }
                 _ => Recipe {
-                    technique: Technique::new(240, 20, 20)?,
+                    technique: config.shifts.producer(good, Technique::new(240, 20, 20)?),
                     inputs: good.inputs(),
                 },
             },
@@ -124,7 +124,7 @@ impl EntryPlan {
         };
         let recipe = match model {
             EnterpriseModel::Distributor | EnterpriseModel::Store => Recipe {
-                technique: Technique::new(60, 0, 24)?,
+                technique: config.shifts.merchant(model, Technique::new(60, 0, 24)?),
                 inputs: [None, None],
             },
             EnterpriseModel::Producer

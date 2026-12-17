@@ -186,7 +186,9 @@ impl FlourMill {
         let output = self.batch_kg();
         Recipe {
             technique: Technique {
-                labor_minutes: (config.packet_minutes * (Self::BASIC_BATCH_KG / 20))
+                labor_minutes: config
+                    .shifts
+                    .mill_minutes(config.packet_minutes * (Self::BASIC_BATCH_KG / 20))
                     .min(config.work_cap)
                     .min(1440 - config.reserved_minutes)
                     .max(1),
@@ -257,6 +259,10 @@ impl FoodPolicy {
 }
 
 pub(super) fn technique(config: &ScenarioConfig, good: Good) -> Technique {
+    config.shifts.producer(good, packet_technique(config, good))
+}
+
+fn packet_technique(config: &ScenarioConfig, good: Good) -> Technique {
     let output_ticks = match good.consumption_interval() {
         2.. => config.durable_packet_output.unwrap_or(config.packet_output),
         _ => config.packet_output,
@@ -318,13 +324,15 @@ pub fn configured_upgrade(
     good: Good,
     base: Technique,
 ) -> Recipe {
+    let limit = crate::shifts::MAXIMUM_SHIFT_UNITS;
     let mut recipe = method.recipe(good, base);
     if let (Some(_), Good::Flour | Good::Bread) = (config.food, good) {
-        let batches = (100 / base.output_ticks)
-            .min(100 / base.input_ticks.max(1))
+        let batches = (limit / base.output_ticks)
+            .min(limit / base.input_ticks.max(1))
             .min(2);
         recipe.technique.input_ticks = base.input_ticks * batches;
         recipe.technique.output_ticks = base.output_ticks * batches;
     }
+    recipe.technique = config.shifts.producer(good, recipe.technique);
     recipe
 }
