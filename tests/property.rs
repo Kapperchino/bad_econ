@@ -73,8 +73,11 @@ fn development() -> Result<ScenarioConfig> {
                     capacity: 2,
                     technique: Technique {
                         labor_minutes: 60,
-                        input_ticks: u32::from(good.inputs()[0].is_some()),
+                        input_ticks: bad_econ_domain::InputTicks::each(u32::from(
+                            good.inputs()[0].is_some(),
+                        )),
                         output_ticks: 2,
+                        crew: bad_econ_domain::Technique::SINGLE,
                     },
                     wage: 1,
                     price: 100,

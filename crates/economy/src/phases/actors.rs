@@ -14,11 +14,15 @@ use bad_econ_world::{
 #[system(over = Actor)]
 #[access(
     reads(
+        batch_crew,
+        crew_shifts,
+        basic_batch_crew,
         Actor::premises_rent,
         installed_tools,
         reserved_plots,
         basic_first_input,
-        basic_input_ticks,
+        basic_first_input_ticks,
+        basic_second_input_ticks,
         basic_labor_minutes,
         basic_output_ticks,
         basic_second_input,
@@ -62,7 +66,8 @@ use bad_econ_world::{
         business_opening_cash,
         business_opening_rent,
         first_input,
-        input_ticks,
+        first_input_ticks,
+        second_input_ticks,
         labor_minutes,
         output_ticks,
         pending_capacity,
@@ -92,6 +97,7 @@ pub fn plan_production(
 #[system(over = Actor)]
 #[access(
     reads(
+        batch_crew,
         Actor::storage_space,
         Actor::storage_wanted,
         Actor::premises_rent,
@@ -187,6 +193,23 @@ pub fn finish_work(
 #[system(over = Actor)]
 #[access(
     reads(
+        batch_crew,
+        first_input,
+        first_input_ticks,
+        output_ticks,
+        second_input,
+        second_input_ticks
+    ),
+    writes(crew_shifts, goods_used, inventory, pipeline, used)
+)]
+pub fn produce_batches(id: RowId, books: Books, mut control: Control, clock: Clock) {
+    let mut economy = EconomyView::of(&books);
+    ActorDay::new(id.row, clock.day()).produce_batches(&mut control.words, &mut economy);
+}
+
+#[system(over = Actor)]
+#[access(
+    reads(
         active_method,
         cartage_income,
         cartage_minutes,
@@ -199,7 +222,8 @@ pub fn finish_work(
         heating_need,
         home_minutes,
         hours,
-        input_ticks,
+        first_input_ticks,
+        second_input_ticks,
         living_members,
         nutrition_need,
         occupied_plots,
@@ -238,6 +262,7 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
 #[system(over = Actor)]
 #[access(
     reads(
+        batch_crew,
         Actor::premises_rent,
         installed_tools,
         plant_method,
@@ -264,7 +289,8 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
         grain_sales,
         gross_income,
         hours,
-        input_ticks,
+        first_input_ticks,
+        second_input_ticks,
         labor_minutes,
         land_plots,
         nutrition_need,

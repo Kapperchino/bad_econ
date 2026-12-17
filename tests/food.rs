@@ -42,8 +42,9 @@ fn diet_config() -> Result<ScenarioConfig> {
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 20,
-                    input_ticks: u32::from(good != Good::Grain),
+                    input_ticks: bad_econ_domain::InputTicks::each(u32::from(good != Good::Grain)),
                     output_ticks: 1,
+                    crew: bad_econ_domain::Technique::SINGLE,
                 },
                 wage: 1,
                 price: 1000,

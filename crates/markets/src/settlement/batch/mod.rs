@@ -1,4 +1,3 @@
-use super::InputGoods;
 use crate::market::work::MarketWork;
 use crate::*;
 use bad_econ_core::{system, system::Config};

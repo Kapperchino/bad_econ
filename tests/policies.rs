@@ -126,7 +126,8 @@ fn planned_packets(scenario: &Scenario, state: &State, index: usize) -> Result<u
         .into_iter()
         .flatten()
         .map(|good| {
-            u128::from(state.get(Field::inventory(good), index)) / u128::from(technique.input_ticks)
+            u128::from(state.get(Field::inventory(good), index))
+                / u128::from(technique.input_ticks.first())
         })
         .min()
         .unwrap_or(u128::MAX);

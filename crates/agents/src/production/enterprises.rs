@@ -1,4 +1,4 @@
-use crate::columns::{INPUT_SLOTS, input_cost_field, input_good_field};
+use crate::columns::{INPUT_SLOTS, input_cost_field, input_good_field, input_ticks_field};
 use crate::*;
 pub use bad_econ_world::firms::expands;
 
@@ -33,7 +33,8 @@ impl Expansion {
         let production = select(
             super::milling::historical(economy, firm),
             super::milling::unit_output(economy, firm),
-            crate::firms::crew_at(ledger, firm, batch) * batch,
+            crate::firms::crew_at(ledger, firm, batch) * batch
+                / crate::firms::batch_crew(ledger, firm),
         );
         let output = select(merchant, handling, production);
         let demand = select(
@@ -121,7 +122,7 @@ enum ProductionRecipe {
 }
 
 impl ProductionRecipe {
-    const FIELDS: u32 = 5;
+    const FIELDS: u32 = 7;
 
     const fn labor(self) -> Field {
         match self {
@@ -132,8 +133,8 @@ impl ProductionRecipe {
 
     const fn inputs(self) -> Field {
         match self {
-            Self::Basic => Field::BasicInputTicks,
-            Self::Active => Field::InputTicks,
+            Self::Basic => Field::BasicFirstInputTicks,
+            Self::Active => Field::FirstInputTicks,
         }
     }
 
@@ -148,6 +149,13 @@ impl ProductionRecipe {
         match self {
             Self::Basic => Field::BasicFirstInput,
             Self::Active => Field::FirstInput,
+        }
+    }
+
+    const fn crew(self) -> Field {
+        match self {
+            Self::Basic => Field::BasicBatchCrew,
+            Self::Active => Field::BatchCrew,
         }
     }
 }
@@ -165,7 +173,6 @@ impl FirmPolicy {
 
     fn replacement_cost(&self, control: &mut [u32], ledger: &Ledger<'_>, output: u32) -> Ticks {
         let firm = self.firm;
-        let inputs = ledger.number(Field::InputTicks, firm);
         let mut cost = zero();
         #[unroll]
         for input in 0..INPUT_SLOTS {
@@ -173,7 +180,7 @@ impl FirmPolicy {
                 cost = plus(
                     cost,
                     times32(
-                        inputs,
+                        ledger.number_at(input_ticks_field(ledger.config, input), firm),
                         ledger.number_at(input_cost_field(ledger.config, input), firm),
                     ),
                 )
@@ -283,8 +290,8 @@ impl FirmPolicy {
     ) -> Ticks {
         let firm = self.firm;
         let config = economy.ledger.config;
-        let labor = economy.ledger.number(comptime!(recipe.labor()), firm);
-        let inputs = economy.ledger.number(comptime!(recipe.inputs()), firm);
+        let crew = max(economy.ledger.number(comptime!(recipe.crew()), firm), 1);
+        let labor = economy.ledger.number(comptime!(recipe.labor()), firm) * crew;
         let output = max(economy.ledger.number(comptime!(recipe.output()), firm), 1);
         let desired = proposed_starts(
             KernelStarts {
@@ -301,7 +308,7 @@ impl FirmPolicy {
         );
         let mut packets = minimum(
             divide_up(desired, output, control),
-            ticks(crate::firms::staffing_at(economy, firm, output), 0),
+            ticks(crate::firms::staffing_at(economy, firm, output) / crew, 0),
         );
         #[unroll]
         for input in 0..INPUT_SLOTS {
@@ -316,7 +323,13 @@ impl FirmPolicy {
                         economy
                             .ledger
                             .good_value(GoodAccount::Inventory, good, firm),
-                        max(inputs, 1),
+                        max(
+                            economy.ledger.number_at(
+                                LedgerField::member(config, recipe.inputs(), input),
+                                firm,
+                            ),
+                            1,
+                        ),
                     ),
                 );
             }
@@ -348,7 +361,9 @@ impl FirmPolicy {
                         economy
                             .ledger
                             .good_value(GoodAccount::Inventory, good, firm),
-                        economy.ledger.value(Field::InputTicks, firm),
+                        economy
+                            .ledger
+                            .value_at(input_ticks_field(config, input), firm),
                     );
             }
         }
@@ -390,12 +405,12 @@ impl FirmPolicy {
             || config.firm_rent > 0
         {
             let labor = economy.ledger.number(Field::Wage, firm)
-                * economy.ledger.number(Field::LaborMinutes, firm);
+                * crate::firms::batch_labor(&economy.ledger, firm);
             let output = max(economy.ledger.number(Field::OutputTicks, firm), 1);
             let input_cost = self.replacement_cost(control, &economy.ledger, output);
             let demand = economy.ledger.value(Field::Demand, firm);
             let forecast_packets = maximum(divide_up(demand, output, control), ticks(1, 0));
-            let capacity = ticks(crate::firms::staffing(&*economy, firm), 0);
+            let capacity = ticks(crate::firms::batches_staffed(&*economy, firm), 0);
             let packets = minimum(forecast_packets, capacity);
             let coverage = select(
                 distributor,
@@ -448,10 +463,7 @@ impl FirmPolicy {
         if !economy.actors.kind(firm).is_household()
             && (comptime!(config.home_production == HomeProduction::Available) || distributor)
         {
-            let labor = times32(
-                economy.ledger.number(Field::Wage, firm),
-                economy.ledger.number(Field::LaborMinutes, firm),
-            );
+            let labor = crate::firms::batch_payroll(&economy.ledger, firm);
             let output = max(economy.ledger.number(Field::OutputTicks, firm), 1);
             let replacement = self.replacement_cost(control, &economy.ledger, output);
             let packet_cost = plus(labor, replacement).record(control);
@@ -463,7 +475,7 @@ impl FirmPolicy {
             let demand = economy.ledger.value(Field::Demand, firm);
             let forecast = maximum(divide_up(demand, output, control), ticks(1, 0));
             let funded = maximum(affordable, ticks(1, 0));
-            let capacity = ticks(crate::firms::staffing(economy, firm), 0);
+            let capacity = ticks(crate::firms::batches_staffed(economy, firm), 0);
             let packets = minimum(minimum(forecast, funded), capacity);
             let mut payroll = times(labor, packets.extract(LOW_WORD)).record(control);
             if distributor {

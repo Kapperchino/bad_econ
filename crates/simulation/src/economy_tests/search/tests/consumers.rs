@@ -117,6 +117,7 @@ struct FirmOffersInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_output_ticks,
     Actor::enterprise_model,
     Actor::enterprise_status,

@@ -6,6 +6,7 @@ use bad_econ_domain::{
     enterprise::{EnterpriseModel, EnterpriseState},
     food::{FlourMill, FoodIncome},
 };
+use bad_econ_world::columns::input_ticks_of;
 
 const EXPANSION_CASH_FLOOR: u32 = 10_000;
 const EXPANSION_WOOD_UNITS: u32 = 5;
@@ -151,7 +152,7 @@ impl PurchaseRequest {
                 let units = select(
                     dealer,
                     economy.ledger.number(Field::OutputTicks, id),
-                    economy.ledger.number(Field::InputTicks, id),
+                    economy.ledger.number(Field::FirstInputTicks, id),
                 );
                 let replenishment_days = select(mill, 2u32, 1u32);
                 let capacity = times32(firms::staffing(&*economy, id), units);
@@ -225,8 +226,8 @@ impl PurchaseRequest {
             && (economy.ledger.number(Field::FirstInput, id) == good
                 || economy.ledger.number(Field::SecondInput, id) == good);
         let mut wanted = ticks(
-            firms::staffing(&*economy, id)
-                * economy.ledger.number(Field::InputTicks, id)
+            firms::batches_staffed(&*economy, id)
+                * input_ticks_of(&economy.ledger, id, good)
                 * consumption::input_coverage(config, k.bits()),
             0u32,
         );
@@ -239,7 +240,8 @@ impl PurchaseRequest {
             && economy.ledger.number(Field::EnterpriseModel, id) == 0
             && comptime!(config.home_production == HomeProduction::Available)
         {
-            wanted = ProducerReplenishment::new(control, &*economy, id, k.bits()).units(control);
+            wanted =
+                ProducerReplenishment::new(control, &*economy, id, k.bits(), good).units(control);
         }
         if k.is_household()
             && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
@@ -335,6 +337,7 @@ impl ProducerReplenishment {
 
         id: u32,
         output_good: u32,
+        input_good: u32,
     ) -> Self {
         let ledger = &economy.ledger;
         let config = ledger.config;
@@ -352,8 +355,8 @@ impl ProducerReplenishment {
         ProducerReplenishment {
             forecast,
             trial: trial_packet(ledger, id, output_good),
-            capacity: times32(firms::staffing(economy, id), horizon),
-            input: ledger.number(Field::InputTicks, id),
+            capacity: times32(firms::batches_staffed(economy, id), horizon),
+            input: input_ticks_of(ledger, id, input_good),
             profitable: comptime!(config.economy != Economy::Industrial)
                 || config.price_response == 0
                 || pricing::FirmPricing::new(id, output_good).covers_batch(control, ledger),

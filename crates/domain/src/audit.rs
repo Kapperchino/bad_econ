@@ -3,7 +3,7 @@ use super::{
     Actor, ActorKind, ColumnIndex, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good,
     HiringTerm, HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig,
     State, StateColumn, Technique, company, demography, employment, enterprise, food::FlourMill,
-    industry, property, railway, research,
+    industry, inputs::InputTicks, property, railway, research,
 };
 use anyhow::{Context, Result, anyhow};
 
@@ -363,7 +363,12 @@ impl<'s> ActorRow<'s> {
             }
             (ActorKind::Firm(Good::Railway), false) => {
                 (1..=1440).contains(&self.get(Field::LaborMinutes))
-                    && self.all_zero([Field::FirstInput, Field::SecondInput, Field::InputTicks])
+                    && self.all_zero([
+                        Field::FirstInput,
+                        Field::SecondInput,
+                        Field::FirstInputTicks,
+                        Field::SecondInputTicks,
+                    ])
                     && self.get(Field::OutputTicks) == 1
             }
             (ActorKind::Firm(Good::Housing), false) => {
@@ -371,11 +376,12 @@ impl<'s> ActorRow<'s> {
                     && self.all_zero([Field::LaborMinutes, Field::SecondInput])
                     && self.get(Field::FirstInput) == Good::Construction as u64
                     && (1..=100).contains(&self.get(Field::OutputTicks))
-                    && (1..=100).contains(&self.get(Field::InputTicks))
+                    && (1..=100).contains(&self.get(Field::FirstInputTicks))
             }
             (ActorKind::Household, false) => self.all_zero([
                 Field::LaborMinutes,
-                Field::InputTicks,
+                Field::FirstInputTicks,
+                Field::SecondInputTicks,
                 Field::OutputTicks,
                 Field::FirstInput,
                 Field::SecondInput,
@@ -397,7 +403,8 @@ impl<'s> ActorRow<'s> {
                     let recipe = mill.recipe(c);
                     let basic = FlourMill::TraditionalWindmill.recipe(c).technique;
                     self.get(Field::BasicOutputTicks) == u64::from(basic.output_ticks)
-                        && self.get(Field::BasicInputTicks) == u64::from(basic.input_ticks)
+                        && self.get(Field::BasicFirstInputTicks)
+                            == u64::from(basic.input_ticks.first())
                         && self.get(Field::BasicFirstInput) == Good::Grain as u64
                         && self.get(Field::BasicSecondInput) == 0
                         && self.get(Field::BasicLaborMinutes)
@@ -415,9 +422,13 @@ impl<'s> ActorRow<'s> {
                             scenario.production_recipe(index, method)
                         } else {
                             Ok(industry::Recipe {
-                                technique: Technique::new(
+                                technique: Technique::batch(
                                     self.get(Field::LaborMinutes) as u32,
-                                    self.get(Field::InputTicks) as u32,
+                                    self.get(Field::BatchCrew) as u32,
+                                    InputTicks::slots(
+                                        self.get(Field::FirstInputTicks) as u32,
+                                        self.get(Field::SecondInputTicks) as u32,
+                                    ),
                                     self.get(Field::OutputTicks) as u32,
                                 )?,
                                 inputs: good.inputs(),

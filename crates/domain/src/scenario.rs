@@ -417,6 +417,10 @@ impl Scenario {
             },
         }
     }
+    pub fn entry_technique(&self, good: Good) -> Result<Technique> {
+        food::entry_technique(&self.basis.config, good)
+    }
+
     pub fn production_recipe(
         &self,
         index: usize,

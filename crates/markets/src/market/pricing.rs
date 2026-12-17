@@ -13,10 +13,7 @@ use bad_econ_domain::{
 
 #[cube]
 pub(super) fn batch_pay(ledger: &Ledger<'_>, firm: u32) -> Ticks {
-    times32(
-        ledger.number(Field::Wage, firm),
-        ledger.number(Field::LaborMinutes, firm),
-    )
+    firms::batch_payroll(ledger, firm)
 }
 
 word_codes! {
@@ -171,7 +168,10 @@ impl FirmPricing {
                 cost = plus(
                     cost,
                     times32(
-                        ledger.number(Field::InputTicks, firm),
+                        ledger.number_at(
+                            LedgerField::member(config, Field::FirstInputTicks, input),
+                            firm,
+                        ),
                         ledger.number_at(
                             LedgerField::member(config, Field::FirstInputCost, input),
                             firm,
@@ -540,7 +540,17 @@ impl<'a> ReplacementMarket<'a> {
                 .before(EnterpriseState::Liquidating)
         {
             let stock = ledger.stock_with_transit(good, buyer).record(control);
-            let batch = max(ledger.number(Field::InputTicks, buyer), 1);
+            let batch = max(
+                select(
+                    input < 2,
+                    ledger.number_at(
+                        LedgerField::member(ledger.config, Field::FirstInputTicks, min(input, 1)),
+                        buyer,
+                    ),
+                    0,
+                ),
+                1,
+            );
             let stocked = comptime!(ledger.config.economy == Economy::Industrial)
                 && input < 2
                 && !lt(stock, ticks(batch, 0))

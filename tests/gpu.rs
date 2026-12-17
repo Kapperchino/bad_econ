@@ -246,8 +246,9 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
                 capacity: 25,
                 technique: Technique {
                     labor_minutes: 60,
-                    input_ticks: 0,
+                    input_ticks: bad_econ_domain::InputTicks::each(0),
                     output_ticks: 1,
+                    crew: bad_econ_domain::Technique::SINGLE,
                 },
                 wage: 1,
                 price: 1,

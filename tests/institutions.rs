@@ -107,8 +107,9 @@ fn research_configuration() -> Result<Scenario> {
     firm.cash = 1000;
     firm.technique = Technique {
         labor_minutes: 80,
-        input_ticks: 1,
+        input_ticks: bad_econ_domain::InputTicks::each(1),
         output_ticks: 1,
+        crew: bad_econ_domain::Technique::SINGLE,
     };
     config.research = Some(ResearchConfig {
         labs: vec![ResearchLab {

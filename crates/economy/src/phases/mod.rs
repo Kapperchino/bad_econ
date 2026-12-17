@@ -3,6 +3,8 @@ pub mod opening;
 
 use crate::*;
 use bad_econ_domain::{Economy, codes::word_codes};
+use bad_econ_world::columns::{INPUT_SLOTS, input_good_field, input_ticks_field};
+use bad_econ_world::firms;
 
 const CONSTRUCTION_KIND: u32 = Good::Construction as u32;
 
@@ -119,12 +121,13 @@ impl ActorDay {
             )
             .starts(control);
         }
+        let crew = firms::batch_crew(&economy.ledger, id);
         let quotient = divide_up(
             desired,
             economy.ledger.number(Field::OutputTicks, id),
             control,
         );
-        let capacity = milling::shift_limit(&*economy, id, day);
+        let capacity = milling::shift_limit(&*economy, id, day) / crew;
         let mut planned = minimum(
             maximum(quotient, trial_packet(&economy.ledger, id, kind.bits())),
             ticks(capacity, 0u32),
@@ -133,12 +136,16 @@ impl ActorDay {
             let good = economy
                 .ledger
                 .number_at(LedgerField::member(config, Field::FirstInput, input), id);
-            if good > 0 {
+            let amount = economy.ledger.number_at(
+                LedgerField::member(config, Field::FirstInputTicks, input),
+                id,
+            );
+            if good > 0 && amount > 0 {
                 planned = minimum(
                     planned,
                     divide(
                         economy.ledger.good_value(GoodAccount::Inventory, good, id),
-                        economy.ledger.number(Field::InputTicks, id),
+                        amount,
                     ),
                 );
             }
@@ -150,7 +157,11 @@ impl ActorDay {
             day,
         )
         .funded_shifts(control, &budget);
-        minimum(planned, funded)
+        let batches = minimum(planned, divide(funded, crew));
+        positive(
+            times(batches, crew).record(control),
+            ticks(economy.ledger.number(Field::CrewShifts, id), 0),
+        )
     }
 
     fn finish_work(
@@ -221,6 +232,53 @@ impl ActorDay {
                 economy.ledger.set(Field::GrainReserve, id, zero());
             }
         }
+    }
+
+    pub fn produce_batches(&self, control: &mut [u32], economy: &mut EconomyView<'_>) {
+        let id = self.actor;
+        let config = economy.ledger.config;
+        let crew = firms::batch_crew(&economy.ledger, id);
+        let counted = economy.ledger.number(Field::CrewShifts, id);
+        let mut batches = counted / crew;
+        for slot in 0u32..INPUT_SLOTS {
+            let good = economy.ledger.number_at(input_good_field(config, slot), id);
+            let amount = economy
+                .ledger
+                .number_at(input_ticks_field(config, slot), id);
+            if good > 0 && amount > 0 {
+                let stocked = divide(
+                    economy.ledger.good_value(GoodAccount::Inventory, good, id),
+                    amount,
+                );
+                batches = min(
+                    batches,
+                    minimum(stocked, ticks(batches, 0)).extract(LOW_WORD),
+                );
+            }
+        }
+        for slot in 0u32..INPUT_SLOTS {
+            let good = economy.ledger.number_at(input_good_field(config, slot), id);
+            let amount = economy
+                .ledger
+                .number_at(input_ticks_field(config, slot), id);
+            if good > 0 && amount > 0 && batches > 0 {
+                let stock = economy.ledger.good_value(GoodAccount::Inventory, good, id);
+                economy
+                    .ledger
+                    .use_input(control, good, id, stock, times32(amount, batches));
+            }
+        }
+        economy.ledger.increase(
+            control,
+            Field::Pipeline,
+            id,
+            times32(economy.ledger.number(Field::OutputTicks, id), batches),
+        );
+        economy.ledger.set_number(
+            Field::CrewShifts,
+            id,
+            min(counted - batches * crew, crew - 1),
+        );
     }
 
     pub fn close_production(&self, control: &mut [u32], economy: &mut EconomyView<'_>) {
@@ -337,15 +395,20 @@ impl ActorDay {
         let unused = ledger.value(Field::Pipeline, id);
         if !equal(unused, zero()) {
             let shifts = ledger.number(Field::Plan, id) - ledger.number(Field::Slots, id);
-            let reserved = shifts * ledger.number(Field::InputTicks, id);
             let available = plus(unused, ledger.value(Field::Sales, id)).record(control);
-            let refund = ratio(unused, reserved, available.extract(LOW_WORD)).record(control);
             for input in 0u32..2u32 {
                 let good = ledger.number_at(
                     LedgerField::member(ledger.config, Field::FirstInput, input),
                     id,
                 );
                 if good > 0 {
+                    let reserved = shifts
+                        * ledger.number_at(
+                            LedgerField::member(ledger.config, Field::FirstInputTicks, input),
+                            id,
+                        );
+                    let refund =
+                        ratio(unused, reserved, available.extract(LOW_WORD)).record(control);
                     ledger.return_input(control, good, id, refund);
                 }
             }

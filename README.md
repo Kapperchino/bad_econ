@@ -119,6 +119,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 | Luxury furniture | Furniture and glass |
 
 - Firms are built from production units, such as an oven, a colliery or a windmill, each with its own crew. They plan shifts from their orders, stock and cash. A shift is the trade's working day around 1850, from 10 hours in building to 14 in shops and bakehouses.
+- Each industry has one recipe per building and day, in abstract units, with its inputs sized to what they cost Britain's 1850 industries as a share of output: ore and coal for iron, cotton and dyes for cloth, cloth and linen for clothes, timber for furniture and building.
 - Firms expand by adding units when demand outgrows them, as many as their cash can build. Each unit needs a building and machines (counted in tools) sized by its production method, and a firm runs a better method only once it has bought the machines. Not every owner wants to grow: by default 29.8% of small-business owners and 46.0% of industrial owners expand, after the 1851–61 careers of English and Welsh proprietors.
 - Firms can adopt better methods such as steam milling, the Bessemer process and power looms.
 - Scenarios can add research labs, equipment that wears out and natural resources that run down.

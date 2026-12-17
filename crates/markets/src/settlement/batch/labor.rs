@@ -45,15 +45,7 @@ struct LaborBalances {
     cash: UniformBalance,
     escrow: UniformBalance,
     slots: UniformBalance,
-    pipeline: UniformBalance,
-    stock: UniformBalance,
-    second_stock: UniformBalance,
-    first_used: UniformBalance,
-    second_used: UniformBalance,
-    used: UniformBalance,
-    first: u32,
-    second: u32,
-    faults: KernelFaults,
+    crew_shifts: UniformBalance,
 }
 
 #[cube]
@@ -63,14 +55,6 @@ impl LaborBalances {
             ledger.number(Field::Wage, peer),
             ledger.number(Field::LaborMinutes, peer),
         );
-        let output = ticks(ledger.number(Field::OutputTicks, peer), 0);
-        let goods = InputGoods::load(ledger, peer);
-        let first = goods.first;
-        let second = goods.second;
-        let input = ledger.value(Field::InputTicks, peer);
-        let first_input = select(first > 0, input, zero());
-        let second_input = select(second > 0, input, zero());
-        let total_input = plus(first_input, second_input);
         LaborBalances {
             cash: UniformBalance::new(
                 ledger,
@@ -90,72 +74,24 @@ impl LaborBalances {
                 peer,
                 ticks(1, 0),
             ),
-            pipeline: UniformBalance::new(
+            crew_shifts: UniformBalance::new(
                 ledger,
-                LedgerField::of(ledger.config, Field::Pipeline),
+                LedgerField::of(ledger.config, Field::CrewShifts),
                 peer,
-                output,
+                ticks(1, 0),
             ),
-            stock: UniformBalance::new(
-                ledger,
-                LedgerField::good(ledger.config, GoodAccount::Inventory, first),
-                peer,
-                first_input,
-            ),
-            second_stock: UniformBalance::new(
-                ledger,
-                LedgerField::good(ledger.config, GoodAccount::Inventory, second),
-                peer,
-                second_input,
-            ),
-            first_used: UniformBalance::new(
-                ledger,
-                LedgerField::good(ledger.config, GoodAccount::Used, max(first, 1)),
-                peer,
-                first_input,
-            ),
-            second_used: UniformBalance::new(
-                ledger,
-                LedgerField::good(ledger.config, GoodAccount::Used, max(second, 1)),
-                peer,
-                second_input,
-            ),
-            used: UniformBalance::new(
-                ledger,
-                LedgerField::of(ledger.config, Field::Used),
-                peer,
-                total_input.value,
-            ),
-            first,
-            second,
-            faults: total_input.faults,
         }
     }
 
     fn capacity(&self, length: u32) -> UniformCapacity {
         UniformCapacity {
             available: min(
-                min(
-                    self.cash.debit_capacity(length),
-                    self.slots.debit_capacity(length),
-                ),
-                min(
-                    self.stock.debit_capacity(length),
-                    self.second_stock.debit_capacity(length),
-                ),
+                self.cash.debit_capacity(length),
+                self.slots.debit_capacity(length),
             ),
             overflow: min(
-                min(
-                    self.escrow.credit_capacity(length),
-                    self.pipeline.credit_capacity(length),
-                ),
-                min(
-                    self.used.credit_capacity(length),
-                    min(
-                        self.first_used.credit_capacity(length),
-                        self.second_used.credit_capacity(length),
-                    ),
-                ),
+                self.escrow.credit_capacity(length),
+                self.crew_shifts.credit_capacity(length),
             ),
         }
     }
@@ -164,58 +100,14 @@ impl LaborBalances {
         ledger.set(Field::Cash, peer, self.cash.debited(accepted));
         ledger.set(Field::Escrow, peer, self.escrow.credited(accepted));
         ledger.set(Field::Slots, peer, self.slots.debited(accepted));
-        ledger.set(Field::Pipeline, peer, self.pipeline.credited(accepted));
-        ledger.set(Field::Used, peer, self.used.credited(accepted));
-        if self.first > 0 {
-            ledger.set_good(
-                GoodAccount::Inventory,
-                self.first,
-                peer,
-                self.stock.debited(accepted),
-            );
-            ledger.set_good(
-                GoodAccount::Used,
-                self.first,
-                peer,
-                self.first_used.credited(accepted),
-            );
-        }
-        if self.second > 0 {
-            ledger.set_good(
-                GoodAccount::Inventory,
-                self.second,
-                peer,
-                self.second_stock.debited(accepted),
-            );
-            ledger.set_good(
-                GoodAccount::Used,
-                self.second,
-                peer,
-                self.second_used.credited(accepted),
-            );
-        }
+        ledger.set(Field::CrewShifts, peer, self.crew_shifts.credited(accepted));
     }
 }
 
 #[system(raw)]
 #[access(
-    reads(
-        Actor::first_input,
-        Actor::input_ticks,
-        Actor::labor_minutes,
-        Actor::output_ticks,
-        Actor::second_input,
-        Actor::wage
-    ),
-    writes(
-        Actor::cash,
-        Actor::escrow,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::slots,
-        Actor::used
-    )
+    reads(Actor::labor_minutes, Actor::wage),
+    writes(Actor::cash, Actor::crew_shifts, Actor::escrow, Actor::slots)
 )]
 pub fn settle_labor_orders(
     mut books: Books,
@@ -311,7 +203,6 @@ fn settle_labor(
             KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
         }
         if members.unit == 0 {
-            balances.faults.record(control);
             balances.store(ledger, peer, accepted);
             range.complete(scratch, count, job);
         }

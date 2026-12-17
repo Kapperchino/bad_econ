@@ -72,7 +72,8 @@ fn register_premises(books: Books, members: Members) {
         Actor::enterprise_model,
         Actor::enterprise_status,
         Actor::first_input_cost,
-        Actor::input_ticks,
+        Actor::first_input_ticks,
+        Actor::second_input_ticks,
         Actor::land_plots,
         Actor::living_members,
         Actor::maintenance_days,
@@ -232,7 +233,7 @@ fn maintenance(ledger: &Ledger<'_>, firm: u32) -> Ticks {
         max(ledger.number(Field::OutputTicks, firm), 1),
     );
     let plots = select(ledger.config.household_rent > 0, min(built, rented), built);
-    times32(plots, ledger.number(Field::InputTicks, firm))
+    times32(plots, ledger.number(Field::FirstInputTicks, firm))
 }
 
 #[cube]

@@ -50,7 +50,7 @@ pub(crate) mod tests {
             .clone();
         config.entrepreneurship.interested_per_mille = bad_econ_domain::PerMille::WHOLE;
         config.household_liquidity = HouseholdLiquidity::Uniform;
-        config.household_cash = 1_000_000;
+        config.household_cash = 10_000_000;
         Scenario::new(config)
     }
 
@@ -461,6 +461,7 @@ pub(crate) mod tests {
                     .good()
                     .ok_or_else(|| anyhow::anyhow!("expected a firm"))?;
                 let supply = u64::from(initial.actors.at(firm).capacity)
+                    / initial.get(Field::BatchCrew, firm).max(1)
                     * initial.get(Field::OutputTicks, firm);
                 let (status, price, stock, demand) = match (good, builders) {
                     (Good::Bread, _) => (
@@ -552,6 +553,7 @@ pub(crate) mod tests {
                         );
                         initial.set(Field::Bread, firm, 0);
                         let supply = u64::from(initial.actors.at(firm).capacity)
+                            / initial.get(Field::BatchCrew, firm).max(1)
                             * initial.get(Field::OutputTicks, firm);
                         initial.set(
                             Field::Demand,
@@ -649,8 +651,9 @@ pub(crate) mod tests {
                     capacity: 1,
                     technique: Technique {
                         labor_minutes: 60,
-                        input_ticks: 1,
+                        input_ticks: bad_econ_domain::InputTicks::each(1),
                         output_ticks: 1,
+                        crew: bad_econ_domain::Technique::SINGLE,
                     },
                     wage: 1,
                     price: 10,

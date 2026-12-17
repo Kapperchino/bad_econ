@@ -91,6 +91,9 @@ impl EconomyRuntime {
                 recorded_stage(trading(), clear_labor_market),
             )
             .within(Phase::Commitment, Slot::Main);
+        schedule
+            .stage("produce_batches", actors::produce_batches)
+            .within(Phase::Commitment, Slot::Close);
         Self::schedule_work(schedule, scenario);
         schedule
             .stage(

@@ -64,14 +64,17 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    pub(super) fn columns(self) -> [(Field, u64); 5] {
+    pub(super) fn columns(self) -> [(Field, u64); 7] {
         let [first, second] = self.inputs.map(|input| input.map_or(0, |good| good as u64));
+        let [first_ticks, second_ticks] = self.technique.input_ticks.into_array();
         [
             (Field::LaborMinutes, self.technique.labor_minutes.into()),
-            (Field::InputTicks, self.technique.input_ticks.into()),
+            (Field::FirstInputTicks, first_ticks.into()),
+            (Field::SecondInputTicks, second_ticks.into()),
             (Field::OutputTicks, self.technique.output_ticks.into()),
             (Field::FirstInput, first),
             (Field::SecondInput, second),
+            (Field::BatchCrew, self.technique.crew.into()),
         ]
     }
 }
@@ -191,8 +194,9 @@ impl ProductionMethod {
         Recipe {
             technique: Technique {
                 labor_minutes: (base.labor_minutes * 2 / 3).max(1),
-                input_ticks: base.input_ticks.max(1),
-                output_ticks: (base.output_ticks * 2).min(crate::shifts::MAXIMUM_SHIFT_UNITS),
+                input_ticks: base.input_ticks.map(|ticks| ticks.max(1)),
+                output_ticks: (base.output_ticks * 2).min(crate::shifts::MAXIMUM_BATCH_UNITS),
+                crew: base.crew,
             },
             inputs,
         }

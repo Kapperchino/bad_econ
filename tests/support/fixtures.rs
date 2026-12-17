@@ -188,8 +188,9 @@ impl WoodFirms {
                     capacity: 1,
                     technique: Technique {
                         labor_minutes: self.labor_minutes,
-                        input_ticks: 0,
+                        input_ticks: bad_econ_domain::InputTicks::each(0),
                         output_ticks: 1,
+                        crew: bad_econ_domain::Technique::SINGLE,
                     },
                     wage: 1,
                     price: 1,

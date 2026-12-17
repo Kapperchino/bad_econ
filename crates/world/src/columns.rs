@@ -64,6 +64,22 @@ pub fn input_cost_field(config: &EconomyConfig, slot: u32) -> LedgerField {
     LedgerField::member(config, Field::FirstInputCost, slot)
 }
 
+#[cube]
+pub fn input_ticks_field(config: &EconomyConfig, slot: u32) -> LedgerField {
+    LedgerField::member(config, Field::FirstInputTicks, slot)
+}
+
+#[cube]
+pub fn input_ticks_of(ledger: &Ledger<'_>, firm: u32, good: u32) -> u32 {
+    let mut amount = 0u32;
+    for slot in 0u32..INPUT_SLOTS {
+        if ledger.number_at(input_good_field(ledger.config, slot), firm) == good {
+            amount += ledger.number_at(input_ticks_field(ledger.config, slot), firm);
+        }
+    }
+    amount
+}
+
 #[derive(CubeType, Clone, Copy)]
 pub struct InputGoods {
     pub first: u32,

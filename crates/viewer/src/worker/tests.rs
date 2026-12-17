@@ -74,8 +74,9 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,
-                    input_ticks: 1,
+                    input_ticks: bad_econ_domain::InputTicks::each(1),
                     output_ticks: 1,
+                    crew: bad_econ_domain::Technique::SINGLE,
                 },
                 wage: 1,
                 price: 10,

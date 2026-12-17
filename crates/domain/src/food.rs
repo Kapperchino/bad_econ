@@ -1,5 +1,11 @@
 use super::policy::policy_document;
-use super::{Good, MillModel, ProductionMethod, ScenarioConfig, Technique, industry::Recipe};
+use super::{
+    Good, MillModel, ProductionMethod, ScenarioConfig, Technique,
+    industry::Recipe,
+    inputs::InputTicks,
+    recipes::BuildingRecipe,
+    shifts::{ShiftLengths, Trade},
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -192,8 +198,9 @@ impl FlourMill {
                     .min(config.work_cap)
                     .min(1440 - config.reserved_minutes)
                     .max(1),
-                input_ticks: self.grain_per_batch(),
+                input_ticks: InputTicks::each(self.grain_per_batch()),
                 output_ticks: output,
+                crew: Technique::SINGLE,
             },
             inputs: [
                 Some(Good::Grain),
@@ -259,7 +266,30 @@ impl FoodPolicy {
 }
 
 pub(super) fn technique(config: &ScenarioConfig, good: Good) -> Technique {
-    config.shifts.producer(good, packet_technique(config, good))
+    building_technique(config, good)
+        .unwrap_or_else(|| config.shifts.producer(good, packet_technique(config, good)))
+}
+
+pub(super) fn entry_technique(config: &ScenarioConfig, good: Good) -> Result<Technique> {
+    building_technique(config, good).map_or_else(
+        || Ok(config.shifts.producer(good, Technique::new(240, 20, 20)?)),
+        Ok,
+    )
+}
+
+fn building_technique(config: &ScenarioConfig, good: Good) -> Option<Technique> {
+    match (
+        config.shifts,
+        Trade::producing(good),
+        BuildingRecipe::of(good),
+    ) {
+        (ShiftLengths::Historical, Some(trade), Some(recipe)) => {
+            Some(recipe.technique(config, good, trade, |input| {
+                super::prices::production_price(config, input)
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn packet_technique(config: &ScenarioConfig, good: Good) -> Technique {
@@ -270,10 +300,11 @@ fn packet_technique(config: &ScenarioConfig, good: Good) -> Technique {
     let base = Technique {
         labor_minutes: config.packet_minutes,
         input_ticks: match good.inputs()[0] {
-            None => 0,
-            Some(_) => output_ticks,
+            None => InputTicks::NONE,
+            Some(_) => InputTicks::each(output_ticks),
         },
         output_ticks,
+        crew: Technique::SINGLE,
     };
     match (config.food, good) {
         (Some(food), Good::Grain) if food.commercial_wheat == WheatHusbandry::NorfolkFourCourse => {
@@ -286,17 +317,17 @@ fn packet_technique(config: &ScenarioConfig, good: Good) -> Technique {
             }
         }
         (Some(_), Good::Flour) => Technique {
-            input_ticks: 25,
+            input_ticks: InputTicks::each(25),
             output_ticks: 20,
             ..base
         },
         (Some(_), Good::Bread) => Technique {
-            input_ticks: 25,
+            input_ticks: InputTicks::each(25),
             output_ticks: 64,
             ..base
         },
         (_, Good::Construction) => Technique {
-            input_ticks: 1,
+            input_ticks: InputTicks::each(1),
             output_ticks: 1,
             ..base
         },
@@ -328,9 +359,9 @@ pub fn configured_upgrade(
     let mut recipe = method.recipe(good, base);
     if let (Some(_), Good::Flour | Good::Bread) = (config.food, good) {
         let batches = (limit / base.output_ticks)
-            .min(limit / base.input_ticks.max(1))
+            .min(limit / base.input_ticks.largest().max(1))
             .min(2);
-        recipe.technique.input_ticks = base.input_ticks * batches;
+        recipe.technique.input_ticks = base.input_ticks.map(|ticks| ticks * batches);
         recipe.technique.output_ticks = base.output_ticks * batches;
     }
     recipe.technique = config.shifts.producer(good, recipe.technique);

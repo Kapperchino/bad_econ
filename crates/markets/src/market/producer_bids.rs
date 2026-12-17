@@ -293,6 +293,7 @@ struct SurplusInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::baking_remainder,
     Actor::basic_output_ticks,
     Firm::brokerage,
@@ -416,6 +417,7 @@ struct OrderInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::premises_rent,
     Actor::storage_space,
     Actor::maintenance_work,
@@ -444,7 +446,8 @@ struct OrderInput {
     Actor::grain_sales,
     Actor::hours,
     Actor::household_budget,
-    Actor::input_ticks,
+    Actor::first_input_ticks,
+    Actor::second_input_ticks,
     Actor::inventory,
     Actor::labor_minutes,
     Actor::land_plots,

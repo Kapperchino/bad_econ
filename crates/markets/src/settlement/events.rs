@@ -1,5 +1,3 @@
-use super::{INPUT_SLOTS, input_good_field};
-
 use crate::*;
 use bad_econ_compute::storage::tiles::{LocalWords, WordStore, WordStoreExpand};
 
@@ -165,13 +163,10 @@ pub fn construct(
                         ticks(labor * shifts, 0u32),
                     );
                     event.transfer(
-                        LedgerField::of(config, Field::Pipeline),
+                        LedgerField::of(config, Field::CrewShifts),
                         other,
                         zero,
-                        ticks(
-                            economy.ledger.number(Field::OutputTicks, other) * shifts,
-                            0u32,
-                        ),
+                        ticks(shifts, 0u32),
                     );
                     event.guarded(
                         LedgerField::of(config, Field::Wage),
@@ -180,36 +175,6 @@ pub fn construct(
                         zero,
                         economy.ledger.value(Field::Wage, other),
                         comptime!(AuthorizationFlags::EQUAL),
-                    );
-                    let mut total_used = zero;
-                    for input in 0u32..INPUT_SLOTS {
-                        let good = economy
-                            .ledger
-                            .number_at(input_good_field(config, input), other);
-                        if good > 0 {
-                            let amount =
-                                times(economy.ledger.value(Field::InputTicks, other), shifts)
-                                    .record(control);
-                            event.transfer(
-                                LedgerField::good(config, GoodAccount::Inventory, good),
-                                other,
-                                amount,
-                                zero,
-                            );
-                            event.transfer(
-                                LedgerField::good(config, GoodAccount::Used, good),
-                                other,
-                                zero,
-                                amount,
-                            );
-                            total_used = plus(total_used, amount).record(control);
-                        }
-                    }
-                    event.transfer(
-                        LedgerField::of(config, Field::Used),
-                        other,
-                        zero,
-                        total_used,
                     );
                 }
                 MarketFlag::Payroll => {

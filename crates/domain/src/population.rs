@@ -5,6 +5,7 @@ use super::{
     scenario::{SourceActor, SourceIndex},
 };
 use crate::arithmetic::add;
+use crate::inputs::InputTicks;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -13,15 +14,32 @@ use std::collections::BTreeSet;
 #[serde(deny_unknown_fields)]
 pub struct Technique {
     pub labor_minutes: u32,
-    pub input_ticks: u32,
+    pub input_ticks: InputTicks,
     pub output_ticks: u32,
+    #[serde(
+        default = "Technique::single",
+        skip_serializing_if = "Technique::is_single"
+    )]
+    pub crew: u32,
 }
 impl Technique {
+    pub const SINGLE: u32 = 1;
+    pub const LARGEST_CREW: u32 = 1_000;
+
+    fn single() -> u32 {
+        Self::SINGLE
+    }
+
+    fn is_single(crew: &u32) -> bool {
+        *crew == Self::SINGLE
+    }
+
     pub fn railway() -> Self {
         Self {
             labor_minutes: 60,
-            input_ticks: 0,
+            input_ticks: InputTicks::NONE,
             output_ticks: 1,
+            crew: Self::SINGLE,
         }
     }
 
@@ -30,10 +48,11 @@ impl Technique {
             .contains(&units)
             .then_some(Self {
                 labor_minutes: 0,
-                input_ticks: crate::property::yearly_repairs(
+                input_ticks: InputTicks::each(crate::property::yearly_repairs(
                     crate::property::CONSTRUCTION_WORK_PER_PLOT,
-                ),
+                )),
                 output_ticks: units,
+                crew: Self::SINGLE,
             })
             .context("housing requires one to one hundred units per plot")
     }
@@ -41,29 +60,53 @@ impl Technique {
     pub fn for_good(self, good: Good) -> Result<Self> {
         match good {
             Good::Railway => {
-                (self.input_ticks == 0 && self.output_ticks == 1 && self.labor_minutes <= 1440)
+                (self.input_ticks.is_none() && self.output_ticks == 1 && self.labor_minutes <= 1440)
                     .then_some(self)
                     .context("railways use infrastructure rather than production packets")
             }
             Good::Housing => (self.labor_minutes == 0
-                && (1..=100).contains(&self.input_ticks)
+                && (1..=100).contains(&self.input_ticks.first())
                 && (1..=100).contains(&self.output_ticks))
             .then_some(self)
             .context("housing requires maintenance inputs and zero workers"),
-            _ => Self::new(self.labor_minutes, self.input_ticks, self.output_ticks),
+            _ => Self::batch(
+                self.labor_minutes,
+                self.crew,
+                self.input_ticks,
+                self.output_ticks,
+            ),
         }
     }
 
     pub fn new(labor_minutes: u32, input_ticks: u32, output_ticks: u32) -> Result<Self> {
+        Self::with_inputs(labor_minutes, InputTicks::each(input_ticks), output_ticks)
+    }
+
+    pub fn with_inputs(
+        labor_minutes: u32,
+        input_ticks: InputTicks,
+        output_ticks: u32,
+    ) -> Result<Self> {
+        Self::batch(labor_minutes, Self::SINGLE, input_ticks, output_ticks)
+    }
+
+    pub fn batch(
+        labor_minutes: u32,
+        crew: u32,
+        input_ticks: InputTicks,
+        output_ticks: u32,
+    ) -> Result<Self> {
         ((1..=1440).contains(&labor_minutes)
-            && input_ticks <= crate::shifts::MAXIMUM_SHIFT_UNITS
-            && (1..=crate::shifts::MAXIMUM_SHIFT_UNITS).contains(&output_ticks))
+            && (Self::SINGLE..=Self::LARGEST_CREW).contains(&crew)
+            && input_ticks.largest() <= crate::shifts::MAXIMUM_BATCH_UNITS
+            && (1..=crate::shifts::MAXIMUM_BATCH_UNITS).contains(&output_ticks))
         .then_some(Self {
             labor_minutes,
             input_ticks,
             output_ticks,
+            crew,
         })
-        .context("technique exceeds shift bounds")
+        .context("technique exceeds batch bounds")
     }
 }
 
@@ -192,9 +235,9 @@ impl Population {
             .iter()
             .all(|actor| actor.position.on_map(config.map_size) && actor.fatigue <= 1000);
         let firms = population.firms.iter().all(|actor| {
-            let input = match actor.good.inputs()[0] {
-                None => actor.technique.input_ticks == 0,
-                Some(_) => actor.technique.input_ticks > 0,
+            let input = match actor.good.inputs() {
+                [None, _] => actor.technique.input_ticks.is_none(),
+                [Some(_), _] => actor.technique.input_ticks.first() > 0,
             };
             actor.position.on_map(config.map_size)
                 && population

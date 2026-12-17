@@ -93,7 +93,8 @@ fn allocate_land(books: Books, mut control: Control, members: Members) {
     reads(
         plant_method,
         enterprise_model,
-        input_ticks,
+        first_input_ticks,
+        second_input_ticks,
         output_ticks,
         requested_plots,
         sales,

@@ -63,11 +63,16 @@ impl<'a> MerchantMarket<'a> {
                 }),
                 firm,
             ),
-            EnterpriseModel::Producer
-                if state.get(Field::BasicFirstInput, firm) == good
-                    || state.get(Field::BasicSecondInput, firm) == good =>
-            {
-                state.get(Field::Demand, firm) * state.get(Field::BasicInputTicks, firm)
+            EnterpriseModel::Producer => {
+                [
+                    (Field::BasicFirstInput, Field::BasicFirstInputTicks),
+                    (Field::BasicSecondInput, Field::BasicSecondInputTicks),
+                ]
+                .into_iter()
+                .filter(|&(input, _)| state.get(input, firm) == good)
+                .map(|(_, ticks)| state.get(ticks, firm))
+                .sum::<u64>()
+                    * state.get(Field::Demand, firm)
                     / state.get(Field::BasicOutputTicks, firm).max(1)
             }
             _ => 0,

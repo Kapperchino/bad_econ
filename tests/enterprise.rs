@@ -74,11 +74,12 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,
-                    input_ticks: match good {
+                    input_ticks: bad_econ_domain::InputTicks::each(match good {
                         Good::Construction => 1,
                         _ => 10 * u32::from(good.inputs()[0].is_some()),
-                    },
+                    }),
                     output_ticks: 10,
+                    crew: bad_econ_domain::Technique::SINGLE,
                 },
                 wage: 1,
                 price: match good {
@@ -158,7 +159,7 @@ fn restored_runs_reproduce_firms_waiting_on_construction_on_gpu() -> Result<()> 
         .clone();
     config.entrepreneurship.interested_per_mille = PerMille::WHOLE;
     config.household_liquidity = HouseholdLiquidity::Uniform;
-    config.household_cash = 60_000;
+    config.household_cash = 1_000_000;
     let scenario = Scenario::new(config)?;
     let device = support::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
@@ -256,8 +257,9 @@ fn transition_economy() -> Result<Scenario> {
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,
-                    input_ticks: 1,
+                    input_ticks: bad_econ_domain::InputTicks::each(1),
                     output_ticks: 1,
+                    crew: bad_econ_domain::Technique::SINGLE,
                 },
                 wage: 1,
                 price: 10,

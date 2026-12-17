@@ -117,7 +117,8 @@ pub fn select_method(economy: &mut EconomyView<'_>, firm: u32, day: u32) {
     let minutes = ledger.number(Field::BasicLaborMinutes, firm);
     ledger.set_number(Field::LaborMinutes, firm, minutes);
     ledger.set_number(Field::OutputTicks, firm, output);
-    ledger.set_number(Field::InputTicks, firm, output * 5 / 4);
+    ledger.set_number(Field::FirstInputTicks, firm, output * 5 / 4);
+    ledger.set_number(Field::SecondInputTicks, firm, output * 5 / 4);
     ledger.set_number(
         Field::SecondInput,
         firm,

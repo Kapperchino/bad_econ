@@ -14,6 +14,7 @@ use bad_econ_domain::{
     enterprise::{EnterpriseModel, EnterpriseState, MerchantSite},
     food::FlourMill,
     industry::{Plant, Recipe},
+    inputs::InputTicks,
 };
 use bad_econ_world::configuration::{EconomyConfig, HomeProduction, MarketTables};
 use bad_econ_world::field::LedgerField;
@@ -86,7 +87,7 @@ impl EntryPlan {
                     FlourMill::TraditionalWindmill.recipe(config)
                 }
                 _ => Recipe {
-                    technique: config.shifts.producer(good, Technique::new(240, 20, 20)?),
+                    technique: scenario.entry_technique(good)?,
                     inputs: good.inputs(),
                 },
             },
@@ -138,9 +139,12 @@ impl EntryPlan {
                     index => Good::try_from(index as u32).map(Some),
                 };
                 Recipe {
-                    technique: Technique::new(
+                    technique: Technique::with_inputs(
                         state.get(Field::BasicLaborMinutes, source) as u32,
-                        state.get(Field::BasicInputTicks, source) as u32,
+                        InputTicks::slots(
+                            state.get(Field::BasicFirstInputTicks, source) as u32,
+                            state.get(Field::BasicSecondInputTicks, source) as u32,
+                        ),
                         state.get(Field::BasicOutputTicks, source) as u32,
                     )?,
                     inputs: [
@@ -322,11 +326,14 @@ pub(super) fn prepare_quotes(
     let firms = SpatialView::new(spatial, config);
     if member < firms.firm_count() {
         let source = firm_at(&firms, member);
-        let inputs = economy.ledger.number(Field::BasicInputTicks, source);
         #[unroll]
         for slot in 0..2u32 {
             let good = economy.ledger.number_at(
                 LedgerField::member(config, Field::BasicFirstInput, slot),
+                source,
+            );
+            let inputs = economy.ledger.number_at(
+                LedgerField::member(config, Field::BasicFirstInputTicks, slot),
                 source,
             );
             quotes.set(
@@ -394,11 +401,14 @@ pub(crate) fn discover(
         {
             let price = economy.ledger.number(Field::Price, source);
             if producer && economy.actors.geographic_capacity(source) > 0 {
-                let inputs = economy.ledger.number(Field::BasicInputTicks, source);
+                let first_inputs = economy.ledger.number(Field::BasicFirstInputTicks, source);
+                let second_inputs = economy.ledger.number(Field::BasicSecondInputTicks, source);
                 let first = quotes.get(cached_quote(config, source, 0));
                 let second = quotes.get(cached_quote(config, source, 1));
                 if first < NO_QUOTE && second < NO_QUOTE {
-                    let labor = economy.ledger.number(Field::BasicLaborMinutes, source);
+                    let batch_crew = max(economy.ledger.number(Field::BasicBatchCrew, source), 1);
+                    let labor =
+                        economy.ledger.number(Field::BasicLaborMinutes, source) * batch_crew;
                     let output = economy.ledger.number(Field::BasicOutputTicks, source);
                     let work_days = select(
                         config.home.seasonal() && harvested_crop(kind),
@@ -407,12 +417,18 @@ pub(crate) fn discover(
                     );
                     let payroll = divide(times32(labor * wage, work_days), 365);
                     let cost = plus(
-                        plus(payroll, times32(inputs, first + second)).value,
+                        plus(
+                            payroll,
+                            plus(times32(first_inputs, first), times32(second_inputs, second))
+                                .value,
+                        )
+                        .value,
                         ticks(config.firm_rent, 0),
                     )
                     .value;
                     let supply = times32(
-                        economy.actors.capacity(source),
+                        economy.actors.capacity(source)
+                            / bad_econ_world::firms::batch_crew(&economy.ledger, source),
                         economy.ledger.number(Field::OutputTicks, source),
                     );
                     let unserved = positive(economy.ledger.value(Field::Demand, source), supply);

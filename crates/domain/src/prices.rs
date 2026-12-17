@@ -169,6 +169,10 @@ impl OpeningOffers {
     }
 }
 
+pub(super) fn production_price(config: &ScenarioConfig, good: Good) -> u32 {
+    price(config, good, FoodPricing::Production)
+}
+
 fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 {
     match (config.economy, good, food_pricing) {
         (_, Good::Grain | Good::Flour | Good::Bread, FoodPricing::Configured) => {
@@ -187,13 +191,17 @@ fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 
                 _ => food::technique(config, good),
             };
             let cycle = ProductionCycle::new(config, good);
-            let labor = u64::from(config.wage) * u64::from(technique.labor_minutes);
+            let labor = u64::from(config.wage)
+                * u64::from(technique.labor_minutes)
+                * u64::from(technique.crew);
             let inputs = good
                 .inputs()
                 .into_iter()
-                .flatten()
-                .map(|input| {
-                    u64::from(price(config, input, food_pricing)) * u64::from(technique.input_ticks)
+                .zip(technique.input_ticks.into_array())
+                .filter_map(|(input, ticks)| {
+                    input.map(|input| {
+                        u64::from(price(config, input, food_pricing)) * u64::from(ticks)
+                    })
                 })
                 .sum::<u64>();
             ((labor + inputs) * cycle.work_days * 5)

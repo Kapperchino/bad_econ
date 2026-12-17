@@ -128,6 +128,26 @@ pub fn installed_units(economy: &EconomyView<'_>, firm: u32) -> u32 {
 }
 
 #[cube]
+pub fn batch_crew(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    max(ledger.number(Field::BatchCrew, firm), 1)
+}
+
+#[cube]
+pub fn batch_labor(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    ledger.number(Field::LaborMinutes, firm) * batch_crew(ledger, firm)
+}
+
+#[cube]
+pub fn batch_payroll(ledger: &Ledger<'_>, firm: u32) -> Ticks {
+    times32(ledger.number(Field::Wage, firm), batch_labor(ledger, firm))
+}
+
+#[cube]
+pub fn batches_staffed(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    staffing(economy, firm) / batch_crew(&economy.ledger, firm)
+}
+
+#[cube]
 pub fn crew_at(ledger: &Ledger<'_>, firm: u32, output: u32) -> u32 {
     let crew = unit_crew(ledger, firm);
     let basic = max(ledger.number(Field::BasicOutputTicks, firm), 1);

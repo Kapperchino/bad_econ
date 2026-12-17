@@ -2,6 +2,7 @@ use crate::{Good, Technique, enterprise::EnterpriseModel};
 use serde::{Deserialize, Serialize};
 
 pub const MAXIMUM_SHIFT_UNITS: u32 = 10_000;
+pub const MAXIMUM_BATCH_UNITS: u32 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, Default, Hash, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ShiftLengths {
@@ -101,10 +102,11 @@ impl Trade {
         let limit = u64::from(MAXIMUM_SHIFT_UNITS);
         Technique {
             labor_minutes: self.minutes(),
-            input_ticks: (u64::from(packet.input_ticks) * minutes)
-                .div_ceil(labor)
-                .min(limit) as u32,
+            input_ticks: packet
+                .input_ticks
+                .map(|ticks| (u64::from(ticks) * minutes).div_ceil(labor).min(limit) as u32),
             output_ticks: (u64::from(packet.output_ticks) * minutes / labor).clamp(1, limit) as u32,
+            crew: packet.crew,
         }
     }
 }
@@ -112,18 +114,20 @@ impl Trade {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inputs::InputTicks;
 
     #[test]
     fn historical_shifts_keep_output_per_minute() {
         let packet = Technique {
             labor_minutes: 20,
-            input_ticks: 25,
+            input_ticks: InputTicks::each(25),
             output_ticks: 64,
+            crew: Technique::SINGLE,
         };
         let bakehouse = ShiftLengths::Historical.producer(Good::Bread, packet);
         assert_eq!(bakehouse.labor_minutes, 840);
         assert_eq!(bakehouse.output_ticks, 64 * 42);
-        assert_eq!(bakehouse.input_ticks, 25 * 42);
+        assert_eq!(bakehouse.input_ticks, InputTicks::each(25 * 42));
         assert_eq!(ShiftLengths::Packets.producer(Good::Bread, packet), packet);
         assert_eq!(
             ShiftLengths::Historical.producer(Good::Railway, packet),
@@ -133,13 +137,14 @@ mod tests {
             EnterpriseModel::Store,
             Technique {
                 labor_minutes: 5,
-                input_ticks: 0,
+                input_ticks: InputTicks::NONE,
                 output_ticks: 24,
+                crew: Technique::SINGLE,
             },
         );
         assert_eq!(
             (shop.labor_minutes, shop.input_ticks, shop.output_ticks),
-            (840, 0, 4032)
+            (840, InputTicks::NONE, 4032)
         );
         assert_eq!(Trade::longest(), 840);
     }

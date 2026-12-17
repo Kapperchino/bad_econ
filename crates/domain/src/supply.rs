@@ -1,12 +1,13 @@
 use super::{
     Economy, Field, Good, Identity, MillModel, PerGood, ScenarioConfig, ScenarioFeature, State,
-    StoreNetwork, calendar,
+    StoreNetwork, Technique, calendar,
     employment::InitialSettlement,
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     food, property, railway,
     scenario::{generated_firm_identity, generated_good},
 };
 use crate::arithmetic::accumulate;
+use crate::shifts::ShiftLengths;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -191,7 +192,10 @@ impl StartingProduction {
                     (Good::Flour, MillModel::Historical) => {
                         food::FlourMill::TowerWindmill.daily_flour_kg()
                     }
-                    _ => crew * food::technique(config, good).output_ticks,
+                    _ => {
+                        let technique = food::technique(config, good);
+                        crew * technique.output_ticks / technique.crew
+                    }
                 };
                 whole_units(
                     production[good].div_ceil(u64::from(output)),
@@ -301,10 +305,11 @@ impl StartingProduction {
     pub fn working_cash(
         &self,
         config: &ScenarioConfig,
+        good: Good,
         merchant: Option<&MerchantSite>,
     ) -> Result<u64> {
-        match merchant {
-            Some(store)
+        match (merchant, config.shifts) {
+            (Some(store), _)
                 if store.good == Good::Grain
                     && config.version.supports(ScenarioFeature::GrainDealers) =>
             {
@@ -314,6 +319,16 @@ impl StartingProduction {
                     .firm_cash
                     .max(u64::try_from(stock * u128::from(config.prices[0]))?))
             }
+            (Some(store), ShiftLengths::Historical) => Ok(config.firm_cash.max(payroll(
+                config,
+                self.merchant_capacity(config, store),
+                store.handling_minutes,
+            ))),
+            (None, ShiftLengths::Historical) => Ok(config.firm_cash.max(payroll(
+                config,
+                self.capacities[good],
+                food::technique(config, good).labor_minutes,
+            ))),
             _ => Ok(config.firm_cash),
         }
     }
@@ -399,6 +414,7 @@ pub(super) struct StartingDemand {
     food: u64,
     household_grain: u64,
     calibration: Option<food::FoodPolicy>,
+    techniques: PerGood<Technique>,
 }
 
 impl StartingDemand {
@@ -474,6 +490,7 @@ impl StartingDemand {
             food,
             household_grain,
             calibration: config.food,
+            techniques: PerGood::from_fn(|good| food::technique(config, good)),
         };
         demand.household_order(Good::Bread, food.saturating_sub(harvest));
         demand.household_order(Good::Flour, baking_flour);
@@ -519,11 +536,27 @@ impl StartingDemand {
 
     fn include(&mut self, good: Good, quantity: u64) {
         self.daily[good] += quantity;
-        let required = self
-            .calibration
-            .map_or(quantity, |food| food.inputs(good, quantity));
-        for input in good.inputs().into_iter().flatten() {
-            self.include(input, required);
-        }
+        let technique = self.techniques[good];
+        let requirements = good
+            .inputs()
+            .into_iter()
+            .zip(technique.input_ticks.into_array())
+            .filter_map(|(input, ticks)| input.map(|input| (input, ticks)))
+            .map(|(input, ticks)| match (self.calibration, good) {
+                (Some(food), Good::Flour | Good::Bread) => (input, food.inputs(good, quantity)),
+                _ => (
+                    input,
+                    (quantity * u64::from(ticks))
+                        .div_ceil(u64::from(technique.output_ticks.max(1))),
+                ),
+            })
+            .collect::<Vec<_>>();
+        requirements
+            .into_iter()
+            .for_each(|(input, required)| self.include(input, required));
     }
+}
+
+fn payroll(config: &ScenarioConfig, workers: u32, minutes: u32) -> u64 {
+    u64::from(workers) * u64::from(minutes) * u64::from(config.wage) * u64::from(config.coverage)
 }

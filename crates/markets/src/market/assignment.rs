@@ -287,15 +287,12 @@ fn processing_limit(
             .is(EnterpriseModel::Producer)
         && ledger.number(Field::FirstInput, buyer) == parameters.traded_good()
     {
-        let inputs = ledger.number(Field::InputTicks, buyer);
+        let inputs = ledger.number(Field::FirstInputTicks, buyer);
         let stock = ledger
             .stock_with_transit(parameters.traded_good(), buyer)
             .record(control);
         if !lt(stock, ticks(inputs, 0)) {
-            let labor = times32(
-                ledger.number(Field::Wage, buyer),
-                ledger.number(Field::LaborMinutes, buyer),
-            );
+            let labor = firms::batch_payroll(ledger, buyer);
             let revenue = times32(
                 ledger.number(Field::Price, buyer),
                 ledger.number(Field::OutputTicks, buyer),
@@ -969,6 +966,7 @@ struct JointInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_labor_minutes,
     Actor::basic_output_ticks,
     Actor::bread_shop,
@@ -976,7 +974,8 @@ struct JointInput {
     Actor::first_input,
     Actor::goods_transit,
     Actor::grain_quote,
-    Actor::input_ticks,
+    Actor::first_input_ticks,
+    Actor::second_input_ticks,
     Actor::inventory,
     Actor::labor_minutes,
     Actor::output_ticks,
@@ -1057,6 +1056,7 @@ struct ShopInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_output_ticks,
     Firm::brokerage,
     Actor::demand,
@@ -1198,6 +1198,7 @@ struct DisplayInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_output_ticks,
     Firm::brokerage,
     Actor::demand,
@@ -1343,6 +1344,7 @@ struct TurnedAwayInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_output_ticks,
     Firm::brokerage,
     Actor::demand,
@@ -1575,6 +1577,7 @@ impl ShelfWindow {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_labor_minutes,
     Actor::basic_output_ticks,
     Firm::brokerage,
@@ -1585,7 +1588,8 @@ impl ShelfWindow {
     Actor::goods_transit,
     Actor::grain_quote,
     Actor::grain_reserve,
-    Actor::input_ticks,
+    Actor::first_input_ticks,
+    Actor::second_input_ticks,
     Actor::inventory,
     Actor::labor_minutes,
     Actor::living_members,

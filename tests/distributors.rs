@@ -94,7 +94,7 @@ fn producers_and_distributors_reserve_for_at_most_installed_capacity_on_gpu() ->
     let state = simulation.download()?;
     let bakery_labor = state.get(Field::LaborMinutes, bakery) * state.get(Field::Wage, bakery);
     let bakery_flour =
-        state.get(Field::InputTicks, bakery) * state.get(Field::FirstInputCost, bakery);
+        state.get(Field::FirstInputTicks, bakery) * state.get(Field::FirstInputCost, bakery);
     let bakery_days = u64::from(scenario.config().coverage) + scenario.ring() as u64;
     let bakery_capacity = u64::from(state.actors.at(bakery).capacity);
     assert_eq!(

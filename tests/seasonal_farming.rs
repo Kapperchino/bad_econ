@@ -27,7 +27,7 @@ fn generated_industrial_wheat_budget_matches_its_land_and_opening_prices_on_gpu(
         state.get(Field::FarmHectares, farm),
         (annual * 32).div_ceil(1601 * 7)
     );
-    assert_eq!(scenario.config().prices, [119, 213, 109]);
+    assert_eq!(scenario.config().prices, [119, 213, 134]);
     assert!(
         scenario
             .config()
@@ -120,17 +120,30 @@ fn industrial_workshop_batches_preserve_unit_inputs_and_saved_scenarios_on_gpu()
         .remove("durable_packet_output");
     let legacy = Scenario::new(serde_json::from_value(legacy)?)?;
     let device = support::device(64)?;
-    for (scenario, units) in [(scenario, 30), (legacy, 600)] {
-        let state = Simulation::new(scenario, device.clone())?.download()?;
-        let workshop = state
-            .actors
-            .firm_indices()
-            .find(|&firm| state.actors.kind(firm) == ActorKind::Firm(Good::Furniture))
-            .unwrap();
-        assert_eq!(state.get(Field::BasicOutputTicks, workshop), units);
-        assert_eq!(state.get(Field::BasicInputTicks, workshop), units);
-        assert_eq!(state.get(Field::BasicLaborMinutes, workshop), 600);
-    }
+    let recipes = [scenario, legacy]
+        .into_iter()
+        .map(|scenario| {
+            let state = Simulation::new(scenario, device.clone())?.download()?;
+            let workshop = state
+                .actors
+                .firm_indices()
+                .find(|&firm| state.actors.kind(firm) == ActorKind::Firm(Good::Furniture))
+                .unwrap();
+            anyhow::Ok(
+                [
+                    Field::BasicOutputTicks,
+                    Field::BasicFirstInputTicks,
+                    Field::BasicSecondInputTicks,
+                    Field::BasicLaborMinutes,
+                    Field::BasicBatchCrew,
+                ]
+                .map(|field| state.get(field, workshop)),
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(recipes[0], recipes[1]);
+    assert_eq!([recipes[0][0], recipes[0][3], recipes[0][4]], [60, 600, 6]);
+    assert!(recipes[0][1] > recipes[0][0]);
     Ok(())
 }
 
@@ -187,8 +200,9 @@ fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,
-                    input_ticks: 0,
+                    input_ticks: bad_econ_domain::InputTicks::each(0),
                     output_ticks: 10,
+                    crew: bad_econ_domain::Technique::SINGLE,
                 },
                 wage: 1,
                 price: 10,
@@ -783,7 +797,7 @@ fn a_mill_rebuilds_its_grain_buffer_and_reserves_for_installed_capacity_on_gpu()
     initial.set(Field::Demand, dealer, 24);
     initial.set(Field::Demand, mill, 100);
     let capacity = u64::from(initial.actors.at(mill).capacity);
-    let daily_grain = capacity * initial.get(Field::InputTicks, mill);
+    let daily_grain = capacity * initial.get(Field::FirstInputTicks, mill);
     let reserve_days = coverage + scenario.ring() as u64;
     let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
@@ -792,7 +806,8 @@ fn a_mill_rebuilds_its_grain_buffer_and_reserves_for_installed_capacity_on_gpu()
     assert_eq!(settled.values[grain_transit], 2 * daily_grain);
     assert!(settled.get(Field::Demand, mill) > capacity * settled.get(Field::OutputTicks, mill));
     let labor = settled.get(Field::LaborMinutes, mill) * settled.get(Field::Wage, mill);
-    let inputs = settled.get(Field::InputTicks, mill) * settled.get(Field::FirstInputCost, mill);
+    let inputs =
+        settled.get(Field::FirstInputTicks, mill) * settled.get(Field::FirstInputCost, mill);
     assert_eq!(
         settled.get(Field::OperatingReserve, mill),
         (labor + inputs) * reserve_days * capacity

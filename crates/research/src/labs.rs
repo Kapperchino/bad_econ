@@ -64,17 +64,19 @@ impl Knowledge {
         adopted,
         LabRule::owner,
         Method::first_input,
+        Method::first_input_ticks,
         Method::identity,
-        Method::input_ticks,
         Method::labor_minutes,
         Method::output_ticks,
         Method::requirements,
-        Method::second_input
+        Method::second_input,
+        Method::second_input_ticks
     ),
     writes(
         Actor::active_method,
         Actor::first_input,
-        Actor::input_ticks,
+        Actor::first_input_ticks,
+        Actor::second_input_ticks,
         Actor::labor_minutes,
         Actor::mill_steam_access,
         Actor::output_ticks,
@@ -109,7 +111,8 @@ pub fn apply_methods(
             } else {
                 owner.set_active_method(ticks(method.identity(), 0));
                 owner.set_labor_minutes(ticks(method.labor_minutes(), 0));
-                owner.set_input_ticks(ticks(method.input_ticks(), 0));
+                owner.set_first_input_ticks(ticks(method.first_input_ticks(), 0));
+                owner.set_second_input_ticks(ticks(method.second_input_ticks(), 0));
                 owner.set_output_ticks(ticks(method.output_ticks(), 0));
                 owner.set_first_input(ticks(method.first_input(), 0));
                 owner.set_second_input(ticks(method.second_input(), 0));

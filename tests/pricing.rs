@@ -314,7 +314,7 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
     assert_eq!(closing.get(Field::Transit, bakery), 0);
     assert_eq!(closing.get(Field::FirstInputCost, bakery), delivered);
     let batch_cost = closing.get(Field::LaborMinutes, bakery) * closing.get(Field::Wage, bakery)
-        + closing.get(Field::InputTicks, bakery) * delivered;
+        + closing.get(Field::FirstInputTicks, bakery) * delivered;
     assert_eq!(
         closing.get(Field::Price, bakery),
         batch_cost.div_ceil(closing.get(Field::OutputTicks, bakery))

@@ -251,11 +251,14 @@ pub enum Field {
     ChargeTreasury,
     ResearchMinutes,
     LaborMinutes,
-    InputTicks,
+    FirstInputTicks,
+    SecondInputTicks,
     OutputTicks,
     FirstInput,
     SecondInput,
+    BatchCrew,
     ActiveMethod,
+    CrewShifts,
     FoodNeed,
     FoodFraction,
     LivingMembers,
@@ -287,10 +290,12 @@ pub enum Field {
     ParentHousehold,
     EstateSettled,
     BasicLaborMinutes,
-    BasicInputTicks,
+    BasicFirstInputTicks,
+    BasicSecondInputTicks,
     BasicOutputTicks,
     BasicFirstInput,
     BasicSecondInput,
+    BasicBatchCrew,
     FoodAccess,
     HomeTime,
     FirstInputCost,
@@ -538,10 +543,12 @@ impl State {
     pub fn retain_basic_recipe(&mut self, actor: usize) {
         for (basic, current) in [
             (Field::BasicLaborMinutes, Field::LaborMinutes),
-            (Field::BasicInputTicks, Field::InputTicks),
+            (Field::BasicFirstInputTicks, Field::FirstInputTicks),
+            (Field::BasicSecondInputTicks, Field::SecondInputTicks),
             (Field::BasicOutputTicks, Field::OutputTicks),
             (Field::BasicFirstInput, Field::FirstInput),
             (Field::BasicSecondInput, Field::SecondInput),
+            (Field::BasicBatchCrew, Field::BatchCrew),
         ] {
             self.set(basic, actor, self.get(current, actor));
         }

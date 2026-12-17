@@ -141,8 +141,10 @@ struct ProposalInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_first_input,
-    Actor::basic_input_ticks,
+    Actor::basic_first_input_ticks,
+    Actor::basic_second_input_ticks,
     Actor::basic_output_ticks,
     Actor::basic_second_input,
     Firm::brokerage,
@@ -195,7 +197,10 @@ fn quote_enterprise_entries(
 #[system(raw)]
 #[access(
     reads(
-        Actor::basic_input_ticks,
+        Actor::basic_batch_crew,
+        Actor::batch_crew,
+        Actor::basic_first_input_ticks,
+        Actor::basic_second_input_ticks,
         Actor::basic_labor_minutes,
         Actor::basic_output_ticks,
         Firm::brokerage,
@@ -220,7 +225,8 @@ fn quote_enterprise_entries(
         Actor::hours,
         Actor::household_budget,
         Actor::income_forecast,
-        Actor::input_ticks,
+        Actor::first_input_ticks,
+        Actor::second_input_ticks,
         Actor::inventory,
         Actor::investment_firm,
         Actor::labor_minutes,
@@ -451,12 +457,18 @@ fn requests(
                 let wage = economy.ledger.number(Field::Wage, candidate);
                 let labor = economy.ledger.number(Field::LaborMinutes, candidate);
                 let output = economy.ledger.number(Field::OutputTicks, candidate);
-                let inputs = economy.ledger.number(Field::InputTicks, candidate);
-                let first_cost = economy.ledger.number(Field::FirstInputCost, candidate);
-                let second_cost = economy.ledger.number(Field::SecondInputCost, candidate);
+                let first_cost = times32(
+                    economy.ledger.number(Field::FirstInputTicks, candidate),
+                    economy.ledger.number(Field::FirstInputCost, candidate),
+                );
+                let second_cost = times32(
+                    economy.ledger.number(Field::SecondInputTicks, candidate),
+                    economy.ledger.number(Field::SecondInputCost, candidate),
+                );
+                let crew = bad_econ_world::firms::batch_crew(&economy.ledger, candidate);
                 let packet_cost = plus(
-                    times32(wage, labor),
-                    times32(inputs, first_cost + second_cost),
+                    times32(wage, labor * crew),
+                    plus(first_cost, second_cost).value,
                 )
                 .value;
                 let profitable = !equal(sales, zero()) && lt(packet_cost, times32(price, output));

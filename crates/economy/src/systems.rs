@@ -161,6 +161,7 @@ impl QuoteSlot {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_labor_minutes,
     Actor::basic_output_ticks,
     Firm::brokerage,
@@ -176,7 +177,8 @@ impl QuoteSlot {
     Actor::grain_quote,
     Actor::grain_reserve,
     Actor::grain_sales,
-    Actor::input_ticks,
+    Actor::first_input_ticks,
+    Actor::second_input_ticks,
     Actor::inventory,
     Actor::labor_minutes,
     Actor::living_members,
@@ -241,7 +243,8 @@ pub(crate) fn quote_inputs_by_plane(
     Actor::grain_quote,
     Actor::grain_reserve,
     Actor::grain_sales,
-    Actor::input_ticks,
+    Actor::first_input_ticks,
+    Actor::second_input_ticks,
     Actor::inventory,
     Actor::labor_minutes,
     Actor::living_members,
@@ -333,13 +336,15 @@ fn apply_feedback(books: Books, control: Control, members: Members) {
 #[access(
     reads(
         Actor::first_input,
-        Actor::input_ticks,
+        Actor::first_input_ticks,
+        Actor::second_input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
         Actor::second_input,
         Actor::wage
     ),
     writes(
+        Actor::crew_shifts,
         Actor::cash,
         Actor::escrow,
         Actor::goods_used,
@@ -391,12 +396,14 @@ fn post_actor(
 #[access(
     reads(
         Actor::first_input,
-        Actor::input_ticks,
+        Actor::first_input_ticks,
+        Actor::second_input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
         Actor::second_input
     ),
     writes(
+        Actor::crew_shifts,
         Actor::cash,
         Actor::due,
         Actor::employed,
@@ -434,12 +441,14 @@ fn check_actor_orders(
 #[access(
     reads(
         Actor::first_input,
-        Actor::input_ticks,
+        Actor::first_input_ticks,
+        Actor::second_input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
         Actor::second_input
     ),
     writes(
+        Actor::crew_shifts,
         Actor::cash,
         Actor::due,
         Actor::employed,

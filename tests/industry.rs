@@ -99,6 +99,29 @@ fn steel_requires_both_inputs_and_conserves_each_good_on_gpu() -> Result<()> {
 }
 
 #[test]
+fn a_steelworks_crew_produces_whole_batches_on_gpu() -> Result<()> {
+    for (capacity, batches) in [(1, 0), (2, 1), (3, 1), (4, 2)] {
+        let mut config = steelworks(20)?;
+        let steelworks = &mut config.population.as_mut().unwrap().firms[0];
+        steelworks.capacity = capacity;
+        steelworks.technique = Technique::batch(60, 2, InputTicks::slots(3, 5), 4)?;
+        let scenario = Scenario::new(config)?;
+        let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+        simulation.advance()?;
+        assert_eq!(simulation.snapshot.produced[Good::Steel], batches * 4);
+        assert_eq!(simulation.snapshot.used[Good::Iron], batches * 3);
+        assert_eq!(simulation.snapshot.used[Good::Coal], batches * 5);
+        let state = simulation.download()?;
+        assert_eq!(state.get(Field::CrewShifts, 6), 0);
+        assert_eq!(
+            simulation.snapshot,
+            ObservationSnapshot::from_state(&scenario, &state)?
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() -> Result<()> {
     let mut config = steelworks(0)?;
     let firms = &mut config.population.as_mut().unwrap().firms;
@@ -200,8 +223,9 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
                 capacity,
                 technique: Technique {
                     labor_minutes: 20,
-                    input_ticks: 25,
+                    input_ticks: bad_econ_domain::InputTicks::each(25),
                     output_ticks: 20,
+                    crew: bad_econ_domain::Technique::SINGLE,
                 },
                 wage: 10,
                 price: 300,

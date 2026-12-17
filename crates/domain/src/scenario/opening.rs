@@ -81,7 +81,9 @@ impl<'a> Opening<'a> {
                         .initial_employment
                         .cash(config, self.scenario.source(Row(actor)))?,
                 },
-                ActorKind::Firm(_) => self.basis.production.working_cash(config, merchant)?,
+                ActorKind::Firm(good) => {
+                    self.basis.production.working_cash(config, good, merchant)?
+                }
             };
             state.set(Field::Cash, actor, cash);
             let farmers = match (kind, &self.scenario.cohorts) {
@@ -354,25 +356,36 @@ impl<'a> Opening<'a> {
             let materials = match service {
                 Service::Construction => {
                     let costs = [
-                        (Field::FirstInputCost, Field::FirstInput),
-                        (Field::SecondInputCost, Field::SecondInput),
+                        (
+                            Field::FirstInputCost,
+                            Field::FirstInput,
+                            Field::FirstInputTicks,
+                        ),
+                        (
+                            Field::SecondInputCost,
+                            Field::SecondInput,
+                            Field::SecondInputTicks,
+                        ),
                     ]
                     .into_iter()
-                    .map(|(field, input)| {
+                    .map(|(field, input, ticks)| {
                         Ok(Good::optional(state.get(input, provider))?.map(|good| {
                             let cost = offers
                                 .delivered(position, good)
                                 .unwrap_or(state.get(field, provider));
-                            (field, cost)
+                            (field, cost, state.get(ticks, provider))
                         }))
                     })
                     .collect::<Result<Vec<_>>>()?;
                     costs
                         .iter()
                         .flatten()
-                        .for_each(|&(field, cost)| state.set(field, provider, cost));
-                    state.get(Field::InputTicks, provider)
-                        * costs.iter().flatten().map(|&(_, cost)| cost).sum::<u64>()
+                        .for_each(|&(field, cost, _)| state.set(field, provider, cost));
+                    costs
+                        .iter()
+                        .flatten()
+                        .map(|&(_, cost, ticks)| ticks * cost)
+                        .sum::<u64>()
                 }
                 Service::Haulage => {
                     u64::from(railway::CART_FEED_PER_SHIFT)

@@ -197,7 +197,7 @@ impl ScenarioBasis {
         for firm in 0..config.firms as usize {
             let good = generated_good(config, firm);
             let merchant = self.merchants.get(&generated_firm_identity(config, firm));
-            cash += u128::from(self.production.working_cash(config, merchant)?);
+            cash += u128::from(self.production.working_cash(config, good, merchant)?);
             for stock in self
                 .production
                 .inventory(config, &food_reserve, good, merchant)

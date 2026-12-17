@@ -370,6 +370,7 @@ struct PriceInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::basic_output_ticks,
     Firm::brokerage,
     Actor::enterprise_model,
@@ -428,6 +429,7 @@ struct CostInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::batch_crew,
     Actor::premises_rent,
     Actor::storage_space,
     Actor::installed_tools,
@@ -461,7 +463,8 @@ struct CostInput {
     Actor::household_budget,
     Actor::housing_available,
     Actor::income_forecast,
-    Actor::input_ticks,
+    Actor::first_input_ticks,
+    Actor::second_input_ticks,
     Actor::inventory,
     Actor::labor_minutes,
     Actor::land_plots,

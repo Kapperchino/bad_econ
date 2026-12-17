@@ -93,7 +93,8 @@ fn definitions(device: &Device, definitions: &Definitions) -> [TableStore; 7] {
                 methods.set_identity(row, method.identity);
                 methods.set_requirements(row, method.requirements);
                 methods.set_labor_minutes(row, method.labor_minutes);
-                methods.set_input_ticks(row, method.input_ticks);
+                methods.set_first_input_ticks(row, method.first_input_ticks);
+                methods.set_second_input_ticks(row, method.second_input_ticks);
                 methods.set_output_ticks(row, method.output_ticks);
                 methods.set_first_input(row, method.first_input);
                 methods.set_second_input(row, method.second_input);

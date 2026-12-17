@@ -180,7 +180,8 @@ fn merchant_shift(config: &ScenarioConfig, model: enterprise::EnterpriseModel) -
         model,
         Technique {
             labor_minutes: 5,
-            input_ticks: 0,
+            input_ticks: crate::inputs::InputTicks::NONE,
+            crew: Technique::SINGLE,
             output_ticks: 24,
         },
     )
