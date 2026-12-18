@@ -71,6 +71,7 @@ pub mod landlords;
 pub mod measures;
 pub use measures::{Bulk, Vehicle};
 pub mod network;
+pub mod occupations;
 mod payroll;
 pub mod position;
 mod prices;

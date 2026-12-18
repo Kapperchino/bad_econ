@@ -3,7 +3,9 @@ use super::{
     StoreNetwork, Technique, calendar,
     employment::InitialSettlement,
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
-    food, property, railway,
+    food,
+    occupations::Occupation,
+    property, railway,
     scenario::{generated_firm_identity, generated_good},
 };
 use crate::arithmetic::accumulate;
@@ -163,8 +165,7 @@ impl StartingFarm {
                 ..
             } => {
                 let farmers = u64::from(farmers);
-                let plots =
-                    farmers * u64::from(config.demography.initial_household_members.div_ceil(2));
+                let plots = InitialSettlement::new(config).plots(config, farmers);
                 let grain = u64::from(annual_yield_per_plot) * plots;
                 Some(Self {
                     plots,
@@ -186,6 +187,72 @@ impl StartingFarm {
             }
             HouseholdProduction::Unavailable => None,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Scale {
+    numerator: u64,
+    denominator: u64,
+}
+
+impl Scale {
+    const UNCHANGED: Self = Self {
+        numerator: 1,
+        denominator: 1,
+    };
+
+    fn of(self, quantity: u64) -> u64 {
+        (quantity * self.numerator).div_ceil(self.denominator)
+    }
+}
+
+struct Staffing {
+    scales: PerGood<Scale>,
+}
+
+impl Staffing {
+    fn new(config: &ScenarioConfig, firms: &PerGood<u32>, demand: &StartingDemand) -> Self {
+        let positions =
+            PerGood::from_fn(|good| Self::positions(config, good, firms[good], demand.daily[good]));
+        let scales = match InitialSettlement::new(config)
+            .tradespeople(config, positions[Good::Grain])
+        {
+            Some(tradespeople) => PerGood::from_fn(|good| {
+                Occupation::supplied_by(good).map_or(Scale::UNCHANGED, |occupation| Scale {
+                    numerator: occupation.workers(tradespeople).max(1),
+                    denominator: Good::ALL
+                        .into_iter()
+                        .filter(|&other| {
+                            Occupation::supplied_by(other) == Some(occupation) && !other.is_crop()
+                        })
+                        .map(|other| positions[other])
+                        .sum::<u64>()
+                        .max(1),
+                })
+            }),
+            None => PerGood::from_fn(|_| Scale::UNCHANGED),
+        };
+        Self { scales }
+    }
+
+    fn positions(config: &ScenarioConfig, good: Good, firms: u32, daily: u64) -> u64 {
+        let firms = u64::from(firms);
+        match good {
+            Good::Railway => firms * u64::from(railway::DEFAULT_CREW_CAPACITY),
+            _ => {
+                let technique = food::technique(config, good);
+                firms
+                    * daily
+                        .div_ceil(firms.max(1))
+                        .div_ceil(u64::from(technique.output_ticks.max(1)))
+                    * u64::from(technique.crew)
+            }
+        }
+    }
+
+    fn sized(&self, good: Good, quantity: u64) -> u64 {
+        self.scales[good].of(quantity)
     }
 }
 
@@ -211,6 +278,7 @@ impl StartingProduction {
             }
         }
         let demand = StartingDemand::new(config);
+        let staffing = Staffing::new(config, &firm_counts, &demand);
         let mut distributor_counts = PerGood::<u64>::default();
         for store in &config.distributors {
             distributor_counts[store.good] += 1;
@@ -221,9 +289,9 @@ impl StartingProduction {
             _ => demand.household_grain,
         };
         let daily = PerGood::from_fn(|good| {
-            let required = demand.daily[good];
+            let required = staffing.sized(good, demand.daily[good]);
             match good {
-                Good::Railway => u64::from(railway::DEFAULT_CREW_CAPACITY),
+                Good::Railway => staffing.sized(good, u64::from(railway::DEFAULT_CREW_CAPACITY)),
                 Good::Grain => required
                     .saturating_sub(household_grain)
                     .div_ceil(u64::from(firm_counts[good].max(1))),
@@ -232,7 +300,7 @@ impl StartingProduction {
             .max(1)
         });
         let feed = u64::from(firm_counts[Good::Railway])
-            * u64::from(railway::DEFAULT_CREW_CAPACITY)
+            * daily[Good::Railway]
             * u64::from(railway::CART_FEED_PER_SHIFT);
         let carried = |good: Good| {
             good.by_product_of()
@@ -246,7 +314,8 @@ impl StartingProduction {
                     config.version.supports(ScenarioFeature::DistributorDemand),
                 ) {
                     (Good::Grain, 1.., _) => household_grain.div_ceil(grain_dealers),
-                    (_, _, true) => demand.daily[good]
+                    (_, _, true) => staffing
+                        .sized(good, demand.daily[good])
                         .div_ceil(distributor_counts[good].max(1))
                         .max(1),
                     _ => daily[good],
@@ -258,14 +327,14 @@ impl StartingProduction {
                 Good::Grain => demand
                     .production(good)
                     .saturating_sub((household_grain * 5).div_ceil(4)),
-                _ => demand.production(good),
+                _ => staffing.sized(good, demand.production(good)),
             }
             .div_ceil(u64::from(firm_counts[good].max(1)))
             .max(1)
         });
         let capacities = PerGood::from_fn(|good| match (good, config.economy) {
             (Good::Housing | Good::Fodder, _) => 0,
-            (Good::Railway, _) => railway::DEFAULT_CREW_CAPACITY,
+            (Good::Railway, _) => daily[Good::Railway] as u32,
             (_, Economy::Agrarian) => config.capacity,
             (_, Economy::Industrial) => {
                 let crew = EnterpriseModel::Producer.unit_crew(good);
@@ -334,7 +403,7 @@ impl StartingProduction {
             stocks,
             foreign: PerGood::from_fn(|good| match distributor_counts[good] {
                 0 => 0,
-                count => demand.foreign[good].div_ceil(count),
+                count => staffing.sized(good, demand.foreign[good]).div_ceil(count),
             }),
         }
     }
@@ -351,6 +420,29 @@ impl StartingProduction {
                 ForeignTrade::new(self.foreign[good], u64::from(prices.retail(site, config)))
             }
             _ => ForeignTrade::CLOSED,
+        }
+    }
+
+    pub fn opening_workers(
+        &self,
+        config: &ScenarioConfig,
+        good: Good,
+        merchant: Option<&MerchantSite>,
+    ) -> u64 {
+        match (merchant, good) {
+            (Some(store), _) => self
+                .daily(good, merchant)
+                .div_ceil(u64::from(store.units_per_shift))
+                .clamp(1, u64::from(config.capacity)),
+            (None, Good::Railway) => self.daily[good],
+            (None, _) => {
+                let technique = food::technique(config, good);
+                (self.daily[good]
+                    .div_ceil(u64::from(technique.output_ticks))
+                    .max(1)
+                    * u64::from(technique.crew))
+                .min(u64::from(self.capacities[good]))
+            }
         }
     }
 
@@ -481,7 +573,7 @@ impl StartingProduction {
         }))
         .chain((output == Good::Railway).then(|| StartingStock {
             good: Good::Fodder,
-            units: railway::opening_feed(config.buffer_days),
+            units: railway::opening_feed(daily, config.buffer_days),
         }))
         .chain(
             Good::ALL
@@ -550,8 +642,9 @@ impl StartingDemand {
                         * u64::from(config.demography.food_requirement_per_mille[1])
             }
         };
+        let diet = InitialSettlement::new(config).opening_portions();
         let portions = |households: u64| {
-            (households * u64::from(config.household_need) * requirements).div_ceil(1000)
+            (households * u64::from(config.household_need) * requirements * diet).div_ceil(1000)
         };
         let food = portions(households);
         let harvest = match config.household_production {
@@ -569,10 +662,9 @@ impl StartingDemand {
                             .count() as u64,
                     ),
                     None => {
-                        let farmers = u64::from(
-                            InitialSettlement::new(config).farmers(config.population_size()),
-                        );
-                        (farmers * u64::from(members.div_ceil(2)), farmers)
+                        let settlement = InitialSettlement::new(config);
+                        let farmers = u64::from(settlement.farmers(config.population_size()));
+                        (settlement.plots(config, farmers), farmers)
                     }
                 };
                 let crop = plots * u64::from(annual_yield_per_plot);

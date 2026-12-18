@@ -69,10 +69,12 @@ impl IndustrialPopulation {
         config.food = Some(food::FoodPolicy::industrial());
         if let enterprise::HouseholdProduction::Available {
             annual_yield_per_plot,
+            cultivation_minutes,
             ..
         } = &mut config.household_production
         {
             *annual_yield_per_plot = food::FoodPolicy::industrial().rotated_wheat_per_hectare();
+            *cultivation_minutes = food::WheatHusbandry::HOUSEHOLD_WORK_MINUTES_PER_UNIT;
         }
         config.prices = prices::StartingPrices::production(&config).food();
         config.household_liquidity = HouseholdLiquidity::PaycheckToPaycheck;

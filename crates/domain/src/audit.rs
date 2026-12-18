@@ -522,8 +522,8 @@ fn land_within_limit(scenario: &Scenario, state: &State) -> bool {
     let land_limit = match &c.land_access {
         Some(land) => u64::from(land.total_plots),
         None => {
-            u64::from(employment::InitialSettlement::new(c).farmers(c.population_size()))
-                * u64::from(c.demography.initial_household_members.div_ceil(2))
+            let settlement = employment::InitialSettlement::new(c);
+            settlement.plots(c, u64::from(settlement.farmers(c.population_size())))
                 + commercial_land
         }
     };

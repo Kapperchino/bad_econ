@@ -474,3 +474,79 @@ fn runtime_shop_discovery_and_regular_bakeries_survive_checkpoints_on_gpu() -> R
     assert_eq!(restored.download()?, state);
     Ok(())
 }
+
+struct OpeningTrades {
+    state: State,
+    households: usize,
+}
+
+impl OpeningTrades {
+    fn landless(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.households).filter(|&row| self.state.get(Field::LandPlots, row) == 0)
+    }
+
+    fn workers(&self, rows: impl Iterator<Item = usize>) -> u64 {
+        rows.map(|row| self.state.get(Field::EligibleWorkers, row))
+            .sum()
+    }
+
+    fn paid_by(&self, goods: &[Good]) -> u64 {
+        self.landless()
+            .filter_map(|row| {
+                let employer = self.state.assigned(Field::Employer, row).row()?;
+                match self.state.actors.kind(employer) {
+                    ActorKind::Firm(good) if goods.contains(&good) => {
+                        Some(self.state.get(Field::Employed, row))
+                    }
+                    _ => None,
+                }
+            })
+            .sum()
+    }
+}
+
+#[test]
+fn generated_people_open_housed_and_employed_in_the_census_trades_on_gpu() -> Result<()> {
+    let people = 100_000;
+    let scenario = Scenario::for_people(
+        people,
+        CohortSizes::default(),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let opening = scenario.initial()?;
+    let households = scenario.population_rows();
+    let farmers = (0..households)
+        .filter(|&row| opening.get(Field::LandPlots, row) > 0)
+        .map(|row| u64::from(opening.actors.at(row).capacity))
+        .sum::<u64>();
+    assert_eq!(farmers, u64::from(people) * 33 / 1000);
+    let mut simulation = bad_econ_simulation::Simulation::new(scenario, support::device(64)?)?;
+    simulation.advance()?;
+    let day = OpeningTrades {
+        state: simulation.download()?,
+        households,
+    };
+    let workers = day.workers(day.landless());
+    let hired = day.workers(
+        day.landless()
+            .filter(|&row| opening.get(Field::Job, row) > 0),
+    );
+    let homeless =
+        day.workers(day.landless().filter(|&row| {
+            day.state.get(Field::HousingStatus, row) == HousingState::Homeless as u64
+        }));
+    assert!(hired * 10 >= workers * 9, "{hired} of {workers} hired");
+    assert!(homeless * 100 < workers, "{homeless} of {workers} homeless");
+    let textiles = day.paid_by(&[Good::Cloth, Good::Linen]);
+    let clothing = day.paid_by(&[Good::Clothes, Good::LuxuryClothes]);
+    let building = day.paid_by(&[Good::Construction]);
+    let mining = day.paid_by(&[Good::Coal, Good::Iron]);
+    assert!(
+        textiles > clothing && clothing > building && building > mining && mining > 0,
+        "{textiles} {clothing} {building} {mining}"
+    );
+    assert!((textiles + clothing + building + mining) * 4 > workers);
+    Ok(())
+}

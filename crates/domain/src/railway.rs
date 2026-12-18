@@ -12,8 +12,8 @@ pub const CART_LOAD_KILOGRAMS: u32 = crate::Vehicle::Cart.payload_kilograms();
 pub const CART_FEED_PER_SHIFT: u32 = 7;
 pub const GENERATED_FREIGHT_RATE: u32 = 2;
 
-pub const fn opening_feed(days: u32) -> u64 {
-    DEFAULT_CREW_CAPACITY as u64 * CART_FEED_PER_SHIFT as u64 * days as u64
+pub const fn opening_feed(crews: u64, days: u32) -> u64 {
+    crews * CART_FEED_PER_SHIFT as u64 * days as u64
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

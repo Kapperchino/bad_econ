@@ -295,6 +295,14 @@ impl DemographicPolicy {
             .div_ceil(1000)
     }
 
+    pub fn starting_workers_per_mille(&self) -> u64 {
+        STARTING_AGES
+            .iter()
+            .filter(|share| matches!(self.cohort_band(share.years * DAYS_PER_YEAR), 2 | 3))
+            .map(|share| u64::from(share.per_mille))
+            .sum()
+    }
+
     pub fn cohort_band(&self, age_days: u32) -> usize {
         let years = age_days / DAYS_PER_YEAR;
         match years {

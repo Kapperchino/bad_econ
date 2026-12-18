@@ -79,7 +79,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - People are grouped into cohorts. A cohort shares a budget, an inventory, a location and an employer.
 - People age, have children and form new households. They die of natural causes, dangerous work, hunger and cold.
 - Households buy bread and heating fuel first, then clothes, furniture and other goods.
-- Generated industrial populations start 51.1% landless, the urban share of England and Wales in 1851. `landless_share` changes it. About a third of people are children. Farm households move to paid work when it pays for food, fuel, rent and the move.
+- Generated industrial populations open with the occupations of the 1851 census. One person in thirty lives in a farm household, as farmers were 3.3% of the occupied, and `landless_share` changes that. Every other household opens with a home and an employer. Firms are sized so that mining, textiles, clothing, building, metalwork, furnishing and transport take their census shares of the workers outside farming. About a third of people are children. Farm households move to paid work when it pays for food, fuel, rent and the move.
 
 **Work**
 
@@ -93,6 +93,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 
 - Farms grow grain, flax, cotton and dye. The year has seasons, weather and one harvest, from 28 September to 27 October.
 - Wheat farms also harvest fodder for horses, oats and beans from the barley course of the Norfolk rotation: one kilogram for every kilogram of wheat. They sell it to grain dealers at two-thirds of their wheat price, roughly what oats cost by weight around 1850, and grain dealers sell it on to carters. Dealers open with a season's stock of fodder sized to what the carting fleet eats. At the next harvest, farms feed any of last year's fodder still unsold to their own livestock.
+- A hired wheat farm worker grows 20 kg of wheat a day, about what an English farm worker produced around 1850 with all farm output counted as wheat, so growing the country's bread takes about a twelfth of its workers in season. A farm household's worker grows 10 kg a day on its own land. Wheat farms are sized for two daily rations a head, the diet a household on a wage buys. Farm households open with as much land as their workers can till, and expanding wheat farms take that land over.
 - Mills turn grain into flour. Bakeries turn flour into bread. Farmers bake at home.
 - Cold days raise the need for coal and wood.
 

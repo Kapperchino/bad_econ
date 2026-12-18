@@ -37,7 +37,8 @@ impl WheatHusbandry {
     pub const GROSS_PARTS: u32 = 8;
     pub const MARKETABLE_PARTS: u32 = 7;
     pub const HARVEST_WORK_PER_PACKET: u32 = 8;
-    const HAND_WORK_MINUTES_PER_UNIT: u32 = 12;
+    pub const COMMERCIAL_WORK_MINUTES_PER_UNIT: u32 = 31;
+    pub const HOUSEHOLD_WORK_MINUTES_PER_UNIT: u32 = 63;
 
     fn is_annual(&self) -> bool {
         *self == Self::AnnualWheat
@@ -256,7 +257,11 @@ impl FoodPolicy {
     }
 
     pub fn hectares(self, workers: u32, technique: Technique) -> u64 {
-        let annual_output = u64::from(workers) * u64::from(technique.output_ticks) * 365;
+        self.land(u64::from(workers) * u64::from(technique.output_ticks))
+    }
+
+    pub fn land(self, daily_output: u64) -> u64 {
+        let annual_output = daily_output * 365;
         let yield_kg = u64::from(self.wheat_kg_per_hectare);
         match self.commercial_wheat {
             WheatHusbandry::AnnualWheat => annual_output.div_ceil(yield_kg),
@@ -310,7 +315,7 @@ fn packet_technique(config: &ScenarioConfig, good: Good) -> Technique {
     };
     match (config.food, good) {
         (Some(food), Good::Grain) if food.commercial_wheat == WheatHusbandry::NorfolkFourCourse => {
-            let minutes = WheatHusbandry::HAND_WORK_MINUTES_PER_UNIT.min(config.work_cap);
+            let minutes = WheatHusbandry::COMMERCIAL_WORK_MINUTES_PER_UNIT.min(config.work_cap);
             let output_ticks = base.output_ticks.min(config.work_cap / minutes);
             Technique {
                 labor_minutes: output_ticks * minutes,

@@ -21,13 +21,13 @@ fn generated_industrial_wheat_budget_matches_its_land_and_opening_prices_on_gpu(
     let farm = 100;
     assert_eq!(state.actors.kind(farm), ActorKind::Firm(Good::Grain));
     assert_eq!(state.get(Field::LaborMinutes, farm), 630);
-    assert_eq!(state.get(Field::OutputTicks, farm), 52);
-    let annual = u64::from(state.actors.at(farm).capacity) * 52 * 365;
+    assert_eq!(state.get(Field::OutputTicks, farm), 20);
+    let annual = u64::from(state.actors.at(farm).capacity) * 20 * 365;
     assert_eq!(
         state.get(Field::FarmHectares, farm),
         (annual * 32).div_ceil(1601 * 7)
     );
-    assert_eq!(scenario.config().prices, [119, 213, 134]);
+    assert_eq!(scenario.config().prices, [309, 510, 279]);
     assert!(
         scenario
             .config()

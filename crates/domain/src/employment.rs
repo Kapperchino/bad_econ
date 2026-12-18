@@ -2,8 +2,10 @@ use super::{
     Economy, Good, Identity, PerMille, ScenarioConfig, State,
     calendar::{CalendarDate, DAYS_PER_YEAR, HarvestSeason, growing_days},
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
+    occupations::Occupation,
     prices::StartingPrices,
     scenario::{SourceIndex, generated_firm_identity, generated_good},
+    shifts::Trade,
     supply::StartingProduction,
 };
 use crate::arithmetic::{DrawKey, DrawPurpose, add};
@@ -95,7 +97,8 @@ impl Default for InitialSettlement {
 
 impl InitialSettlement {
     const MIXED_LANDLESS: PerMille = PerMille::literal(500);
-    const RURAL_LANDLESS: PerMille = PerMille::literal(511);
+    const RURAL_LANDLESS: PerMille =
+        PerMille::literal(PerMille::SCALE - Occupation::FARMERS_PER_MILLE);
 
     pub fn new(config: &ScenarioConfig) -> Self {
         let mix = |landless: PerMille| SettlementMix {
@@ -142,6 +145,68 @@ impl InitialSettlement {
 
     pub fn workers(self, households: u32) -> u32 {
         self.mix().workers_before(households)
+    }
+
+    pub fn tradespeople(self, config: &ScenarioConfig, farmhands: u64) -> Option<u64> {
+        match self {
+            Self::Rural(_) => Some(Occupation::tradespeople(
+                WorkingShare::new(config).workers(u64::from(config.population_size())),
+                farmhands,
+            )),
+            Self::Mixed(_) => None,
+        }
+    }
+
+    pub fn opening_portions(self) -> u64 {
+        match self {
+            Self::Rural(_) => u64::from(super::food::FoodPolicy::MAXIMUM_PORTIONS),
+            Self::Mixed(_) => 1,
+        }
+    }
+
+    pub fn plots(self, config: &ScenarioConfig, farmers: u64) -> u64 {
+        farmers
+            * match (self, config.food, config.household_production) {
+                (
+                    Self::Rural(_),
+                    Some(food),
+                    HouseholdProduction::Available {
+                        cultivation_minutes,
+                        ..
+                    },
+                ) => (food.land(
+                    WorkingShare::new(config).workers(1000)
+                        * u64::from(Trade::Farm.minutes() / cultivation_minutes.max(1)),
+                ) + 500)
+                    .div_euclid(1000)
+                    .max(1),
+                _ => u64::from(config.demography.initial_household_members.div_ceil(2)),
+            }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WorkingShare {
+    per_mille: u64,
+}
+
+impl WorkingShare {
+    pub fn new(config: &ScenarioConfig) -> Self {
+        Self {
+            per_mille: match config.people {
+                Some(_) => config.demography.starting_workers_per_mille(),
+                None => 1000 * u64::from(config.demography.initial_household_members.min(2)),
+            }
+            .max(1),
+        }
+    }
+
+    pub fn workers(self, sources: u64) -> u64 {
+        sources * self.per_mille / 1000
+    }
+
+    pub fn sources(self, workers: u64) -> u64 {
+        (workers * 1000).div_ceil(self.per_mille)
     }
 }
 
@@ -192,23 +257,14 @@ impl InitialEmployment {
                     }
                 };
                 let mut slots = 0;
+                let share = WorkingShare::new(config);
                 let employers = (0..config.firms as usize)
                     .map(|firm| {
                         let good = generated_good(config, firm);
                         let actor = config.population_size() as usize + firm;
                         let merchant = merchants.get(&generated_firm_identity(config, firm));
-                        let (output, capacity) = match (merchant, good) {
-                            (Some(store), _) => (store.units_per_shift, config.capacity),
-                            (None, _) => (
-                                super::food::technique(config, good).output_ticks,
-                                production.capacities[good],
-                            ),
-                        };
-                        slots += production
-                            .daily(good, merchant)
-                            .div_ceil(u64::from(output))
-                            .max(1)
-                            .min(u64::from(capacity)) as usize;
+                        slots += share.sources(production.opening_workers(config, good, merchant))
+                            as usize;
                         EmployerSlots {
                             actor: SourceIndex(actor),
                             end: slots,
