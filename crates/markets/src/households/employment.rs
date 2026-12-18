@@ -355,14 +355,7 @@ pub fn bid_for_vacancies(
 }
 
 #[cube]
-pub fn adjust_wage(
-    ledger: &mut Ledger<'_>,
-    control: &mut [u32],
-    firm: u32,
-    good: u32,
-    day: u32,
-    excess: Ticks,
-) {
+pub fn adjust_wage(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32) {
     let config = ledger.config;
     let increment = config.wage_increment;
     if increment > 0 {
@@ -372,17 +365,7 @@ pub fn adjust_wage(
         let mut cut = true;
         if comptime!(config.economy == Economy::Industrial) {
             cash = positive(cash, rent::obligation(&*ledger, control, firm));
-            let seasonal_idle = plan == 0
-                && config.home.seasonal()
-                && farming::FarmSite::new(firm, good).is_farm(&*ledger);
-            let batch = ledger.value(Field::OutputTicks, firm);
-            cut = ledger.number(Field::Slots, firm) == 0
-                && (day + firm).is_multiple_of(REVIEW_DAYS)
-                && !seasonal_idle
-                && !equal(excess, zero())
-                && equal(ledger.value(Field::Unfilled, firm), zero())
-                && lt(ledger.value(Field::Sales, firm), batch)
-                && lt(ledger.value(Field::Demand, firm), batch);
+            cut = plan > 0 && ledger.number(Field::Slots, firm) == 0;
         }
         let cap = divide(
             divide(cash, ledger.number(Field::LaborMinutes, firm)),

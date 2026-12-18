@@ -107,6 +107,7 @@ impl EconomyRuntime {
         schedule
             .stage("close_production", actors::close_production)
             .within(Phase::PhysicalClose, Slot::Main);
+        crate::exports::schedule_exports(schedule);
         schedule
             .stage("build_property", property::build_property)
             .within(Phase::PhysicalClose, Slot::Main);
@@ -154,6 +155,7 @@ impl EconomyRuntime {
         schedule
             .stage("pay_wages", recorded_stage(trading(), pay_wages))
             .within(Phase::WorkPayment, Slot::Main);
+        crate::production::grist::schedule_grist(schedule);
         schedule
             .stage("finish_work", actors::finish_work)
             .within(Phase::WorkPayment, Slot::Main);
@@ -162,6 +164,7 @@ impl EconomyRuntime {
                 .stage("collect_firm_rent", actors::collect_firm_rent)
                 .within(Phase::WorkPayment, Slot::Main);
         });
+        crate::households::relief::schedule_relief(schedule);
         schedule
             .stage(
                 "operate_transport",

@@ -18,11 +18,12 @@ use bad_econ_domain::{Good, Market};
 
 const FREEZING: u32 = 2;
 
-fn precedence(market: Market) -> u32 {
-    match market {
-        Market::Consumer(Good::Coal | Good::Wood) => 1,
-        Market::Consumer(_) => 2,
-        Market::Input(Good::Construction) => 3,
+fn precedence(visit: Provisioning, market: Market) -> u32 {
+    match (visit, market) {
+        (Provisioning::Minimum, Market::Consumer(Good::Coal | Good::Wood)) => 0,
+        (_, Market::Consumer(Good::Coal | Good::Wood)) => 1,
+        (_, Market::Consumer(_)) => 2,
+        (_, Market::Input(Good::Construction)) => 3,
         _ => 0,
     }
 }
@@ -96,7 +97,7 @@ impl Party {
             .copied()
             .filter(|&market| joins(market))
             .collect::<Vec<_>>();
-        markets.sort_by_key(|&market| precedence(market));
+        markets.sort_by_key(|&market| precedence(visit, market));
         Self {
             side,
             visit,
@@ -205,7 +206,7 @@ impl Party {
         let mut ranks = self
             .markets
             .iter()
-            .map(|&market| precedence(market))
+            .map(|&market| precedence(self.visit, market))
             .collect::<Vec<_>>();
         let order = ranks.clone();
         ranks.dedup();
@@ -262,7 +263,6 @@ impl Party {
         assignments: &[Assignment],
     ) -> Result<()> {
         let host = markets.world.hosted()?;
-        let purses = Assignment::purses_left(&host, assignments);
         let unmet = self
             .markets
             .iter()
@@ -271,6 +271,7 @@ impl Party {
             .filter(|(_, (market, _))| !self.returns(**market))
             .map(|(stand, (&market, (assignment, parameters)))| {
                 let alarm = stalls.alarms.of(stand);
+                let purses = Assignment::purses_left(&host, std::slice::from_ref(assignment));
                 let unmet = assignment.unmet(&host, parameters, &purses, &alarm);
                 if let Market::Household = market {
                     assignment.note_food_access(&host, &unmet);

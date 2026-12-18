@@ -72,14 +72,65 @@ impl StartingReserves {
         )
     }
 
-    fn inputs(&self, output: Good, daily: u64) -> u64 {
+    fn inputs(&self, output: Good, daily: u64, share: InputShare) -> u64 {
         let days = match output {
             Good::Flour | Good::Bread => self.days,
             _ => self.buffer_days,
         };
-        let quantity = daily * u64::from(days);
-        self.food
-            .map_or(quantity, |food| food.inputs(output, quantity))
+        share.required(self.food, output, daily * u64::from(days))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct InputShare {
+    good: Good,
+    ticks: u32,
+    output_ticks: u32,
+}
+
+impl InputShare {
+    fn of(technique: Technique, output: Good) -> impl Iterator<Item = Self> {
+        output
+            .inputs()
+            .into_iter()
+            .zip(technique.input_ticks.into_array())
+            .filter_map(move |(input, ticks)| {
+                input.map(|good| Self {
+                    good,
+                    ticks,
+                    output_ticks: technique.output_ticks,
+                })
+            })
+    }
+
+    fn required(self, food: Option<food::FoodPolicy>, output: Good, quantity: u64) -> u64 {
+        match (food, output) {
+            (Some(food), Good::Flour | Good::Bread) => food.inputs(output, quantity),
+            _ => (quantity * u64::from(self.ticks)).div_ceil(u64::from(self.output_ticks.max(1))),
+        }
+    }
+}
+
+pub(super) struct ForeignTrade {
+    pub orders: u64,
+    pub price: u64,
+    pub credit: u64,
+}
+
+impl ForeignTrade {
+    const CREDIT_DAYS: u64 = 3_650;
+    const CLOSED: Self = Self {
+        orders: 0,
+        price: 0,
+        credit: 0,
+    };
+
+    fn new(orders: u64, price: u64) -> Self {
+        Self {
+            orders,
+            price,
+            credit: orders * price * Self::CREDIT_DAYS,
+        }
     }
 }
 
@@ -148,6 +199,7 @@ pub(super) struct StartingProduction {
     store_shelves: PerGood<u64>,
     warehouse_shelves: PerGood<u64>,
     stocks: PerGood<u64>,
+    foreign: PerGood<u64>,
 }
 
 impl StartingProduction {
@@ -171,10 +223,12 @@ impl StartingProduction {
         let daily = PerGood::from_fn(|good| {
             let required = demand.daily[good];
             match good {
-                Good::Grain => required.saturating_sub(household_grain),
-                _ => required,
+                Good::Railway => u64::from(railway::DEFAULT_CREW_CAPACITY),
+                Good::Grain => required
+                    .saturating_sub(household_grain)
+                    .div_ceil(u64::from(firm_counts[good].max(1))),
+                _ => required.div_ceil(u64::from(firm_counts[good].max(1))),
             }
-            .div_ceil(u64::from(firm_counts[good].max(1)))
             .max(1)
         });
         let feed = u64::from(firm_counts[Good::Railway])
@@ -278,6 +332,25 @@ impl StartingProduction {
             daily,
             distributor_daily,
             stocks,
+            foreign: PerGood::from_fn(|good| match distributor_counts[good] {
+                0 => 0,
+                count => demand.foreign[good].div_ceil(count),
+            }),
+        }
+    }
+
+    pub fn foreign_trade(
+        &self,
+        config: &ScenarioConfig,
+        prices: &super::prices::StartingPrices,
+        good: Good,
+        merchant: Option<&MerchantSite>,
+    ) -> ForeignTrade {
+        match (merchant, self.model(merchant)) {
+            (Some(site), EnterpriseModel::Distributor) => {
+                ForeignTrade::new(self.foreign[good], u64::from(prices.retail(site, config)))
+            }
+            _ => ForeignTrade::CLOSED,
         }
     }
 
@@ -374,10 +447,7 @@ impl StartingProduction {
             Some(store) => daily * u64::from(opening_days(config, store)),
             None => self.stocks[output],
         };
-        let inputs = match merchant {
-            Some(_) => [None; 2],
-            None => output.inputs(),
-        };
+        let produces = merchant.is_none();
         let shelves = merchant
             .map(|site| {
                 let days = config.buffer_days.min(site.reserve_days);
@@ -389,13 +459,17 @@ impl StartingProduction {
             good: output,
             units,
         })
-        .chain(inputs.into_iter().flatten().map(move |good| StartingStock {
-            good,
-            units: match economy {
-                Economy::Agrarian => units,
-                Economy::Industrial => reserves.inputs(output, daily),
-            },
-        }))
+        .chain(
+            InputShare::of(food::technique(config, output), output)
+                .filter(move |_| produces)
+                .map(move |share| StartingStock {
+                    good: share.good,
+                    units: match economy {
+                        Economy::Agrarian => units,
+                        Economy::Industrial => reserves.inputs(output, daily, share),
+                    },
+                }),
+        )
         .chain(output.by_product().map(|good| StartingStock {
             good,
             units: match merchant {
@@ -447,6 +521,7 @@ fn whole_units(units: u64, crew: u32, limit: u32) -> u32 {
 pub(super) struct StartingDemand {
     household: PerGood<u64>,
     pub daily: PerGood<u64>,
+    foreign: PerGood<u64>,
     food: u64,
     household_grain: u64,
     calibration: Option<food::FoodPolicy>,
@@ -523,6 +598,7 @@ impl StartingDemand {
         let mut demand = Self {
             household: PerGood::default(),
             daily: PerGood::default(),
+            foreign: PerGood::default(),
             food,
             household_grain,
             calibration: config.food,
@@ -552,6 +628,17 @@ impl StartingDemand {
                 );
             }
         }
+        let foreign = PerGood::from_fn(|good| match config.economy {
+            Economy::Industrial => {
+                let share = u64::from(good.exported_per_mille());
+                (demand.daily[good] * share).div_ceil(1000 - share)
+            }
+            Economy::Agrarian => 0,
+        });
+        Good::ALL
+            .into_iter()
+            .for_each(|good| demand.include(good, foreign[good]));
+        demand.foreign = foreign;
         demand
     }
 
@@ -572,20 +659,9 @@ impl StartingDemand {
 
     fn include(&mut self, good: Good, quantity: u64) {
         self.daily[good] += quantity;
-        let technique = self.techniques[good];
-        let requirements = good
-            .inputs()
-            .into_iter()
-            .zip(technique.input_ticks.into_array())
-            .filter_map(|(input, ticks)| input.map(|input| (input, ticks)))
-            .map(|(input, ticks)| match (self.calibration, good) {
-                (Some(food), Good::Flour | Good::Bread) => (input, food.inputs(good, quantity)),
-                _ => (
-                    input,
-                    (quantity * u64::from(ticks))
-                        .div_ceil(u64::from(technique.output_ticks.max(1))),
-                ),
-            })
+        let calibration = self.calibration;
+        let requirements = InputShare::of(self.techniques[good], good)
+            .map(|share| (share.good, share.required(calibration, good, quantity)))
             .collect::<Vec<_>>();
         requirements
             .into_iter()

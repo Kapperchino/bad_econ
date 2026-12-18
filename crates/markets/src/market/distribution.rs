@@ -193,16 +193,8 @@ impl RetailVolumes {
     }
 
     fn selling(&self, tables: &MarketTables, response: u32) -> u32 {
-        let seasonal = self.season > 0;
-        let days = max(self.season, 1);
-        let shortfall = select(
-            seasonal,
-            divide(positive(self.target, self.stock), days),
-            zero(),
-        );
-        let unfilled = maximum(positive(self.orders, self.sold), shortfall);
-        let surplus = positive(self.stock, self.target);
-        let excess = select(seasonal, divide(surplus, days), surplus);
+        let unfilled = positive(self.orders, self.sold);
+        let excess = divide(positive(self.stock, self.target), max(self.season, 1));
         let raise = !lt(unfilled, excess);
         let magnitude = select(raise, minus(unfilled, excess), minus(excess, unfilled));
         let scaled =

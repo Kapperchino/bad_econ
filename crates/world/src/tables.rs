@@ -182,7 +182,7 @@ pub struct Actor {
     heating_need: Ticks,
     heating_served: Ticks,
     nutrition_need: Ticks,
-    milling_remainder: Ticks,
+    miller: Ticks,
     baking_remainder: Ticks,
     farm_hectares: Ticks,
     harvested_this_year: Ticks,
@@ -239,6 +239,12 @@ pub struct Actor {
     storage_space: Ticks,
     storage_wanted: Ticks,
     premises_rent: Ticks,
+    #[policy(Conserved<Cash>)]
+    foreign_credit: Ticks,
+    foreign_orders: Ticks,
+    foreign_price: Ticks,
+    poor_rate: Ticks,
+    poor_relief: Ticks,
     goods_used: Indexed<EachGood, Ticks>,
     #[underflow(TransitUnderflow)]
     goods_transit: Indexed<EachGood, Ticks>,
@@ -367,7 +373,7 @@ mod tests {
         Firm::schema().layout(&extents(layout.ring(), layout.fields()))
     }
 
-    const FIELDS: [Field; 192] = [
+    const FIELDS: [Field; 197] = [
         Field::Cash,
         Field::Grain,
         Field::Flour,
@@ -507,7 +513,7 @@ mod tests {
         Field::HeatingNeed,
         Field::HeatingServed,
         Field::NutritionNeed,
-        Field::MillingRemainder,
+        Field::Miller,
         Field::BakingRemainder,
         Field::FarmHectares,
         Field::HarvestedThisYear,
@@ -560,6 +566,11 @@ mod tests {
         Field::StorageSpace,
         Field::StorageWanted,
         Field::PremisesRent,
+        Field::ForeignCredit,
+        Field::ForeignOrders,
+        Field::ForeignPrice,
+        Field::PoorRate,
+        Field::PoorRelief,
     ];
 
     fn snake(field: Field) -> String {

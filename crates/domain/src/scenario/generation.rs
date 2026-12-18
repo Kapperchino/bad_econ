@@ -1,6 +1,6 @@
 use super::{Experiment, Scenario, ScenarioConfig};
 use crate::{
-    CohortSizes, Economy, Good, HouseholdLiquidity, Identity, PerMille, ProductionMethod,
+    CohortSizes, Economy, Good, HouseholdLiquidity, Identity, PerMille, PoorLaw, ProductionMethod,
     RentPolicy, Technique, Technology, employment, enterprise, food, prices, railway, research,
     shifts::{ShiftLengths, Trade},
 };
@@ -30,6 +30,7 @@ impl IndustrialPopulation {
         config.economy = Economy::Industrial;
         config.commercial_networks = enterprise::CommercialNetworks::Enabled;
         config.rent = Some(RentPolicy::default());
+        config.poor_law = Some(PoorLaw::default());
         let transport_scale = config.map_size / 1000;
         config.search_radius *= transport_scale;
         config.commute_speed *= transport_scale;

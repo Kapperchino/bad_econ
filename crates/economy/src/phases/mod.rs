@@ -489,7 +489,7 @@ impl ActorDay {
             );
             economy.ledger.set(Field::Demand, id, forecast);
             firm.reserve_operating_costs(tables, control, economy);
-            employment::adjust_wage(&mut economy.ledger, control, id, kind.bits(), day, zero());
+            employment::adjust_wage(&mut economy.ledger, control, id);
             if comptime!(config.home_production == HomeProduction::Available) {
                 firm.advance_lifecycle(tables, control, economy, day);
             }
@@ -575,14 +575,7 @@ impl ActorDay {
             }
             firm.reserve_operating_costs(tables, control, economy);
 
-            employment::adjust_wage(
-                &mut economy.ledger,
-                control,
-                id,
-                kind.bits(),
-                day,
-                positive(stock, target),
-            );
+            employment::adjust_wage(&mut economy.ledger, control, id);
         }
     }
 }

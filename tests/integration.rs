@@ -24,6 +24,7 @@ mod pricing;
 mod property;
 mod railway;
 mod reference;
+mod relief;
 mod rent;
 mod seasonal_farming;
 mod valuation;

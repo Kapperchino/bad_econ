@@ -145,7 +145,6 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         let Row(mill) = scenario.row_of(Identity(5)).unwrap();
         let Row(store) = scenario.row_of(Identity(6)).unwrap();
         initial.set(Field::LandPlots, 0, 1);
-        initial.set(Field::MillingRemainder, 0, 4);
         initial.set(Field::Demand, mill, 4);
         initial.set(Field::Job, 1, mill as u64 + 1);
         initial.set(Field::JobDaysRemaining, 1, 5);
@@ -174,7 +173,7 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         let baked = simulation.download()?;
         assert_eq!(baked.values[bread_output], 10);
         assert_eq!(baked.get(Field::BakingRemainder, 0), 6);
-        assert_eq!(baked.get(Field::MillingRemainder, 0), 4);
+        assert_eq!(baked.get(Field::Miller, 0), 0);
         for household in 0..3 {
             assert_eq!(baked.values[flour_output + household], 0);
             assert_eq!(baked.get(Field::Grain, household), 100);

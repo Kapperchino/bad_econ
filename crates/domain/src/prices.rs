@@ -95,7 +95,7 @@ impl StartingPrices {
         Self::asking_price(cost, site, config)
     }
 
-    fn asking_price(cost: u32, site: &MerchantSite, config: &ScenarioConfig) -> u32 {
+    pub fn asking_price(cost: u32, site: &MerchantSite, config: &ScenarioConfig) -> u32 {
         let units = u64::from(site.units_per_shift);
         let costs =
             u64::from(cost) * units + u64::from(config.wage) * u64::from(site.handling_minutes);
@@ -134,12 +134,29 @@ pub(super) struct OpeningOffers {
 
 impl OpeningOffers {
     pub fn new(state: &State, config: &ScenarioConfig, firms: Range<usize>) -> Self {
+        Self::listing(state, config, firms, |model| {
+            model != EnterpriseModel::Store
+        })
+    }
+
+    pub fn producers(state: &State, config: &ScenarioConfig, firms: Range<usize>) -> Self {
+        Self::listing(state, config, firms, |model| {
+            model == EnterpriseModel::Producer
+        })
+    }
+
+    fn listing(
+        state: &State,
+        config: &ScenarioConfig,
+        firms: Range<usize>,
+        admitted: impl Fn(EnterpriseModel) -> bool,
+    ) -> Self {
         let sellers = PerGood::from_fn(|good| {
             firms
                 .clone()
                 .filter(|&firm| {
                     state.actors.kind(firm) == ActorKind::Firm(good)
-                        && EnterpriseModel::at(state, firm) != EnterpriseModel::Store
+                        && admitted(EnterpriseModel::at(state, firm))
                 })
                 .map(|firm| Offer {
                     position: state.actors.at(firm).position,

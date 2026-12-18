@@ -1,6 +1,7 @@
 pub mod food;
 pub mod heating;
 pub mod home_production;
+pub mod relief;
 
 pub use bad_econ_world::fatigue::*;
 pub use heating::{HeatingDemand, freezing_need};

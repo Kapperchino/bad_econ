@@ -114,11 +114,20 @@ impl Good {
             _ => [None, None],
         }
     }
+    pub const fn exported_per_mille(self) -> u32 {
+        match self {
+            Self::Cloth => 600,
+            Self::Iron => 350,
+            Self::Coal => 80,
+            _ => 0,
+        }
+    }
     pub const fn consumption_interval(self) -> u32 {
         match self {
             Self::Bread => 1,
-            Self::Linen | Self::Cloth => 20,
-            Self::Clothes | Self::LuxuryClothes => 40,
+            Self::Linen | Self::Cloth => 1_040,
+            Self::Clothes => 2_080,
+            Self::LuxuryClothes => 40,
             Self::Furniture | Self::Glass | Self::LuxuryFurniture => 60,
             _ => 0,
         }

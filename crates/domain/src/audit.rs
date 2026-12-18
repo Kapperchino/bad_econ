@@ -210,7 +210,7 @@ impl<'s> ActorRow<'s> {
             && self.get(Field::EnterpriseStatus) <= enterprise::EnterpriseState::Closed as u64
             && self.get(Field::EnterpriseModel) <= enterprise::EnterpriseModel::Store as u64
             && self.get(Field::FoodAccess) <= enterprise::FoodAccess::MatchingFailure as u64
-            && self.get(Field::MillingRemainder) < food.map_or(1, |_| 5)
+            && self.get(Field::Miller) <= actors
             && self.get(Field::BakingRemainder) < food.map_or(1, |_| 25)
             && self.get(Field::Fatigue) <= 1000
             && self.get(Field::Time) <= self.get(Field::HouseholdBudget).max(1440)

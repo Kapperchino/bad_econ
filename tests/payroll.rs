@@ -10,6 +10,9 @@ fn scenario() -> Result<Scenario> {
         labor_minutes: 7,
     }
     .configuration()?;
+    for household in &mut config.population.as_mut().unwrap().households {
+        household.inventories[Good::Wood] = 1_000;
+    }
     config.payroll = Some(PayrollPolicy {
         base_rate: 100,
         employee_charge: 50,

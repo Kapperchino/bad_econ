@@ -1,7 +1,7 @@
 use super::{Scenario, ScenarioBasis, ScenarioConfig};
 use crate::{
-    ActorKind, Economy, Field, Good, HiringTerm, LayoutColumn, NextIdentity, RetailAccount, Row,
-    State, StoreNetwork, Technique,
+    ActorKind, Economy, Field, Good, HiringTerm, LayoutColumn, NextIdentity, Position,
+    RetailAccount, Row, State, StoreNetwork, Technique,
     arithmetic::{accumulate, add},
     codes::WordCode,
     company, employment, enterprise, industry, landlords,
@@ -11,6 +11,12 @@ use crate::{
     storage, supply,
 };
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+
+struct ExportQuote {
+    firm: usize,
+    price: u32,
+}
 
 pub(super) struct Opening<'a> {
     scenario: &'a Scenario,
@@ -44,6 +50,7 @@ impl<'a> Opening<'a> {
             Self::open_plants,
             Self::open_input_costs,
             Self::open_service_prices,
+            Self::open_foreign_prices,
             Self::open_land_access,
             Self::open_demography,
             Self::open_workplaces,
@@ -53,6 +60,7 @@ impl<'a> Opening<'a> {
             Self::open_landlords,
             Self::open_premises,
             Self::open_farm_land,
+            Self::open_millers,
             Self::retire_construction_stock,
         ]
         .into_iter()
@@ -137,6 +145,16 @@ impl<'a> Opening<'a> {
                             Economy::Industrial => self.basis.production.daily(output, merchant),
                         },
                     );
+                    let foreign = self.basis.production.foreign_trade(
+                        config,
+                        &self.basis.starting_prices,
+                        output,
+                        merchant,
+                    );
+                    state.set(Field::ForeignOrders, actor, foreign.orders);
+                    state.set(Field::ForeignPrice, actor, foreign.price);
+                    state.set(Field::ForeignCredit, actor, foreign.credit);
+                    accumulate(&mut state.initial_cash, foreign.credit)?;
                 }
             }
             accumulate(&mut state.initial_cash, cash)
@@ -423,6 +441,29 @@ impl<'a> Opening<'a> {
         Ok(state)
     }
 
+    fn open_foreign_prices(&self, mut state: State) -> Result<State> {
+        let firms = self.scenario.population_rows()..state.actors.len();
+        let offers = prices::OpeningOffers::producers(&state, self.config, firms.clone());
+        let quotes = firms
+            .filter(|&firm| state.get(Field::ForeignOrders, firm) > 0)
+            .filter_map(|firm| {
+                let actor = state.actors.at(firm);
+                let site = self.scenario.merchant(actor.identity)?;
+                let cost = u32::try_from(offers.delivered(actor.position, site.good)?)
+                    .unwrap_or(crate::arithmetic::PRICE_LIMIT);
+                Some(ExportQuote {
+                    firm,
+                    price: prices::StartingPrices::asking_price(cost, site, self.config),
+                })
+            })
+            .collect::<Vec<_>>();
+        for quote in quotes {
+            state.set(Field::Price, quote.firm, quote.price.into());
+            state.set(Field::ForeignPrice, quote.firm, quote.price.into());
+        }
+        Ok(state)
+    }
+
     fn open_land_access(&self, mut state: State) -> Result<State> {
         if let Some(land) = &self.config.land_access {
             for index in 0..state.actors.len() {
@@ -589,6 +630,27 @@ impl<'a> Opening<'a> {
         Ok(state)
     }
 
+    fn open_millers(&self, mut state: State) -> Result<State> {
+        let mills = Mills::new(&state, self.scenario.population_rows());
+        let mut nearest = BTreeMap::new();
+        let milling = matches!(
+            self.config.household_production,
+            enterprise::HouseholdProduction::Available { .. }
+        );
+        let farms = (0..self.scenario.population_rows())
+            .filter(|&household| milling && state.get(Field::LandPlots, household) > 0)
+            .collect::<Vec<_>>();
+        for household in farms {
+            let position = state.actors.at(household).position;
+            let mill = *nearest
+                .entry(position)
+                .or_insert_with(|| mills.nearest(position));
+            mill.into_iter()
+                .for_each(|mill| state.assign(Field::Miller, household, mill));
+        }
+        Ok(state)
+    }
+
     fn retire_construction_stock(&self, mut state: State) -> Result<State> {
         state.retire_construction_stock(
             self.scenario.layout(),
@@ -596,5 +658,29 @@ impl<'a> Opening<'a> {
             crate::railway::Carting::of(self.config.shifts),
         )?;
         Ok(state)
+    }
+}
+
+struct Mills(Vec<(usize, Position)>);
+
+impl Mills {
+    fn new(state: &State, first_firm: usize) -> Self {
+        Self(
+            (first_firm..state.actors.len())
+                .filter(|&firm| {
+                    state.actors.kind(firm) == ActorKind::Firm(Good::Flour)
+                        && enterprise::EnterpriseModel::at(state, firm)
+                            == enterprise::EnterpriseModel::Producer
+                })
+                .map(|firm| (firm, state.actors.at(firm).position))
+                .collect(),
+        )
+    }
+
+    fn nearest(&self, position: Position) -> Option<usize> {
+        self.0
+            .iter()
+            .min_by_key(|(_, mill)| mill.distance(position))
+            .map(|&(firm, _)| firm)
     }
 }

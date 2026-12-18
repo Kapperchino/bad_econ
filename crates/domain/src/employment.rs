@@ -199,7 +199,6 @@ impl InitialEmployment {
                         let merchant = merchants.get(&generated_firm_identity(config, firm));
                         let (output, capacity) = match (merchant, good) {
                             (Some(store), _) => (store.units_per_shift, config.capacity),
-                            (None, Good::Railway) => (1, 0),
                             (None, _) => (
                                 super::food::technique(config, good).output_ticks,
                                 production.capacities[good],

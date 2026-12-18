@@ -198,6 +198,11 @@ impl ScenarioBasis {
             let good = generated_good(config, firm);
             let merchant = self.merchants.get(&generated_firm_identity(config, firm));
             cash += u128::from(self.production.working_cash(config, good, merchant)?);
+            cash += u128::from(
+                self.production
+                    .foreign_trade(config, &self.starting_prices, good, merchant)
+                    .credit,
+            );
             for stock in self
                 .production
                 .inventory(config, &food_reserve, good, merchant)

@@ -6,7 +6,7 @@ pub mod systems;
 pub mod trade;
 
 pub use bad_econ_agents::{production, property};
-pub use bad_econ_markets::{accounting, households, market, settlement, stage};
+pub use bad_econ_markets::{accounting, exports, households, market, settlement, stage};
 pub use bad_econ_world::{
     bargaining, clock, configuration, faults, flags, layout, parameters, policy, recovery,
     registry, scratch, shape, spatial, state, subsystem, towns, transport, world,

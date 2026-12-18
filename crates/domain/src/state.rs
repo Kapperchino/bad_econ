@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v53";
-pub const USED_FIELDS: usize = Field::PremisesRent as usize + 1;
+pub const USED_FIELDS: usize = Field::PoorRelief as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
 pub const PRODUCTION_FIELDS: usize = CONSUMPTION_FIELDS + Good::COUNT;
@@ -340,7 +340,7 @@ pub enum Field {
     HeatingNeed,
     HeatingServed,
     NutritionNeed,
-    MillingRemainder,
+    Miller,
     BakingRemainder,
     FarmHectares,
     HarvestedThisYear,
@@ -393,6 +393,11 @@ pub enum Field {
     StorageSpace,
     StorageWanted,
     PremisesRent,
+    ForeignCredit,
+    ForeignOrders,
+    ForeignPrice,
+    PoorRate,
+    PoorRelief,
 }
 impl Field {
     pub fn inventory(good: Good) -> Self {

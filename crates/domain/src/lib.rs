@@ -77,6 +77,8 @@ mod prices;
 pub mod property;
 mod rent;
 pub use rent::{FIRM_RENT_GRACE_DAYS, HousingState, RentPolicy};
+mod relief;
+pub use relief::PoorLaw;
 pub mod railway;
 pub mod recipes;
 pub mod research;

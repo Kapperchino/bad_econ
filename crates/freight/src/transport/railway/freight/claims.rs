@@ -705,7 +705,7 @@ impl<'a> ClaimEmission<'a> {
     }
 
     fn seller_claim(&mut self, booking: &ReadyBooking) -> Claim {
-        let cost = times(booking.quantity, booking.path.fee).record(&mut self.control);
+        let cost = times(booking.load, booking.path.fee).record(&mut self.control);
         Claim {
             resource: booking.seller,
             priority: booking.priority,
@@ -719,7 +719,7 @@ impl<'a> ClaimEmission<'a> {
             resource: self.config.actors + record,
             priority: booking.priority,
             buyer: booking.order,
-            amount: booking.quantity,
+            amount: booking.load,
         }
     }
 }

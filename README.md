@@ -141,6 +141,8 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - Construction and carting are labor services that work the same way: providers raise their price when they turn work away and cut it when work goes idle, and clients value each service at its going price. Landlords set rent by the same rule, and those willing to expand build for the tenants they turn away.
 - Households start firms, own shares and receive a share of each day's profit as dividends. Every household wants cloth, linen, clothes, furniture and glass for each member and replaces what wears out once it has cash beyond a month of food and rent, so poorer households wait for lower prices or higher pay. Households with more spare cash, mostly firm owners, buy luxury clothes and furniture. Firms grow, go dormant and close. Every firm pays rent for each building unit it occupies.
 - Estates pass to children or neighbours. Companies and entrepreneurs can buy businesses.
+- Generated industrial scenarios open with a poor law, set by `poor_law`. Each day it tops up every landless household that is short of a week's bread, and of a week's fuel in frost, counting the cash and stores it already holds. The money is a poor rate on firms, shared out by the cash each holds beyond its running costs. If firms cannot cover it, every claim is cut in the same proportion.
+- In frost a household short of cash splits it between bread and fuel instead of buying bread first.
 - Scenarios can add banks, loans with interest, and a support fund for poor households.
 
 **One day**
@@ -151,7 +153,7 @@ Each simulated day runs the same nine phases:
 2. **Observation.** Households are counted: who can work and who depends on them.
 3. **Proposal.** Firms plan production, set wages and post jobs. Carriers quote transport.
 4. **Commitment.** The labor market matches workers to jobs.
-5. **Work and payment.** People work and get paid. Firms pay rent. Railways run.
+5. **Work and payment.** People work and get paid. Firms pay rent and the poor rate, and relief is paid out. Railways run.
 6. **Provision and purchase.** Firms buy inputs. Households buy bread, fuel and other goods. Freight is booked and hauled.
 7. **Physical close.** Production finishes. Households eat and heat their homes. Deaths are recorded.
 8. **Accounts and decisions.** Books are updated, prices move and dividends are paid.

@@ -1,8 +1,8 @@
 use super::version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 use crate::{
     BehaviorPolicy, CohortSizes, Economy, Good, HouseholdLiquidity, HouseholdPolicy, PayrollPolicy,
-    PerMille, Population, Position, RentPolicy, ResourceMap, bargaining, company, demography,
-    enterprise, finance, food, property, railway, research, supply,
+    PerMille, PoorLaw, Population, Position, RentPolicy, ResourceMap, bargaining, company,
+    demography, enterprise, finance, food, property, railway, research, supply,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,8 @@ scenario_config! {
     pub payroll: Option<PayrollPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rent: Option<RentPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poor_law: Option<PoorLaw>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub household_policy: Option<HouseholdPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +324,7 @@ impl ScenarioConfig {
             behavior: BehaviorPolicy::default(),
             payroll: None,
             rent: None,
+            poor_law: None,
             household_policy: None,
             finance: None,
             research: None,

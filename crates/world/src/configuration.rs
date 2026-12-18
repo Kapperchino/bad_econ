@@ -336,6 +336,7 @@ pub struct EconomyConfig {
     pub employee_charge: u32,
     pub household_rent: u32,
     pub firm_rent: u32,
+    pub relief_days: u32,
     pub bargaining: BargainingConfig,
     #[cube(comptime)]
     pub home_production: HomeProduction,
@@ -556,6 +557,7 @@ pub struct Configuration {
     pub employee_charge: u32,
     pub household_rent: u32,
     pub firm_rent: u32,
+    pub relief_days: u32,
     pub bargaining: BargainingConfig,
     pub price_table: CubeTensor,
     pub portfolios: CubeTensor,
@@ -1027,6 +1029,7 @@ impl Configuration {
             tax_base_rate: config.payroll.as_ref().map_or(0, |policy| policy.base_rate),
             household_rent: config.rent.map_or(0, |policy| policy.household_daily),
             firm_rent: config.rent.map_or(0, |policy| policy.firm_daily),
+            relief_days: config.poor_law.map_or(0, |law| law.relief_days),
             employee_charge: config
                 .payroll
                 .as_ref()
@@ -1129,6 +1132,7 @@ impl Configuration {
             employee_charge,
             household_rent,
             firm_rent,
+            relief_days,
             home_production,
         };
             rental_accounts: self.rental_accounts.buffer_arg(),
