@@ -203,6 +203,7 @@ pub struct Actor {
     occupational_deaths: Ticks,
     famine_deaths: Ticks,
     cold_deaths: Ticks,
+    violent_deaths: Ticks,
     cohort_famine_exposure: Ticks,
     cohort_cold_exposure: Ticks,
     female_infants: Ticks,
@@ -261,6 +262,20 @@ pub struct Actor {
     #[policy(Reset<Daily>)]
     batches_finished: Ticks,
     opening_minutes: Ticks,
+    union_standing: Ticks,
+    grievance: Ticks,
+    #[policy(Reset<Daily>)]
+    marked_workers: Ticks,
+    dispute: Ticks,
+    dispute_days: Ticks,
+    agreed_wage: Ticks,
+    employer_tactic: Ticks,
+    workforce: Ticks,
+    union_members: Ticks,
+    #[policy(Conserved<Cash>)]
+    strike_fund: Ticks,
+    intimidation: Ticks,
+    notoriety: Ticks,
     goods_used: Indexed<EachGood, Ticks>,
     #[underflow(TransitUnderflow)]
     goods_transit: Indexed<EachGood, Ticks>,
@@ -389,7 +404,7 @@ mod tests {
         Firm::schema().layout(&extents(layout.ring(), layout.fields()))
     }
 
-    const FIELDS: [Field; 207] = [
+    const FIELDS: [Field; 220] = [
         Field::Cash,
         Field::Grain,
         Field::Flour,
@@ -550,6 +565,7 @@ mod tests {
         Field::OccupationalDeaths,
         Field::FamineDeaths,
         Field::ColdDeaths,
+        Field::ViolentDeaths,
         Field::CohortFamineExposure,
         Field::CohortColdExposure,
         Field::FemaleInfants,
@@ -597,6 +613,18 @@ mod tests {
         Field::PublicClaims,
         Field::BatchesFinished,
         Field::OpeningMinutes,
+        Field::UnionStanding,
+        Field::Grievance,
+        Field::MarkedWorkers,
+        Field::Dispute,
+        Field::DisputeDays,
+        Field::AgreedWage,
+        Field::EmployerTactic,
+        Field::Workforce,
+        Field::UnionMembers,
+        Field::StrikeFund,
+        Field::Intimidation,
+        Field::Notoriety,
     ];
 
     fn snake(field: Field) -> String {

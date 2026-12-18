@@ -11,6 +11,7 @@ pub use crate::{
         ConsumerMarket, EventStatus, InputMarket, KernelAuthorization, KernelEventStatus,
         MarketFlag, RANGE_SLOTS_WORD,
     },
+    labor::{LaborOrganization, Workplace, agreed_wage},
     layout::*,
     legislation::Statutes,
     scratch::{ScratchRegion, SortedOrders, scratch_slot},

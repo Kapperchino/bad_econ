@@ -788,8 +788,9 @@ fn inspection_text(display: &Display) -> String {
                     let rental = i.rental_business.as_ref().map_or_else(String::new, |business| {
                         format!("\nLandlord business | homes {} | rental income {}", business.homes, business.income)
                     });
+                    let labor = i.labor.as_ref().map_or_else(String::new, |labor| format!("\n{labor}"));
                     format!(
-                        "Actor {} | day {} | {}\n{} | {} | {}°C\nCash {} | transit {}\nRent paid {} | owed {}\nFood {:?} | other stock {}\n{}{}{}{}{}{}",
+                        "Actor {} | day {} | {}\n{} | {} | {}°C\nCash {} | transit {}\nRent paid {} | owed {}\nFood {:?} | other stock {}\n{}{}{}{}{}{}{}",
                         i.actor.identity,
                         i.day,
                         i.actor.kind.good().map_or_else(|| "Household".into(), |good| good.to_string()),
@@ -807,6 +808,7 @@ fn inspection_text(display: &Display) -> String {
                             .map(|(_, &stock)| u128::from(stock))
                             .sum::<u128>(),
                         detail,
+                        labor,
                         property,
                         construction,
                         rental,

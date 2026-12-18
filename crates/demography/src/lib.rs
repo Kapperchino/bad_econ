@@ -174,7 +174,7 @@ word_layout!(
     struct PersonTotals {
         living: u32 => LIVING,
         dependents: u32 => DEPENDENTS,
-        deaths: [u32; 3] => DEATHS,
+        deaths: [u32; 4] => DEATHS,
         work: u32 => WORK,
         famine_exposure: TickLayout => FAMINE_EXPOSURE,
         occupations: [u32; Occupation::ALL.len()] => OCCUPATIONS,

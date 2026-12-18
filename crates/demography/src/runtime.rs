@@ -221,9 +221,9 @@ impl DemographyRuntime {
 
     fn individual_observation(&self, words: &[u32]) -> Result<PopulationObservation> {
         let totals = read_record::<PersonTotals>(words)?;
-        let [background, occupational, famine] = totals.deaths.map(u64::from);
-        let classified = u64::from(totals.living) + background + occupational + famine;
-        let cold_deaths = (self.count as u64)
+        let [background, occupational, famine, cold] = totals.deaths.map(u64::from);
+        let classified = u64::from(totals.living) + background + occupational + famine + cold;
+        let violence = (self.count as u64)
             .checked_sub(classified)
             .context("classified population exceeds the person registry")?;
         Ok(PopulationObservation {
@@ -231,7 +231,7 @@ impl DemographyRuntime {
             living: totals.living.into(),
             dependents: totals.dependents.into(),
             births: self.count as u64 - self.initial_population,
-            deaths: [background, occupational, famine, cold_deaths].into(),
+            deaths: [background, occupational, famine, cold, violence].into(),
             work_minutes: totals.work.into(),
             famine_exposure: totals.famine_exposure.into(),
             cold_exposure: totals.cold_exposure.into(),

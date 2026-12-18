@@ -980,6 +980,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_econ_labor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_agents",
+ "bad_econ_compute",
+ "bad_econ_core",
+ "bad_econ_domain",
+ "bad_econ_world",
+ "burn-wgpu",
+ "cubecl",
+]
+
+[[package]]
 name = "bad_econ_macros"
 version = "0.1.0"
 dependencies = [
@@ -1048,6 +1062,7 @@ dependencies = [
  "bad_econ_enterprise",
  "bad_econ_finance",
  "bad_econ_freight",
+ "bad_econ_labor",
  "bad_econ_research",
  "bad_econ_routing",
  "bad_econ_world",

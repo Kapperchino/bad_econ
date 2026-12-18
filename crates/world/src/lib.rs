@@ -11,6 +11,7 @@ pub mod field;
 pub mod firms;
 pub mod flags;
 pub mod host;
+pub mod labor;
 pub mod layout;
 pub mod legislation;
 pub mod parameters;

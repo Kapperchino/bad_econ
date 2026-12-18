@@ -189,6 +189,9 @@ pub(crate) fn compile(scenario: &Scenario, world: &CoreWorld) -> Result<DaySched
     if scenario.config().research.is_some() {
         ResearchRuntime::schedule(&mut schedule);
     }
+    if let Some(labor) = scenario.config().labor {
+        bad_econ_labor::schedule(&mut schedule, labor);
+    }
     if let Some(finance) = &scenario.config().finance {
         FinanceRuntime::schedule(&mut schedule, finance);
     }

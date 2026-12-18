@@ -85,6 +85,7 @@ pub enum DeathCause {
     Occupational = 2,
     Famine = 3,
     Cold = 4,
+    Violence = 5,
 }
 }
 
@@ -95,6 +96,7 @@ impl DeathCause {
             Self::Occupational => Field::OccupationalDeaths,
             Self::Famine => Field::FamineDeaths,
             Self::Cold => Field::ColdDeaths,
+            Self::Violence => Field::ViolentDeaths,
         }
     }
 }

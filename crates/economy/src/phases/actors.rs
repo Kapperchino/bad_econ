@@ -14,6 +14,9 @@ use bad_econ_world::{
 #[system(over = Actor)]
 #[access(
     reads(
+        agreed_wage,
+        dispute,
+        employer_tactic,
         batch_crew,
         batch_work,
         basic_batch_crew,
@@ -98,6 +101,8 @@ pub fn plan_production(
 #[system(over = Actor)]
 #[access(
     reads(
+        dispute,
+        employer_tactic,
         batch_crew,
         Actor::eligible_workers,
         Actor::employed,
@@ -276,6 +281,9 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
 #[system(over = Actor)]
 #[access(
     reads(
+        agreed_wage,
+        dispute,
+        employer_tactic,
         batch_crew,
         Actor::batches_finished,
         Actor::medical_minutes,
@@ -331,6 +339,7 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
         slots,
         stock_coverage,
         unfilled,
+        union_members,
         workers_per_plot,
         Actor::public_pay
     ),

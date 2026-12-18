@@ -2,7 +2,8 @@ pub use crate::households::{WorkerDay, team};
 use crate::*;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_domain::{
-    Economy, HiringTerm, codes::word_codes, enterprise::EnterpriseModel, legislation::SETTING_SCALE,
+    Economy, HiringTerm, codes::word_codes, enterprise::EnterpriseModel, labor::UnionStanding,
+    legislation::SETTING_SCALE,
 };
 pub use bad_econ_world::firms::ShiftBudget;
 use bad_econ_world::{firms::shift_minutes, legislation::wage_floor};
@@ -200,6 +201,41 @@ fn available_worker(economy: &EconomyView<'_>, actor: u32) -> bool {
     economy.actors.kind(actor).is_household()
         && economy.ledger.number(Field::Employed, actor) == 0
         && economy.ledger.number(Field::Time, actor) > 0
+        && !blacklisted(&economy.ledger, actor)
+}
+
+#[cube]
+fn blacklisted(ledger: &Ledger<'_>, worker: u32) -> bool {
+    match comptime!(ledger.config.labor) {
+        LaborOrganization::Individual => false,
+        LaborOrganization::Unions => ledger
+            .code::<UnionStanding>(worker)
+            .is(UnionStanding::Blacklisted),
+    }
+}
+
+#[cube]
+fn union_wage(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    match comptime!(ledger.config.labor) {
+        LaborOrganization::Individual => 0,
+        LaborOrganization::Unions => agreed_wage(ledger, firm),
+    }
+}
+
+#[cube]
+fn unionized(ledger: &Ledger<'_>, firm: u32) -> bool {
+    match comptime!(ledger.config.labor) {
+        LaborOrganization::Individual => true,
+        LaborOrganization::Unions => ledger.number(Field::UnionMembers, firm) > 0,
+    }
+}
+
+#[cube]
+fn struck(ledger: &Ledger<'_>, firm: u32) -> bool {
+    match comptime!(ledger.config.labor) {
+        LaborOrganization::Individual => false,
+        LaborOrganization::Unions => Workplace::at(ledger, firm).struck(),
+    }
 }
 
 #[cube]
@@ -248,10 +284,15 @@ pub fn finish_day(economy: &mut EconomyView<'_>, control: &mut [u32], actor: u32
             term_days(HiringTerm::Month),
             term_days(HiringTerm::Fortnight),
         );
-        days = select(
+        let term = select(
             farming::FarmSite::new(firm, good).is_farm(&economy.ledger),
             farm_term,
             regular_term,
+        );
+        days = select(
+            struck(&economy.ledger, firm),
+            term_days(HiringTerm::Day),
+            term,
         );
     }
     let remaining = select(living, max(days, 1) - 1, 0);
@@ -314,7 +355,8 @@ fn standing_wage(ledger: &Ledger<'_>, firm: u32) -> u32 {
 }
 
 #[cube]
-fn offer_wage(ledger: &mut Ledger<'_>, firm: u32, rate: u32, cap: Ticks) {
+fn offer_wage(ledger: &mut Ledger<'_>, firm: u32, proposed: u32, cap: Ticks) {
+    let rate = max(proposed, union_wage(&*ledger, firm));
     let offered = max(
         minimum(ticks(rate, 0), cap).extract(LOW_WORD),
         wage_floor(ledger.config),
@@ -354,6 +396,7 @@ pub fn bid_for_vacancies(
         && increment > 0
         && previous_vacancies > 0
         && plan > previous_plan - previous_vacancies
+        && !struck(&*ledger, firm)
     {
         let minutes = shift_minutes(&*ledger, firm);
         let wage = min(standing_wage(&*ledger, firm) + increment, MAXIMUM_WAGE);
@@ -380,10 +423,11 @@ struct Union {
 
 #[cube]
 impl Union {
-    fn at(config: &EconomyConfig, firm: u32, day: u32) -> Self {
+    fn at(ledger: &Ledger<'_>, firm: u32, day: u32) -> Self {
         let draw = mix(firm ^ mix(day ^ UNION_DRAW)) % SETTING_SCALE;
+        let protected = draw < ledger.config.statutes.setting(Statute::UnionProtection);
         Union {
-            organised: draw < config.statutes.setting(Statute::UnionProtection),
+            organised: protected && unionized(ledger, firm),
         }
     }
 
@@ -407,7 +451,7 @@ pub fn adjust_wage(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32, day:
     if increment > 0 {
         let plan = ledger.number(Field::Plan, firm);
         let industrial = comptime!(config.economy == Economy::Industrial);
-        let trade_union = Union::at(config, firm, day);
+        let trade_union = Union::at(&*ledger, firm, day);
         let premium = trade_union.claims_premium(&*ledger, firm, increment);
         let mut cash = ledger.value(Field::Cash, firm);
         let mut cut = !trade_union.organised;

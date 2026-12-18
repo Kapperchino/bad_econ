@@ -2,7 +2,7 @@ use super::codes::WordCode;
 use super::{
     Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, Identity, MillModel,
     PerGood, ProductionMethod, Row, Scenario, State, calendar, diagnostics, enterprise, industry,
-    landlords, property, railway, shifts::BusinessDay,
+    labor, landlords, property, railway, shifts::BusinessDay,
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -93,6 +93,8 @@ pub struct Inspection {
     pub price: u64,
     pub planned_packets: u64,
     pub open_slots: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labor: Option<labor::LaborInspection>,
 }
 impl Inspection {
     pub fn from_state(
@@ -240,6 +242,11 @@ impl Inspection {
             price: value(Field::Price),
             planned_packets: value(Field::Plan),
             open_slots: value(Field::Slots),
+            labor: scenario
+                .config()
+                .labor
+                .map(|_| labor::LaborInspection::read(actor.kind, &value))
+                .transpose()?,
             actor,
         })
     }

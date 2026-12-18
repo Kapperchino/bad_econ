@@ -12,6 +12,7 @@ use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
 use crate::transport::{Transport, TransportNetworks, TransportTables, rail::RAIL_BUFFERS};
 use crate::{
     bargaining::BargainingConfig,
+    labor::LaborOrganization,
     recovery::CopyDirection,
     towns::{TownIndex, TownMap},
 };
@@ -341,6 +342,8 @@ pub struct EconomyConfig {
     pub bargaining: BargainingConfig,
     #[cube(comptime)]
     pub home_production: HomeProduction,
+    #[cube(comptime)]
+    pub labor: LaborOrganization,
     pub tax_brackets: Sequence<TaxBracket>,
     #[cube(comptime)]
     pub property: PropertyModel,
@@ -565,6 +568,7 @@ pub struct Configuration {
     pub broker_table: CubeTensor,
     pub broker_directory: BrokerDirectory,
     pub home_production: HomeProduction,
+    pub labor: LaborOrganization,
     pub tax_brackets: Vec<TaxBracket>,
     pub property: PropertyModel,
     pub property_regions: CubeTensor,
@@ -990,6 +994,10 @@ impl Configuration {
                 HouseholdProduction::Unavailable => HomeProduction::Unavailable,
                 HouseholdProduction::Available { .. } => HomeProduction::Available,
             },
+            labor: match config.labor {
+                None => LaborOrganization::Individual,
+                Some(_) => LaborOrganization::Unions,
+            },
             market_opening,
             commercial_networks: config.commercial_networks,
             broker_directory,
@@ -1138,6 +1146,7 @@ impl Configuration {
             household_rent,
             firm_rent,
             home_production,
+            labor,
         };
             rental_accounts: self.rental_accounts.buffer_arg(),
             property_regions: self.property_regions.buffer_arg(),

@@ -6,6 +6,7 @@ use super::{
     food::FlourMill,
     industry,
     inputs::InputTicks,
+    labor::{Dispute, EmployerTactic, UnionStanding},
     property, railway, research,
     shifts::{Counter, DAY_MINUTES, Handling, MAXIMUM_WORKDAY, Trade},
 };
@@ -228,6 +229,13 @@ impl<'s> ActorRow<'s> {
             && self.get(Field::ResearchMinutes) <= 1440
             && self.get(Field::Employed) <= self.get(Field::EligibleWorkers).max(1)
             && self.get(Field::Employer) <= actors
+            && self.get(Field::UnionStanding) <= UnionStanding::Blacklisted as u64
+            && self.get(Field::Dispute) <= Dispute::Defeat as u64
+            && self.get(Field::EmployerTactic) <= EmployerTactic::Murder as u64
+            && self.get(Field::Grievance) <= 1000
+            && self.get(Field::Intimidation) <= 1000
+            && self.get(Field::Notoriety) <= 1000
+            && self.get(Field::UnionMembers) <= self.get(Field::Workforce)
     }
 
     fn settled(&self) -> bool {
@@ -394,8 +402,20 @@ impl<'s> ActorRow<'s> {
 
     fn role(&self) -> bool {
         match self.actor.kind {
-            ActorKind::Household => self.all_zero([Field::Slots, Field::Plan, Field::Produced]),
-            ActorKind::Firm(_) => self.all_zero([Field::Consumed, Field::Shortage]),
+            ActorKind::Household => self.all_zero([
+                Field::Slots,
+                Field::Plan,
+                Field::Produced,
+                Field::Dispute,
+                Field::UnionMembers,
+                Field::StrikeFund,
+            ]),
+            ActorKind::Firm(_) => self.all_zero([
+                Field::Consumed,
+                Field::Shortage,
+                Field::UnionStanding,
+                Field::MarkedWorkers,
+            ]),
         }
     }
 

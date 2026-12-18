@@ -6,6 +6,7 @@ use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::words::Ticks;
 use bad_econ_domain::{
     ActorRows, Good, Scenario,
+    labor::Dispute,
     ledger::{LEG_WORDS, MAX_LEGS, TickLayout},
 };
 use bytemuck::{Pod, Zeroable};
@@ -141,6 +142,12 @@ tick_layout!(
         business_closing: [TickLayout; Good::COUNT] => BUSINESS_CLOSING,
         business_revenue: [TickLayout; Good::COUNT] => BUSINESS_REVENUE,
         price_counts: [TickLayout; Good::COUNT] => PRICE_COUNTS,
+        union_members: TickLayout => UNION_MEMBERS,
+        strikers: TickLayout => STRIKERS,
+        strikebreakers: TickLayout => STRIKEBREAKERS,
+        blacklisted: TickLayout => BLACKLISTED,
+        strike_funds: TickLayout => STRIKE_FUNDS,
+        disputes: [TickLayout; Dispute::ALL.len()] => DISPUTES,
     }
 );
 impl SummaryLayout {

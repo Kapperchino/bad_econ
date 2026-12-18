@@ -119,6 +119,7 @@ impl MarketSearch {
     Actor::slots,
     Actor::stock_coverage,
     Actor::time,
+    Actor::union_standing,
     Actor::wage
 ))]
 fn propose_orders(books: Books, control: Control, input: Config<SearchInput>, members: Members) {

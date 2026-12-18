@@ -16,6 +16,7 @@ mod gpu;
 mod heating;
 mod industry;
 mod institutions;
+mod labor;
 mod landlords;
 mod legislation;
 mod payroll;

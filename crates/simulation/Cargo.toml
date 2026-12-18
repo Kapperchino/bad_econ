@@ -17,6 +17,7 @@ bad_econ_domain.workspace = true
 bad_econ_economy.workspace = true
 bad_econ_enterprise.workspace = true
 bad_econ_finance.workspace = true
+bad_econ_labor.workspace = true
 bad_econ_research.workspace = true
 anyhow.workspace = true
 burn.workspace = true

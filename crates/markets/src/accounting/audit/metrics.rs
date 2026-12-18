@@ -10,6 +10,7 @@ use bad_econ_domain::{
     ActorRows, Economy, HousingState,
     codes::{WordCode, word_codes},
     enterprise::EnterpriseModel,
+    labor::{Dispute, UnionStanding},
 };
 use bad_econ_world::tables::Firm;
 use bytemuck::{Pod, Zeroable};
@@ -207,11 +208,29 @@ impl Metric {
                 };
                 field(coordinate, MetricScope::Output(index + 1))
             }
-            S::PRICE_COUNTS.. => sum(
+            S::PRICE_COUNTS..S::UNION_MEMBERS => sum(
                 Source::PricedFirm,
                 0,
                 MetricScope::Output(metric - S::PRICE_COUNTS + 1),
             ),
+            S::UNION_MEMBERS => field(Field::UnionMembers, MetricScope::Firms),
+            S::STRIKERS => sum(
+                Source::Strikers,
+                Field::UnionMembers as u32,
+                MetricScope::Firms,
+            ),
+            S::STRIKEBREAKERS => sum(
+                Source::Strikebreakers,
+                Field::Employed as u32,
+                MetricScope::Households,
+            ),
+            S::BLACKLISTED => sum(
+                Source::Blacklisted,
+                Field::EligibleWorkers as u32,
+                MetricScope::Households,
+            ),
+            S::STRIKE_FUNDS => field(Field::StrikeFund, MetricScope::Firms),
+            S::DISPUTES.. => sum(Source::Dispute, metric - S::DISPUTES, MetricScope::Firms),
         }
     }
 
@@ -304,6 +323,10 @@ word_codes! {
         PricedFirm = 16 => PRICED_FIRM,
         RuralEmployed = 17 => RURAL_EMPLOYED,
         TransportEmployment = 18 => TRANSPORT_EMPLOYMENT,
+        Strikers = 19 => STRIKERS,
+        Strikebreakers = 20 => STRIKEBREAKERS,
+        Blacklisted = 21 => BLACKLISTED,
+        Dispute = 22 => DISPUTE,
     }
 }
 
@@ -604,6 +627,30 @@ impl Metric {
             Source::BUSINESS_STATE => {
                 amount =
                     u64::cast_from(ledger.number(Field::EnterpriseStatus, actor) == self.field);
+            }
+            Source::STRIKERS => {
+                amount *= u64::cast_from(ledger.code::<Dispute>(actor).is(Dispute::Strike));
+            }
+            Source::STRIKEBREAKERS => {
+                let employer = ledger.number(Field::Employer, actor);
+                amount *= u64::cast_from(
+                    employer > 0
+                        && employer != ledger.number(Field::Job, actor)
+                        && ledger
+                            .code::<Dispute>(assigned_row(employer))
+                            .is(Dispute::Strike),
+                );
+            }
+            Source::BLACKLISTED => {
+                amount = max(amount, 1)
+                    * u64::cast_from(
+                        ledger
+                            .code::<UnionStanding>(actor)
+                            .is(UnionStanding::Blacklisted),
+                    );
+            }
+            Source::DISPUTE => {
+                amount = u64::cast_from(ledger.code::<Dispute>(actor).bits() == self.field);
             }
             Source::HOMELESS => {
                 amount = u64::cast_from(

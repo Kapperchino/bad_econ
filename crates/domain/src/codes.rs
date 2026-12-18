@@ -174,6 +174,7 @@ mod tests {
         enterprise::{EnterpriseModel, EnterpriseState, FoodAccess},
         finance::LoanStatus,
         industry::Technology,
+        labor::{Dispute, EmployerTactic, UnionStanding},
         property::{ProjectStatus, PropertyUse},
     };
 
@@ -203,6 +204,9 @@ mod tests {
         round_trip::<Month>();
         round_trip::<LoanStatus>();
         round_trip::<DeathCause>();
+        round_trip::<Dispute>();
+        round_trip::<EmployerTactic>();
+        round_trip::<UnionStanding>();
         round_trip::<Sex>();
         round_trip::<Occupation>();
         round_trip::<ActorKind>();

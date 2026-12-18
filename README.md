@@ -32,6 +32,7 @@ This opens the default industrial economy with 10,000 people and seed 42. Add op
 | `--seed N` | Set the seed that generates the world. |
 | `--economy agrarian` | Run the simpler food economy. |
 | `--experiment NAME` | Pick `baseline`, `shortage`, `transport` or `concentrated`. |
+| `--labor NAME` | `individual` keeps workers out of unions, which generated industrial economies allow by default. `unions` adds them to a scenario file that has no `labor` section, if it has an industrial economy with household production and posted wages. |
 | `--scenario PATH` | Load a scenario file, such as one from [`scenarios/`](scenarios/). |
 | `--worker-cohort-size N`, `--farmer-cohort-size N` | Set how many people share one starting cohort. Both default to 10 and accept 10 through 100. |
 | `--law NAME=SETTING` | Enact a statute at launch, such as `--law income_tax=120`. Repeat it for more statutes. See [Policy](#policy). |
@@ -39,6 +40,7 @@ This opens the default industrial economy with 10,000 people and seed 42. Add op
 ```sh
 cargo run --release --features viewer -- view --people 100000 --seed 7
 cargo run --release --features viewer -- view --scenario scenarios/railway.json
+cargo run --release --features viewer -- view --labor individual
 ```
 
 The viewer starts paused on the **Overview** dashboard.
@@ -79,7 +81,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 **People**
 
 - People are grouped into cohorts. A cohort shares a budget, an inventory, a location and an employer.
-- People age, have children and form new households. They die of natural causes, dangerous work, hunger and cold.
+- People age, have children and form new households. They die of natural causes, dangerous work, hunger and cold, and of violence where workers are organized.
 - Households buy bread and heating fuel first, then clothes, furniture and other goods.
 - Generated industrial populations open with the occupations of the 1851 census. One person in thirty lives in a farm household, as farmers were 3.3% of the occupied, and `landless_share` changes that. Every other household opens with a home and an employer. Firms are sized so that mining, textiles, clothing, building, metalwork, furnishing and transport take their census shares of the workers outside farming. About a third of people are children. Farm households move to paid work when it pays for food, fuel, rent and the move.
 
@@ -89,7 +91,21 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - Firms raise wages when jobs stay unfilled and cut them when orders are weak.
 - Hires last 14 days, or 30 for miners. Landless farm workers sign for a year. Plot holders work by the day.
 - Workers tire from long hours.
-- Scenarios can add income tax, payroll charges, wage bargaining and strikes.
+- Scenarios can add income tax, payroll charges, wage bargaining and single households that strike at set odds.
+
+**Unions and strikes**
+
+Generated industrial scenarios run these rules with default settings, and `--labor individual` turns them off. A scenario file sets them in its `labor` section. Without one, workers stay unorganized and nothing below happens.
+
+- Every worker carries a grievance from 0 to 1,000. It grows when pay falls short of 1.6 times the household's bread bill, when the worker is tired and when the workplace is worn out or unsafe, and it settles over about a week.
+- Aggrieved workers join the union at their workplace. They join faster as more of their workmates belong and slower when they are intimidated. Members keep their card when they change jobs, so unions spread from firm to firm.
+- Members pay dues into the firm's strike fund while they have a week's bread in hand, until the fund could feed them for 60 days. If the union dies out or the firm closes, the owner pockets the fund. British unions could not recover stolen funds at law before 1871.
+- Once half the workers belong and their grievance reaches 350, the union asks for 10% more pay. The owner signs or the members walk out. A union does not strike a firm that has no work planned.
+- Strikers do no paid work, live on savings and strike pay, and get no poor relief or unemployment benefit. A household that can no longer buy a day's bread goes back to work.
+- The owner weighs the raise over a 90-day agreement against the shifts being lost. A tolerant owner knows how long the workers can hold out, and may sign at once. A hostile one expects a strike to last as long again as it already has, and so signs only if the strikers hold out long enough. Agreed pay is a floor until the agreement ends.
+- Almost every owner, 99 in 100, is hostile. They plant informers, who get members dismissed and blacklisted from all hired work for about a month. The `union_protection` statute is the chance that the law stops each of these dismissals (see [Policy](#policy)). During a strike they hire strikebreakers by the day. Union members never cross a picket line, but workers outside the union do, and each shift they fill lets the owner hold out longer. Tolerant owners shut the gates instead.
+- Two owners in five are ruthless, and have union members killed when the union is strong enough to win and the killing looks likely to pay. The owner sets the cost of the raise against the risk of being caught, which is priced at ten years of a worker's pay plus compensation. The police side with the owners, so by default only about one killing in twenty is solved. The `labor_protection` statute makes them pursue the owner instead (see [Policy](#policy)). The risk also rises with the share of workers in the union who might talk, and with earlier killings.
+- An unsolved murder frightens workers out of the union. A solved one hangs the owner, pays the bereaved a year's wages from the firm's cash, outrages the workforce and forces the firm to sign.
 
 **Farming and food**
 
@@ -163,8 +179,8 @@ The law can change while the simulation runs, from **Parliament** in the viewer 
 | `minimum_wage` | 0–40 per minute | 0 | Firms may not post a lower wage. Firms that cannot fund it hire fewer workers. Negotiated wages respect it too. |
 | `workday_limit` | 360–840 minutes | 840 (14 hours) | Longest day an employer may ask of one person. It binds firms, shops, railways and medical officers, but not households working for themselves. |
 | `child_labor` | 8–18 years | 15 | The age from which people may take paid work. Below 15 a share of each cohort's children joins the workforce, above it a share of its young adults leaves. |
-| `labor_protection` | 0–900 ‰ | 0 | The safety standard. Firms below it fit guards with a tool when they hold one, which cuts deaths at work. |
-| `union_protection` | 0–1000 ‰ | 0 | The chance each day that a firm's workers are organised. Organised firms cannot cut wages, and grant a raise when they hold a month's spare payroll. |
+| `labor_protection` | 0–900 ‰ | 0 | The safety standard. Firms below it fit guards with a tool when they hold one, which cuts deaths at work. Where workers can form unions it also adds to the chance that the killing of a union member is solved, which deters owners from ordering one. |
+| `union_protection` | 0–1000 ‰ | 0 | The chance each day that a firm's workers are organised. Organised firms cannot cut wages, and grant a raise when they hold a month's spare payroll. Where workers can form unions it helps only firms that have union members, and also shields those members from dismissal. |
 | `income_tax` | 0–500 ‰ | 0 | Share of each day's wages paid into the public funds. |
 | `corporate_tax` | 0–500 ‰ | 0 | Share of each firm's daily profit paid into the public funds before dividends. |
 | `poor_rate` | 0–1000 ‰ | 0 | Most of its spare cash a firm can be rated in a day to cover claims the public funds cannot pay. |
@@ -213,7 +229,7 @@ To add a statute, add a variant to `Statute` in [`crates/domain/src/legislation.
 Each simulated day runs the same nine phases:
 
 1. **Opening.** A newly enacted law comes into force. Medical officers are appointed or dismissed. Deliveries due today arrive. Daily counters start from zero.
-2. **Observation.** Households are counted: who can work and who depends on them.
+2. **Observation.** Households are counted: who can work and who depends on them. Unions and owners make their moves.
 3. **Proposal.** Firms plan production, set wages and post jobs. Carriers quote transport.
 4. **Commitment.** The labor market matches workers to jobs.
 5. **Work and payment.** People work and get paid. Firms pay rent. Income tax is collected, and the public funds and the poor rate pay medical officers, relief and benefits. Railways run.
@@ -243,7 +259,8 @@ The workspace is split into layers. Each crate depends only on crates listed abo
 | `bad_econ_demography` | Births, aging and deaths. |
 | `bad_econ_enterprise` | Firm formation, ownership, dividends, inheritance and acquisitions. |
 | `bad_econ_finance` | Banks, loans and household support. |
-| `bad_econ_research` | Research projects, equipment wear, natural stocks and strikes. |
+| `bad_econ_research` | Research projects, equipment wear, natural stocks and single-household strikes. |
+| `bad_econ_labor` | Unions, strikes, informers, strikebreakers and violence against union members. |
 | `bad_econ_simulation` | The `Simulation` that owns the world, runs each day and reports results. |
 | `bad_econ_viewer` | The Bevy viewer. |
 | `bad_econ` | The command-line program, examples and integration tests. |

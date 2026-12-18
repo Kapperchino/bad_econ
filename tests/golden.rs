@@ -21,6 +21,10 @@ enum Origin {
         seed: u64,
         experiment: Experiment,
     },
+    Unorganized {
+        people: u32,
+        seed: u64,
+    },
     File(&'static str),
     Scaled {
         path: &'static str,
@@ -42,6 +46,18 @@ impl Origin {
                 seed,
                 experiment,
             } => Scenario::industrial(households, seed, experiment),
+            Origin::Unorganized { people, seed } => Scenario::new(ScenarioConfig {
+                labor: None,
+                ..Scenario::for_people(
+                    people,
+                    CohortSizes::default(),
+                    Economy::Industrial,
+                    seed,
+                    Experiment::Baseline,
+                )?
+                .config()
+                .clone()
+            }),
             Origin::File(path) => Scenario::new(config(path)?),
             Origin::Scaled { path, people } => Scenario::new(ScenarioConfig {
                 people: Some(people),
@@ -205,7 +221,17 @@ const INDUSTRIAL: Origin = Origin::People {
 
 #[test]
 fn industrial_people_match_golden_trajectory_on_gpu() -> Result<()> {
-    check("industrial-people", INDUSTRIAL, 40)
+    check("industrial-people", INDUSTRIAL, 60)
+}
+
+const UNORGANIZED: Origin = Origin::Unorganized {
+    people: 10_000,
+    seed: 42,
+};
+
+#[test]
+fn unorganized_labor_matches_golden_trajectory_on_gpu() -> Result<()> {
+    check("industrial-unorganized", UNORGANIZED, 40)
 }
 
 const INDUSTRIAL_HOUSEHOLDS: Origin = Origin::Households {
@@ -323,6 +349,7 @@ fn scaled_scenario_files_match_golden_trajectories_and_repeat_after_other_work_o
 fn recorded_phases_match_advanced_days_on_gpu() -> Result<()> {
     [
         ("industrial-people", INDUSTRIAL),
+        ("industrial-unorganized", UNORGANIZED),
         ("file-railway", Origin::File("scenarios/railway.json")),
         ("industrial-households", INDUSTRIAL_HOUSEHOLDS),
         (

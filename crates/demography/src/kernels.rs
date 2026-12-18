@@ -607,6 +607,7 @@ impl<'a> HouseholdDay<'a> {
         let mut paid_workers = self.number(Field::Employed);
         let shift = minutes / max(paid_workers, 1);
         let mut delegate = zero();
+        let mut marked = self.number(Field::MarkedWorkers);
         for offset in 0..self.members.count {
             let first = select(selected == NO_WORKER, self.members.start, selected + 1);
             let index = self.members.start
@@ -688,13 +689,20 @@ impl<'a> HouseholdDay<'a> {
                     self.policy.parameters.cold,
                     self.policy.cold_vulnerability(group),
                 );
-                let cause = MortalityRisks {
+                let natural = MortalityRisks {
                     background,
                     occupational,
                     famine,
                     cold,
                 }
                 .cause(draw);
+                let killed = eligible && natural == LIVING && marked > 0;
+                marked -= u32::cast_from(killed);
+                let cause = select(
+                    killed,
+                    code_word::<DeathCause>(DeathCause::Violence),
+                    natural,
+                );
                 person.set_number(P::CAUSE, cause);
                 officers = select(index == selected && cause > 0, 0, officers);
                 living -= u32::cast_from(cause > 0);

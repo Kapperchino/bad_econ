@@ -2,7 +2,7 @@ use super::version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 use crate::{
     BehaviorPolicy, CohortSizes, Economy, Good, HouseholdLiquidity, HouseholdPolicy, Legislation,
     PayrollPolicy, PerMille, Population, Position, RentPolicy, ResourceMap, Statute, bargaining,
-    company, demography, enterprise, finance, food, property, railway, research, supply,
+    company, demography, enterprise, finance, food, labor, property, railway, research, supply,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,8 @@ scenario_config! {
     pub research: Option<research::ResearchConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bargaining: Option<bargaining::BargainingPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labor: Option<labor::LaborRelations>,
     #[serde(default)]
     pub demography: demography::DemographicPolicy,
     #[serde(default)]
@@ -231,6 +233,20 @@ impl ScenarioConfig {
             .take()
             .map(|population| Population::new(population, &config))
             .transpose()?;
+        match (
+            &config.labor,
+            config.economy,
+            config.household_production,
+            &config.bargaining,
+        ) {
+            (None, ..)
+            | (_, Economy::Industrial, enterprise::HouseholdProduction::Available { .. }, None) => {
+                Ok(())
+            }
+            _ => Err(anyhow!(
+                "labor relations need an industrial economy with household production and posted wages"
+            )),
+        }?;
         let bounds = [
             match config.people {
                 Some(people) => (1..=1_000_000_000).contains(&people),
@@ -329,6 +345,7 @@ impl ScenarioConfig {
             finance: None,
             research: None,
             bargaining: None,
+            labor: None,
             demography: demography::DemographicPolicy::default(),
             household_production: enterprise::HouseholdProduction::Unavailable,
             distributors: Vec::new(),

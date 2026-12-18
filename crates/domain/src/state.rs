@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v56";
-pub const USED_FIELDS: usize = Field::OpeningMinutes as usize + 1;
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v57";
+pub const USED_FIELDS: usize = Field::Notoriety as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
 pub const PRODUCTION_FIELDS: usize = CONSUMPTION_FIELDS + Good::COUNT;
@@ -362,6 +362,7 @@ pub enum Field {
     OccupationalDeaths,
     FamineDeaths,
     ColdDeaths,
+    ViolentDeaths,
     CohortFamineExposure,
     CohortColdExposure,
     FemaleInfants,
@@ -409,6 +410,18 @@ pub enum Field {
     PublicClaims,
     BatchesFinished,
     OpeningMinutes,
+    UnionStanding,
+    Grievance,
+    MarkedWorkers,
+    Dispute,
+    DisputeDays,
+    AgreedWage,
+    EmployerTactic,
+    Workforce,
+    UnionMembers,
+    StrikeFund,
+    Intimidation,
+    Notoriety,
 }
 impl Field {
     pub fn inventory(good: Good) -> Self {

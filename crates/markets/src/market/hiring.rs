@@ -11,6 +11,7 @@ use bad_econ_core::{
     stream::{RecordLoad, StreamStore},
 };
 use bad_econ_core::{system, system::Config};
+use bad_econ_domain::labor::UnionStanding;
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
     tables::{actor, firm},
@@ -22,6 +23,51 @@ const PAY_SCALE: u32 = 100;
 const TURN_BITS: u32 = 8;
 const LOTTERY_BITS: u32 = 16;
 const USUAL_SHIFT_MINUTES: u32 = 600;
+
+#[derive(Clone, Copy)]
+enum Gate {
+    Open,
+    Picketed,
+}
+
+impl Gate {
+    const OPEN: u32 = 1 << Self::Open as u32;
+    const EVERY: u32 = Self::OPEN | 1 << Self::Picketed as u32;
+}
+
+#[cube]
+fn passable(ledger: &Ledger<'_>, worker: u32) -> u32 {
+    match comptime!(ledger.config.labor) {
+        LaborOrganization::Individual => u32::new(comptime!(i64::from(Gate::OPEN))),
+        LaborOrganization::Unions => select(
+            ledger
+                .code::<UnionStanding>(worker)
+                .is(UnionStanding::Unorganized),
+            comptime!(Gate::EVERY),
+            comptime!(Gate::OPEN),
+        ),
+    }
+}
+
+#[cube]
+fn gate(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    match comptime!(ledger.config.labor) {
+        LaborOrganization::Individual => u32::new(comptime!(Gate::Open as i64)),
+        LaborOrganization::Unions => select(
+            Workplace::at(ledger, firm).struck(),
+            comptime!(Gate::Picketed as u32),
+            comptime!(Gate::Open as u32),
+        ),
+    }
+}
+
+#[cube]
+fn recruits(ledger: &Ledger<'_>, firm: u32) -> bool {
+    match comptime!(ledger.config.labor) {
+        LaborOrganization::Individual => true,
+        LaborOrganization::Unions => !Workplace::at(ledger, firm).idled(),
+    }
+}
 
 pub fn offer_jobs(
     host: &EconomyHost<'_>,
@@ -135,6 +181,7 @@ struct SeekerInput {
     Actor::slots,
     Actor::stock_coverage,
     Actor::time,
+    Actor::union_standing,
     Actor::wage,
     Firm::brokerage,
     Firm::retail_cost,
@@ -171,7 +218,7 @@ fn list_seekers(
                     node: 0u32,
                     rank: mix(worker ^ mix(input.value.parameters.settlement_rotation))
                         >> comptime!(u32::BITS - LOTTERY_BITS),
-                    access: 1u32,
+                    access: passable(&economy.ledger, worker),
                     limit: comptime!(u32::MAX / 2),
                     rate: max(
                         books.config.starting_wage
@@ -201,6 +248,8 @@ struct VacancyInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::dispute,
+    Actor::employer_tactic,
     Actor::equipment_condition,
     Actor::safety_provision,
     Actor::slots,
@@ -214,8 +263,9 @@ fn list_vacancies(mut books: Books, mut input: Config<VacancyInput>, members: Me
         let firm = config.first_firm + row;
         let ledger = EconomyView::of(&books).ledger;
         let slots = ledger.number(Field::Slots, firm);
-        input.value.flags.set(row, u32::cast_from(slots > 0));
-        if slots > 0 {
+        let hiring = slots > 0 && recruits(&ledger, firm);
+        input.value.flags.set(row, u32::cast_from(hiring));
+        if hiring {
             let mut pay = ledger.number(Field::Wage, firm) * comptime!(PAY_SCALE);
             if comptime!(config.home_production == HomeProduction::Available) {
                 let conditions = 500
@@ -232,7 +282,7 @@ fn list_vacancies(mut books: Books, mut input: Config<VacancyInput>, members: Me
                 row,
                 Supply {
                     owner: row,
-                    kind: 0u32,
+                    kind: gate(&ledger, firm),
                     home: input.value.towns.get(input.value.grid.cell_at(x, y)),
                     node: 0u32,
                     rank: asked << comptime!(TURN_BITS)

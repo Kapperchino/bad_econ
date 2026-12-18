@@ -71,7 +71,9 @@ impl Pauper {
         )
         .record(control);
         select(
-            living > 0 && ledger.number(Field::LandPlots, household) == 0,
+            living > 0
+                && ledger.number(Field::LandPlots, household) == 0
+                && !Earner { household }.striking(ledger),
             positive(scale, ledger.value(Field::Cash, household)),
             zero(),
         )
@@ -103,7 +105,7 @@ fn benefits_due(
     );
     let dole = times32(
         statutes.setting(Statute::UnemploymentBenefit),
-        earner.idle(ledger),
+        earner.unemployed(ledger),
     );
     plus(
         plus(relief, floor).record(control),
@@ -199,6 +201,7 @@ impl BudgetInput {
         Actor::nutrition_need,
         Actor::opening_gross_income,
         Actor::seniors,
+        Actor::union_standing,
         Actor::worker
     ),
     writes(

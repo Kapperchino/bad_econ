@@ -165,6 +165,7 @@ pub(super) fn assess_food_requirements(
         inventory,
         land_plots,
         landlord,
+        marked_workers,
         nutrition_need,
         price,
         rent_arrears,
@@ -214,6 +215,7 @@ pub(super) fn age_people(
         inventory,
         land_plots,
         landlord,
+        marked_workers,
         nutrition_need,
         price,
         rent_arrears,
@@ -242,6 +244,7 @@ pub(super) fn age_people(
         older_adults,
         recovering_mothers,
         seniors,
+        violent_deaths,
         young_adults
     )
 )]
@@ -265,6 +268,7 @@ pub(super) fn age_cohorts(
 const BACKGROUND: u32 = DeathCause::Background as u32;
 const OCCUPATIONAL: u32 = DeathCause::Occupational as u32;
 const FAMINE: u32 = DeathCause::Famine as u32;
+const COLD: u32 = DeathCause::Cold as u32;
 const FAMINE_LOW: usize = T::FAMINE_EXPOSURE + TickLayout::LOW;
 const FAMINE_HIGH: usize = T::FAMINE_EXPOSURE + TickLayout::HIGH;
 const COLD_LOW: usize = T::COLD_EXPOSURE + TickLayout::LOW;
@@ -359,6 +363,7 @@ fn person_counts(
     counts[comptime!(T::deaths(DeathCause::Occupational))] =
         u32::cast_from(counted && cause == OCCUPATIONAL);
     counts[comptime!(T::deaths(DeathCause::Famine))] = u32::cast_from(counted && cause == FAMINE);
+    counts[comptime!(T::deaths(DeathCause::Cold))] = u32::cast_from(counted && cause == COLD);
     counts[T::WORK] = select(counted, person.number(P::WORK), 0);
     counts[FAMINE_LOW] = exposure & 0xffff;
     counts[FAMINE_HIGH] = exposure >> 16;

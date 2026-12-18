@@ -69,6 +69,7 @@ mod households;
 pub mod industry;
 pub mod inputs;
 pub use inputs::InputTicks;
+pub mod labor;
 pub mod landlords;
 pub mod measures;
 pub use measures::{Bulk, Vehicle};

@@ -174,7 +174,7 @@ fn unheated_exposure_has_a_distinct_cause_and_checkpoint_replay() -> Result<()> 
     assert_eq!(state, replay.download()?);
     assert_eq!(
         original.snapshot.population.deaths,
-        demography::DeathCounts::from([0, 0, 0, 3])
+        demography::DeathCounts::from([0, 0, 0, 3, 0])
     );
     assert_eq!(original.snapshot.population.living, 0);
     assert!(state.people.iter().all(|person| matches!(

@@ -121,6 +121,7 @@ impl<'a> Settlement<'a> {
             Claims::Outstanding => Ok(()),
             Claims::Cleared => {
                 let sites = self.sites.get_or_init(|| SettlementSites::new(state));
+                seize_strike_fund(state, actor)?;
                 liquidate(state, sites, self.scenario, actor)?;
                 state.set_code(actor, EnterpriseState::Closed);
                 Ok(())
@@ -348,6 +349,13 @@ fn settle_freight(
     );
     freight.post(state, firm);
     Freight::recount(state, scenario, receiver)?.post(state, receiver);
+    Ok(())
+}
+
+fn seize_strike_fund(state: &mut State, firm: usize) -> Result<()> {
+    let fund = state.get(Field::StrikeFund, firm);
+    state.set(Field::Cash, firm, add(state.get(Field::Cash, firm), fund)?);
+    state.set(Field::StrikeFund, firm, 0);
     Ok(())
 }
 

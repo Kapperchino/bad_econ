@@ -1,5 +1,5 @@
 use crate::*;
-use bad_econ_domain::legislation::SETTING_SCALE;
+use bad_econ_domain::{labor::UnionStanding, legislation::SETTING_SCALE};
 
 const NO_WORKER: u32 = u32::MAX;
 
@@ -27,7 +27,7 @@ impl Earner {
         )
     }
 
-    fn workers(&self, ledger: &Ledger<'_>) -> u32 {
+    pub fn workers(&self, ledger: &Ledger<'_>) -> u32 {
         match comptime!(ledger.config.household_members) {
             HouseholdMembers::Multiple => ledger.number(Field::EligibleWorkers, self.household),
             HouseholdMembers::Single => u32::cast_from(
@@ -55,6 +55,19 @@ impl Earner {
         let workers = self.workers(ledger);
         let occupied = self.proprietors(ledger) + ledger.number(Field::Employed, self.household);
         select(self.landless(ledger), workers - min(workers, occupied), 0)
+    }
+
+    pub fn striking(&self, ledger: &Ledger<'_>) -> bool {
+        match comptime!(ledger.config.labor) {
+            LaborOrganization::Individual => false,
+            LaborOrganization::Unions => ledger
+                .code::<UnionStanding>(self.household)
+                .is(UnionStanding::Striking),
+        }
+    }
+
+    pub fn unemployed(&self, ledger: &Ledger<'_>) -> u32 {
+        select(self.striking(ledger), 0, self.idle(ledger))
     }
 
     pub fn applicants(&self, ledger: &Ledger<'_>, rate: u32) -> u32 {

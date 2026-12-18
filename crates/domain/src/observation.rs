@@ -168,6 +168,7 @@ impl ObservationSnapshot {
             Field::RentPending,
             Field::DeliveryEscrow,
             Field::ForeignCredit,
+            Field::StrikeFund,
             Field::PayrollReserve,
             Field::TaxTreasury,
             Field::ChargeTreasury,

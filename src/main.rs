@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use bad_econ_analytics::AnalysisRequest;
 use bad_econ_compute::{Device, MemoryBudget};
-use bad_econ_domain::{arithmetic, property::PropertySnapshot, *};
+use bad_econ_domain::{arithmetic, labor::LaborRelations, property::PropertySnapshot, *};
 use bad_econ_simulation::{
     MemoryEstimate, Simulation, reporting::network::NetworkReport, runtime::PhaseTiming,
 };
@@ -79,6 +79,13 @@ struct GenerationArgs {
     experiment: Experiment,
     #[arg(long, value_enum, default_value_t = Economy::Industrial)]
     economy: Economy,
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = LaborMarket::Configured,
+        help = "Keep the scenario's labor rules, let workers form unions, or keep them unorganized"
+    )]
+    labor: LaborMarket,
 }
 
 #[derive(Args)]
@@ -174,6 +181,31 @@ struct AnalyzeArgs {
     workgroup: u32,
     #[arg(long)]
     output: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum LaborMarket {
+    Configured,
+    Unions,
+    Individual,
+}
+
+impl LaborMarket {
+    fn over(self, scenario: Scenario) -> Result<Scenario> {
+        let configured = scenario.config().labor;
+        let labor = match self {
+            Self::Configured => configured,
+            Self::Unions => configured.or(Some(LaborRelations::default())),
+            Self::Individual => None,
+        };
+        match labor == configured {
+            true => Ok(scenario),
+            false => Scenario::new(ScenarioConfig {
+                labor,
+                ..scenario.config().clone()
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -316,6 +348,7 @@ impl GenerationArgs {
             self.seed,
             self.experiment,
         )
+        .and_then(|scenario| self.labor.over(scenario))
     }
 
     fn households(&self, households: u32) -> Result<Scenario> {
@@ -323,10 +356,12 @@ impl GenerationArgs {
             Economy::Industrial => Scenario::industrial(households, self.seed, self.experiment),
             Economy::Agrarian => Scenario::baseline(households, self.seed, self.experiment),
         }
+        .and_then(|scenario| self.labor.over(scenario))
     }
 
     fn load(&self, path: &Path) -> Result<Scenario> {
         Scenario::new(self.cohorts.configured(read_json(path)?))
+            .and_then(|scenario| self.labor.over(scenario))
     }
 }
 

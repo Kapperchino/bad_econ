@@ -18,8 +18,8 @@ use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
     Economy, Field,
     demography::{
-        ADOLESCENCE_DAYS, DAYS_PER_YEAR, Occupation, PROBABILITY_SCALE, PopulationObservation,
-        WORKFORCE_DITHER,
+        ADOLESCENCE_DAYS, DAYS_PER_YEAR, DeathCause, Occupation, PROBABILITY_SCALE,
+        PopulationObservation, WORKFORCE_DITHER,
     },
     enterprise::EnterpriseState,
 };
@@ -37,7 +37,7 @@ tick_layout!(
         living: TickLayout => LIVING,
         dependents: TickLayout => DEPENDENTS,
         births: TickLayout => BIRTHS,
-        deaths: [TickLayout; 4] => DEATHS,
+        deaths: [TickLayout; DeathCause::ALL.len()] => DEATHS,
         work_minutes: TickLayout => WORK_MINUTES,
         famine_exposure: TickLayout => FAMINE_EXPOSURE,
         cold_exposure: TickLayout => COLD_EXPOSURE,
@@ -203,6 +203,7 @@ pub(super) fn advance(
         let young_adults = code_word::<AgeBand>(AgeBand::YoungAdult);
         let older_adults = code_word::<AgeBand>(AgeBand::OlderAdult);
         let elders = code_word::<AgeBand>(AgeBand::Elder);
+        let mut marked = ledger.number(Field::MarkedWorkers, row);
         for band in 0..AGE_BANDS {
             let field = LedgerField::member(config, Field::Infants, band);
             let count = ledger.number_at(field, row);
@@ -240,6 +241,11 @@ pub(super) fn advance(
                 ledger.set_at(field, row, deaths);
                 remaining -= died;
             }
+            let killed = min(marked, min(remaining, workforce.in_band(band)));
+            marked -= killed;
+            remaining -= killed;
+            let violent = plus(ledger.value(Field::ViolentDeaths, row), ticks(killed, 0)).value;
+            ledger.set(Field::ViolentDeaths, row, violent);
             let female_field = LedgerField::member(config, Field::FemaleInfants, band);
             let female = ledger.number_at(female_field, row);
             let surviving_female = share(remaining, female, count, seed, band + 12);
@@ -335,6 +341,7 @@ struct CohortPartials {
     Actor::medical_officers,
     Actor::occupational_deaths,
     Actor::older_adults,
+    Actor::violent_deaths,
     Actor::young_adults
 ))]
 fn count_cohorts(books: Books, mut input: Config<CohortPartials>, members: Members) {
@@ -391,7 +398,7 @@ fn cohort_totals(
         );
         totals[LIVING] = u64::cast_from(living);
         totals[DEPENDENTS] = u64::cast_from(living - adults - officers);
-        for metric in 0..5u32 {
+        for metric in 0..comptime!(DeathCause::ALL.len() as u32 + 1) {
             totals[BIRTHS + metric as usize] = native(ledger.value_at(
                 LedgerField::member(ledger.config, Field::CohortBirths, metric),
                 row,

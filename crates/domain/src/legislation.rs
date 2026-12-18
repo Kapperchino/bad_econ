@@ -142,10 +142,10 @@ impl Statute {
                 "Children younger than this may not take paid work or count as workers."
             }
             Self::LaborProtection => {
-                "Safety standard firms must meet with guards and equipment; it cuts workplace deaths."
+                "Safety standard firms must meet with guards and equipment; it cuts workplace deaths. It also makes the police pursue owners who have union members killed."
             }
             Self::UnionProtection => {
-                "Legal protection for trade unions: it stops wage cuts and claims a share of spare profit."
+                "Legal protection for trade unions: it stops wage cuts, claims a share of spare profit and shields members from dismissal."
             }
             Self::IncomeTax => "Share of each day's wages paid into the public funds.",
             Self::CorporateTax => "Share of each firm's daily profit paid into the public funds.",

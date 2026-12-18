@@ -110,6 +110,14 @@ impl<'a> Observer<'a> {
                     revenue: totals.business_revenue[good].into(),
                 })
                 .into(),
+                labor: diagnostics::LaborObservation {
+                    union_members: totals.union_members.into(),
+                    strikers: totals.strikers.into(),
+                    strikebreakers: totals.strikebreakers.into(),
+                    blacklisted: totals.blacklisted.into(),
+                    strike_funds: totals.strike_funds.into(),
+                    disputes: totals.disputes.map(u64::from).into(),
+                },
             },
             day: world.clock.day,
             weather: world.scenario.weather(world.clock.day),

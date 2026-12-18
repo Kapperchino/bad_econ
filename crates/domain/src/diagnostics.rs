@@ -2,6 +2,7 @@ use super::codes::{Counts, word_codes};
 use super::{
     ActorKind, Economy, Field, Good, PerGood, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
+    labor::{Dispute, UnionStanding},
 };
 use crate::arithmetic::add;
 use anyhow::Result;
@@ -55,6 +56,57 @@ pub struct EconomyObservation {
     pub business_states: Counts<EnterpriseState, { EnterpriseState::Closed as usize }>,
     pub firm_cash: PerGood<u64>,
     pub accounts: PerGood<BusinessAccount>,
+    pub labor: LaborObservation,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct LaborObservation {
+    pub union_members: u64,
+    pub strikers: u64,
+    pub strikebreakers: u64,
+    pub blacklisted: u64,
+    pub strike_funds: u64,
+    pub disputes: Counts<Dispute, { Dispute::ALL.len() }>,
+}
+
+impl LaborObservation {
+    fn with_household(self, state: &State, index: usize) -> Result<Self> {
+        let standing = state.code::<UnionStanding>(index)?;
+        let workers = match standing {
+            UnionStanding::Blacklisted => state.get(Field::EligibleWorkers, index).max(1),
+            _ => 0,
+        };
+        let strikebreakers = match state.assigned(Field::Employer, index).row() {
+            Some(firm)
+                if state.code::<Dispute>(firm)? == Dispute::Strike
+                    && state.assigned(Field::Job, index).row() != Some(firm) =>
+            {
+                state.get(Field::Employed, index)
+            }
+            _ => 0,
+        };
+        Ok(Self {
+            blacklisted: add(self.blacklisted, workers)?,
+            strikebreakers: add(self.strikebreakers, strikebreakers)?,
+            ..self
+        })
+    }
+
+    fn with_firm(mut self, state: &State, index: usize) -> Result<Self> {
+        let dispute = state.code::<Dispute>(index)?;
+        let members = state.get(Field::UnionMembers, index);
+        let strikers = match dispute {
+            Dispute::Strike => members,
+            _ => 0,
+        };
+        self.disputes[dispute] += 1;
+        Ok(Self {
+            union_members: add(self.union_members, members)?,
+            strikers: add(self.strikers, strikers)?,
+            strike_funds: add(self.strike_funds, state.get(Field::StrikeFund, index))?,
+            ..self
+        })
+    }
 }
 
 word_codes! {
@@ -161,6 +213,7 @@ impl EconomyObservation {
             rural_employed: self.rural_employed + livelihood.employed(state, index),
             medical_officers: self.medical_officers + state.get(Field::MedicalOfficers, index),
             inactive: self.inactive + (labor.population - labor.participants),
+            labor: self.labor.with_household(state, index)?,
             ..self
         };
         Ok(match working.then_some(livelihood) {
@@ -186,6 +239,7 @@ impl EconomyObservation {
                 self.business_states[status] += 1;
             }
         }
+        self.labor = self.labor.with_firm(state, index)?;
         self.firm_cash[output] = add(self.firm_cash[output], state.get(Field::Cash, index))?;
         self.accounts[output] =
             self.accounts[output].plus(BusinessAccount::read(|field| state.get(field, index)))?;

@@ -4,6 +4,7 @@ use bad_econ_domain::{
     demography::{DeathCause, Occupation},
     diagnostics::BusinessType,
     enterprise::EnterpriseState,
+    labor::Dispute,
 };
 use bad_econ_simulation::runtime::RuntimeState;
 use std::{
@@ -180,7 +181,7 @@ macro_rules! chart_menus {
 chart_menus! {
     Overview => [Employment, Unemployment, Cash, Money],
     Market => [Prices, Production, Consumption, Inputs, Inventories, Transit, Shortages],
-    Industry => [Profits, Accounts, BusinessTypes, Industries, Businesses, BusinessChanges, Wages, Research],
+    Industry => [Profits, Accounts, BusinessTypes, Industries, Businesses, BusinessChanges, Wages, Unions, Disputes, Research],
     Population => [Occupations, Population, Deaths, Demography, Housing],
     Finance => [Credit, Debt, Rent, Arrears, Taxes, Treasury],
 }
@@ -628,6 +629,42 @@ charts![
         description: "Mean posted wage per working minute. Negotiated or realized worker pay can differ.",
     },
     ChartSpec {
+        chart: Unions,
+        tab: "Unions",
+        label: "Organized labor",
+        unit: "workers",
+        format: ValueFormat::Quantity,
+        scale: Scale::Observed,
+        lines: Lines::Listed(&[
+            Line::new("Union members", |r| r.economy.labor.union_members as f64),
+            Line::new("On strike", |r| r.economy.labor.strikers as f64),
+            Line::new("Strikebreakers", |r| r.economy.labor.strikebreakers as f64),
+            Line::new("Blacklisted", |r| r.economy.labor.blacklisted as f64)
+        ]),
+        description: "Union members with a job, including those on strike. Strikebreakers are hired by the day behind a picket line. Blacklisted workers are shut out of hired work.",
+    },
+    ChartSpec {
+        chart: Disputes,
+        tab: "Disputes",
+        label: "Labor disputes",
+        unit: "business sites",
+        format: ValueFormat::Quantity,
+        scale: Scale::Observed,
+        lines: Lines::Listed(&[
+            Line::new("On strike", |r| r.economy.labor.disputes[Dispute::Strike]
+                as f64),
+            Line::new(
+                "Union agreement",
+                |r| r.economy.labor.disputes[Dispute::Agreement] as f64
+            ),
+            Line::new(
+                "Strike broken",
+                |r| r.economy.labor.disputes[Dispute::Defeat] as f64
+            )
+        ]),
+        description: "Sites with a strike under way, a wage agreement in force, or a strike broken in the last month.",
+    },
+    ChartSpec {
         chart: Occupations,
         tab: "Occupations",
         label: "Population by occupation",
@@ -673,7 +710,9 @@ charts![
             Line::new("Famine deaths", |r| r
                 .change(|s| s.population.deaths[DeathCause::Famine])),
             Line::new("Cold deaths", |r| r
-                .change(|s| s.population.deaths[DeathCause::Cold]))
+                .change(|s| s.population.deaths[DeathCause::Cold])),
+            Line::new("Killings", |r| r
+                .change(|s| s.population.deaths[DeathCause::Violence]))
         ]),
         description: "Daily changes in cumulative births and deaths, separated by cause.",
     },
@@ -695,9 +734,11 @@ charts![
             ),
             Line::new("Starvation", |r| r.population.deaths[DeathCause::Famine]
                 as f64),
-            Line::new("Cold", |r| r.population.deaths[DeathCause::Cold] as f64)
+            Line::new("Cold", |r| r.population.deaths[DeathCause::Cold] as f64),
+            Line::new("Violence", |r| r.population.deaths[DeathCause::Violence]
+                as f64)
         ]),
-        description: "Cumulative deaths since the run began, separated into background mortality, occupational hazards, starvation, and cold exposure.",
+        description: "Cumulative deaths since the run began, separated into background mortality, occupational hazards, starvation, cold exposure, and violence: murdered union members and the owners hanged for them.",
     },
     ChartSpec {
         chart: Housing,

@@ -44,7 +44,7 @@ impl ColumnSet {
             Field::Infants => Field::Seniors,
             Field::FemaleInfants => Field::FemaleSeniors,
             Field::CohortBirths => Field::CohortColdExposure,
-            Field::BackgroundDeaths => Field::ColdDeaths,
+            Field::BackgroundDeaths => Field::ViolentDeaths,
             field => field,
         };
         Self::new(&field_columns()[field as usize..=last as usize])
