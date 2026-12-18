@@ -1,97 +1,216 @@
+use anyhow::Result;
 use bad_econ_domain::codes::WordCode;
+use bad_econ_domain::network::ColumnReader;
 use bad_econ_domain::{
-    ActorKind, Field, Good, LayoutColumn, Position, RetailAccount, Scenario, State,
+    ActorKind, ActorRows, Field, Good, LayoutColumn, Position, RetailAccount, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
+use bad_econ_world::registry::request::{RequestKind, RequestWord};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarketQuery {
+    Unneeded,
+    Merchants(BTreeSet<Good>),
+}
+
+impl MarketQuery {
+    pub fn of(state: &State, requests: &[RequestWord]) -> Self {
+        let merchants = requests
+            .iter()
+            .filter_map(|request| match request.kind() {
+                Some(RequestKind::DistributorEntry) => Some(
+                    request
+                        .checked_target()
+                        .and_then(|source| state.actors.get(source))
+                        .and_then(|actor| actor.kind.good()),
+                ),
+                Some(RequestKind::StoreEntry) => Some(None),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        match merchants.is_empty() {
+            true => Self::Unneeded,
+            false => Self::Merchants(merchants.into_iter().flatten().collect()),
+        }
+    }
+}
+
+struct MarketFirm {
+    position: Position,
+    kind: ActorKind,
+    model: EnterpriseModel,
+    margin: u64,
+    needs: BTreeMap<Good, u64>,
+}
+
+struct InputColumns {
+    good: Vec<u64>,
+    ticks: Vec<u64>,
+}
+
+struct FirmColumns {
+    status: Vec<u64>,
+    model: Vec<u64>,
+    margin: Vec<u64>,
+    demand: Vec<u64>,
+    output: Vec<u64>,
+    inputs: [InputColumns; 2],
+    shelves: BTreeMap<Good, Vec<u64>>,
+}
+
+impl FirmColumns {
+    fn read(
+        reader: &mut impl ColumnReader,
+        scenario: &Scenario,
+        rows: std::ops::Range<usize>,
+        goods: &BTreeSet<Good>,
+    ) -> Result<Self> {
+        let mut field = |field: Field| reader.column(field.into(), rows.clone());
+        let status = field(Field::EnterpriseStatus)?;
+        let model = field(Field::EnterpriseModel)?;
+        let margin = field(Field::RetailMargin)?;
+        let demand = field(Field::Demand)?;
+        let output = field(Field::BasicOutputTicks)?;
+        let first = InputColumns {
+            good: field(Field::BasicFirstInput)?,
+            ticks: field(Field::BasicFirstInputTicks)?,
+        };
+        let second = InputColumns {
+            good: field(Field::BasicSecondInput)?,
+            ticks: field(Field::BasicSecondInputTicks)?,
+        };
+        let shelves = goods
+            .iter()
+            .map(|&good| {
+                let column = scenario.layout().column(LayoutColumn::Retail {
+                    account: RetailAccount::Demand,
+                    good,
+                });
+                Ok((good, reader.column(column, rows.clone())?))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        Ok(Self {
+            status,
+            model,
+            margin,
+            demand,
+            output,
+            inputs: [first, second],
+            shelves,
+        })
+    }
+
+    fn operating(&self, index: usize) -> bool {
+        self.status[index] == EnterpriseState::Operating as u64
+    }
+
+    fn need(&self, index: usize, model: EnterpriseModel, good: Good) -> u64 {
+        match model {
+            EnterpriseModel::Store => self.shelves[&good][index],
+            EnterpriseModel::Producer => {
+                self.inputs
+                    .iter()
+                    .filter(|input| input.good[index] == u64::from(good.word()))
+                    .map(|input| input.ticks[index])
+                    .sum::<u64>()
+                    * self.demand[index]
+                    / self.output[index].max(1)
+            }
+            _ => 0,
+        }
+    }
+
+    fn firm(&self, actors: &ActorRows, index: usize, row: usize) -> MarketFirm {
+        let model = EnterpriseModel::decode_wide(self.model[index]).unwrap_or_default();
+        MarketFirm {
+            position: actors.at(row).position,
+            kind: actors.kind(row),
+            model,
+            margin: self.margin[index],
+            needs: self
+                .shelves
+                .keys()
+                .map(|&good| (good, self.need(index, model, good)))
+                .filter(|&(_, need)| need > 0)
+                .collect(),
+        }
+    }
+}
+
+pub struct MerchantMarkets {
+    firms: Vec<MarketFirm>,
+}
+
+impl MerchantMarkets {
+    pub fn read(
+        reader: &mut impl ColumnReader,
+        actors: &ActorRows,
+        scenario: &Scenario,
+        query: &MarketQuery,
+    ) -> Result<Self> {
+        match query {
+            MarketQuery::Unneeded => Ok(Self { firms: Vec::new() }),
+            MarketQuery::Merchants(goods) => {
+                let rows = actors.firm_indices().next().unwrap_or(actors.len())..actors.len();
+                let columns = FirmColumns::read(reader, scenario, rows.clone(), goods)?;
+                Ok(Self {
+                    firms: rows
+                        .enumerate()
+                        .filter(|&(index, row)| actors.is_firm(row) && columns.operating(index))
+                        .map(|(index, row)| columns.firm(actors, index, row))
+                        .collect(),
+                })
+            }
+        }
+    }
+}
 
 pub(crate) struct MerchantMarket<'a> {
-    state: &'a State,
-    scenario: &'a Scenario,
+    markets: &'a MerchantMarkets,
+    radius: u32,
     good: Good,
     model: EnterpriseModel,
 }
 
 impl<'a> MerchantMarket<'a> {
     pub(crate) fn new(
-        state: &'a State,
-        scenario: &'a Scenario,
+        markets: &'a MerchantMarkets,
+        scenario: &Scenario,
         good: Good,
         model: EnterpriseModel,
     ) -> Self {
         Self {
-            state,
-            scenario,
+            markets,
+            radius: scenario.config().search_radius,
             good,
             model,
         }
     }
 
     fn reach(&self, from: Position, to: Position) -> bool {
-        from.distance(to) <= self.scenario.config().search_radius
+        from.distance(to) <= self.radius
     }
 
-    fn operating(&self, firm: usize) -> bool {
-        self.state.get(Field::EnterpriseStatus, firm) == EnterpriseState::Operating as u64
-    }
-
-    fn rivals(&self) -> Vec<(Position, u64)> {
-        self.state
-            .actors
-            .firm_indices()
-            .filter(|&firm| {
-                self.state.actors.kind(firm) == ActorKind::Firm(self.good)
-                    && EnterpriseModel::at(self.state, firm) == self.model
-                    && self.operating(firm)
-            })
-            .map(|firm| {
-                (
-                    self.state.actors.at(firm).position,
-                    self.state.get(Field::RetailMargin, firm),
-                )
-            })
+    fn rivals(&self) -> Vec<&'a MarketFirm> {
+        self.markets
+            .firms
+            .iter()
+            .filter(|firm| firm.kind == ActorKind::Firm(self.good) && firm.model == self.model)
             .collect()
     }
 
-    fn need(&self, firm: usize) -> u64 {
-        let good = u64::from(self.good.word());
-        let state = self.state;
-        match EnterpriseModel::at(state, firm) {
-            EnterpriseModel::Store => state.get(
-                self.scenario.layout().column(LayoutColumn::Retail {
-                    account: RetailAccount::Demand,
-                    good: self.good,
-                }),
-                firm,
-            ),
-            EnterpriseModel::Producer => {
-                [
-                    (Field::BasicFirstInput, Field::BasicFirstInputTicks),
-                    (Field::BasicSecondInput, Field::BasicSecondInputTicks),
-                ]
-                .into_iter()
-                .filter(|&(input, _)| state.get(input, firm) == good)
-                .map(|(_, ticks)| state.get(ticks, firm))
-                .sum::<u64>()
-                    * state.get(Field::Demand, firm)
-                    / state.get(Field::BasicOutputTicks, firm).max(1)
-            }
-            _ => 0,
-        }
-    }
-
-    pub(crate) fn site(&self, source: usize) -> Position {
-        let origin = self.state.actors.at(source).position;
+    pub(crate) fn site(&self, origin: Position) -> Position {
         let rivals = self.rivals();
-        self.state
-            .actors
-            .firm_indices()
-            .filter(|&buyer| self.operating(buyer))
-            .map(|buyer| (self.state.actors.at(buyer).position, self.need(buyer)))
-            .filter(|&(position, need)| need > 0 && self.reach(origin, position))
+        self.markets
+            .firms
+            .iter()
+            .filter_map(|buyer| Some((buyer.position, *buyer.needs.get(&self.good)?)))
+            .filter(|&(position, _)| self.reach(origin, position))
             .map(|(position, need)| {
                 let competition = rivals
                     .iter()
-                    .filter(|(rival, _)| self.reach(position, *rival))
+                    .filter(|rival| self.reach(position, rival.position))
                     .count() as u64;
                 (
                     need / (competition + 1),
@@ -107,8 +226,8 @@ impl<'a> MerchantMarket<'a> {
         let margins = self
             .rivals()
             .into_iter()
-            .filter(|(rival, _)| self.reach(position, *rival))
-            .map(|(_, margin)| margin)
+            .filter(|rival| self.reach(position, rival.position))
+            .map(|rival| rival.margin)
             .collect::<Vec<_>>();
         match margins.len() {
             0 => fallback,

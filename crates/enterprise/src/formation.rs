@@ -1,3 +1,4 @@
+use super::placement::{MarketQuery, MerchantMarkets};
 use super::{assets::TransferableAssets, opportunities, shares::SHARE_UNITS};
 use anyhow::{Context, Result};
 use bad_econ_domain::enumerated;
@@ -6,6 +7,7 @@ use bad_econ_domain::{
     demography::PersonIdentity,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     industry::Plant,
+    network::StateColumns,
     property::{AssignedRegion, ProjectStatus, PropertyUse, REPAIR_CYCLE_DAYS},
     storage,
 };
@@ -64,11 +66,28 @@ fn append_actors(
 }
 
 pub fn enter(state: &mut State, scenario: &Scenario, requests: &[RequestWord]) -> Result<usize> {
+    let markets = MerchantMarkets::read(
+        &mut StateColumns::new(state),
+        &state.actors,
+        scenario,
+        &MarketQuery::of(state, requests),
+    )?;
+    enter_markets(state, scenario, requests, &markets)
+}
+
+pub fn enter_markets(
+    state: &mut State,
+    scenario: &Scenario,
+    requests: &[RequestWord],
+    markets: &MerchantMarkets,
+) -> Result<usize> {
     let entries = requests
         .iter()
         .enumerate()
         .filter(|(_, request)| request.enters_enterprise())
-        .map(|(owner, &request)| opportunities::EntryPlan::new(state, scenario, owner, request))
+        .map(|(owner, &request)| {
+            opportunities::EntryPlan::new(state, scenario, markets, owner, request)
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let rows = append_actors(
         state,

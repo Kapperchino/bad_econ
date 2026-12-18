@@ -1,5 +1,6 @@
 use super::{
-    assignment::SellerRows,
+    assignment::{Carriage, SellerRows},
+    manifest::Carried,
     posting::{Postings, SupplierMemory},
     purses::{Purse, PurseRule, Purses},
 };
@@ -22,6 +23,7 @@ pub use bad_econ_world::commerce::bids::*;
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
     tables::{actor, firm},
+    transport::NetworkActivity,
 };
 use burn_wgpu::CubeTensor;
 
@@ -67,9 +69,10 @@ pub fn collect(
     spatial: &CubeTensor,
     parameters: &EconomyParameters,
     sellers: SellerDirectory,
-) -> Result<()> {
+    network: NetworkActivity,
+) -> Result<Option<StreamStore>> {
     empty_mailboxes(host);
-    collect_together(
+    Ok(collect_together(
         host,
         spatial,
         &Purses::earmarked(host),
@@ -78,8 +81,12 @@ pub fn collect(
             parameters,
             sellers,
         }],
+        network,
         |_| Ok(()),
-    )
+    )?
+    .into_iter()
+    .flatten()
+    .next())
 }
 
 pub fn empty_mailboxes(host: &EconomyHost<'_>) {
@@ -96,11 +103,12 @@ pub fn collect_together(
     spatial: &CubeTensor,
     purses: &Purses,
     markets: &[BidMarket<'_>],
+    network: NetworkActivity,
     posted: impl Fn(&BidMarket<'_>) -> Result<()>,
-) -> Result<()> {
+) -> Result<Vec<Option<StreamStore>>> {
     match host.config().producer_bids.count.min(markets.len()) {
-        0 => Ok(()),
-        _ => clear(host, spatial, purses, markets, posted),
+        0 => Ok(Vec::new()),
+        _ => clear(host, spatial, purses, markets, network, posted),
     }
 }
 
@@ -183,8 +191,40 @@ impl BidMarket<'_> {
         }
     }
 
-    fn post(&self, host: &EconomyHost<'_>, bids: &Bids, book: &TradeBook) {
+    fn carried(
+        &self,
+        host: &EconomyHost<'_>,
+        bids: &Bids,
+        book: &TradeBook,
+        network: NetworkActivity,
+    ) -> Result<Option<TradeBook>> {
+        match network {
+            NetworkActivity::Active => {
+                Carriage {
+                    buyers: &host.config().producer_bids.firms,
+                    first_seller: bids.sellers.first,
+                    book,
+                    parameters: self.parameters,
+                }
+                .flag(host);
+                Ok(TradeBook::flagged(host.device(), &[book])?
+                    .into_iter()
+                    .flatten()
+                    .next())
+            }
+            NetworkActivity::Dormant => Ok(None),
+        }
+    }
+
+    fn post(
+        &self,
+        host: &EconomyHost<'_>,
+        bids: &Bids,
+        book: &TradeBook,
+        network: NetworkActivity,
+    ) -> Result<Option<StreamStore>> {
         let device = host.device();
+        let carried = self.carried(host, bids, book, network)?;
         let buyers = &host.config().producer_bids;
         Postings {
             buyers: &buyers.firms,
@@ -209,6 +249,18 @@ impl BidMarket<'_> {
                 },
             );
         }
+        Ok(carried.and_then(|carried| {
+            Carried::manifest(
+                host,
+                &[Carried {
+                    good: self.parameters.good,
+                    buyers: &buyers.firms,
+                    first_seller: bids.sellers.first,
+                    book,
+                    carried: &carried,
+                }],
+            )
+        }))
     }
 }
 
@@ -232,8 +284,9 @@ fn clear(
     spatial: &CubeTensor,
     purses: &Purses,
     markets: &[BidMarket<'_>],
+    network: NetworkActivity,
     posted: impl Fn(&BidMarket<'_>) -> Result<()>,
-) -> Result<()> {
+) -> Result<Vec<Option<StreamStore>>> {
     let device = host.device();
     let config = host.config();
     let bids = markets
@@ -256,10 +309,16 @@ fn clear(
         .iter()
         .zip(&bids)
         .zip(&books)
-        .try_for_each(|((market, bids), book)| {
-            book.iter().for_each(|book| market.post(host, bids, book));
-            posted(market)
+        .map(|((market, bids), book)| {
+            let manifest = book
+                .as_ref()
+                .map(|book| market.post(host, bids, book, network))
+                .transpose()?
+                .flatten();
+            posted(market)?;
+            Ok(manifest)
         })
+        .collect()
 }
 
 #[cube]

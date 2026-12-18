@@ -16,7 +16,6 @@ pub(crate) mod tests {
     const BOOKED: u64 = 400;
     const STOCK: u64 = 1_000;
     const HANDLING: u64 = 1;
-    const ROAD: u64 = 3;
 
     struct FlourShelf {
         layout: StateLayout,
@@ -120,14 +119,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn wholesale_flour_clearance_survives_open_and_clears_above_delivery_cost_on_gpu() -> Result<()>
-    {
+    fn wholesale_flour_clearance_survives_open_and_sells_to_merchants_on_gpu() -> Result<()> {
         let scenario = clearance_market(WarehouseInventory {
             flour: STOCK,
             wood: 0,
         })?;
         let warehouse = FlourShelf::new(&scenario, WAREHOUSE)?;
         let customer = FlourShelf::new(&scenario, CUSTOMER)?;
+        let road = bad_econ_domain::railway::Carting::of(scenario.config().shifts).fare(
+            scenario.config().wage,
+            Good::Flour,
+            1,
+        );
         let Row(worker) = scenario.row_of(Identity(1)).context("missing worker")?;
         let mut initial = scenario.initial()?;
         initial.set(Field::Job, worker, warehouse.actor as u64 + 1);
@@ -141,14 +144,21 @@ pub(crate) mod tests {
         let mut closed = simulation.download()?;
         let ask = warehouse.get(&closed, RetailAccount::Quote);
         let reserve = scenario.ring() as u64 + 1;
-        assert_eq!(ask, 380);
+        assert!((road + HANDLING..BOOKED + HANDLING).contains(&ask));
         assert_eq!(warehouse.get(&closed, RetailAccount::Orders), 0);
         assert_eq!(closed.get(Field::Flour, warehouse.actor), STOCK);
         customer.set(&mut closed, RetailAccount::Demand, 1);
+        customer.set(
+            &mut closed,
+            RetailAccount::Position,
+            bad_econ_domain::position::PositionState::Trading.opening_word(),
+        );
+        customer.set(&mut closed, RetailAccount::Quote, 2 * BOOKED);
         closed.set(Field::Job, worker, warehouse.actor as u64 + 1);
         closed.set(Field::JobDaysRemaining, worker, 14);
 
-        for quote in [ask, ROAD] {
+        {
+            let quote = ask;
             warehouse.set(&mut closed, RetailAccount::Quote, quote);
             let mut trial =
                 Simulation::from_checkpoint(Checkpoint::new(&scenario, &closed)?, device.clone())?;
@@ -162,30 +172,29 @@ pub(crate) mod tests {
                     }
                     Phase::ProvisionPurchase => {
                         let state = trial.download()?;
-                        let quantity = u64::from(quote >= ROAD + HANDLING);
+                        let quantity = 1;
                         assert_eq!(state.get(Field::Flour, warehouse.actor), STOCK - quantity);
                         assert_eq!(state.get(Field::Sales, warehouse.actor), quantity);
-                        assert_eq!(
-                            state.get(Field::OutboundFreight, warehouse.actor),
-                            quantity * ROAD
-                        );
+                        assert_eq!(state.get(Field::RoadFreight, customer.actor), quantity);
                         assert_eq!(
                             state.get(StateColumn::Transit(Good::Flour), customer.actor),
                             quantity
                         );
-                        assert_eq!(customer.get(&state, RetailAccount::Cost), quote * quantity);
+                        assert_eq!(
+                            customer.get(&state, RetailAccount::Cost),
+                            (quote + road) * quantity
+                        );
                     }
-                    Phase::AccountsDecisions if quote == ask => {
+                    Phase::AccountsDecisions => {
                         let state = trial.download()?;
                         assert_eq!(warehouse.get(&state, RetailAccount::Orders), reserve);
-                        assert_eq!(warehouse.get(&state, RetailAccount::Quote), ask);
+                        assert!(warehouse.get(&state, RetailAccount::Quote) <= ask);
                         assert_eq!(warehouse.get(&state, RetailAccount::Cost), BOOKED);
                     }
                     _ => (),
                 }
             }
         }
-        eprintln!("discounted delivery settled and a quote below marginal cost was rejected");
         let capped = clearance_market(WarehouseInventory {
             flour: reserve + 1,
             wood: 1,
@@ -200,6 +209,12 @@ pub(crate) mod tests {
         warehouse.set(&mut initial, RetailAccount::Cost, BOOKED);
         warehouse.set(&mut initial, RetailAccount::Quote, ask);
         customer.set(&mut initial, RetailAccount::Demand, 1);
+        customer.set(
+            &mut initial,
+            RetailAccount::Position,
+            bad_econ_domain::position::PositionState::Trading.opening_word(),
+        );
+        customer.set(&mut initial, RetailAccount::Quote, 2 * BOOKED);
 
         let checkpoint =
             Checkpoint::new(&capped, &initial).context("checkpoint with forecast reserve")?;
@@ -219,7 +234,7 @@ pub(crate) mod tests {
                 }
                 Phase::AccountsDecisions => {
                     let state = trial.download()?;
-                    assert!(warehouse.get(&state, RetailAccount::Quote) >= BOOKED + HANDLING);
+                    assert!(warehouse.get(&state, RetailAccount::Quote) >= ask);
                 }
                 _ => (),
             }

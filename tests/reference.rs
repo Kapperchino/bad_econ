@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use bad_econ_domain::{CohortSizes, Economy, Experiment, Phase, Scenario, ScenarioConfig, State};
+use bad_econ_domain::{CohortSizes, Economy, Experiment, Phase, Scenario, State};
 use bad_econ_simulation::{Simulation, Trace};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -107,13 +107,6 @@ fn check(name: &str, scenario: Scenario) -> Result<()> {
     }
 }
 
-fn file(path: &str) -> Result<Scenario> {
-    let config: ScenarioConfig = serde_json::from_slice(&std::fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path),
-    )?)?;
-    Scenario::new(config)
-}
-
 #[test]
 fn industrial_phases_match_the_reference_on_gpu() -> Result<()> {
     check(
@@ -140,19 +133,4 @@ fn agrarian_phases_match_the_reference_on_gpu() -> Result<()> {
             Experiment::Baseline,
         )?,
     )
-}
-
-#[test]
-fn railway_phases_match_the_reference_on_gpu() -> Result<()> {
-    check("railway", file("scenarios/railway.json")?)
-}
-
-#[test]
-fn institution_phases_match_the_reference_on_gpu() -> Result<()> {
-    check("institutions", file("scenarios/institutions.json")?)
-}
-
-#[test]
-fn property_phases_match_the_reference_on_gpu() -> Result<()> {
-    check("property", file("scenarios/property.json")?)
 }

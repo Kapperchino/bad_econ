@@ -143,7 +143,7 @@ impl Party {
         settled().try_for_each(|((party, stalls), assignments)| {
             party.report_unmet(markets.shared(), stalls, assignments)?;
             stalls.alarms.sound(&markets.world.hosted()?);
-            party.restock_dealers(markets.shared(), stalls)
+            party.restock_dealers(markets, trace, stalls)
         })
     }
 
@@ -350,7 +350,12 @@ impl Party {
         Assignment::introduce(&markets.world.hosted()?, &stalls.purses, &introduced)
     }
 
-    fn restock_dealers(&self, markets: MarketsRef<'_>, stalls: &Stalls) -> Result<()> {
+    fn restock_dealers(
+        &self,
+        markets: &mut Markets<'_>,
+        trace: Trace,
+        stalls: &Stalls,
+    ) -> Result<()> {
         let config = &markets.world.economy.config;
         let bids = self
             .markets
@@ -373,13 +378,22 @@ impl Party {
                 })
             })
             .collect::<Vec<_>>();
-        producer_bids::collect_together(
+        let manifests = producer_bids::collect_together(
             &markets.world.hosted()?,
             &markets.world.economy.spatial,
             &stalls.purses,
             &bids,
-            |bid| record_orders(markets, self.markets[bid.market]),
-        )
+            markets.runtime.modes.network_activity,
+            |bid| record_orders(markets.shared(), self.markets[bid.market]),
+        )?;
+        bids.iter()
+            .zip(manifests)
+            .filter_map(|(bid, manifest)| Some((self.markets[bid.market], manifest?)))
+            .try_for_each(|(market, manifest)| {
+                markets
+                    .clearing()
+                    .consign_trades(self.turn(market, trace, MatchingRound::LAST), &manifest)
+            })
     }
 }
 
@@ -398,17 +412,14 @@ fn sellers(markets: MarketsRef<'_>, market: Market) -> SellerRows {
     }
 }
 
-pub(super) fn collect_grain(markets: MarketsRef<'_>, trace: Trace) -> Result<()> {
+pub(super) fn collect_grain(markets: &mut Markets<'_>, trace: Trace) -> Result<()> {
     let grain = Market::Input(Good::Grain);
-    markets
-        .context()
-        .collect_producer_bids(MarketTurn::provision(
-            grain,
-            trace,
-            MatchingRound::FIRST,
-            Provisioning::Standard,
-        ))?;
-    record_orders(markets, grain)
+    let turn = MarketTurn::provision(grain, trace, MatchingRound::FIRST, Provisioning::Standard);
+    let manifest = markets.context().collect_producer_bids(turn)?;
+    record_orders(markets.shared(), grain)?;
+    manifest.map_or(Ok(()), |manifest| {
+        markets.clearing().consign_trades(turn, &manifest)
+    })
 }
 
 fn record_orders(markets: MarketsRef<'_>, market: Market) -> Result<()> {

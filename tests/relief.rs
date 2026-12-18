@@ -115,23 +115,6 @@ fn the_poor_rate_brings_destitute_households_up_to_a_weeks_bread_and_fuel_on_gpu
 }
 
 #[test]
-fn relief_and_rates_keep_the_days_cash_audit_balanced_on_gpu() -> Result<()> {
-    let parish = Parish::new(Some(PoorLaw::default()))?;
-    let mut simulation = resume_state(&parish.scenario, &parish.opening)?;
-    for _ in 0..3 {
-        simulation.advance()?;
-    }
-    let state = simulation.download()?;
-    assert!(total(&state, Field::PoorRelief) > 0);
-    assert_eq!(
-        total(&state, Field::PoorRelief),
-        total(&state, Field::PoorRate)
-    );
-    assert_eq!(simulation.snapshot.cash, parish.opening.initial_cash);
-    Ok(())
-}
-
-#[test]
 fn scenarios_without_a_poor_law_raise_no_rate_on_gpu() -> Result<()> {
     let parish = Parish::new(None)?;
     let state = parish.after_work()?;

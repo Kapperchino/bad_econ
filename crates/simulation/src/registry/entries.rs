@@ -13,6 +13,8 @@ use bad_econ_domain::{
     enterprise::{CommercialNetworks, EnterpriseModel},
 };
 use bad_econ_economy::{buffers::state_capacity, registry::HouseholdFormation};
+use bad_econ_enterprise::{MarketQuery, MerchantMarkets};
+use bad_econ_world::world::LedgerColumns;
 use cubecl::tile::TileTensor;
 use std::collections::BTreeSet;
 
@@ -156,7 +158,17 @@ impl EntryBatch {
                 requests
             },
         );
-        bad_econ_enterprise::enter(&mut compact, scenario, &compact_requests)?;
+        let markets = MerchantMarkets::read(
+            &mut LedgerColumns {
+                device,
+                state,
+                shape,
+            },
+            &metadata.actors,
+            scenario,
+            &MarketQuery::of(&compact, &compact_requests),
+        )?;
+        bad_econ_enterprise::enter_markets(&mut compact, scenario, &compact_requests, &markets)?;
         let before = metadata.actors.len();
         let global_actor = |index: usize| {
             selected

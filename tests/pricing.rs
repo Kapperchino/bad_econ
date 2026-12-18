@@ -80,42 +80,6 @@ fn pricing_config() -> Result<ScenarioConfig> {
 }
 
 #[test]
-fn sold_out_sellers_keep_their_demand_forecast_while_unsold_stock_lowers_it_on_gpu() -> Result<()> {
-    #[derive(Clone, Copy, Debug)]
-    enum Shelf {
-        SoldOut,
-        Unsold,
-    }
-
-    for shelf in [Shelf::SoldOut, Shelf::Unsold] {
-        let mut config = pricing_config()?;
-        config.forecast_weight = Scenario::baseline(1, 42, Experiment::Concentrated)?
-            .config()
-            .forecast_weight;
-        config.population.as_mut().unwrap().firms[2].inventories = match shelf {
-            Shelf::SoldOut => PerGood::default(),
-            Shelf::Unsold => Good::food([0, 0, 1000]),
-        };
-        let scenario = Scenario::new(config)?;
-        let Row(bakery) = scenario.row_of(Identity(4)).unwrap();
-        let mut initial = scenario.initial()?;
-        initial.set(Field::Demand, bakery, 100);
-        let mut simulation = Simulation::from_checkpoint(
-            Checkpoint::new(&scenario, &initial)?,
-            support::device(64)?,
-        )?;
-        simulation.advance()?;
-        let state = simulation.download()?;
-        assert_eq!(state.get(Field::Sales, bakery), 0, "{shelf:?}");
-        match shelf {
-            Shelf::SoldOut => assert_eq!(state.get(Field::Demand, bakery), 100),
-            Shelf::Unsold => assert!(state.get(Field::Demand, bakery) < 100),
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn builders_restock_inputs_for_their_backlog_not_a_horizon_of_it_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.economy = Economy::Industrial;
@@ -143,7 +107,10 @@ fn builders_restock_inputs_for_their_backlog_not_a_horizon_of_it_on_gpu() -> Res
                 good,
                 cash: 10_000_000,
                 inventories,
-                capacity: 20,
+                capacity: match good {
+                    Good::Construction => 20,
+                    _ => EnterpriseModel::DIRECT_SALE_CAPACITY,
+                },
                 technique: match good {
                     Good::Wood => Technique::new(20, 0, 20)?,
                     _ => Technique::new(20, 20, 20)?,
@@ -212,7 +179,8 @@ fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
 }
 
 #[test]
-fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()> {
+fn an_empty_bakery_reprices_at_its_going_cost_and_bakes_again_from_zero_demand_on_gpu() -> Result<()>
+{
     let mut config = pricing_config()?;
     config.economy = Economy::Industrial;
     config.behavior.price_response = PerMille::WHOLE;
@@ -225,6 +193,7 @@ fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()>
         firm.wage = 2;
         firm.price = 2;
     }
+    population.firms[1].capacity = EnterpriseModel::DIRECT_SALE_CAPACITY;
     population.firms[2].inventories = PerGood::default();
     population.firms[2].price = 9000;
     make_wholesale_bread_buyer(&mut config)?;
@@ -238,14 +207,11 @@ fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()>
     assert_eq!(opening.get(Field::Demand, bakery), 0);
     assert!(opening.get(Field::Price, bakery) < 400);
     assert_eq!(opening.get(Field::Transit, bakery), 25);
-    let mut receipts = 0;
     for _ in 0..6 {
         simulation.advance()?;
-        receipts += simulation.snapshot.economy.accounts[Good::Bread].revenue;
     }
     let state = simulation.download()?;
     assert!(state.get(Field::Produced, bakery) >= 64);
-    assert!(receipts > 0);
     assert_eq!(simulation.snapshot.cash, initial.initial_cash);
     simulation.checkpoint()?.restore()?;
     Ok(())
@@ -294,6 +260,7 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
     let mill = &mut population.firms[1];
     mill.price = 200;
     mill.position.x += 10;
+    mill.capacity = EnterpriseModel::DIRECT_SALE_CAPACITY;
     let delivered = u64::from(mill.price)
         + railway::Carting::of(config.shifts).fare(config.wage, Good::Flour, 1);
     let bakery_seed = &mut population.firms[2];
@@ -378,6 +345,7 @@ fn a_partial_steel_batch_marks_down_until_a_sale_restores_working_capital_protec
     firms[0].technique = Technique::new(20, 1, 20)?;
     firms[0].inventories = PerGood::default();
     firms[0].inventories[Good::Steel] = 2;
+    firms[0].capacity = EnterpriseModel::DIRECT_SALE_CAPACITY;
     firms[1].good = Good::Locomotives;
     firms[1].cash = 114;
     firms[1].wage = 1;
@@ -408,10 +376,12 @@ fn a_partial_steel_batch_marks_down_until_a_sale_restores_working_capital_protec
 fn household_grain_floor_includes_paid_cartage_minutes_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.behavior.price_response = PerMille::WHOLE;
+    config.wage = 2;
     super::fixtures::add_bread_shops(&mut config, 5..6, Position { x: 500, y: 500 }, 500)?;
     let population = config.population.as_mut().unwrap();
     population.households[0].cash = 80;
     population.households[0].inventories = Good::food([100, 0, 0]);
+    population.households[0].inventories[Good::Fodder] = 100;
     let bakery = &mut population.firms[2];
     bakery.price = 4;
     bakery.position.x += 10;

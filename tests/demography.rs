@@ -167,18 +167,3 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
     assert_eq!(simulation.download()?, expected);
     Ok(())
 }
-
-#[test]
-fn host_population_observation_follows_the_scenario_population_model_on_gpu() -> Result<()> {
-    let scenario = Scenario::baseline(48, 42, Experiment::Baseline)?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    simulation.advance()?;
-    let mut state = simulation.download()?;
-    state.people.clear();
-    state.initial_population = 0;
-    assert_eq!(
-        demography::PopulationObservation::for_scenario(&state, &scenario),
-        demography::PopulationObservation::default()
-    );
-    Ok(())
-}

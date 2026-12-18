@@ -30,7 +30,7 @@ enum Course {
 impl Course {
     fn clear(self, markets: &mut Markets<'_>, trace: Trace) -> Result<()> {
         match self {
-            Self::GrainCollection => joint::collect_grain(markets.shared(), trace),
+            Self::GrainCollection => joint::collect_grain(markets, trace),
             Self::Fair(parties) => Party::clear_all(&parties, markets, trace),
             Self::Rent => {
                 if markets.world.scenario.config().rent.is_some() {
@@ -128,7 +128,7 @@ impl ProvisionMarket {
 
     pub fn clear(self, markets: &mut Markets<'_>, trace: Trace) -> Result<()> {
         if let Market::Input(Good::Grain) = self.market {
-            joint::collect_grain(markets.shared(), trace)?;
+            joint::collect_grain(markets, trace)?;
         }
         Buyers::of(self.market).iter().try_for_each(|&side| {
             let visit = match side {

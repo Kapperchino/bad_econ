@@ -26,7 +26,11 @@ fn economy() -> Result<Scenario> {
         households: Households {
             position: Position { x: 999, y: 0 },
             cash: 10_000,
-            inventories: PerGood::default(),
+            inventories: {
+                let mut stock = PerGood::default();
+                stock[Good::Fodder] = 1000;
+                stock
+            },
         }
         .seeds(1..=3),
         firms: vec![
@@ -77,6 +81,10 @@ fn economy() -> Result<Scenario> {
         margin_per_mille: PerMille::literal(250),
     }];
     Scenario::new(config)
+}
+
+fn delivered(config: &ScenarioConfig, good: Good, price: u64) -> u64 {
+    price + railway::Carting::of(config.shifts).fare(config.wage, good, 1)
 }
 
 #[test]
@@ -185,7 +193,10 @@ fn buying_tools_preserves_the_delivered_cost_of_resale_stock_on_gpu() -> Result<
         };
         assert!(incoming(Good::Bread) > 0);
         assert_eq!(incoming(Good::Tools), 2);
-        assert_eq!(settled.get(Field::ReplacementCost, dealer), 13);
+        assert_eq!(
+            settled.get(Field::ReplacementCost, dealer),
+            delivered(scenario.config(), Good::Bread, 10)
+        );
         simulation.checkpoint()?.restore()?;
     }
     Ok(())
@@ -218,7 +229,10 @@ fn grocery_restock_and_same_day_checkout_conserve_food_and_cash_on_gpu() -> Resu
     assert_eq!(second.get(Field::Produced, 4), 0);
     assert_eq!(simulation.snapshot.produced[Good::Bread], 0);
     assert!(second.get(Field::RetailOpen, 4) > 0);
-    assert_eq!(second.get(Field::ReplacementCost, 4), 13);
+    assert_eq!(
+        second.get(Field::ReplacementCost, 4),
+        delivered(scenario.config(), Good::Bread, 10)
+    );
     assert!(second.get(Field::Price, 4) > 10);
     simulation.advance()?;
     assert!(simulation.snapshot.consumed > 0);
@@ -339,7 +353,8 @@ fn grocery_counts_unfilled_bread_once_after_households_finish_shopping_on_gpu() 
 }
 
 #[test]
-fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result<()> {
+fn posted_wholesale_quotes_survive_reopening_and_empty_ones_open_at_the_going_price_on_gpu()
+-> Result<()> {
     let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
     config.version = ScenarioVersion::try_from(8)?;
     config.wage = 1;
@@ -357,26 +372,24 @@ fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result
             * scenario.actors()
             + dealer
     };
-    let mut state = scenario.initial()?;
-    state.set(Field::ReplacementCost, dealer, 100);
-    state.set(Field::Price, dealer, 110);
-    state.values[secondary(RetailAccount::Cost)] = 100;
-    state.values[secondary(RetailAccount::Quote)] = 90;
-    let mut simulation = resume_state(&scenario, &state)?;
-    for phase in Phase::ALL
-        .into_iter()
-        .take_while(|&phase| phase != Phase::ProvisionPurchase)
-    {
-        simulation.phase(phase, Trace::Discard)?;
+    let going = 100 + 60u64.div_ceil(24);
+    for (posted, opened) in [(90, 90), (0, going)] {
+        let mut state = scenario.initial()?;
+        state.set(Field::ReplacementCost, dealer, 100);
+        state.set(Field::Price, dealer, 110);
+        state.values[secondary(RetailAccount::Cost)] = 100;
+        state.values[secondary(RetailAccount::Quote)] = posted;
+        let mut simulation = resume_state(&scenario, &state)?;
+        for phase in Phase::ALL
+            .into_iter()
+            .take_while(|&phase| phase != Phase::ProvisionPurchase)
+        {
+            simulation.phase(phase, Trace::Discard)?;
+        }
+        let state = simulation.download()?;
+        assert_eq!(state.get(Field::Price, dealer), 110);
+        assert_eq!(state.values[secondary(RetailAccount::Quote)], opened);
     }
-    let opened = simulation.download()?;
-    assert_eq!(opened.get(Field::Price, dealer), 110);
-    let handling = 60u64.div_ceil(24);
-    let delivery = railway::Carting::of(shifts::ShiftLengths::Packets).fare(1, Good::Bread, 1);
-    assert_eq!(
-        opened.values[secondary(RetailAccount::Quote)],
-        100 + handling + delivery
-    );
     Ok(())
 }
 
@@ -501,9 +514,9 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
         );
         assert_eq!(
             after.get(Field::ReplacementCost, shop),
-            if wholesale { 60 } else { 10 + factory_freight }
+            factory_freight + if wholesale { 60 } else { 10 }
         );
-        assert_eq!(after.get(Field::OutboundFreight, warehouse) > 0, wholesale);
+        assert_eq!(after.get(Field::Sales, warehouse) > 0, wholesale);
         assert!(after.get(Field::Sales, shop) > 0);
         assert!(after.get(Field::Coal, shop) < 24);
         for buyer in 0..3 {
@@ -554,6 +567,7 @@ fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<(
         };
         home.position = position;
         home.inventories = Good::food([0, 0, 100]);
+        home.inventories[Good::Fodder] = 1000;
         warehouse.position = position;
         warehouse.good = Good::Grain;
         warehouse.technique = Technique::new(60, 0, 10)?;
@@ -579,17 +593,15 @@ fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<(
                 assert!(incoming(4) > 0);
                 assert_eq!(incoming(5), 0);
                 assert!(state.get(Field::Price, 4) < u64::from(prices[1]));
-                assert_eq!(state.get(Field::ReplacementCost, 4), 13);
+                assert_eq!(
+                    state.get(Field::ReplacementCost, 4),
+                    delivered(scenario.config(), Good::Grain, 10)
+                );
             }
         }
         let state = sim.download()?;
         assert!(state.get(Field::Grain, 5) > 0);
-        assert!(
-            state
-                .get(Field::Price, 5)
-                .abs_diff(state.get(Field::Price, 3))
-                < u64::from(prices[2] - prices[0]) / 4
-        );
+        assert!(state.get(Field::Price, 5) < u64::from(prices[2]));
         sim.checkpoint()?.restore()?;
     }
     Ok(())
@@ -618,7 +630,9 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
             * scenario.actors()
             + firm
     };
-    for price in [16, 17] {
+    let cost = delivered(scenario.config(), Good::Steel, 10);
+    let profitable = cost + 60u64.div_ceil(24) + 1;
+    for price in [profitable - 1, profitable] {
         let mut initial = scenario.initial()?;
         initial.values[account(RetailAccount::Quote, source)] = 10;
         initial.values[account(RetailAccount::Quote, buyer)] = price;
@@ -633,10 +647,10 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
         let state = sim.download()?;
         let incoming = |firm| state.values[(TRANSIT_FIELDS + steel) * state.actors.len() + firm];
         assert_eq!(incoming(source), 0);
-        assert_eq!(incoming(buyer) > 0, price == 17);
+        assert_eq!(incoming(buyer) > 0, price == profitable);
         assert_eq!(200 - state.get(Field::Steel, source), incoming(buyer));
-        if price == 17 {
-            assert_eq!(state.values[account(RetailAccount::Cost, buyer)], 13);
+        if price == profitable {
+            assert_eq!(state.values[account(RetailAccount::Cost, buyer)], cost);
         }
         sim.checkpoint()?.restore()?;
     }

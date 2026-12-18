@@ -613,18 +613,13 @@ impl Assignment {
                     .map(|book| (assignment, parameters, book))
             })
             .for_each(|(assignment, parameters, book)| {
-                host.dispatch::<_, CarriageInput>(
-                    flag_carriage,
-                    Tiling::whole(ITEMS, book.trades.capacity, device.workgroup()),
-                    |_| CarriageInputLaunch {
-                        buyers: assignment.buyers.buffer_arg(),
-                        first_seller: assignment.shelves.sellers.first as u32,
-                        trades: book.trades.records().buffer_arg(),
-                        trade_count: book.trades.capacity as u32,
-                        flags: book.trades.flags().buffer_arg(),
-                        parameters: parameters.launch(),
-                    },
-                );
+                Carriage {
+                    buyers: &assignment.buyers,
+                    first_seller: assignment.shelves.sellers.first,
+                    book,
+                    parameters,
+                }
+                .flag(host)
             });
         let books = assigned
             .iter()
@@ -1151,6 +1146,30 @@ fn list_shops(mut books: Books, mut input: Config<ShopInput>, members: Members) 
         }
         input.value.shelf_flags.set(row, u32::cast_from(shown));
         input.value.stock_flags.set(row, u32::cast_from(stocked));
+    }
+}
+
+pub struct Carriage<'a> {
+    pub buyers: &'a CubeTensor,
+    pub first_seller: usize,
+    pub book: &'a TradeBook,
+    pub parameters: &'a EconomyParameters,
+}
+
+impl Carriage<'_> {
+    pub fn flag(&self, host: &EconomyHost<'_>) {
+        host.dispatch::<_, CarriageInput>(
+            flag_carriage,
+            Tiling::whole(ITEMS, self.book.trades.capacity, host.device().workgroup()),
+            |_| CarriageInputLaunch {
+                buyers: self.buyers.buffer_arg(),
+                first_seller: self.first_seller as u32,
+                trades: self.book.trades.records().buffer_arg(),
+                trade_count: self.book.trades.capacity as u32,
+                flags: self.book.trades.flags().buffer_arg(),
+                parameters: self.parameters.launch(),
+            },
+        );
     }
 }
 

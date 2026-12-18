@@ -11,6 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::parallel;
+use bad_econ_core::stream::StreamStore;
 use bad_econ_domain::{Good, Market, Phase};
 use burn_wgpu::CubeTensor;
 
@@ -139,19 +140,20 @@ impl<'a> MarketContext<'a> {
         .run(entry, count, parameters);
     }
 
-    pub(crate) fn collect_producer_bids(&self, turn: MarketTurn) -> Result<()> {
+    pub(crate) fn collect_producer_bids(&self, turn: MarketTurn) -> Result<Option<StreamStore>> {
         SellerDirectory::for_market(
             self.markets.world.economy.config.commercial_networks,
             turn.market,
             self.markets.world.economy.config.home_production,
         )
-        .map_or(Ok(()), |sellers| {
+        .map_or(Ok(None), |sellers| {
             let parameters = self.turn_parameters(turn)?;
             crate::market::producer_bids::collect(
                 &self.market_buffers().hosted(&parameters),
                 &self.markets.world.economy.spatial,
                 &parameters,
                 sellers,
+                self.markets.runtime.modes.network_activity,
             )
         })
     }

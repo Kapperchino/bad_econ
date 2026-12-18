@@ -303,19 +303,14 @@ const SCALED: [(&str, Origin); 2] = [
 ];
 
 #[test]
-fn scaled_scenario_files_match_golden_trajectories_on_gpu() -> Result<()> {
-    SCALED
-        .into_iter()
-        .try_for_each(|(name, origin)| check(name, origin, 12))
-}
-
-#[test]
-fn scaled_scenario_files_repeat_after_other_work_on_gpu() -> Result<()> {
+fn scaled_scenario_files_match_golden_trajectories_and_repeat_after_other_work_on_gpu() -> Result<()>
+{
     SCALED.into_iter().try_for_each(|(name, origin)| {
-        let first = simulate(origin, 4, Stepping::Advance)?;
+        let first = simulate(origin, 12, Stepping::Advance)?;
+        compare(name, &first)?;
         simulate(INDUSTRIAL, 4, Stepping::Advance)?;
-        let second = simulate(origin, 4, Stepping::Advance)?;
-        first_divergence(&first, &second).map_or(Ok(()), |day| {
+        let again = simulate(origin, 4, Stepping::Advance)?;
+        first_divergence(&first[..4], &again).map_or(Ok(()), |day| {
             Err(anyhow!(
                 "{name} diverged from its first run on day {}",
                 day + 1

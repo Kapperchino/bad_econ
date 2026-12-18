@@ -884,6 +884,12 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
             .context("identity capacity exhausted")?;
         bad_econ_enterprise::enter(&mut expected, &scenario, &requests)?;
         bad_econ_enterprise::transitions(&mut expected, &scenario, &requests)?;
+        expected.ground = reference
+            .world
+            .economy
+            .config
+            .towns
+            .ground_after_moves(reference.world.clock.day, &expected.actors);
         reference.replace(scenario.clone(), expected)?;
         let grown = gpu.download()?;
         assert_eq!(grown, reference.download()?, "growth {day}");

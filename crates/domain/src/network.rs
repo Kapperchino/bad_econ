@@ -18,6 +18,9 @@ const MARGIN_BINS: usize = 5;
 
 pub trait ColumnReader {
     fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>>;
+}
+
+pub trait PortfolioReader {
     fn portfolios(&mut self) -> Result<Vec<u32>>;
 }
 
@@ -35,7 +38,9 @@ impl ColumnReader for StateColumns<'_> {
     fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
         Ok(rows.map(|row| self.state.get(column, row)).collect())
     }
+}
 
+impl PortfolioReader for StateColumns<'_> {
     fn portfolios(&mut self) -> Result<Vec<u32>> {
         Ok(self.state.commercial_history.clone())
     }
@@ -181,7 +186,7 @@ struct ShelfColumns {
 
 impl Observation {
     pub fn read(
-        reader: &mut impl ColumnReader,
+        reader: &mut (impl ColumnReader + PortfolioReader),
         actors: &ActorRows,
         layout: StateLayout,
         geometry: Geometry,

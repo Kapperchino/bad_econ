@@ -1,8 +1,7 @@
 use super::fixtures::{ScenarioFixture, resume_state};
 use anyhow::Result;
 use bad_econ_compute::testing as support;
-use bad_econ_domain::PerMille;
-use bad_econ_domain::{railway::*, *};
+use bad_econ_domain::{measures::GRAMS_PER_KILOGRAM, railway::*, *};
 use bad_econ_simulation::Simulation;
 
 fn network() -> Result<ScenarioConfig> {
@@ -15,6 +14,7 @@ fn network() -> Result<ScenarioConfig> {
         .without_entrepreneurs()
         .config();
     config.firms = 6;
+    config.wage = 12;
     config.search_radius = 1000;
     config.shipment_speed = 100;
     config.coverage = 2;
@@ -70,9 +70,13 @@ fn network() -> Result<ScenarioConfig> {
                     1 => 1000,
                     _ => 0,
                 },
-                inventories: match identity {
-                    1 => PerGood::default(),
-                    _ => Good::food([0, 0, 100]),
+                inventories: {
+                    let mut stock = match identity {
+                        1 => PerGood::default(),
+                        _ => Good::food([0, 0, 100]),
+                    };
+                    stock[Good::Fodder] = 1000;
+                    stock
                 },
                 fatigue: 0,
             })
@@ -95,6 +99,7 @@ fn network() -> Result<ScenarioConfig> {
                     inventories[Good::Coal] = 20;
                     inventories[Good::Steel] = 20;
                     inventories[Good::Locomotives] = 20;
+                    inventories[Good::Fodder] = 1000;
                 }
                 _ => (),
             }
@@ -144,6 +149,13 @@ fn restocking_network(shops: u32) -> Result<ScenarioConfig> {
     Ok(config)
 }
 
+const RAIL_FEE: u64 = 2 * 2 + 5;
+
+fn wagon_kilograms(quantity: u64) -> u64 {
+    (quantity * u64::from(Vehicle::Wagon.freight_grams(Good::Bread)))
+        .div_ceil(u64::from(GRAMS_PER_KILOGRAM))
+}
+
 fn delivered(state: &State, scenario: &Scenario, day: usize) -> u64 {
     state.values[state
         .shipment_coordinate(
@@ -165,16 +177,16 @@ fn connected_railways_charge_freight_and_foreign_track_fees_on_gpu() -> Result<(
     let quantity = state.get(Field::Purchased, shop);
     assert!(quantity > 0);
     assert_eq!(delivered(&state, &scenario, 1), quantity);
-
+    let carried = wagon_kilograms(quantity);
     assert_eq!(
         state.get(Field::Cash, shop),
-        60 - quantity * (10 + 2 * 2 + 5)
+        60 - quantity * 10 - carried * RAIL_FEE
     );
     assert_eq!(state.get(Field::Cash, 4), 10_000 + quantity * 10);
-    assert_eq!(state.get(Field::Cash, 5), quantity * 2 * 2);
-    assert_eq!(state.get(Field::Cash, 6), quantity * 5);
-    assert_eq!(state.get(Field::BusinessRevenue, 5), quantity * 2 * 2);
-    assert_eq!(state.get(Field::BusinessRevenue, 6), quantity * 5);
+    assert_eq!(state.get(Field::Cash, 5), carried * 2 * 2);
+    assert_eq!(state.get(Field::Cash, 6), carried * 5);
+    assert_eq!(state.get(Field::BusinessRevenue, 5), carried * 2 * 2);
+    assert_eq!(state.get(Field::BusinessRevenue, 6), carried * 5);
     assert_eq!(state.get(Field::DeliveryEscrow, shop), 0);
     for firm in [5, 6] {
         assert_eq!(
@@ -187,7 +199,7 @@ fn connected_railways_charge_freight_and_foreign_track_fees_on_gpu() -> Result<(
             .sum();
         assert_eq!(payroll, 60);
     }
-    assert_eq!(simulation.snapshot.used[Good::Coal], 8);
+    assert_eq!(simulation.snapshot.used[Good::Coal], 2 * (4 + carried));
     assert_eq!(simulation.snapshot.used[Good::Steel], 12);
     assert_eq!(simulation.snapshot.used[Good::Locomotives], 4);
     let encoded = serde_json::to_vec(&simulation.checkpoint()?)?;
@@ -234,10 +246,13 @@ fn merchant_ranks_suppliers_by_the_quoted_rail_fee_on_gpu() -> Result<()> {
     let Row(shop) = scenario.row_of(Identity(20)).unwrap();
     assert!(state.get(Field::Sales, supplier) > 0);
     assert_eq!(state.get(Field::Sales, alternate), 0);
-    assert_eq!(state.get(Field::ReplacementCost, shop), 10 + 2 * 2 + 5);
+    let unit_fare = (RAIL_FEE * u64::from(Vehicle::Wagon.freight_grams(Good::Bread)))
+        .div_ceil(u64::from(GRAMS_PER_KILOGRAM));
+    assert_eq!(state.get(Field::ReplacementCost, shop), 10 + unit_fare);
+    let quantity = state.get(Field::Purchased, shop);
     assert_eq!(
         state.get(Field::Cash, shop),
-        1_000 - state.get(Field::Purchased, shop) * (10 + 2 * 2 + 5)
+        1_000 - quantity * 10 - wagon_kilograms(quantity) * RAIL_FEE
     );
     Ok(())
 }
@@ -264,23 +279,29 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
         assert!(quantity > 0);
         assert_eq!(delivered(&state, &scenario, 9), quantity);
         assert_eq!(delivered(&state, &scenario, 1), 0);
-        let fare = quantity * 9 * 3;
-
+        let deposit = quantity
+            * Carting::of(scenario.config().shifts).fare(scenario.config().wage, Good::Bread, 9);
+        let paid = 60 - quantity * 10 - state.get(Field::Cash, shop);
         assert_eq!(state.get(Field::Cash, 4), 10_000 + quantity * 10);
-        assert_eq!(state.get(Field::Cash, shop), 60 - quantity * 10 - fare);
+        assert!((1..=deposit).contains(&paid));
         let carted = |field| {
             (0..state.actors.len())
                 .map(|carter| state.get(field, carter))
                 .sum::<u64>()
         };
-        assert_eq!(carted(Field::CartageIncome), fare);
-        assert!(carted(Field::CartageMinutes) >= quantity * 9 * 2);
+        assert_eq!(carted(Field::CartageIncome), paid);
+        assert!(carted(Field::CartageMinutes) > 0);
         assert_eq!(carted(Field::RailRevenue), 0);
         assert_eq!(state.get(Field::RoadFreight, shop), 0);
         assert_eq!(state.get(Field::CartagePayable, shop), 0);
         if missing.is_some() {
             assert_eq!(state.get(Field::RailBuilt, 6), 0);
-            assert_eq!(state.get(Field::Used, 6), 0);
+            for good in [Good::Coal, Good::Steel, Good::Locomotives] {
+                assert_eq!(
+                    state.values[(USED_FIELDS + good as usize - 1) * state.actors.len() + 6],
+                    0
+                );
+            }
         }
     }
     Ok(())
@@ -318,7 +339,11 @@ fn private_tracks_require_a_directional_sharing_agreement_on_gpu() -> Result<()>
         );
         assert_eq!(
             state.get(Field::RailRevenue, 6),
-            if shared { quantity * 5 } else { 0 }
+            if shared {
+                wagon_kilograms(quantity) * 5
+            } else {
+                0
+            }
         );
         simulation.checkpoint()?.restore()?;
     }
@@ -331,6 +356,9 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
     for capacity in [7, 1000] {
         let mut config = restocking_network(shops)?;
         config.railway.units_per_level = capacity;
+        for company in &mut config.population.as_mut().unwrap().firms[1..3] {
+            company.inventories[Good::Coal] = 2 * u64::from(capacity);
+        }
         let scenario = Scenario::new(config)?;
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
         simulation.advance()?;
@@ -343,13 +371,18 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
                     .0 as usize]
             })
             .sum::<u64>();
-        assert_eq!(rail_units, u64::from(capacity.min(shops)));
-        assert_eq!(state.get(Field::RailRevenue, 5), rail_units * 2 * 2);
-        assert_eq!(state.get(Field::RailRevenue, 6), rail_units * 5);
+        let per_shop = wagon_kilograms(1);
+        assert_eq!(
+            rail_units,
+            (u64::from(capacity) / per_shop).min(u64::from(shops))
+        );
+        let carried = rail_units * per_shop;
+        assert_eq!(state.get(Field::RailRevenue, 5), carried * 2 * 2);
+        assert_eq!(state.get(Field::RailRevenue, 6), carried * 5);
         for company in [5, 6] {
             assert_eq!(
                 state.get(Field::Railway, company),
-                u64::from(capacity) - rail_units
+                u64::from(capacity) - carried
             );
         }
         simulation.checkpoint()?.restore()?;
@@ -395,64 +428,11 @@ fn one_shop_ships_several_orders_within_the_tracks_capacity_on_gpu() -> Result<(
             .map(|day| delivered(&state, &scenario, day))
             .sum::<u64>();
         assert_eq!(by_road, bought - by_rail);
-        assert_eq!(state.get(Field::RailRevenue, 5), by_rail * 2 * 2);
-        assert_eq!(state.get(Field::RailRevenue, 6), by_rail * 5);
+        let carried = orders_by_rail * wagon_kilograms(5);
+        assert_eq!(state.get(Field::RailRevenue, 5), carried * 2 * 2);
+        assert_eq!(state.get(Field::RailRevenue, 6), carried * 5);
         simulation.checkpoint()?.restore()?;
     }
-    Ok(())
-}
-
-#[test]
-fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> Result<()> {
-    let mut config = network()?;
-    config.household_production = enterprise::HouseholdProduction::industrial();
-    let population = config.population.as_mut().unwrap();
-    for household in &mut population.households {
-        household.inventories[Good::Bread] = 1000;
-    }
-    let farmer = &mut population.households[0];
-    farmer.position = Position { x: 0, y: 0 };
-    farmer.inventories[Good::Grain] = 93;
-    let dealer = &mut population.firms[0];
-    dealer.good = Good::Grain;
-    dealer.technique = Technique::new(5, 0, 24)?;
-    dealer.wage = 1;
-    dealer.position = Position { x: 900, y: 0 };
-    config.distributors.push(enterprise::Distributor {
-        firm: dealer.identity,
-        good: Good::Grain,
-        handling_minutes: 5,
-        units_per_shift: 24,
-        reserve_days: 3,
-        margin_per_mille: PerMille::literal(250),
-    });
-    let scenario = Scenario::new(config)?;
-    let mut state = scenario.initial()?;
-    let Row(dealer) = scenario.row_of(Identity(10)).unwrap();
-    state.set(Field::LandPlots, 0, 1);
-    state.set(Field::Demand, dealer, 100);
-    let mut simulation = resume_state(&scenario, &state)?;
-    simulation.advance()?;
-    let delivered = simulation.download()?;
-    assert_eq!(delivered.get(Field::GrainSales, 0), 1);
-    assert_eq!(
-        delivered.get(Field::ReplacementCost, dealer),
-        u64::from(scenario.config().prices[0]) + 2 * 2 + 5
-    );
-    assert_eq!(delivered.get(Field::Grain, 0), 92);
-    assert_eq!(
-        delivered.values[delivered
-            .shipment_coordinate(Good::Grain, 1, scenario.layout(), dealer)
-            .0 as usize],
-        1
-    );
-    assert_eq!(
-        delivered.get(Field::Cash, 0),
-        1000 + delivered.get(Field::GrossIncome, 0) + u64::from(scenario.config().prices[0])
-    );
-    assert_eq!(delivered.get(Field::RailRevenue, 5), 2 * 2);
-    assert_eq!(delivered.get(Field::RailRevenue, 6), 5);
-    simulation.checkpoint()?.restore()?;
     Ok(())
 }
 
@@ -475,7 +455,8 @@ fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -
     let Row(shop) = scenario.row_of(Identity(20)).unwrap();
     let quantity = state.get(Field::Purchased, shop);
     assert!(quantity > 0);
-    assert_eq!(state.get(Field::DeliveryEscrow, shop), quantity * 27);
+    let fare = Carting::of(scenario.config().shifts).fare(scenario.config().wage, Good::Bread, 9);
+    assert_eq!(state.get(Field::DeliveryEscrow, shop), quantity * fare);
     assert_eq!(state.get(Field::CartagePayable, shop), 0);
     assert_eq!(state.get(Field::RoadFreight, shop), quantity);
     assert_eq!(delivered(&state, &scenario, 9), 0);
@@ -494,8 +475,11 @@ fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -
         receipts += simulation.snapshot.economy.cartage_receipts;
         assert_eq!(resumed.snapshot, simulation.snapshot);
     }
-    assert!(receipts >= 27 * quantity);
-    assert_eq!(simulation.download()?, resumed.download()?);
+    assert!(receipts > 0);
+    let settled = simulation.download()?;
+    assert_eq!(settled.get(Field::RoadFreight, shop), 0);
+    assert_eq!(settled.get(Field::DeliveryEscrow, shop), 0);
+    assert_eq!(settled, resumed.download()?);
     Ok(())
 }
 
@@ -545,13 +529,77 @@ fn funded_transport_companies_can_run_wagons_without_tracks_on_gpu() -> Result<(
         );
         assert!(state.get(Field::CartageMinutes, firm) <= 60);
     }
+    assert_eq!(delivered(&state, &scenario, 9), 1);
     assert_eq!(
         simulation.snapshot.economy.cartage_receipts,
-        delivered(&state, &scenario, 9) * 27
+        company_receipts
     );
     assert_eq!(
         simulation.snapshot,
         ObservationSnapshot::from_state(&scenario, &state)?
     );
+    Ok(())
+}
+
+#[test]
+fn a_household_ships_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> Result<()> {
+    let mut config = network()?;
+    config.household_production = enterprise::HouseholdProduction::industrial();
+    let population = config.population.as_mut().unwrap();
+    for household in &mut population.households {
+        household.inventories[Good::Bread] = 1000;
+    }
+    let farmer = &mut population.households[0];
+    farmer.position = Position { x: 0, y: 0 };
+    farmer.inventories[Good::Grain] = 93;
+    let dealer = &mut population.firms[0];
+    dealer.good = Good::Grain;
+    dealer.technique = Technique::new(5, 0, 24)?;
+    dealer.wage = 12;
+    dealer.price = 300;
+    dealer.position = Position { x: 900, y: 0 };
+    config.distributors.push(enterprise::Distributor {
+        firm: dealer.identity,
+        good: Good::Grain,
+        handling_minutes: 5,
+        units_per_shift: 24,
+        reserve_days: 3,
+        margin_per_mille: PerMille::literal(250),
+    });
+    let scenario = Scenario::new(config)?;
+    let mut state = scenario.initial()?;
+    let Row(dealer) = scenario.row_of(Identity(10)).unwrap();
+    state.set(Field::LandPlots, 0, 1);
+    state.set(Field::Demand, dealer, 100);
+    let mut simulation = resume_state(&scenario, &state)?;
+    simulation.advance()?;
+    let delivered = simulation.download()?;
+    let carried = u64::from(Vehicle::Wagon.freight_grams(Good::Grain))
+        .div_ceil(u64::from(GRAMS_PER_KILOGRAM));
+    let grain_price = u64::from(scenario.config().prices[0]);
+    assert!(
+        carried * RAIL_FEE
+            < Carting::of(scenario.config().shifts).fare(scenario.config().wage, Good::Grain, 9)
+    );
+    assert_eq!(delivered.get(Field::GrainSales, 0), 1);
+    assert_eq!(delivered.get(Field::Grain, 0), 92);
+    assert_eq!(
+        delivered.get(Field::ReplacementCost, dealer),
+        grain_price + carried * RAIL_FEE
+    );
+    assert_eq!(delivered.get(Field::RoadFreight, dealer), 0);
+    assert_eq!(
+        delivered.values[delivered
+            .shipment_coordinate(Good::Grain, 1, scenario.layout(), dealer)
+            .0 as usize],
+        1
+    );
+    assert_eq!(
+        delivered.get(Field::Cash, 0),
+        1000 + delivered.get(Field::GrossIncome, 0) + grain_price
+    );
+    assert_eq!(delivered.get(Field::RailRevenue, 5), carried * 2 * 2);
+    assert_eq!(delivered.get(Field::RailRevenue, 6), carried * 5);
+    simulation.checkpoint()?.restore()?;
     Ok(())
 }

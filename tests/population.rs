@@ -158,12 +158,8 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
 }
 
 #[test]
-fn worker_cohorts_settle_multiple_shifts_and_replay_on_gpu() -> Result<()> {
-    worker_shifts(None)
-}
-
-#[test]
-fn negotiated_cohort_shifts_pay_each_hire_on_gpu() -> Result<()> {
+fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Result<()> {
+    worker_shifts(None)?;
     worker_shifts(Some(bargaining::BargainingPolicy {
         legal_minimum: 1,
         quantum: 1,
@@ -450,28 +446,6 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
     assert!(state.get(Field::InvestmentFirm, founder) > 0);
     assert_eq!(state.people.len(), initial.people.len());
     sim.checkpoint()?.restore()?;
-    Ok(())
-}
-
-#[test]
-fn runtime_shop_discovery_and_regular_bakeries_survive_checkpoints_on_gpu() -> Result<()> {
-    use bad_econ_simulation::Simulation;
-
-    let device = support::device(64)?;
-    let scenario = scenario()?;
-    let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-    assert_eq!(simulation.shop_discovery(), ShopDiscovery::COMPLETE);
-    let discovery = ShopDiscovery::try_from(250)?;
-    simulation.set_shop_discovery(discovery);
-    simulation.advance()?;
-    let mut state = simulation.download()?;
-    assert_eq!(state.shop_discovery, discovery);
-    let rows = state.actors.len();
-    state.set(Field::BreadShop, 0, rows as u64);
-    let checkpoint = Checkpoint::new(&scenario, &state)?;
-    let mut restored = Simulation::from_checkpoint(checkpoint, device)?;
-    assert_eq!(restored.shop_discovery(), discovery);
-    assert_eq!(restored.download()?, state);
     Ok(())
 }
 

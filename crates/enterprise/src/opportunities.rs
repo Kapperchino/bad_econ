@@ -1,6 +1,6 @@
 use super::ENTRY_CAPITAL;
 use crate::companies::CompanyHoldings;
-use crate::placement::MerchantMarket;
+use crate::placement::{MerchantMarket, MerchantMarkets};
 use anyhow::{Context, anyhow};
 use bad_econ_agents::production::farming::{CropCalendar, harvested_crop};
 use bad_econ_compute::storage::codes::good_word;
@@ -55,10 +55,11 @@ impl EntryPlan {
     pub fn new(
         state: &State,
         scenario: &Scenario,
+        markets: &MerchantMarkets,
         owner: usize,
         request: RequestWord,
     ) -> anyhow::Result<Self> {
-        let sourced = |model| Self::sourced(state, scenario, owner, request, model);
+        let sourced = |model| Self::sourced(state, scenario, markets, owner, request, model);
         match request.kind() {
             Some(RequestKind::Produce) => Self::producing(state, scenario, owner, request),
             Some(RequestKind::ProducerEntry) => sourced(EnterpriseModel::Producer),
@@ -105,6 +106,7 @@ impl EntryPlan {
     fn sourced(
         state: &State,
         scenario: &Scenario,
+        markets: &MerchantMarkets,
         owner: usize,
         request: RequestWord,
         model: EnterpriseModel,
@@ -154,10 +156,10 @@ impl EntryPlan {
                 }
             }
         };
-        let market = MerchantMarket::new(state, scenario, good, model);
+        let market = MerchantMarket::new(markets, scenario, good, model);
         let position = match model {
             EnterpriseModel::Producer => actor.position,
-            EnterpriseModel::Distributor => market.site(source),
+            EnterpriseModel::Distributor => market.site(actor.position),
             EnterpriseModel::Store => state.actors.at(owner).position,
         };
         let margin = market.going_margin(

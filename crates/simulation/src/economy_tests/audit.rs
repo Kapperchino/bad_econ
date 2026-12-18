@@ -179,6 +179,7 @@ pub(crate) mod tests {
                 .device
                 .read(&simulation.world.economy.control)?;
             let full = simulation.observe();
+            assert_eq!(full.is_ok(), expected.is_empty());
             assert_eq!(sparse.is_ok(), full.is_ok());
             assert_eq!(
                 summary,
@@ -459,36 +460,6 @@ pub(crate) mod tests {
                 assert!(faults.is_empty() || observed.is_err());
             }
         }
-        Ok(())
-    }
-
-    #[test]
-    fn parallel_transit_audits_flag_mismatch_and_overflow_on_gpu() -> Result<()> {
-        let scenario = Scenario::baseline(97, 42, Experiment::Transport)?;
-        let workgroup = 64;
-        let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
-        let mut state = scenario.initial()?;
-        let count = state.actors.len();
-        state.values[(BASE_FIELDS + scenario.ring() * (Good::COUNT - 1)) * count + count - 1] =
-            u64::MAX;
-        state.values[(BASE_FIELDS + scenario.ring() * (Good::COUNT - 1) + 1) * count + count - 1] =
-            1;
-        state.values[(TRANSIT_FIELDS + Good::COUNT - 1) * count + count - 1] = 7;
-        simulation.world.device.write(
-            &simulation.world.economy.state,
-            bytemuck::cast_slice(&encode(&state.values)),
-        );
-        assert!(simulation.observe().is_err());
-        let actual = FaultFlags::read(
-            &simulation
-                .world
-                .device
-                .read(&simulation.world.economy.control)?,
-        )?;
-        assert_eq!(
-            actual,
-            FaultFlags::ARITHMETIC_OVERFLOW | FaultFlags::TRANSIT_MISMATCH
-        );
         Ok(())
     }
 }

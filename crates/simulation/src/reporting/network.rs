@@ -2,7 +2,9 @@ use crate::{Simulation, World};
 use anyhow::Result;
 use bad_econ_compute::gpu::device::WordRange;
 use bad_econ_domain::ColumnIndex;
-use bad_econ_domain::network::{ColumnReader, Geometry, NetworkProbe, NetworkSample, Observation};
+use bad_econ_domain::network::{
+    ColumnReader, Geometry, NetworkProbe, NetworkSample, Observation, PortfolioReader,
+};
 use bad_econ_domain::railway::Carting;
 use bad_econ_economy::recovery::CopyDirection;
 use bad_econ_world::service::{Service, quote_word};
@@ -16,7 +18,9 @@ impl ColumnReader for DeviceColumns<'_> {
     fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
         self.world.read_column(column, rows)
     }
+}
 
+impl PortfolioReader for DeviceColumns<'_> {
     fn portfolios(&mut self) -> Result<Vec<u32>> {
         self.world
             .economy

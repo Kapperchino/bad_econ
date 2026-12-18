@@ -70,6 +70,7 @@ mod tests {
             &simulation.world.economy.spatial,
             &parameters,
             SellerDirectory::Firms,
+            bad_econ_economy::transport::NetworkActivity::Dormant,
         )?;
         simulation.world.faults().check()?;
         let closing = simulation.download()?;

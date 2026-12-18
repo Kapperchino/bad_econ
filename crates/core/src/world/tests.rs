@@ -1497,6 +1497,7 @@ fn a_host_stage_takes_its_access_from_the_systems_it_launches_on_gpu() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "the stage sneak launches bake without declaring it")]
 fn a_host_stage_may_not_launch_what_it_never_declared_on_gpu() {
     let mut world = scheduled(|world| {

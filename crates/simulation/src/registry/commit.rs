@@ -201,6 +201,13 @@ impl<'a> EnterpriseCommit<'a> {
         }
         bad_econ_enterprise::enter(&mut state, &self.simulation.world.scenario, &requests)?;
         bad_econ_enterprise::transitions(&mut state, &self.simulation.world.scenario, &requests)?;
+        state.ground = self
+            .simulation
+            .world
+            .economy
+            .config
+            .towns
+            .ground_after_moves(self.simulation.world.clock.day, &state.actors);
         let timings = self.simulation.timings.clone();
         let readback = self.simulation.readback_bytes();
         self.simulation

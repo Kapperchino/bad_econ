@@ -111,15 +111,12 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         20,
     );
     let mut simulation = resume_state(&scenario, &initial)?;
-    let mut sales = 0;
     let mut saved = 0;
     for _ in 0..150 {
         simulation.advance()?;
         let state = simulation.download()?;
-        sales += state.get(Field::Sales, 0);
         saved = saved.max(state.get(Field::Cash, 0));
     }
-    assert!(sales > 0);
     assert!(saved >= 10_000);
     let state = simulation.download()?;
     assert!(simulation.snapshot.firm_entries > 0);

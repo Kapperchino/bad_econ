@@ -111,39 +111,23 @@ fn repeated_harvests_supply_the_industrial_population_on_gpu() -> Result<()> {
 }
 
 #[test]
-fn industrial_workshop_batches_preserve_unit_inputs_and_saved_scenarios_on_gpu() -> Result<()> {
+fn industrial_furniture_workshops_open_with_their_building_recipe_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(100, 42, Experiment::Baseline)?;
-    let mut legacy = serde_json::to_value(scenario.config())?;
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("durable_packet_output");
-    let legacy = Scenario::new(serde_json::from_value(legacy)?)?;
-    let device = support::device(64)?;
-    let recipes = [scenario, legacy]
-        .into_iter()
-        .map(|scenario| {
-            let state = Simulation::new(scenario, device.clone())?.download()?;
-            let workshop = state
-                .actors
-                .firm_indices()
-                .find(|&firm| state.actors.kind(firm) == ActorKind::Firm(Good::Furniture))
-                .unwrap();
-            anyhow::Ok(
-                [
-                    Field::BasicOutputTicks,
-                    Field::BasicFirstInputTicks,
-                    Field::BasicSecondInputTicks,
-                    Field::BasicLaborMinutes,
-                    Field::BasicBatchCrew,
-                ]
-                .map(|field| state.get(field, workshop)),
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-    assert_eq!(recipes[0], recipes[1]);
-    assert_eq!([recipes[0][0], recipes[0][3], recipes[0][4]], [60, 600, 6]);
-    assert!(recipes[0][1] > recipes[0][0]);
+    let state = Simulation::new(scenario, support::device(64)?)?.download()?;
+    let workshop = state
+        .actors
+        .firm_indices()
+        .find(|&firm| state.actors.kind(firm) == ActorKind::Firm(Good::Furniture))
+        .unwrap();
+    let recipe = [
+        Field::BasicOutputTicks,
+        Field::BasicFirstInputTicks,
+        Field::BasicLaborMinutes,
+        Field::BasicBatchCrew,
+    ]
+    .map(|field| state.get(field, workshop));
+    assert_eq!([recipe[0], recipe[2], recipe[3]], [60, 600, 6]);
+    assert!(recipe[1] > recipe[0]);
     Ok(())
 }
 

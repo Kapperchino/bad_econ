@@ -241,7 +241,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
                     stock[Good::Coal] = 100_000;
                     stock
                 },
-                capacity: 1,
+                capacity: enterprise::EnterpriseModel::DIRECT_SALE_CAPACITY,
                 technique: Technique::new(20, 0, 1)?,
                 wage: 1,
                 price: 1,
@@ -289,8 +289,8 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     let count = state.actors.len();
     let fuel_used = |firm| state.values[(USED_FIELDS + Good::Coal as usize - 1) * count + firm];
     assert!(
-        fuel_used(86) > 0,
-        "the unfueled mill must purchase coal and run on steam"
+        state.get(Field::Coal, 86) > 0,
+        "the unfueled mill must buy coal for steam"
     );
     let rated = [2_000, 2_000, 10_000, 24_000, 22_400, 32_000];
     for (i, kg) in rated.into_iter().enumerate() {

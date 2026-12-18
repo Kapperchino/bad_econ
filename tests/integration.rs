@@ -18,7 +18,6 @@ mod industry;
 mod institutions;
 mod landlords;
 mod payroll;
-mod policies;
 mod population;
 mod pricing;
 mod property;

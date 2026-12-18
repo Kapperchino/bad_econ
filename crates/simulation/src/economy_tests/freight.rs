@@ -310,7 +310,7 @@ pub(crate) mod tests {
                 Self::Repeated | Self::ManyNodes | Self::Property => 200,
                 Self::Long => 20,
             };
-            config.wage = 100;
+            config.wage = 1000;
             if matches!(self, Self::Repeated | Self::ManyNodes | Self::Property) {
                 config.railway.segments[0].to = Position { x: 400, y: 400 };
                 config.railway.segments[1].company = config.railway.companies[0].firm;
@@ -724,30 +724,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn road_candidates_between_stations_walk_no_rail_regions_on_gpu() -> Result<()> {
-        let fixture = FitFixture::new(FitRoute::Short, 64, 1)?;
-        assert_eq!(fixture.walk_candidate(0)?, [0, 2, 2 * 2 + 5, 0b11]);
-        assert_eq!(fixture.walk_candidate(1)?, [u32::MAX, 0, 0, 0]);
-        Ok(())
-    }
-
-    #[test]
-    fn rail_routes_charge_every_region_they_occupy_on_gpu() -> Result<()> {
+    fn rail_walks_charge_every_region_and_owner_while_road_walks_none_on_gpu() -> Result<()> {
         let within = FitFixture::new(FitRoute::Short, 64, 1)?;
         assert_eq!(within.walk_candidate(0)?, [0, 2, 2 * 2 + 5, 0b11]);
+        assert_eq!(within.walk_candidate(1)?, [u32::MAX, 0, 0, 0]);
         let across = FitFixture::new(FitRoute::Boundary, 64, 1)?;
         assert_eq!(across.walk_candidate(0)?, [0, 3, 3 * 2 + 2 * 5, 0b11]);
-        Ok(())
-    }
-
-    #[test]
-    fn rail_routes_charge_both_owners_where_track_changes_hands_inside_a_region_on_gpu()
-    -> Result<()> {
-        let walk = FitFixture::new(FitRoute::Short, 64, 1)?.walk_candidate(0)?;
-        assert_eq!(walk[0], 0);
-        assert_eq!(walk[3], 0b11);
-        assert_eq!(walk[1], 2);
-        assert_eq!(walk[2], walk[1] * 2 + 5);
         Ok(())
     }
 
@@ -980,11 +962,11 @@ pub(crate) mod tests {
             }
         }
 
-        fn budget(self) -> u64 {
+        fn budget(self, charge: u64) -> u64 {
             match self {
-                Self::CashConstrained => 7 * ROUTE_FEE,
-                Self::Cascading => ROUTE_FEE,
-                _ => 10_000,
+                Self::CashConstrained => 7 * charge,
+                Self::Cascading => charge,
+                _ => 1000 * charge,
             }
         }
 
@@ -1008,6 +990,8 @@ pub(crate) mod tests {
         state: bad_econ_domain::State,
         parameters: EconomyParameters,
         good: Good,
+        wagon: u64,
+        road: u64,
         seller: usize,
         buyers: usize,
         shipments: usize,
@@ -1016,13 +1000,29 @@ pub(crate) mod tests {
         delivered_buyers: Vec<usize>,
     }
 
+    const FREIGHT_WAGE: u32 = 20;
+
+    fn wagon_kilograms(good: Good) -> u64 {
+        u64::from(bad_econ_domain::Vehicle::Wagon.freight_grams(good)).div_ceil(1000)
+    }
+
+    fn shipped(source: Seller) -> Good {
+        match source {
+            Seller::Firm(good) => good,
+            Seller::Household => Good::Bread,
+        }
+    }
+
     impl FreightFixture {
         fn new(source: Seller, load: FreightLoad, buyers: usize, workgroup: u32) -> Result<Self> {
             use bad_econ_domain::Market;
             use bad_econ_domain::{HouseholdSeed, Position, ScenarioConfig};
             let mut config: ScenarioConfig =
                 serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
-            config.railway.units_per_level = load.capacity().max(1) as u32;
+            let wagon = wagon_kilograms(shipped(source));
+            let room = load.capacity() * wagon;
+            config.railway.units_per_level = room.max(1) as u32;
+            config.wage = FREIGHT_WAGE;
             let population = config.population.as_mut().unwrap();
             let template = population.households[0].clone();
             population
@@ -1057,6 +1057,9 @@ pub(crate) mod tests {
                 Seller::Household => buyers - 1,
             };
             let shipments = buyers.min(seller);
+            let charge = wagon * ROUTE_FEE;
+            let road =
+                bad_econ_domain::railway::Carting::of(config.shifts).fare(FREIGHT_WAGE, good, 9);
             let scenario = Scenario::new(config)?;
             let device = bad_econ_compute::testing::device(workgroup)?;
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
@@ -1077,10 +1080,10 @@ pub(crate) mod tests {
                 (2 * capacity) as u64,
             )?;
             let mut state = scenario.initial()?;
-            state.set(Field::Cash, seller, load.budget());
+            state.set(Field::Cash, seller, load.budget(charge));
             if let FreightLoad::Cascading = load {
-                state.set(Field::Cash, seller + 3, load.budget());
-                state.set(Field::Cash, seller + 4, load.budget());
+                state.set(Field::Cash, seller + 3, load.budget(charge));
+                state.set(Field::Cash, seller + 4, load.budget(charge));
             }
             let count = state.actors.len();
             let mut actors = device.read(&simulation.world.economy.actors)?;
@@ -1090,12 +1093,12 @@ pub(crate) mod tests {
             for firm in [buyers + 1, buyers + 2] {
                 state.set(Field::RailBuilt, firm, 1);
                 state.set(Field::RailOperating, firm, 1);
-                state.set(Field::Railway, firm, load.capacity());
+                state.set(Field::Railway, firm, room);
             }
             for region in 0..scenario.rail_geography().regions.len() {
                 for (field, amount) in [
                     (RailCapacityField::Level, 1),
-                    (RailCapacityField::Available, load.capacity()),
+                    (RailCapacityField::Available, room),
                 ] {
                     let coordinate = scenario
                         .rail_geography()
@@ -1134,7 +1137,7 @@ pub(crate) mod tests {
                 _ => accepted
                     .iter()
                     .copied()
-                    .take((load.capacity() as usize).min((load.budget() / ROUTE_FEE) as usize))
+                    .take((load.capacity() as usize).min((load.budget(charge) / charge) as usize))
                     .collect(),
             };
             for buyer in 0..shipments {
@@ -1142,7 +1145,7 @@ pub(crate) mod tests {
                 let amount = u64::from(load.accepts(buyer));
                 state.values[delivery.0 as usize] = amount;
                 state.set(Field::RoadFreight, buyer, amount);
-                state.set(Field::CartagePayable, buyer, amount * 27);
+                state.set(Field::CartagePayable, buyer, amount * road);
             }
             for (order, &buyer) in accepted.iter().enumerate() {
                 let sender = load.sender(buyer, seller);
@@ -1207,6 +1210,8 @@ pub(crate) mod tests {
                 state,
                 parameters,
                 good,
+                wagon,
+                road,
                 seller,
                 buyers,
                 shipments,
@@ -1247,6 +1252,8 @@ pub(crate) mod tests {
             state,
             parameters,
             good,
+            wagon,
+            road,
             seller,
             buyers,
             shipments,
@@ -1452,20 +1459,19 @@ pub(crate) mod tests {
                     .iter()
                     .filter(|&&buyer| load.sender(buyer, seller) == seller)
                     .count() as u64
+                    * wagon
                     * ROUTE_FEE
         );
+        let carried = delivered as u64 * wagon;
         assert_eq!(
             actual.get(Field::RailRevenue, buyers + 1),
-            delivered as u64 * ROUTE_RECORDS * 2
+            carried * ROUTE_RECORDS * 2
         );
-        assert_eq!(
-            actual.get(Field::RailRevenue, buyers + 2),
-            delivered as u64 * 5
-        );
+        assert_eq!(actual.get(Field::RailRevenue, buyers + 2), carried * 5);
         for firm in [buyers + 1, buyers + 2] {
             assert_eq!(
                 actual.get(Field::Railway, firm),
-                load.capacity() - delivered as u64
+                load.capacity() * wagon - carried
             );
         }
         for buyer in 0..shipments {
@@ -1482,7 +1488,7 @@ pub(crate) mod tests {
             let animal = actual.cartage_coordinate(good, 9, scenario.layout(), buyer);
             let waiting = u64::from(load.accepts(buyer) && !delivered_buyers.contains(&buyer));
             assert_eq!(actual.get(Field::RoadFreight, buyer), waiting);
-            assert_eq!(actual.get(Field::CartagePayable, buyer), waiting * 27);
+            assert_eq!(actual.get(Field::CartagePayable, buyer), waiting * road);
             assert_eq!(actual.values[animal.0 as usize], waiting);
         }
         device.read(&simulation.world.economy.state)
@@ -1490,9 +1496,9 @@ pub(crate) mod tests {
 
     #[test]
     fn rail_returns_the_unused_road_fare_a_household_reserved_on_gpu() -> Result<()> {
-        const ROAD_FARE: u64 = 27;
         let fixture =
             FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Available, 8, 64)?;
+        let road_fare = fixture.road;
         let device = &fixture.device;
         let world = &fixture.simulation.world;
         let kind = bad_econ_economy::layout::ActorLayout::KIND * fixture.count;
@@ -1502,7 +1508,7 @@ pub(crate) mod tests {
         let mut reserved = fixture.state.clone();
         for &buyer in &fixture.accepted {
             reserved.set(Field::CartagePayable, buyer, 0);
-            reserved.set(Field::DeliveryEscrow, buyer, ROAD_FARE);
+            reserved.set(Field::DeliveryEscrow, buyer, road_fare);
         }
         world.write_state(&reserved.values);
         for stage in [
@@ -1535,7 +1541,7 @@ pub(crate) mod tests {
             assert_eq!(settled.get(Field::CartagePayable, buyer), 0);
             assert_eq!(
                 settled.get(Field::Cash, buyer),
-                reserved.get(Field::Cash, buyer) + ROAD_FARE - ROUTE_FEE
+                reserved.get(Field::Cash, buyer) + road_fare - fixture.wagon * ROUTE_FEE
             );
         }
         assert_eq!(
@@ -1637,7 +1643,7 @@ pub(crate) mod tests {
         ] {
             for (source, workgroup) in [
                 (Seller::Firm(Good::Bread), 32),
-                (Seller::Firm(Good::Steel), 64),
+                (Seller::Firm(Good::Tools), 64),
                 (Seller::Household, 256),
             ] {
                 assert_eq!(
@@ -2046,6 +2052,7 @@ pub(crate) mod tests {
             ClaimContention::Absent => 100_000,
             ClaimContention::Present => 12,
         };
+        config.wage = FREIGHT_WAGE;
         config.entrepreneurship.interested_per_mille = bad_econ_domain::PerMille::ZERO;
         let population = config
             .population

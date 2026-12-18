@@ -3,12 +3,40 @@ use super::clock::Clock;
 use super::faults::FaultControl;
 use super::host::EconomyHost;
 use super::recovery::Recovery;
+use super::shape::LedgerShape;
 use bad_econ_compute::{
     Device,
     storage::layout::{TICK_WORDS, decode},
 };
-use bad_econ_domain::{ColumnIndex, Scenario, ShopDiscovery, State};
+use bad_econ_domain::{ColumnIndex, Scenario, ShopDiscovery, State, network::ColumnReader};
+use burn_wgpu::CubeTensor;
 use std::ops::Range;
+
+pub struct LedgerColumns<'a> {
+    pub device: &'a Device,
+    pub state: &'a CubeTensor,
+    pub shape: LedgerShape,
+}
+
+impl ColumnReader for LedgerColumns<'_> {
+    fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> anyhow::Result<Vec<u64>> {
+        let held = self.shape.held(column, rows.clone());
+        let stored = self
+            .shape
+            .cell(column, held.start)
+            .filter(|_| !held.is_empty())
+            .map(|cell| {
+                self.device
+                    .read_range(self.state, cell * TICK_WORDS, held.len() * TICK_WORDS)
+                    .map(|words| decode(&words))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(std::iter::repeat_n(0, rows.len() - stored.len())
+            .chain(stored)
+            .collect())
+    }
+}
 
 pub struct World {
     pub scenario: Scenario,
@@ -29,26 +57,12 @@ impl World {
         column: impl Into<ColumnIndex>,
         rows: Range<usize>,
     ) -> anyhow::Result<Vec<u64>> {
-        let column = column.into();
-        let shape = self.economy.config.shape();
-        let held = shape.held(column, rows.clone());
-        let stored = shape
-            .cell(column, held.start)
-            .filter(|_| !held.is_empty())
-            .map(|cell| {
-                self.device
-                    .read_range(
-                        &self.economy.state,
-                        cell * TICK_WORDS,
-                        held.len() * TICK_WORDS,
-                    )
-                    .map(|words| decode(&words))
-            })
-            .transpose()?
-            .unwrap_or_default();
-        Ok(std::iter::repeat_n(0, rows.len() - stored.len())
-            .chain(stored)
-            .collect())
+        LedgerColumns {
+            device: &self.device,
+            state: &self.economy.state,
+            shape: self.economy.config.shape(),
+        }
+        .column(column.into(), rows)
     }
 
     #[cfg(any(test, feature = "testing"))]

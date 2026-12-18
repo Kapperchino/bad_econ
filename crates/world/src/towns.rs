@@ -19,6 +19,21 @@ const DISTRICT_REACHES: [u32; 2] = [4 * WALK, 16 * WALK];
 const REMAP_DAYS: u64 = 30;
 const NEAREST_ROUNDS: usize = 8;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Survey {
+    Kept,
+    Remapped,
+}
+
+impl Survey {
+    fn on(day: u64) -> Self {
+        match (day, day % REMAP_DAYS) {
+            (1.., 0) => Self::Remapped,
+            _ => Self::Kept,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Place {
     x: u32,
@@ -407,9 +422,16 @@ impl TownIndex {
     }
 
     pub fn after_moves(&self, device: &Device, day: u64, rows: &ActorRows) -> Self {
-        match (day, day % REMAP_DAYS) {
-            (1.., 0) => Self::new(device, TownMap::new(self.map.map_size, rows)),
-            _ => self.clone(),
+        match Survey::on(day) {
+            Survey::Remapped => Self::new(device, TownMap::new(self.map.map_size, rows)),
+            Survey::Kept => self.clone(),
+        }
+    }
+
+    pub fn ground_after_moves(&self, day: u64, rows: &ActorRows) -> Vec<OccupiedGround> {
+        match Survey::on(day) {
+            Survey::Remapped => TownMap::new(self.map.map_size, rows).occupied,
+            Survey::Kept => self.map.occupied.clone(),
         }
     }
 }

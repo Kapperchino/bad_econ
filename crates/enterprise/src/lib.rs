@@ -21,7 +21,8 @@ mod shares;
 pub mod succession;
 pub mod transitions;
 
-pub use formation::{enter, form_households};
+pub use formation::{enter, enter_markets, form_households};
+pub use placement::{MarketQuery, MerchantMarkets};
 pub use succession::LivingHouseholds;
 pub use transitions::{transitions, transitions_in_rows};
 

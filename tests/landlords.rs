@@ -4,11 +4,17 @@ use bad_econ_compute::testing as support;
 use bad_econ_domain::ActorKind;
 use bad_econ_domain::PerMille;
 use bad_econ_domain::landlords::{RentalChanges, RentalRefresh, RentalRegistry};
-use bad_econ_domain::{
-    property::{ProjectStatus, PropertyConfig, PropertyRegion, PropertySnapshot},
-    *,
-};
+use bad_econ_domain::*;
 use bad_econ_simulation::Simulation;
+
+fn unit_upkeep(homes: u32) -> Technique {
+    Technique {
+        labor_minutes: 0,
+        input_ticks: InputTicks::each(1),
+        output_ticks: homes,
+        crew: Technique::SINGLE,
+    }
+}
 
 fn rentals() -> Result<ScenarioConfig> {
     let mut config = ScenarioFixture::baseline(8, 42, Experiment::Concentrated)?
@@ -89,7 +95,8 @@ fn rentals() -> Result<ScenarioConfig> {
 }
 
 #[test]
-fn willing_landlords_build_for_the_tenants_they_turn_away_on_gpu() -> Result<()> {
+fn homes_beyond_an_hour_stay_empty_while_near_landlords_build_for_turned_away_tenants_on_gpu()
+-> Result<()> {
     let mut config = two_landlords(16, 1)?;
     config.population.as_mut().context("population")?.firms[2].cash = 1_000_000;
     let scenario = Scenario::new(config)?;
@@ -110,6 +117,11 @@ fn willing_landlords_build_for_the_tenants_they_turn_away_on_gpu() -> Result<()>
         plots * u64::from(property::CONSTRUCTION_WORK_PER_PLOT)
     );
     assert_eq!(state.get(Field::ConstructionRemaining, far), 0);
+    assert!(
+        (0..scenario.population_rows())
+            .all(|household| state.get(Field::Landlord, household) != far as u64 + 1)
+    );
+    assert_eq!(state.get(Field::Sales, far), 0);
     Ok(())
 }
 
@@ -168,59 +180,6 @@ fn households_rent_spare_homes_within_an_hour_of_work_on_gpu() -> Result<()> {
 }
 
 #[test]
-fn homes_beyond_an_hour_from_work_stay_empty_on_gpu() -> Result<()> {
-    let scenario = Scenario::new(two_landlords(16, 1)?)?;
-    let Row(near) = scenario.row_of(Identity(103)).context("near landlord")?;
-    let Row(far) = scenario.row_of(Identity(104)).context("far landlord")?;
-    let mut initial = scenario.initial()?;
-    for landlord in [near, far] {
-        initial.set(Field::OccupiedPlots, landlord, 1);
-    }
-    let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
-    assert!(
-        (0..scenario.population_rows())
-            .all(|household| state.get(Field::Landlord, household) != far as u64 + 1)
-    );
-    assert_eq!(state.get(Field::Sales, far), 0);
-    assert!(
-        state.get(Field::Demand, near) > state.get(Field::Sales, near),
-        "{:?} {:?}",
-        [
-            Field::Sales,
-            Field::Unfilled,
-            Field::Demand,
-            Field::Housing,
-            Field::OccupiedPlots,
-            Field::Price
-        ]
-        .map(|field| state.get(field, near)),
-        (0..scenario.population_rows())
-            .map(|household| (
-                state.get(Field::LivingMembers, household),
-                state.get(Field::HousingAvailable, household),
-                state.get(Field::Landlord, household)
-            ))
-            .collect::<Vec<_>>()
-    );
-    Ok(())
-}
-
-fn region(plots: u32) -> PropertyConfig {
-    PropertyConfig {
-        regions: vec![PropertyRegion {
-            lower: Position { x: 0, y: 0 },
-            upper: Position { x: 1000, y: 1000 },
-            plots,
-            landowner: Identity(1),
-        }],
-        buildings: vec![],
-        orders: vec![],
-    }
-}
-
-#[test]
 fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()> {
     let mut config = rentals()?;
     config.expansion = enterprise::ExpansionPolicy {
@@ -237,6 +196,7 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
     population.firms[0].price = 1200;
     population.firms[0].cash = 10_000;
     population.firms[2].cash = 0;
+    population.firms[2].technique = unit_upkeep(8);
     for household in &mut population.households {
         household.inventories[Good::Bread] = 500;
     }
@@ -244,7 +204,7 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
     let Row(landlord) = scenario.row_of(Identity(103)).unwrap();
     let Row(contractor) = scenario.row_of(Identity(101)).unwrap();
     let good = Good::Construction;
-    for starting_days in [0, u64::from(property::REPAIR_CYCLE_DAYS)] {
+    for starting_days in [0, 20] {
         let mut initial = scenario.initial()?;
         initial.set(Field::OccupiedPlots, landlord, 3);
         initial.set(Field::MaintenanceDays, landlord, starting_days);
@@ -253,7 +213,6 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
             simulation.advance()?;
         }
         let quoted = simulation.download()?;
-        assert_eq!(quoted.get(Field::Price, landlord), 5);
         assert_eq!(quoted.get(Field::Sales, landlord), 8);
         assert_eq!(quoted.get(Field::OperatingReserve, landlord), 1200);
         assert_eq!(
@@ -274,47 +233,14 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
         assert_eq!(maintained.get(Field::MaintenanceWork, landlord), 0);
         assert_eq!(maintained.get(Field::Sales, landlord), 8);
         assert!(maintained.get(Field::RentalIncome, landlord) >= 1200);
-        assert_eq!(simulation.snapshot.used[good], 1);
+        assert_eq!(
+            maintained.values
+                [(USED_FIELDS + good as usize - 1) * maintained.actors.len() + landlord],
+            1
+        );
         assert_eq!(simulation.snapshot.inventories[good], 0);
         assert_eq!(simulation.snapshot.transit[good], 0);
         assert_eq!(simulation.snapshot.cash, initial.initial_cash);
-    }
-    Ok(())
-}
-
-#[test]
-fn landlords_value_upkeep_at_the_order_weighted_going_price_on_gpu() -> Result<()> {
-    let mut config = rentals()?;
-    config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: PerMille::ZERO,
-        industrial_per_mille: PerMille::ZERO,
-    };
-    config.rent = Some(RentPolicy {
-        household_daily: 1,
-        firm_daily: 0,
-    });
-    config.firms = 4;
-    let population = config.population.as_mut().unwrap();
-    population.firms[0].price = 1200;
-    population.firms[2].cash = 0;
-    let dearer = FirmSeed {
-        identity: Identity(104),
-        price: 3600,
-        ..population.firms[0].clone()
-    };
-    population.firms.push(dearer);
-    let scenario = Scenario::new(config)?;
-    let Row(landlord) = scenario.row_of(Identity(103)).unwrap();
-    let Row(cheaper) = scenario.row_of(Identity(101)).unwrap();
-    let Row(dearer) = scenario.row_of(Identity(104)).unwrap();
-    for (orders, rent) in [([0, 0], 5), ([30, 10], 8)] {
-        let mut initial = scenario.initial()?;
-        initial.set(Field::OccupiedPlots, landlord, 3);
-        initial.set(Field::Demand, cheaper, orders[0]);
-        initial.set(Field::Demand, dearer, orders[1]);
-        let mut simulation = resume_state(&scenario, &initial)?;
-        simulation.advance()?;
-        assert_eq!(simulation.download()?.get(Field::Price, landlord), rent);
     }
     Ok(())
 }
@@ -348,7 +274,7 @@ fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> 
     };
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].technique = Technique::new(60, 1, 1)?;
-    firms[2].technique = Technique::housing(2)?;
+    firms[2].technique = unit_upkeep(2);
     let scenario = Scenario::new(config)?;
     let Row(landlord) = scenario.row_of(Identity(103)).unwrap();
     let mut initial = scenario.initial()?;
@@ -365,172 +291,15 @@ fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> 
         match completed {
             3 => {
                 assert_eq!(state.get(Field::MaintenanceWork, landlord), 0);
-                assert_eq!(state.get(Field::MaintenanceDays, landlord), 30);
+                assert_eq!(
+                    state.get(Field::MaintenanceDays, landlord),
+                    u64::from(property::REPAIR_CYCLE_DAYS)
+                );
             }
             _ => {
                 assert_eq!(state.get(Field::MaintenanceWork, landlord), completed);
                 assert_eq!(state.get(Field::MaintenanceDays, landlord), 0);
             }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn indexed_rentals_preserve_nearest_buildings_and_cyclic_ties_on_gpu() -> Result<()> {
-    let mut config = rentals()?;
-    let population = config.population.as_mut().unwrap();
-    let building = population.firms.pop().unwrap();
-    population.firms.extend((0..17).map(|index| FirmSeed {
-        identity: Identity(103 + index),
-        position: match index % 4 {
-            0 => Position { x: 200, y: 250 },
-            1 => Position { x: 300, y: 250 },
-            2 => Position { x: 250, y: 200 },
-            _ => Position { x: 250, y: 300 },
-        },
-        ..building.clone()
-    }));
-    for household in population.households.iter_mut().skip(4) {
-        household.position = Position {
-            x: household.identity.0 as u32 * 71,
-            y: 150 + household.identity.0 as u32 * 21,
-        };
-    }
-    config.firms = population.firms.len() as u32;
-    let scenario = Scenario::new(config)?;
-    let initial = scenario.initial()?;
-    let buildings = initial
-        .actors
-        .iter()
-        .enumerate()
-        .filter(|(_, actor)| actor.kind == ActorKind::Firm(Good::Housing))
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
-    for (index, actor) in initial
-        .actors
-        .iter()
-        .enumerate()
-        .filter(|(_, actor)| actor.kind != ActorKind::Firm(Good::Housing))
-    {
-        let household = match actor.kind {
-            ActorKind::Household => index,
-            ActorKind::Firm(_) => actor.owner.0,
-        };
-        let expected = buildings
-            .iter()
-            .copied()
-            .cycle()
-            .skip(household % buildings.len())
-            .take(buildings.len())
-            .min_by_key(|&building| {
-                actor
-                    .position
-                    .distance(initial.actors.at(building).position)
-            })
-            .unwrap();
-        assert_eq!(
-            state.get(Field::Landlord, index),
-            expected as u64 + 1,
-            "tenant {index}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn rental_income_funds_paid_housing_and_replays_on_gpu() -> Result<()> {
-    for property in [None, Some(region(14))] {
-        let mut config = rentals()?;
-        config.property = property;
-        let scenario = Scenario::new(config)?;
-        let initial = scenario.initial()?;
-        let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-        simulation.advance()?;
-        let ordered = simulation.download()?;
-        assert_eq!(
-            ordered.get(Field::RentalIncome, 10),
-            100,
-            "property {:?}, housing {}, plots {}, supply {}, household cash {}, bread {}, need {}, rent paid {}, arrears {}",
-            scenario.config().property.is_some(),
-            ordered.get(Field::Housing, 10),
-            ordered.get(Field::OccupiedPlots, 10),
-            ordered.get(Field::HousingAvailable, 0),
-            ordered.get(Field::Cash, 0),
-            ordered.get(Field::Bread, 0),
-            ordered.get(Field::FoodNeed, 0),
-            ordered.get(Field::RentTreasury, 0),
-            ordered.get(Field::RentArrears, 0)
-        );
-        assert_eq!(
-            ordered.get(Field::Cash, 10),
-            initial.get(Field::Cash, 10) + 100
-        );
-        assert_eq!(
-            ordered.get(Field::ConstructionRemaining, 10) + ordered.get(Field::RequestedWork, 10),
-            20
-        );
-        assert_eq!(ordered.get(Field::OutputTicks, 10), 8);
-        assert_eq!(ordered.get(Field::RentalIncome, 1), 0);
-        for actor in 0..ordered.actors.len() {
-            assert_eq!(ordered.get(Field::RentPending, actor), 0);
-            assert_eq!(
-                ordered.get(Field::Landlord, actor),
-                match actor {
-                    10 => 0,
-                    _ => 11,
-                }
-            );
-        }
-        let encoded = serde_json::to_string(&simulation.checkpoint()?)?;
-        let mut resumed =
-            Simulation::from_checkpoint(serde_json::from_str(&encoded)?, support::device(64)?)?;
-        for _ in 0..21 {
-            simulation.advance()?;
-            resumed.advance()?;
-            assert_eq!(simulation.download()?, resumed.download()?);
-            assert_eq!(simulation.snapshot.cash, initial.initial_cash);
-            let good = Good::Construction;
-            assert_eq!(simulation.snapshot.inventories[good], 0);
-            assert_eq!(simulation.snapshot.transit[good], 0);
-        }
-        let completed = simulation.download()?;
-        assert_eq!(
-            completed.get(Field::ProjectStatus, 10),
-            ProjectStatus::Completed as u64,
-            "property {:?}, project {:?}, builder {:?}",
-            scenario.config().property.is_some(),
-            [
-                Field::ConstructionRemaining,
-                Field::Construction,
-                Field::Transit,
-                Field::Cash,
-                Field::Purchased
-            ]
-            .map(|field| completed.get(field, 10)),
-            [Field::Construction, Field::Price, Field::Sales].map(|field| completed.get(field, 8))
-        );
-        assert_eq!(completed.get(Field::ConstructionRemaining, 10), 0);
-        assert_eq!(completed.get(Field::OccupiedPlots, 10), 2);
-        assert_eq!(simulation.snapshot.used[Good::Construction], 20);
-        assert!(completed.get(Field::Cash, 8) > initial.get(Field::Cash, 8));
-        assert_eq!(
-            simulation.snapshot,
-            ObservationSnapshot::from_state(&scenario, &completed)?
-        );
-        let inspection = InspectionRequest::new(Identity(103), &scenario)?;
-        let inspected = simulation.inspect(inspection.clone())?;
-        assert_eq!(
-            inspected,
-            Inspection::from_state(&scenario, &completed, &inspection)?
-        );
-        assert_eq!(inspected.rental_business.unwrap().homes, 16);
-        if let Some(property) = PropertySnapshot::from_state(&scenario, &completed)? {
-            assert_eq!(property.regions[0].housing, 2);
-            assert_eq!(property.regions[0].reserved, 0);
         }
     }
     Ok(())

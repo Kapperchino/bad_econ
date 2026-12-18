@@ -11,7 +11,7 @@ pub(crate) mod tests {
     #[derive(Clone, Copy, Debug)]
     enum WageDecision {
         Hiring,
-        Review { days_late: u32 },
+        Review,
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -64,7 +64,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn industrial_wage_reviews_respect_orders_seasons_and_saved_increments_on_gpu() -> Result<()> {
+    fn industrial_wages_rise_for_vacancies_and_fall_once_every_planned_shift_is_staffed_on_gpu()
+    -> Result<()> {
         let generated = Scenario::industrial(24, 42, Experiment::Concentrated)?;
         assert_eq!(generated.config().behavior.wage_increment, 1);
         let device = device(64)?;
@@ -83,7 +84,7 @@ pub(crate) mod tests {
                 wage: 12 + increment,
             };
             let cut = WageCase {
-                decision: WageDecision::Review { days_late: 0 },
+                decision: WageDecision::Review,
                 wage: 12 - increment,
                 ..funded
             };
@@ -119,28 +120,17 @@ pub(crate) mod tests {
                         ..hiring_hold
                     },
                     WageCase {
-                        decision: WageDecision::Review { days_late: 1 },
-                        ..review_hold
-                    },
-                    WageCase {
                         changes: &[(Field::Slots, 1)],
                         ..review_hold
                     },
                     WageCase {
-                        changes: &[(Field::Sales, 10)],
-                        ..review_hold
-                    },
-                    WageCase {
-                        changes: &[(Field::Demand, 10)],
-                        ..review_hold
-                    },
-                    WageCase {
-                        changes: &[(Field::Unfilled, 1)],
-                        ..review_hold
-                    },
-                    WageCase {
-                        changes: &[(Field::Steel, 0)],
-                        ..review_hold
+                        changes: &[
+                            (Field::Sales, 10),
+                            (Field::Demand, 10),
+                            (Field::Unfilled, 1),
+                            (Field::Steel, 0),
+                        ],
+                        ..cut
                     },
                     WageCase {
                         good: Good::Flax,
@@ -194,15 +184,11 @@ pub(crate) mod tests {
                 }
                 let stride = sim.world.economy.config.state_stride as usize;
                 sim.world.write_state(&initial.values);
-                let (day, stage) = match case.decision {
-                    WageDecision::Hiring => (opening.day, "plan_production"),
-                    WageDecision::Review { days_late } => (
-                        u64::from(330 - firm as u32 % 30 + days_late),
-                        "update_accounts",
-                    ),
-                };
-                sim.world.clock.day = day;
-                sim.run_stage(stage)?;
+                sim.world.clock.day = opening.day;
+                sim.run_stage(match case.decision {
+                    WageDecision::Hiring => "plan_production",
+                    WageDecision::Review => "update_accounts",
+                })?;
                 sim.world.faults().check()?;
                 let word = (Field::Wage as usize * stride + firm) * TICK_WORDS + LOW_WORD;
                 assert_eq!(

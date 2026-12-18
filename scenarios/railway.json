@@ -7,7 +7,7 @@
   "distribution_rate": 0,
   "experiment": "Transport",
   "firm_cash": 200000,
-  "firms": 9,
+  "firms": 10,
   "forecast_weight": 0,
   "household_cash": 5000,
   "household_need": 1,
@@ -27,7 +27,7 @@
   "seed": 42,
   "shipment_speed": 100,
   "version": 2,
-  "wage": 1,
+  "wage": 12,
   "work_cap": 480,
   "entrepreneurship": {
     "interested_per_mille": 0
@@ -378,7 +378,7 @@
           "input_ticks": 1,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
       },
       {
@@ -389,12 +389,14 @@
         },
         "owner": 2,
         "good": "Railway",
-        "cash": 2000,
+        "cash": 20000,
         "inventories": [
           0,
           0,
           0,
           0,
+          60,
+          40,
           0,
           0,
           0,
@@ -407,18 +409,16 @@
           0,
           0,
           0,
-          0,
-          0,
-          0,
+          5,
           0
         ],
-        "capacity": 0,
+        "capacity": 1,
         "technique": {
           "labor_minutes": 0,
           "input_ticks": 0,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
       },
       {
@@ -429,12 +429,14 @@
         },
         "owner": 3,
         "good": "Railway",
-        "cash": 2000,
+        "cash": 20000,
         "inventories": [
           0,
           0,
           0,
           0,
+          60,
+          40,
           0,
           0,
           0,
@@ -447,18 +449,16 @@
           0,
           0,
           0,
-          0,
-          0,
-          0,
+          5,
           0
         ],
-        "capacity": 0,
+        "capacity": 1,
         "technique": {
           "labor_minutes": 0,
           "input_ticks": 0,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
       },
       {
@@ -498,7 +498,7 @@
           "input_ticks": 0,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
       },
       {
@@ -538,7 +538,7 @@
           "input_ticks": 1,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
       },
       {
@@ -578,7 +578,7 @@
           "input_ticks": 1,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
       },
       {
@@ -618,7 +618,7 @@
           "input_ticks": 1,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
       },
       {
@@ -658,7 +658,7 @@
           "input_ticks": 0,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
       },
       {
@@ -698,9 +698,59 @@
           "input_ticks": 0,
           "output_ticks": 1
         },
-        "wage": 1,
+        "wage": 12,
         "price": 10
+      },
+      {
+        "identity": 19,
+        "position": {
+          "x": 900,
+          "y": 0
+        },
+        "owner": 1,
+        "good": "Bread",
+        "cash": 20000,
+        "inventories": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "capacity": 1,
+        "technique": {
+          "labor_minutes": 10,
+          "input_ticks": 1,
+          "output_ticks": 4
+        },
+        "wage": 12,
+        "price": 30
       }
     ]
-  }
+  },
+  "distributors": [
+    {
+      "firm": 19,
+      "good": "Bread",
+      "handling_minutes": 10,
+      "units_per_shift": 4,
+      "reserve_days": 3,
+      "margin_per_mille": 250
+    }
+  ]
 }

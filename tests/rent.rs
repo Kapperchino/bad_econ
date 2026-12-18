@@ -24,6 +24,19 @@ fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {
     for actor in 6..initial.actors.len() {
         initial.set(Field::Demand, actor, 0);
     }
+    let landlord = initial
+        .actors
+        .iter()
+        .position(|actor| actor.kind == ActorKind::Firm(Good::Housing))
+        .expect("rent creates a landlord");
+    initial.set(Field::OccupiedPlots, landlord, 1);
+    let landless = (0..6)
+        .filter(|&household| initial.get(Field::LandPlots, household) == 0)
+        .collect::<Vec<_>>();
+    for household in landless {
+        initial.set(Field::Landlord, household, landlord as u64 + 1);
+        initial.set(Field::HousingAvailable, household, 1);
+    }
     let checkpoint = Checkpoint::new(&scenario, &initial)?;
     let mut simulation = Simulation::from_checkpoint(checkpoint, support::device(64)?)?;
     for phase in [
