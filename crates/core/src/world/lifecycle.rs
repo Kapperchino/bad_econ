@@ -10,7 +10,7 @@ use crate::{
 use anyhow::Result;
 use bad_econ_compute::{
     parallel::{ScanHierarchy, scan},
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -305,7 +305,7 @@ impl World {
         dispatch::<_, FateInput>(
             &self.device,
             decide_fates,
-            Tiling::whole(ITEMS, capacity.max(rows), self.device.workgroup()),
+            Tiling::items(capacity.max(rows)),
             |_| FateInputLaunch {
                 records: records.buffer_arg(),
                 counts: counts.buffer_arg(),
@@ -323,11 +323,8 @@ impl World {
         let table = self.table(name);
         let mut resized = table.sized(&self.device, rows);
         table.layout.spans().iter().for_each(|&span| {
-            dispatch::<_, MoveInput>(
-                &self.device,
-                move_rows,
-                Tiling::whole(ITEMS, table.rows, self.device.workgroup()),
-                |_| MoveInputLaunch {
+            dispatch::<_, MoveInput>(&self.device, move_rows, Tiling::items(table.rows), |_| {
+                MoveInputLaunch {
                     source: table.owned().buffer_arg(),
                     target: resized.buffer.buffer_arg(),
                     fates: fates.marks.buffer_arg(),
@@ -336,8 +333,8 @@ impl World {
                     target_stride: resized.stride as u32,
                     rows: table.rows as u32,
                     span,
-                },
-            );
+                }
+            });
         });
         resized.rows = rows;
         resized
@@ -365,11 +362,7 @@ impl World {
             dispatch::<_, RelinkInput>(
                 &self.device,
                 relink_rows,
-                Tiling::whole(
-                    ITEMS,
-                    table.rows * table.layout.span(column).keys() as usize,
-                    self.device.workgroup(),
-                ),
+                Tiling::items(table.rows * table.layout.span(column).keys() as usize),
                 |_| RelinkInputLaunch {
                     table: table.owned().buffer_arg(),
                     fates: fates.marks.buffer_arg(),

@@ -1,6 +1,9 @@
-use super::{SystemParam, Unit};
+use super::{LaneMode, Lanes, SystemParam, Unit};
 use crate::storage::{layout::WORD_BYTES, words::ceildiv};
-use crate::{Device, capabilities::Backend};
+use crate::{
+    Device,
+    capabilities::{Backend, SIMDGROUP_WIDTH},
+};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::kind::Boundary;
@@ -59,11 +62,13 @@ pub const WORD: Dimension = Dimension(35);
 pub const WORK: Dimension = Dimension(36);
 
 #[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
 pub struct Members {
     pub unit: u32,
     pub width: u32,
     pub item: u32,
     pub group: u32,
+    pub part: u32,
 }
 
 #[cube]
@@ -77,6 +82,7 @@ impl Members {
             width,
             item,
             group: item / width,
+            part: 0u32,
         }
     }
 }
@@ -89,6 +95,7 @@ impl SystemParam for Members {
             width: place.width,
             item: place.thread,
             group: place.group,
+            part: place.part,
         }
     }
 }
@@ -214,12 +221,53 @@ impl Launchers {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sizing {
+    Stated,
+    Fitted,
+}
+
 pub struct Tiling {
     shape: Shape,
     dispatch: Dispatch,
+    sizing: Sizing,
 }
 
 impl Tiling {
+    pub fn items(count: usize) -> Self {
+        Self {
+            sizing: Sizing::Fitted,
+            ..Self::over(ITEMS, count, 1)
+        }
+    }
+
+    pub fn fitted(self, device: &Device, lanes: Lanes) -> Self {
+        let mode = lanes.mode(device);
+        let (extent, width) = match (lanes.under(mode), mode) {
+            (Lanes::Plane, LaneMode::Plane) => (
+                self.shape.extent * SIMDGROUP_WIDTH as usize,
+                device.workgroup(),
+            ),
+            (Lanes::Plane, _) => (
+                self.shape.extent * SIMDGROUP_WIDTH as usize,
+                SIMDGROUP_WIDTH,
+            ),
+            _ => (self.shape.extent, device.workgroup()),
+        };
+        match self.sizing {
+            Sizing::Stated => self,
+            Sizing::Fitted => Self {
+                shape: Shape {
+                    extent: extent.next_multiple_of(width as usize),
+                    width,
+                    ..self.shape
+                },
+                sizing: Sizing::Stated,
+                ..self
+            },
+        }
+    }
+
     pub fn over(dimension: Dimension, extent: usize, width: u32) -> Self {
         Self {
             shape: Shape {
@@ -231,6 +279,7 @@ impl Tiling {
                 launch: Launch::Full,
             },
             dispatch: Dispatch::Levels,
+            sizing: Sizing::Stated,
         }
     }
 

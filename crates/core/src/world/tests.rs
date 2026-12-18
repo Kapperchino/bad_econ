@@ -21,7 +21,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{lt, ticks, times, zero},
     },
-    system::{AsBufferArg, ITEMS, Members, SystemSet, Tiling},
+    system::{AsBufferArg, Members, SystemSet, Tiling},
     testing::device,
 };
 use cubecl::prelude::*;
@@ -671,9 +671,7 @@ fn a_schedule_supplies_configs_and_tilings_to_its_systems_on_gpu() -> Result<()>
             .stage("assign_staff", assign_staff)
             .stage(
                 "promote",
-                tiled(promote, |world: &World| {
-                    Tiling::whole(ITEMS, PROMOTED as usize, world.device.workgroup())
-                }),
+                tiled(promote, |_world: &World| Tiling::items(PROMOTED as usize)),
             );
     })?;
     world.open()?;

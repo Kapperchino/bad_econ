@@ -8,7 +8,6 @@ use crate::{
     market::{
         posting::Postings,
         purses::{Purse, Purses},
-        search::quotes::SearchLanes,
     },
 };
 use anyhow::Result;
@@ -28,7 +27,10 @@ use bad_econ_core::{
     },
     stream::{FieldSpan, RecordLoad, StreamStore},
 };
-use bad_econ_core::{system, system::Config};
+use bad_econ_core::{
+    system,
+    system::{Config, Group, RowId},
+};
 use bad_econ_domain::commerce::{EXPECTED_FEES, REQUESTED_ORDERS, REQUESTED_UNITS, TURNOVER};
 use bad_econ_world::{
     commerce::broker_actor,
@@ -62,10 +64,8 @@ impl Introductions {
         offered.then(|| {
             let trades = postings.book.trades.capacity;
             let wants = StreamStore::new::<Want>(device, "introductions", trades, 0);
-            host.dispatch::<_, StrangerInput>(
-                find_strangers,
-                Tiling::whole(ITEMS, trades, device.workgroup()),
-                |_| StrangerInputLaunch {
+            host.dispatch::<_, StrangerInput>(find_strangers, Tiling::items(trades), |_| {
+                StrangerInputLaunch {
                     tables: config.commercial_tables(),
                     towns: config.towns.towns.buffer_arg(),
                     grid: config.towns.grid().launch(),
@@ -76,8 +76,8 @@ impl Introductions {
                     flags: wants.flags().buffer_arg(),
                     records: wants.records().buffer_arg(),
                     parameters: parameters.launch(),
-                },
-            );
+                }
+            });
             Self { wants }
         })
     }
@@ -171,18 +171,16 @@ impl IntroductionStand<'_> {
 
     fn fund(&self, host: &EconomyHost<'_>) {
         let wants = &self.introductions.wants;
-        host.dispatch::<_, FundingInput>(
-            fund_introductions,
-            Tiling::whole(ITEMS, wants.capacity, host.device().workgroup()),
-            |_| FundingInputLaunch {
+        host.dispatch::<_, FundingInput>(fund_introductions, Tiling::items(wants.capacity), |_| {
+            FundingInputLaunch {
                 purse: self.purses.purse(self.market),
                 buyers: self.postings.buyers.buffer_arg(),
                 trades: self.postings.book.trades.records().buffer_arg(),
                 trade_count: wants.capacity as u32,
                 flags: wants.flags().buffer_arg(),
                 records: wants.records().buffer_arg(),
-            },
-        );
+            }
+        });
     }
 
     fn total_requests(&self, host: &EconomyHost<'_>, requested: &CubeTensor, row: usize) {
@@ -206,18 +204,14 @@ impl IntroductionStand<'_> {
         let config = host.config();
         let brokers = config.broker_directory.len();
         let desks = StreamStore::new::<Supply>(device, "desks", brokers, 0);
-        host.dispatch::<_, DeskInput>(
-            list_desks,
-            Tiling::whole(ITEMS, brokers, device.workgroup()),
-            |_| DeskInputLaunch {
-                tables: config.commercial_tables(),
-                flags: desks.flags().buffer_arg(),
-                records: desks.records().buffer_arg(),
-                requested: requested.buffer_arg(),
-                stand: row as u32,
-                parameters: self.parameters.launch(),
-            },
-        );
+        host.dispatch::<_, DeskInput>(list_desks, Tiling::items(brokers), |_| DeskInputLaunch {
+            tables: config.commercial_tables(),
+            flags: desks.flags().buffer_arg(),
+            records: desks.records().buffer_arg(),
+            requested: requested.buffer_arg(),
+            stand: row as u32,
+            parameters: self.parameters.launch(),
+        });
         desks
     }
 
@@ -225,11 +219,7 @@ impl IntroductionStand<'_> {
         let config = host.config();
         host.dispatch::<_, AccountInput>(
             post_desks,
-            Tiling::whole(
-                ITEMS,
-                config.broker_directory.len(),
-                host.device().workgroup(),
-            ),
+            Tiling::items(config.broker_directory.len()),
             |_| AccountInputLaunch {
                 tables: config.commercial_tables(),
                 desks: desks.records().buffer_arg(),
@@ -246,15 +236,13 @@ impl IntroductionStand<'_> {
         let device = host.device();
         let rows = self.introductions.wants.capacity;
         let groups = ScatterGroups::new(device, rows, 1);
-        host.dispatch::<_, UnservedInput>(
-            count_unserved,
-            Tiling::whole(ITEMS, rows, device.workgroup()),
-            |_| UnservedInputLaunch {
+        host.dispatch::<_, UnservedInput>(count_unserved, Tiling::items(rows), |_| {
+            UnservedInputLaunch {
                 left: left.buffer_arg(),
                 rows: rows as u32,
                 totals: groups.buffer.buffer_arg(),
-            },
-        );
+            }
+        });
         groups.sums(device)
     }
 
@@ -263,11 +251,8 @@ impl IntroductionStand<'_> {
         let postings = &self.postings;
         let rows = book.trades.capacity;
         let returning = device.empty(rows);
-        let lanes = SearchLanes::of(device);
-        host.dispatch::<_, PaymentInput>(
-            pay_brokers,
-            Tiling::whole(ITEMS, rows * lanes.width() as usize, device.workgroup()),
-            |_| PaymentInputLaunch {
+        host.dispatch::<_, PaymentInput>(pay_brokers, Tiling::items(rows), |_| {
+            PaymentInputLaunch {
                 tables: host.config().commercial_tables(),
                 buyers: postings.buyers.buffer_arg(),
                 trades: postings.book.trades.records().buffer_arg(),
@@ -278,9 +263,8 @@ impl IntroductionStand<'_> {
                 desks: desks.records().buffer_arg(),
                 returning: returning.buffer_arg(),
                 parameters: self.parameters.launch(),
-                lanes,
-            },
-        );
+            }
+        });
         Payment { book, returning }
     }
 
@@ -295,10 +279,8 @@ impl IntroductionStand<'_> {
         let brokers = host.config().broker_directory.len();
         let rows = payment.book.trades.capacity;
         let [fees, orders, values] = [(); 3].map(|()| ScatterGroups::new(device, rows, brokers));
-        host.dispatch::<_, ServiceInput>(
-            total_services,
-            Tiling::whole(ITEMS, rows, device.workgroup()),
-            |_| ServiceInputLaunch {
+        host.dispatch::<_, ServiceInput>(total_services, Tiling::items(rows), |_| {
+            ServiceInputLaunch {
                 trades: postings.book.trades.records().buffer_arg(),
                 trade_count: postings.book.trades.capacity as u32,
                 first_seller: postings.sellers.first as u32,
@@ -310,8 +292,8 @@ impl IntroductionStand<'_> {
                 orders: orders.buffer.buffer_arg(),
                 values: values.buffer.buffer_arg(),
                 parameters: self.parameters.launch(),
-            },
-        );
+            }
+        });
         DeskSales {
             fees: fees.sums(device),
             orders: orders.sums(device),
@@ -587,8 +569,6 @@ struct PaymentInput {
     desks: Words,
     returning: Words,
     parameters: EconomyParameters,
-    #[cube(comptime)]
-    lanes: SearchLanes,
 }
 
 #[cube]
@@ -622,7 +602,7 @@ impl PaymentInput {
     }
 }
 
-#[system(threads)]
+#[system(threads, lanes = Search)]
 #[access(
     reads(
         Actor::enterprise_model,
@@ -644,28 +624,20 @@ fn pay_brokers(
     mut books: Books,
     mut control: Control,
     mut input: Config<PaymentInput>,
-    members: Members,
+    id: RowId,
+    group: Group,
 ) {
     input.value.parameters.refresh(&mut books.config);
     let config = &books.config;
-    let mut row = members.item / comptime!(input.value.lanes.width());
-    let mut speaks = true;
-    if comptime!(input.value.lanes == SearchLanes::Plane) {
-        speaks = UNIT_POS_PLANE == 0;
-    }
+    let mut row = id.row;
+    let speaks = group.leader();
     if input.value.leads(row) {
         let good = input.value.parameters.traded_good();
         let day = input.value.parameters.day;
         let claim = input.value.claim(row);
         let buyer = input.value.buyers.get(claim);
         let mut economy = EconomyView::of(&books);
-        let mut contacts = AddressBook::open(
-            config,
-            &input.value.tables,
-            buyer,
-            day,
-            comptime!(input.value.lanes),
-        );
+        let mut contacts = AddressBook::open(config, &input.value.tables, buyer, day, &group);
         let mut fees = zero();
         let mut units = zero();
         let mut served = zero();

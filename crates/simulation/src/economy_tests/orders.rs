@@ -176,7 +176,7 @@ pub(crate) mod tests {
         preserved()?;
         search_input(&simulation, parameters).launch(
             &simulation.world.hosted()?,
-            Tiling::whole(ITEMS, count, simulation.world.device.workgroup()),
+            Tiling::items(count),
             SearchStage::Compact,
         );
         preserved()
@@ -403,7 +403,7 @@ pub(crate) mod tests {
         dispatch::<_, SuccessOffsetsInput>(
             &device,
             success_offsets,
-            Tiling::whole(ITEMS, actors.len(), device.workgroup()),
+            Tiling::items(actors.len()),
             |_| SuccessOffsetsInputLaunch {
                 actors: counts.buffer_arg(),
                 offsets: offsets.buffer_arg(),

@@ -4,7 +4,7 @@ mod workers;
 
 use bad_econ_compute::{
     parallel::scatter::ScatterGroups,
-    system::{AsBufferArg, ITEMS, Sharing, SystemSet, Tiling},
+    system::{AsBufferArg, Sharing, SystemSet, Tiling},
 };
 use bad_econ_core::schedule::{HostStage, Schedule};
 use bad_econ_domain::{Phase, labor::LaborRelations};
@@ -21,8 +21,8 @@ fn relate(host: &EconomyHost<'_>, rules: LaborRules) {
     let config = host.config();
     let households = config.first_firm as usize;
     let firms = (config.actors - config.first_firm).max(1) as usize;
-    let each_household = || Tiling::whole(ITEMS, households, device.workgroup());
-    let each_firm = || Tiling::whole(ITEMS, firms, device.workgroup());
+    let each_household = || Tiling::items(households);
+    let each_firm = || Tiling::items(firms);
     let by_firm = || ScatterGroups::new(device, households, firms);
 
     let [roll, mood] = [by_firm(), by_firm()];

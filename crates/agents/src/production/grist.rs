@@ -272,7 +272,7 @@ pub fn exchange_grist(host: &EconomyHost<'_>) {
     let config = host.config();
     let actors = config.actors as usize;
     let mills = (config.actors - config.first_firm).max(1) as usize;
-    let per_actor = || Tiling::whole(ITEMS, actors, device.workgroup());
+    let per_actor = || Tiling::items(actors);
     let requests = ScatterGroups::new(device, actors, mills);
     host.dispatch::<_, RequestInput>(request_grist, per_actor(), |_| RequestInputLaunch {
         requests: requests.buffer.buffer_arg(),
@@ -286,14 +286,10 @@ pub fn exchange_grist(host: &EconomyHost<'_>) {
         tolls: tolls.buffer.buffer_arg(),
     });
     let [exchanged, tolls] = [exchanged, tolls].map(|groups| groups.sums(device));
-    host.dispatch::<_, SettleInput>(
-        settle_grist,
-        Tiling::whole(ITEMS, mills, device.workgroup()),
-        |_| SettleInputLaunch {
-            exchanged: exchanged.buffer_arg(),
-            tolls: tolls.buffer_arg(),
-        },
-    );
+    host.dispatch::<_, SettleInput>(settle_grist, Tiling::items(mills), |_| SettleInputLaunch {
+        exchanged: exchanged.buffer_arg(),
+        tolls: tolls.buffer_arg(),
+    });
 }
 
 fn farming<C: Hosted>(context: &C) -> Gating {

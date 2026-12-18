@@ -1,10 +1,21 @@
 use super::{
-    Arguments, Binder, BoundArgument, Members, MembersExpand, Partitioning, PartitioningExpand,
-    SystemHandle, Tiling, argument::CompiledArgument, tiling::Route,
+    Arguments, Binder, BoundArgument, ITEMS, Lanes, Members, MembersExpand, Partitioning,
+    PartitioningExpand, SystemHandle, Tiling,
+    argument::CompiledArgument,
+    program::{Pace, RosterLaunch, walk_program},
+    tiling::Route,
 };
 use crate::Device;
-use cubecl::{prelude::*, unexpanded};
-use std::rc::Rc;
+use cubecl::{
+    ir::{
+        AddressSpace,
+        dialect::{general::FreeOp, memory::DeclareVariableOp},
+        prelude::{OneResultInterface, Op, Value, visit_all_ops_of_type},
+    },
+    prelude::*,
+    unexpanded,
+};
+use std::{cell::RefCell, rc::Rc};
 
 pub struct Stage {
     arguments: Vec<BoundArgument>,
@@ -50,6 +61,31 @@ impl Stage {
         self.walk(device, tiling, Walking::Whole, bind);
     }
 
+    pub(super) fn launch_program(
+        self,
+        device: &Device,
+        groups: usize,
+        roster: RosterLaunch,
+        width: u32,
+        pace: Pace,
+    ) {
+        let count = match u16::try_from(groups) {
+            Ok(groups) => CubeCount::Static(u32::from(groups), 1, 1),
+            Err(_) => Tiling::whole(ITEMS, groups * width as usize, width)
+                .launcher(device, &Route::Levels)
+                .cube_count(),
+        };
+        walk_program::launch(
+            &device.client,
+            count,
+            CubeDim::new_1d(width),
+            self,
+            roster,
+            width,
+            pace,
+        );
+    }
+
     fn walk(
         self,
         device: &Device,
@@ -57,6 +93,7 @@ impl Stage {
         walking: Walking,
         bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
     ) {
+        let tiling = tiling.fitted(device, Lanes::Single);
         let route = tiling.route(device);
         let launcher = tiling.launcher(device, &route);
         let stage = bind(&Binder::over(&launcher))
@@ -101,12 +138,36 @@ impl StageInput {
     fn run_whole(&self, _space: &Partitioning) {
         unexpanded!()
     }
+
+    pub(super) fn run_step(&self, _members: &Members, _at: usize) {
+        unexpanded!()
+    }
+
+    pub(super) fn release_shared(&self) {
+        unexpanded!()
+    }
 }
 
 #[derive(Clone)]
 pub struct StageInputExpand {
     arguments: Rc<Arguments>,
     systems: Rc<[SystemHandle]>,
+    released: Rc<RefCell<Vec<Value>>>,
+}
+
+fn shared_declarations(scope: &Scope) -> Vec<DeclareVariableOp> {
+    let mut declarations = Vec::new();
+    visit_all_ops_of_type::<DeclareVariableOp, _>(
+        scope.ctx(),
+        &mut declarations,
+        scope.state().entry_func.get_operation(),
+        |ctx, declarations, declaration| {
+            if declaration.addr_space(ctx).0 == AddressSpace::Shared {
+                declarations.push(declaration);
+            }
+        },
+    );
+    declarations
 }
 
 impl StageInputExpand {
@@ -114,6 +175,35 @@ impl StageInputExpand {
         self.systems
             .iter()
             .for_each(|system| system.expand(scope, &self.arguments, members));
+    }
+
+    pub(super) fn __expand_release_shared_method(&self, scope: &Scope) {
+        let entry = scope.state().entry_func.get_entry_block(scope.ctx());
+        let mut released = self.released.borrow_mut();
+        shared_declarations(scope)
+            .into_iter()
+            .for_each(|declaration| {
+                let memory = declaration.get_result(scope.ctx());
+                if !released.contains(&memory) {
+                    let operation = declaration.get_operation();
+                    operation.unlink(scope.ctx());
+                    match released.last().and_then(Value::defining_op) {
+                        Some(last) => operation.insert_after(scope.ctx(), last),
+                        None => operation.insert_at_front(entry, scope.ctx()),
+                    }
+                    scope.register(&FreeOp::new(scope.ctx_mut(), memory));
+                    released.push(memory);
+                }
+            });
+    }
+
+    pub(super) fn __expand_run_step_method(
+        &self,
+        scope: &Scope,
+        members: &MembersExpand,
+        at: usize,
+    ) {
+        self.systems[at].expand(scope, &self.arguments, members);
     }
 
     fn __expand_run_whole_method(&self, scope: &Scope, space: &PartitioningExpand) {
@@ -184,6 +274,7 @@ impl LaunchArg for StageInput {
         StageInputExpand {
             arguments: Rc::new(Arguments::expand(&plan.arguments, builder)),
             systems: plan.systems.clone().into(),
+            released: Rc::default(),
         }
     }
 }

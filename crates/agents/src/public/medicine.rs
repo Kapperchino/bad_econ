@@ -167,7 +167,7 @@ fn appoint(host: &EconomyHost<'_>) -> Result<()> {
         applicants: applicants.launch(),
         staff: staff.launch(),
     };
-    let tiling = || Tiling::whole(ITEMS, households, device.workgroup());
+    let tiling = || Tiling::items(households);
     host.dispatch::<_, AppointmentInput>(call_applicants, tiling(), |_| input());
     book.rolls
         .into_iter()

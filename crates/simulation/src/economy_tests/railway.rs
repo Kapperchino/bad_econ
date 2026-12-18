@@ -838,7 +838,7 @@ pub(crate) mod tests {
                 dispatch::<_, QuoteCheckInput>(
                     &device,
                     quote_check,
-                    Tiling::whole(ITEMS, count * count, device.workgroup()),
+                    Tiling::items(count * count),
                     |_| QuoteCheckInputLaunch {
                         actors: simulation.world.economy.actors.buffer_arg(),
                         config: simulation.world.economy.config.launch(),

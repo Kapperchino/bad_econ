@@ -258,7 +258,7 @@ mod tests {
         dispatch::<_, RentInput>(
             &device,
             rent_collection,
-            Tiling::whole(ITEMS, initial.actors.len(), device.workgroup()),
+            Tiling::items(initial.actors.len()),
             |_| RentInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),

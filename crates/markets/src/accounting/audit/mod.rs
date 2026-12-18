@@ -108,11 +108,7 @@ impl AuditInput<'_> {
         );
         host.dispatch::<_, HistogramInput>(
             total_household_histograms,
-            Tiling::whole(
-                ITEMS,
-                HISTOGRAM_BINS as usize * device.workgroup() as usize,
-                device.workgroup(),
-            ),
+            Tiling::items(HISTOGRAM_BINS as usize * device.workgroup() as usize),
             |_| HistogramInputLaunch {
                 rows: histograms.buffer_arg(),
                 groups: groups as u32,

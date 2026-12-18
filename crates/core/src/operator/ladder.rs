@@ -16,7 +16,7 @@ use bad_econ_compute::{
     gpu::tensor::word_slice,
     parallel::group::KeyGroups,
     storage::{layout::TICK_WORDS, tiles::Words},
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -277,7 +277,7 @@ impl Queue {
         let (strip, place) = strip;
         Self {
             rows: (count > 0).then(|| {
-                let counts = Counts::new(device, SLOTS);
+                let counts = Counts::unset(device, SLOTS);
                 let packed = StreamStore::new::<R>(device, "packed", count, PACKED);
                 let ranked =
                     StreamStore::over(strip.part(place), "ranked", R::WORDS, count, RANKED);
@@ -300,7 +300,7 @@ impl Queue {
             dispatch::<_, LeftInput>(
                 device,
                 list_left,
-                Tiling::whole(ITEMS, rows.store.capacity, device.workgroup()),
+                Tiling::items(rows.store.capacity),
                 |_| LeftInputLaunch {
                     records: rows.store.records().buffer_arg(),
                     by_owner: by_owner.buffer_arg(),
@@ -450,16 +450,12 @@ struct Row<'a> {
 
 impl<'a> Bazaar<'a> {
     pub fn clear_all(device: &Device, bazaars: &[Self]) -> Result<Vec<Vec<Cleared>>> {
+        let unread = Counts::unset(device, 1);
         let listed = bazaars
             .iter()
             .flat_map(|bazaar| bazaar.stands)
-            .flat_map(|stand| {
-                let unsorted = Counts::new(device, SLOTS);
-                std::iter::once(&stand.wants)
-                    .chain(&stand.supplies)
-                    .map(|emitted| Ordering::new(device, &unsorted, emitted, OrderKey::Emitted, 0))
-                    .collect::<Vec<_>>()
-            })
+            .flat_map(|stand| std::iter::once(&stand.wants).chain(&stand.supplies))
+            .map(|emitted| Ordering::new(device, &unread, emitted, OrderKey::Emitted, 0))
             .collect::<Vec<_>>();
         let counts = Ordering::counts(device, &listed)?;
         let opened = bazaars

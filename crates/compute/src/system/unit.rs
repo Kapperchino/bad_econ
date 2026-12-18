@@ -2,6 +2,7 @@ use super::{
     Arguments, LaneMode, Lanes, Members, PartitioningExpand, ResourceTouch, StreamBindings, System,
     SystemSpec, declared,
 };
+use crate::capabilities::SIMDGROUP_WIDTH;
 use cubecl::prelude::*;
 
 #[derive(CubeType, Clone, Copy)]
@@ -14,24 +15,30 @@ pub struct Place {
     pub lane: u32,
     pub width: u32,
     pub group: u32,
+    pub part: u32,
     pub present: bool,
 }
 
 #[cube]
 impl Place {
     pub fn of(members: &Members, #[comptime] lanes: Lanes) -> Place {
+        let width = match comptime!(lanes) {
+            Lanes::Plane => u32::new(comptime!(i64::from(SIMDGROUP_WIDTH))),
+            _ => members.width,
+        };
         let item = match comptime!(lanes) {
             Lanes::Single => members.item,
-            _ => members.group,
+            _ => members.item / width,
         };
         Place {
             thread: members.item,
             item,
             row: item,
             key: 0u32,
-            lane: members.unit,
-            width: members.width,
-            group: members.group,
+            lane: members.item % width,
+            width,
+            group: members.item / width,
+            part: members.part,
             present: true,
         }
     }

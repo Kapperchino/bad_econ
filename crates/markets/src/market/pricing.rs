@@ -1,6 +1,5 @@
-use crate::market::search::quotes::{
-    FirmQuotes, QuoteSamples, QuoteSource, SEARCH_PLANE, SearchLanes, firm_cells,
-};
+use crate::market::search::quotes::{FirmQuotes, QuoteSamples, QuoteSource, firm_cells};
+use bad_econ_core::system::Group;
 pub use bad_econ_world::columns::cost_field;
 pub use bad_econ_world::firms::{PriceQuote, household_seller};
 pub use bad_econ_world::firms::{distributor, merchant, shop};
@@ -503,17 +502,16 @@ impl NearbyCells {
 pub struct ReplacementMarket<'a> {
     spatial: &'a Words,
     day: u32,
-    #[cube(comptime)]
-    lanes: SearchLanes,
+    group: Group,
 }
 
 #[cube]
 impl<'a> ReplacementMarket<'a> {
-    pub fn new(spatial: &'a Words, day: u32, #[comptime] lanes: SearchLanes) -> Self {
+    pub fn new(spatial: &'a Words, day: u32, group: Group) -> Self {
         ReplacementMarket::<'a> {
             spatial,
             day,
-            lanes,
+            group,
         }
     }
 
@@ -587,19 +585,10 @@ impl<'a> ReplacementMarket<'a> {
         #[comptime] quotes: QuoteSource,
     ) -> u32 {
         let spatial = self.spatial;
-        let lanes = comptime!(self.lanes);
         let config = economy.ledger.config;
         let grid = SpatialGrid::trading(config);
         let cells = grid.cell_count();
         let segment = firm_cells(config, cells);
-        let mut lane = 0u32;
-        if comptime!(lanes == SearchLanes::Plane) {
-            lane = UNIT_POS_PLANE;
-        }
-        let step = comptime!(match lanes {
-            SearchLanes::Single => 1u32,
-            SearchLanes::Plane => SEARCH_PLANE,
-        });
         let columns = NearbyCells::around(economy.actors.x(buyer), config);
         let rows = NearbyCells::around(economy.actors.y(buyer), config);
         let mut quote = 0u32;
@@ -615,7 +604,7 @@ impl<'a> ReplacementMarket<'a> {
                 let begin = spatial.get(first);
                 let length = spatial.get(first + 1) - begin;
                 let samples = QuoteSamples::new(length, self.day + buyer);
-                let mut sample = samples.next(spatial, lane, comptime!(quotes));
+                let mut sample = samples.next(spatial, self.group.lane(), comptime!(quotes));
                 while sample < samples.count() {
                     let rotated = samples.member(sample);
                     let seller = spatial.get(segment.member(begin + rotated));
@@ -658,27 +647,15 @@ impl<'a> ReplacementMarket<'a> {
                             }
                         }
                     }
-                    sample = samples.next(spatial, sample + step, comptime!(quotes));
+                    sample = samples.next(spatial, sample + self.group.width(), comptime!(quotes));
                 }
                 visited += comptime!(HOUSEHOLD_SEARCH_SAMPLES);
                 column += 1;
             }
             row += 1;
         }
-        match comptime!(lanes) {
-            SearchLanes::Single => quote,
-            SearchLanes::Plane => {
-                let high = best.extract(HIGH_WORD);
-                let low = best.extract(LOW_WORD);
-                let best_high = plane_min(high);
-                let best_low = plane_min(select(high == best_high, low, u32::MAX));
-                let first = plane_min(select(
-                    high == best_high && low == best_low,
-                    order,
-                    u32::MAX,
-                ));
-                plane_min(select(order == first, quote, u32::MAX))
-            }
-        }
+        let leads = equal(best, self.group.least(best));
+        let first = self.group.minimum(select(leads, order, u32::MAX));
+        self.group.minimum(select(order == first, quote, u32::MAX))
     }
 }

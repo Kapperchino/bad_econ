@@ -1,9 +1,10 @@
 pub use crate::households::{HeatingDemand, consumers};
-use crate::market::search::quotes::{FirmQuotes, QuoteSamples, QuoteSource, SearchLanes};
+use crate::market::search::quotes::{FirmQuotes, QuoteSamples, QuoteSource};
 use crate::{
     market::{demand::ConsumerQuotes, purses::PurseRule},
     *,
 };
+use bad_econ_core::system::Group;
 use bad_econ_domain::food::FoodIncome;
 
 #[cube]
@@ -163,12 +164,8 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             price: 0u32,
         };
         if scaled_luxury(config, good) {
-            let quote = pricing::ReplacementMarket::new(
-                spatial,
-                parameters.day,
-                comptime!(SearchLanes::Single),
-            )
-            .quote(tables, control, economy, household, good, comptime!(quotes));
+            let quote = pricing::ReplacementMarket::new(spatial, parameters.day, Group::alone())
+                .quote(tables, control, economy, household, good, comptime!(quotes));
             let price = select(quote > 0, quote, comptime!(PRICE_LIMIT));
             let interval = config.market_table.get(good - 1);
             let allowance = times(

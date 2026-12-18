@@ -229,10 +229,8 @@ impl Purses {
                     mask_prices(host, spatial, parameters);
                 }
             }
-            host.dispatch::<_, CostInput>(
-                estimate_costs,
-                Tiling::whole(ITEMS, buyers.count, device.workgroup()),
-                |_| CostInputLaunch {
+            host.dispatch::<_, CostInput>(estimate_costs, Tiling::items(buyers.count), |_| {
+                CostInputLaunch {
                     tables: host.config().tables(),
                     spatial: spatial.buffer_arg(),
                     estimates: estimates_of(&estimates, buyers, stand),
@@ -240,13 +238,11 @@ impl Purses {
                     first_buyer: buyers.first as u32,
                     parameters: parameters.launch(),
                     quotes,
-                },
-            );
+                }
+            });
         });
-        host.dispatch::<_, ShareInput>(
-            share_purses,
-            Tiling::whole(ITEMS, buyers.count, device.workgroup()),
-            |_| ShareInputLaunch {
+        host.dispatch::<_, ShareInput>(share_purses, Tiling::items(buyers.count), |_| {
+            ShareInputLaunch {
                 estimates: EstimatesLaunch {
                     words: estimates.buffer_arg(),
                     buyers: buyers.count as u32,
@@ -259,8 +255,8 @@ impl Purses {
                 tiers: device.tensor(&tiers).buffer_arg(),
                 markets: markets.len() as u32,
                 budgeting,
-            },
-        );
+            }
+        });
         Self {
             estimates,
             shares,
@@ -340,11 +336,7 @@ pub fn index_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &E
     let firms = BuyerRows::firms(host.config()).count;
     host.dispatch::<_, PriceInput>(
         index_luxury_prices,
-        Tiling::whole(
-            ITEMS,
-            firms.div_ceil(QUOTE_BLOCK as usize) * device.workgroup() as usize,
-            device.workgroup(),
-        ),
+        Tiling::items(firms.div_ceil(QUOTE_BLOCK as usize) * device.workgroup() as usize),
         |_| PriceInputLaunch {
             tables: host.config().tables(),
             spatial: spatial.buffer_arg(),
@@ -356,11 +348,7 @@ pub fn index_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &E
 pub fn mask_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &EconomyParameters) {
     host.dispatch::<_, PriceInput>(
         mask_shop_prices,
-        Tiling::whole(
-            ITEMS,
-            BuyerRows::firms(host.config()).count,
-            host.device().workgroup(),
-        ),
+        Tiling::items(BuyerRows::firms(host.config()).count),
         |_| PriceInputLaunch {
             tables: host.config().tables(),
             spatial: spatial.buffer_arg(),

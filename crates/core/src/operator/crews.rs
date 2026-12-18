@@ -1,7 +1,8 @@
 use super::climb::{
-    ClimbInput, Dealt, Edges, Joined, Line, Listing, Part, PlaceRule, Shelf, Tracked, wide,
+    ClimbInput, Dealt, Edges, Joined, Line, Listing, Part, PlaceRule, Shelf, ShelfRules,
+    SquareInput, Tracked, wide,
 };
-use super::square::{Breadth, Plot, SquareView};
+use super::square::{Breadth, Plot};
 use super::terms::PriceOrder;
 use crate::system;
 use bad_econ_compute::{
@@ -60,19 +61,6 @@ impl Hands {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum CrewStep {
-    Stock(PlaceRule),
-    Shelve(PlaceRule, PriceOrder),
-    Muster,
-    Merge,
-    Seat,
-    Offer(PlaceRule, PriceOrder),
-    TotalOffers,
-    CountTrades,
-    BookTrades,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 enum Entry {
@@ -97,16 +85,6 @@ enum Run {
     End = 6,
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct CrewInput {
-    pub square: SquareView,
-    pub tallies: Words,
-    #[cube(comptime)]
-    pub crews: Plot,
-    #[cube(comptime)]
-    pub step: CrewStep,
-}
-
 #[derive(CubeType)]
 struct Crew {
     climb: ClimbInput,
@@ -117,6 +95,15 @@ struct Crew {
 
 #[cube]
 impl Crew {
+    fn of(input: &SquareInput, members: &Members, #[comptime] crews: Plot) -> Crew {
+        Crew {
+            climb: ClimbInput::at(&input.square, members.part),
+            tallies: input.tallies.clone(),
+            first: input.square.plot(members.part, comptime!(Plot::Tallies)),
+            crews: input.square.plot(members.part, crews),
+        }
+    }
+
     fn entry(&self, crew: u32, #[comptime] entry: Entry) -> u32 {
         self.first + crew * comptime!(Entry::End as u32) + comptime!(entry as u32)
     }
@@ -485,25 +472,78 @@ impl Crew {
 }
 
 #[system(threads)]
-pub(super) fn crew_step(input: Config<CrewInput>, members: Members) {
+pub(super) fn stock_stalls(
+    input: Config<SquareInput>,
+    rules: Config<ShelfRules>,
+    members: Members,
+) {
     let input = input.value;
-    let seat = input.square.seat(&members);
-    let mut crew = Crew {
-        climb: ClimbInput::at(&input.square, seat.stand),
-        tallies: input.tallies.clone(),
-        first: input.square.plot(seat.stand, comptime!(Plot::Tallies)),
-        crews: input.square.plot(seat.stand, comptime!(input.crews)),
-    };
-    let members = seat.members;
-    match comptime!(input.step) {
-        CrewStep::Stock(place) => crew.stock(&members, place),
-        CrewStep::Shelve(place, prices) => crew.shelve(&members, place, prices),
-        CrewStep::Muster => crew.muster(&members),
-        CrewStep::Merge => crew.merge(&members),
-        CrewStep::Seat => crew.seat(&members),
-        CrewStep::Offer(place, prices) => crew.offer(&members, place, prices),
-        CrewStep::TotalOffers => crew.total_offers(&members),
-        CrewStep::CountTrades => crew.count_trades(&members),
-        CrewStep::BookTrades => crew.book_trades(&members),
-    }
+    let rules = rules.value;
+    Crew::of(&input, &members, comptime!(Plot::Selling)).stock(&members, comptime!(rules.place));
+}
+
+#[system(threads)]
+pub(super) fn shelve_stalls(
+    input: Config<SquareInput>,
+    rules: Config<ShelfRules>,
+    members: Members,
+) {
+    let input = input.value;
+    let rules = rules.value;
+    Crew::of(&input, &members, comptime!(Plot::Selling)).shelve(
+        &members,
+        comptime!(rules.place),
+        comptime!(rules.prices),
+    );
+}
+
+#[system(threads)]
+pub(super) fn muster_buyers(input: Config<SquareInput>, members: Members) {
+    let input = input.value;
+    Crew::of(&input, &members, comptime!(Plot::Buying)).muster(&members);
+}
+
+#[system(threads)]
+pub(super) fn merge_lines(input: Config<SquareInput>, members: Members) {
+    let input = input.value;
+    Crew::of(&input, &members, comptime!(Plot::Buying)).merge(&members);
+}
+
+#[system(threads)]
+pub(super) fn seat_buyers(input: Config<SquareInput>, members: Members) {
+    let input = input.value;
+    Crew::of(&input, &members, comptime!(Plot::Buying)).seat(&members);
+}
+
+#[system(threads)]
+pub(super) fn offer_shelves(
+    input: Config<SquareInput>,
+    rules: Config<ShelfRules>,
+    members: Members,
+) {
+    let input = input.value;
+    let rules = rules.value;
+    Crew::of(&input, &members, comptime!(Plot::Selling)).offer(
+        &members,
+        comptime!(rules.place),
+        comptime!(rules.prices),
+    );
+}
+
+#[system(threads)]
+pub(super) fn total_offers(input: Config<SquareInput>, members: Members) {
+    let input = input.value;
+    Crew::of(&input, &members, comptime!(Plot::Selling)).total_offers(&members);
+}
+
+#[system(threads)]
+pub(super) fn count_trades(input: Config<SquareInput>, members: Members) {
+    let input = input.value;
+    Crew::of(&input, &members, comptime!(Plot::Booking)).count_trades(&members);
+}
+
+#[system(threads)]
+pub(super) fn book_trades(input: Config<SquareInput>, members: Members) {
+    let input = input.value;
+    Crew::of(&input, &members, comptime!(Plot::Booking)).book_trades(&members);
 }

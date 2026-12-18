@@ -12,7 +12,6 @@ use crate::{
     },
 };
 use bad_econ_compute::capabilities::Backend;
-use bad_econ_compute::system::ITEMS;
 use bad_econ_compute::system::Tiling;
 use bad_econ_domain::Market;
 
@@ -80,11 +79,7 @@ impl OrderSettlement {
 
     fn execute_orders(&self, markets: MarketsRef<'_>, batch: MarketBatch) {
         let device = &markets.world.device;
-        let tiling = Tiling::whole(
-            ITEMS,
-            self.round.count * device.workgroup() as usize,
-            device.workgroup(),
-        );
+        let tiling = Tiling::items(self.round.count * device.workgroup() as usize);
         let shape = match device.capabilities.backend {
             Backend::Metal => tiling.persistent(device),
             _ => tiling.indirect(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::market::search::quotes::SearchLanes;
+use bad_econ_core::system::Group;
 use bad_econ_domain::commerce::*;
 
 #[cube]
@@ -39,10 +39,10 @@ impl Trade {
         tables: &mut MarketTables,
         parameters: &EconomyParameters,
         #[comptime] connection: Connection,
-        #[comptime] lanes: SearchLanes,
+        group: &Group,
     ) -> bool {
         let key = Connection::code(parameters.traded_good(), connection);
-        let mut contacts = AddressBook::open(config, tables, self.buyer, parameters.day, lanes);
+        let mut contacts = AddressBook::open(config, tables, self.buyer, parameters.day, group);
         contacts.record(config, tables, self, key)
     }
 }
@@ -209,19 +209,10 @@ impl Weakest {
         }
     }
 
-    fn agree(&mut self, #[comptime] lanes: SearchLanes) {
-        if comptime!(lanes == SearchLanes::Plane) {
-            let high = self.importance.extract(HIGH_WORD);
-            let low = self.importance.extract(LOW_WORD);
-            let least_high = plane_min(high);
-            let least_low = plane_min(select(high == least_high, low, u32::MAX));
-            self.slot = plane_min(select(
-                high == least_high && low == least_low,
-                self.slot,
-                u32::MAX,
-            ));
-            self.importance = ticks(least_low, least_high);
-        }
+    fn agree(&mut self, group: &Group) {
+        let least = group.least(self.importance);
+        self.slot = group.minimum(select(equal(self.importance, least), self.slot, u32::MAX));
+        self.importance = least;
     }
 }
 
@@ -229,9 +220,8 @@ impl Weakest {
 pub(crate) struct AddressBook {
     buyer: u32,
     day: u32,
-    mine: Contact,
-    #[cube(comptime)]
-    lanes: SearchLanes,
+    first: Contact,
+    group: Group,
 }
 
 #[cube]
@@ -241,32 +231,29 @@ impl AddressBook {
         tables: &MarketTables,
         buyer: u32,
         day: u32,
-        #[comptime] lanes: SearchLanes,
+        group: &Group,
     ) -> AddressBook {
-        let mut slot = 0u32;
-        if comptime!(lanes == SearchLanes::Plane) {
-            slot = UNIT_POS_PLANE;
-        }
         AddressBook {
             buyer,
             day,
-            mine: Contact::load(tables, Contact::at(config, buyer, slot)),
-            lanes,
+            first: Contact::load(tables, Contact::at(config, buyer, group.lane())),
+            group: group.clone(),
         }
     }
 
-    fn slot(&self, held: u32) -> u32 {
-        match comptime!(self.lanes) {
-            SearchLanes::Single => held,
-            SearchLanes::Plane => UNIT_POS_PLANE,
-        }
+    fn slot(&self, at: u32) -> u32 {
+        self.group.lane() + at * self.group.width()
     }
 
-    fn contact(&self, config: &EconomyConfig, tables: &MarketTables, held: u32) -> Contact {
-        match comptime!(self.lanes) {
-            SearchLanes::Single => Contact::load(tables, Contact::at(config, self.buyer, held)),
-            SearchLanes::Plane => self.mine.clone(),
+    fn contact(&self, config: &EconomyConfig, tables: &MarketTables, at: u32) -> Contact {
+        let mut contact = self.first.clone();
+        if at > 0 {
+            contact.hold(&Contact::load(
+                tables,
+                Contact::at(config, self.buyer, self.slot(at)),
+            ));
         }
+        contact
     }
 
     fn standing(
@@ -285,11 +272,7 @@ impl AddressBook {
         trade: &Trade,
         key: u32,
     ) -> bool {
-        let lanes = comptime!(self.lanes);
-        let held = comptime!(match lanes {
-            SearchLanes::Single => PORTFOLIO_SLOTS as u32,
-            SearchLanes::Plane => 1,
-        });
+        let held = comptime!(PORTFOLIO_SLOTS as u32) / self.group.width();
         let mut known = 0u32;
         let mut same = 0u32;
         let mut returning = 0u32;
@@ -308,11 +291,9 @@ impl AddressBook {
                 }
             }
         }
-        if comptime!(lanes == SearchLanes::Plane) {
-            known = plane_max(known);
-            same = plane_sum(same);
-            returning = plane_max(returning);
-        }
+        known = self.group.maximum(known);
+        same = self.group.sum(same);
+        returning = self.group.maximum(returning);
         if known == 0 && same < comptime!(RELATIONSHIPS_PER_GOOD) {
             weakest.forget();
             for at in 0..held {
@@ -324,17 +305,14 @@ impl AddressBook {
                 weakest.consider(self.slot(at), importance);
             }
         }
-        weakest.agree(lanes);
+        weakest.agree(&self.group);
         let target = select(known > 0, known - 1, weakest.slot);
-        let mut writes = known > 0 || !lt(trade.value, weakest.importance);
-        if comptime!(lanes == SearchLanes::Plane) {
-            writes = writes && target == UNIT_POS_PLANE;
-        }
-        if writes {
+        let writes = known > 0 || !lt(trade.value, weakest.importance);
+        if writes && target % self.group.width() == self.group.lane() {
             let mut volume = zero();
             let mut importance = zero();
             if known > 0 {
-                let contact = self.contact(config, tables, target);
+                let contact = self.contact(config, tables, target / self.group.width());
                 let relation = self.standing(config, tables, &contact);
                 volume = relation.volume;
                 importance = relation.importance;
@@ -347,7 +325,9 @@ impl AddressBook {
                 weight: saturating_sum(importance, trade.value),
             };
             contact.store(tables, Contact::at(config, self.buyer, target));
-            self.mine.hold(&contact);
+            if target < self.group.width() {
+                self.first.hold(&contact);
+            }
         }
         returning == 1
     }

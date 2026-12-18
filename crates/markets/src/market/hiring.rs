@@ -78,7 +78,7 @@ pub fn offer_jobs(
     let config = host.config();
     let workers = config.first_firm as usize;
     let firms = config.actors as usize - workers;
-    let each_worker = || Tiling::whole(ITEMS, workers, device.workgroup());
+    let each_worker = || Tiling::items(workers);
     let seekers = StreamStore::new::<Want>(device, "seekers", workers, 0);
     host.dispatch::<_, SeekerInput>(list_seekers, each_worker(), |_| SeekerInputLaunch {
         towns: config.towns.towns.buffer_arg(),
@@ -89,18 +89,16 @@ pub fn offer_jobs(
         parameters: parameters.launch(),
     });
     let vacancies = StreamStore::new::<Supply>(device, "vacancies", firms, 0);
-    host.dispatch::<_, VacancyInput>(
-        list_vacancies,
-        Tiling::whole(ITEMS, firms, device.workgroup()),
-        |_| VacancyInputLaunch {
+    host.dispatch::<_, VacancyInput>(list_vacancies, Tiling::items(firms), |_| {
+        VacancyInputLaunch {
             towns: config.towns.towns.buffer_arg(),
             grid: config.towns.grid().launch(),
             flags: vacancies.flags().buffer_arg(),
             records: vacancies.records().buffer_arg(),
             firms: firms as u32,
             parameters: parameters.launch(),
-        },
-    );
+        }
+    });
     let hired = Ladder {
         levels: &config.towns.nationwide(),
         want_bits: LOTTERY_BITS,

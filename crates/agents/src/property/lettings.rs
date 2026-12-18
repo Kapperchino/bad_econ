@@ -45,13 +45,9 @@ pub fn collect_rents(host: &EconomyHost<'_>) -> CubeTensor {
     let config = host.config();
     let actors = config.actors as usize;
     let rents = ScatterGroups::new(device, actors, landlord_keys(config));
-    host.dispatch::<_, RentInput>(
-        gather_rents,
-        Tiling::whole(ITEMS, actors, device.workgroup()),
-        |_| RentInputLaunch {
-            rents: rents.buffer.buffer_arg(),
-        },
-    );
+    host.dispatch::<_, RentInput>(gather_rents, Tiling::items(actors), |_| RentInputLaunch {
+        rents: rents.buffer.buffer_arg(),
+    });
     rents.sums(device)
 }
 

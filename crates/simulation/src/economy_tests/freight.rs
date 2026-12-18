@@ -526,7 +526,7 @@ pub(crate) mod tests {
             dispatch::<_, FitCheckInput>(
                 device,
                 fit_check,
-                Tiling::whole(ITEMS, self.workers as usize, device.workgroup()),
+                Tiling::items(self.workers as usize),
                 |_| FitCheckInputLaunch {
                     freight: self.freight(),
                     quantity_low: quantity as u32,
@@ -539,15 +539,12 @@ pub(crate) mod tests {
 
         fn walk_candidate(&self, company: u32) -> Result<Vec<u32>> {
             let device = &self.simulation.world.device;
-            dispatch::<_, CandidateWalkInput>(
-                device,
-                candidate_walk,
-                Tiling::whole(ITEMS, 1, device.workgroup()),
-                |_| CandidateWalkInputLaunch {
+            dispatch::<_, CandidateWalkInput>(device, candidate_walk, Tiling::items(1), |_| {
+                CandidateWalkInputLaunch {
                     freight: self.freight(),
                     company,
-                },
-            );
+                }
+            });
             device.read_range(&self.output, 0, 4)
         }
     }
@@ -710,7 +707,7 @@ pub(crate) mod tests {
                 dispatch::<_, GeometryInput>(
                     device,
                     route_geometry,
-                    Tiling::whole(ITEMS, count as usize, device.workgroup()),
+                    Tiling::items(count as usize),
                     |_| GeometryInputLaunch {
                         config: simulation.world.economy.config.launch(),
                         failures: failures.buffer_arg(),

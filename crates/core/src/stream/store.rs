@@ -5,9 +5,7 @@ use bad_econ_compute::{
     gpu::tensor::word_slice,
     storage::tiles::Words,
     system,
-    system::{
-        AsBufferArg, BoundArgument, Config, DISPATCH_WORDS, ITEMS, Members, Tiling, dispatch,
-    },
+    system::{AsBufferArg, BoundArgument, Config, DISPATCH_WORDS, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -25,6 +23,12 @@ impl Counts {
     pub fn new(device: &Device, streams: usize) -> Self {
         Self {
             words: device.tensor(&vec![0; streams.max(1) * COUNT_WORDS]),
+        }
+    }
+
+    pub fn unset(device: &Device, streams: usize) -> Self {
+        Self {
+            words: device.empty(streams.max(1) * COUNT_WORDS),
         }
     }
 
@@ -46,17 +50,12 @@ impl Counts {
     }
 
     pub fn note(&self, device: &Device, stream: usize, log: &CubeTensor, at: usize) {
-        dispatch::<_, NoteInput>(
-            device,
-            note_count,
-            Tiling::whole(ITEMS, 1, device.workgroup()),
-            |_| NoteInputLaunch {
-                counts: self.words.buffer_arg(),
-                log: log.buffer_arg(),
-                count_word: Self::count_word(stream) as u32,
-                at: at as u32,
-            },
-        );
+        dispatch::<_, NoteInput>(device, note_count, Tiling::items(1), |_| NoteInputLaunch {
+            counts: self.words.buffer_arg(),
+            log: log.buffer_arg(),
+            count_word: Self::count_word(stream) as u32,
+            at: at as u32,
+        });
     }
 }
 

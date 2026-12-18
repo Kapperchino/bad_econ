@@ -16,7 +16,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{minus, zero},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -161,7 +161,7 @@ impl SegmentBuffers {
         dispatch::<_, SegmentInput>(
             device,
             mark_segments,
-            Tiling::whole(ITEMS, self.rows.capacity, device.workgroup()),
+            Tiling::items(self.rows.capacity),
             |_| SegmentInputLaunch {
                 segments: self.launch(),
                 pass,

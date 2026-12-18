@@ -125,13 +125,11 @@ impl Census {
         let device = host.device();
         let rows = host.config().actors as usize;
         let entries = device.empty(rows * RETURNS * TICK_WORDS);
-        host.dispatch::<_, ReturnSheet>(
-            survey_parish,
-            Tiling::whole(ITEMS, rows, device.workgroup()),
-            |_| ReturnSheetLaunch {
+        host.dispatch::<_, ReturnSheet>(survey_parish, Tiling::items(rows), |_| {
+            ReturnSheetLaunch {
                 entries: entries.buffer_arg(),
-            },
-        );
+            }
+        });
         sum_tick_columns(device, entries, [rows, RETURNS], host.control())
     }
 

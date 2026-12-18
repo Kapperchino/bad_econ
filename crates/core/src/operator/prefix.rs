@@ -10,7 +10,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{plus, zero},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -80,18 +80,15 @@ pub fn tick_prefix(device: &Device, words: &CubeTensor, count: usize) {
 pub fn tick_prefix_at(device: &Device, words: &CubeTensor, start: usize, count: usize) {
     let hierarchy = ScanHierarchy::new(start, count, device.workgroup(), TICK_WORDS);
     let launch = |level: &bad_econ_compute::parallel::ScanLevel, pass| {
-        dispatch::<_, PrefixInput>(
-            device,
-            accumulate_ticks,
-            Tiling::whole(ITEMS, level.count, device.workgroup()),
-            |_| PrefixInputLaunch {
+        dispatch::<_, PrefixInput>(device, accumulate_ticks, Tiling::items(level.count), |_| {
+            PrefixInputLaunch {
                 words: words.buffer_arg(),
                 offset: level.offset as u32,
                 count: level.count as u32,
                 totals: (level.offset + level.count * TICK_WORDS) as u32,
                 pass,
-            },
-        );
+            }
+        });
     };
     hierarchy
         .levels

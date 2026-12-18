@@ -43,10 +43,8 @@ impl Carried<'_> {
 
     fn gather(&self, host: &EconomyHost<'_>, gathered: &StreamStore, first: usize) -> usize {
         let orders = self.carried.trades.capacity;
-        host.dispatch::<_, ManifestInput>(
-            gather_consignments,
-            Tiling::whole(ITEMS, orders, host.device().workgroup()),
-            |_| ManifestInputLaunch {
+        host.dispatch::<_, ManifestInput>(gather_consignments, Tiling::items(orders), |_| {
+            ManifestInputLaunch {
                 good: self.good,
                 buyers: self.buyers.buffer_arg(),
                 first_seller: self.first_seller as u32,
@@ -57,8 +55,8 @@ impl Carried<'_> {
                 manifest: gathered.records().buffer_arg(),
                 first: first as u32,
                 all: gathered.capacity as u32,
-            },
-        );
+            }
+        });
         first + orders
     }
 }

@@ -63,11 +63,27 @@ impl PlaneProfile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedMemory {
+    Reused,
+    Separate,
+}
+
+impl SharedMemory {
+    fn new(backend: Backend, client: &Client) -> Self {
+        match (backend, client.name().contains("wgsl")) {
+            (Backend::Metal, _) | (Backend::Wgpu, false) => Self::Reused,
+            (Backend::Wgpu, true) => Self::Separate,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub backend: Backend,
     pub platform: Platform,
     pub planes: PlaneSizes,
     pub plane_ops: PlaneOps,
+    pub shared_memory: SharedMemory,
 }
 
 impl Capabilities {
@@ -85,6 +101,7 @@ impl Capabilities {
                 true => PlaneOps::Supported,
                 false => PlaneOps::Unsupported,
             },
+            shared_memory: SharedMemory::new(backend, client),
         }
     }
 

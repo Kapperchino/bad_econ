@@ -345,10 +345,8 @@ impl Shops {
         let config = host.config();
         let [stock, shelves] = ["stock", "shelves"]
             .map(|label| StreamStore::new::<Supply>(device, label, sellers.count, 0));
-        host.dispatch::<_, ShopInput>(
-            list_shops,
-            Tiling::whole(ITEMS, sellers.count, device.workgroup()),
-            |_| ShopInputLaunch {
+        host.dispatch::<_, ShopInput>(list_shops, Tiling::items(sellers.count), |_| {
+            ShopInputLaunch {
                 side: stalls.side,
                 towns: config.towns.towns.buffer_arg(),
                 grid: config.towns.grid().launch(),
@@ -365,8 +363,8 @@ impl Shops {
                 counter: stalls.side.counter(),
                 start: stalls.start,
                 room: stalls.room.view(stalls.stand),
-            },
-        );
+            }
+        });
         Self {
             stock,
             shelves,
@@ -439,10 +437,8 @@ impl Listing {
         let homes = Homes::of(config, parameters.market);
         let buyers = device.empty(rows);
         let wants = StreamStore::new::<Want>(device, "wants", rows, 0);
-        host.dispatch::<_, JointInput>(
-            list_joint_buyers,
-            Tiling::whole(ITEMS, rows, device.workgroup()),
-            |_| JointInputLaunch {
+        host.dispatch::<_, JointInput>(list_joint_buyers, Tiling::items(rows), |_| {
+            JointInputLaunch {
                 side: joint.side,
                 homes,
                 first_buyer: joint.buyers.first as u32,
@@ -456,8 +452,8 @@ impl Listing {
                 records: wants.records().buffer_arg(),
                 capacity: rows as u32,
                 parameters: parameters.launch(),
-            },
-        );
+            }
+        });
         let stalls = Stalls {
             side: joint.side,
             homes,
@@ -692,15 +688,13 @@ impl Assignment {
         device.clear(&purses);
         assignments.iter().for_each(|assignment| {
             let budgets = assignment.cleared.budgets_left(device);
-            host.dispatch::<_, PurseInput>(
-                gather_purses,
-                Tiling::whole(ITEMS, buyers, device.workgroup()),
-                |_| PurseInputLaunch {
+            host.dispatch::<_, PurseInput>(gather_purses, Tiling::items(buyers), |_| {
+                PurseInputLaunch {
                     budgets: budgets.buffer_arg(),
                     purses: purses.buffer_arg(),
                     buyers: assignment.orders() as u32,
-                },
-            );
+                }
+            });
         });
         purses
     }
@@ -727,23 +721,19 @@ impl Assignment {
             || (device.empty(1), 0),
             |book| (book.trades.records(), book.trades.capacity),
         );
-        host.dispatch::<_, UnmetInput>(
-            name_unmet,
-            Tiling::whole(ITEMS, buyers, device.workgroup()),
-            |_| UnmetInputLaunch {
-                window: self.shelves.window(&displays, parameters, self.side),
-                alarm: alarm.buffer_arg(),
-                buyers: self.buyers.buffer_arg(),
-                wanted: wanted.buffer_arg(),
-                purses: purses.buffer_arg(),
-                rows: buyers as u32,
-                missed: missed.buffer.buffer_arg(),
-                access: access.buffer_arg(),
-                trades: trades.buffer_arg(),
-                trade_count: trade_count as u32,
-                staples,
-            },
-        );
+        host.dispatch::<_, UnmetInput>(name_unmet, Tiling::items(buyers), |_| UnmetInputLaunch {
+            window: self.shelves.window(&displays, parameters, self.side),
+            alarm: alarm.buffer_arg(),
+            buyers: self.buyers.buffer_arg(),
+            wanted: wanted.buffer_arg(),
+            purses: purses.buffer_arg(),
+            rows: buyers as u32,
+            missed: missed.buffer.buffer_arg(),
+            access: access.buffer_arg(),
+            trades: trades.buffer_arg(),
+            trade_count: trade_count as u32,
+            staples,
+        });
         Unmet {
             units: missed.sums(device),
             turned_away: match staples {
@@ -765,10 +755,8 @@ impl Assignment {
         self.book.as_ref().map(|book| {
             let trades = book.trades.capacity;
             let missed = ScatterGroups::new(device, trades, sellers.count);
-            host.dispatch::<_, TurnedAwayInput>(
-                count_turned_away,
-                Tiling::whole(ITEMS, trades, device.workgroup()),
-                |_| TurnedAwayInputLaunch {
+            host.dispatch::<_, TurnedAwayInput>(count_turned_away, Tiling::items(trades), |_| {
+                TurnedAwayInputLaunch {
                     wants: self.wants.records().buffer_arg(),
                     claims: self.jobs as u32,
                     trades: book.trades.records().buffer_arg(),
@@ -777,22 +765,20 @@ impl Assignment {
                     first_seller: sellers.first as u32,
                     missed: missed.buffer.buffer_arg(),
                     parameters: parameters.launch(),
-                },
-            );
+                }
+            });
             missed.sums(device)
         })
     }
 
     pub fn note_food_access(&self, host: &EconomyHost<'_>, unmet: &Unmet) {
-        host.dispatch::<_, AccessInput>(
-            note_food_access,
-            Tiling::whole(ITEMS, self.jobs, host.device().workgroup()),
-            |_| AccessInputLaunch {
+        host.dispatch::<_, AccessInput>(note_food_access, Tiling::items(self.jobs), |_| {
+            AccessInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 access: unmet.access.buffer_arg(),
                 rows: self.jobs as u32,
-            },
-        );
+            }
+        });
     }
 
     pub fn strangers(
@@ -850,7 +836,7 @@ impl Shelves {
         let displays = StreamStore::new::<Display>(device, "displays", self.rows.capacity, 0);
         host.dispatch::<_, DisplayInput>(
             arrange_displays,
-            Tiling::whole(ITEMS, self.rows.capacity, device.workgroup()),
+            Tiling::items(self.rows.capacity),
             |_| DisplayInputLaunch {
                 tables: host.config().commercial_tables(),
                 first_seller: self.sellers.first as u32,
@@ -1160,7 +1146,7 @@ impl Carriage<'_> {
     pub fn flag(&self, host: &EconomyHost<'_>) {
         host.dispatch::<_, CarriageInput>(
             flag_carriage,
-            Tiling::whole(ITEMS, self.book.trades.capacity, host.device().workgroup()),
+            Tiling::items(self.book.trades.capacity),
             |_| CarriageInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 first_seller: self.first_seller as u32,
@@ -1441,7 +1427,7 @@ impl Unmet {
             .for_each(|units| {
                 host.dispatch::<_, ReportInput>(
                     report_unmet,
-                    Tiling::whole(ITEMS, self.sellers.count, host.device().workgroup()),
+                    Tiling::items(self.sellers.count),
                     |_| ReportInputLaunch {
                         units: units.buffer_arg(),
                         first_seller: self.sellers.first as u32,

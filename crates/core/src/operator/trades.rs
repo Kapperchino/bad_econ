@@ -13,7 +13,7 @@ use bad_econ_compute::{
         search::{SortedProbe, SortedProbeExpand, partition_point},
     },
     storage::tiles::Words,
-    system::{Config, ITEMS, Members, Tiling, dispatch},
+    system::{Config, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 use std::sync::Arc;
@@ -164,7 +164,7 @@ impl TradeBook {
                 dispatch::<_, GatherInput>(
                     device,
                     gather_trades,
-                    Tiling::whole(ITEMS, part.count, device.workgroup()),
+                    Tiling::items(part.count),
                     |_| GatherInputLaunch {
                         source: RecordsLaunch::of(&part.rows),
                         target: RecordsLaunch::of(&gathered),

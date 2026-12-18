@@ -12,7 +12,7 @@ use crate::{
     table::{ColumnId, TableLayout},
 };
 use bad_econ_compute::{
-    capabilities::{PlaneWidth, SIMDGROUP_WIDTH},
+    capabilities::SIMDGROUP_WIDTH,
     memo::Memo,
     system::{AsBufferArg, Binder, BoundArgument, ITEMS, Stage, Tiling},
 };
@@ -54,10 +54,7 @@ impl StreamSet {
 
 impl World {
     pub fn lane_mode(&self, lanes: Lanes) -> LaneMode {
-        match (lanes, self.device.capabilities.plane_width()) {
-            (Lanes::Plane, PlaneWidth::Fixed(SIMDGROUP_WIDTH)) => LaneMode::Plane,
-            _ => LaneMode::Shared,
-        }
+        lanes.mode(&self.device)
     }
 
     pub fn instance<S: System>(&self, system: S) -> SystemInstance {
@@ -116,12 +113,16 @@ impl World {
 
     fn tiling(&self, instance: &SystemInstance, streams: &StreamSet) -> Tiling {
         let workgroup = self.device.workgroup();
-        let width = match instance.spec.lanes {
+        let lanes = instance
+            .spec
+            .lanes
+            .under(self.lane_mode(instance.spec.lanes));
+        let width = match lanes {
             Lanes::Plane => SIMDGROUP_WIDTH,
             Lanes::Fixed(width) => width,
-            Lanes::Single | Lanes::Workgroup => workgroup,
+            Lanes::Single | Lanes::Workgroup | Lanes::Search => workgroup,
         };
-        let spread = |items: usize| match instance.spec.lanes {
+        let spread = |items: usize| match lanes {
             Lanes::Single => items,
             _ => items.max(1) * width as usize,
         };
@@ -142,7 +143,7 @@ impl World {
             Extent::Records { .. } => {
                 let store = streams.store(instance.streams.input());
                 let tiling = Tiling::whole(ITEMS, spread(store.capacity), width);
-                match instance.spec.lanes {
+                match lanes {
                     Lanes::Single => {
                         tiling.indirect(&streams.counts.words, Counts::dispatch_word(store.slot))
                     }
@@ -262,6 +263,10 @@ impl World {
         if cfg!(debug_assertions) {
             Admission::check(instances);
         }
+        let lanes = instances
+            .first()
+            .map_or(Lanes::Single, |instance| instance.spec.lanes);
+        let tiling = tiling.fitted(&self.device, lanes);
         let kinds = instances.iter().map(|instance| instance.kind).collect();
         let plan = self.plans.get(kinds, || self.plan(instances));
         let arguments = [

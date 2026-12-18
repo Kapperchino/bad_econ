@@ -16,7 +16,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{lt, minimum, positive, zero},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 use std::sync::Arc;
@@ -106,7 +106,7 @@ impl Allocation {
         dispatch::<_, GrantInput>(
             device,
             grant_requests,
-            Tiling::whole(ITEMS, sorted.capacity, device.workgroup()),
+            Tiling::items(sorted.capacity),
             |_| GrantInputLaunch {
                 segments: segments.launch(),
                 source: RecordsLaunch::of(sorted),

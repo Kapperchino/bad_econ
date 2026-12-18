@@ -401,7 +401,7 @@ mod tests {
     use bad_econ_compute::{Device, gpu::control::ControlBuffer, storage::flags::FaultFlags};
     use bad_econ_compute::{
         system,
-        system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+        system::{AsBufferArg, Config, Members, Tiling, dispatch},
     };
     use bad_econ_domain::ledger::TickLayout;
 
@@ -535,17 +535,14 @@ mod tests {
         let output = device.empty(cases.len() * 2);
         let config = fixture.configuration(&device)?;
         let control = ControlBuffer::new(&device);
-        dispatch::<_, IncomeProbeInput>(
-            &device,
-            income_probe,
-            Tiling::whole(ITEMS, cases.len(), device.workgroup()),
-            |_| IncomeProbeInputLaunch {
+        dispatch::<_, IncomeProbeInput>(&device, income_probe, Tiling::items(cases.len()), |_| {
+            IncomeProbeInputLaunch {
                 input: input.buffer_arg(),
                 output: output.buffer_arg(),
                 config: config.launch(),
                 control: control.tensor().buffer_arg(),
-            },
-        );
+            }
+        });
         let actual = device.read(&output)?;
         assert_eq!(control.read(&device)?.fault_flags()?, FaultFlags::empty());
         for (case, value) in cases.iter().zip(decode(&actual)) {
@@ -624,16 +621,13 @@ mod tests {
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * 2 * TICK_WORDS);
         let control = ControlBuffer::new(&device);
-        dispatch::<_, WageProbeInput>(
-            &device,
-            wage_probe,
-            Tiling::whole(ITEMS, cases.len(), device.workgroup()),
-            |_| WageProbeInputLaunch {
+        dispatch::<_, WageProbeInput>(&device, wage_probe, Tiling::items(cases.len()), |_| {
+            WageProbeInputLaunch {
                 input: input.buffer_arg(),
                 output: output.buffer_arg(),
                 control: control.tensor().buffer_arg(),
-            },
-        );
+            }
+        });
         let quotes = decode(&device.read(&output)?);
         let expected = cases
             .iter()

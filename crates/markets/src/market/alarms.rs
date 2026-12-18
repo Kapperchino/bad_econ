@@ -28,14 +28,12 @@ impl Alarms {
     }
 
     pub fn sound(&self, host: &EconomyHost<'_>) {
-        host.dispatch::<_, AlarmInput>(
-            sound_alarms,
-            Tiling::whole(ITEMS, self.stands, host.device().workgroup()),
-            |_| AlarmInputLaunch {
+        host.dispatch::<_, AlarmInput>(sound_alarms, Tiling::items(self.stands), |_| {
+            AlarmInputLaunch {
                 words: self.words.buffer_arg(),
                 stands: self.stands as u32,
-            },
-        );
+            }
+        });
     }
 }
 

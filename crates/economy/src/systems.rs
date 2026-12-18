@@ -1,7 +1,9 @@
 use super::*;
-use crate::market::search::quotes::{SEARCH_PLANE, SearchLanes};
 use bad_econ_compute::system::{AsBufferArg, Tiling};
-use bad_econ_core::{system, system::Config};
+use bad_econ_core::{
+    system,
+    system::{Config, Group, RowId},
+};
 use bad_econ_world::tables::Actor;
 use bad_econ_world::tables::Firm;
 use bad_econ_world::{
@@ -159,7 +161,7 @@ impl QuoteSlot {
     }
 }
 
-#[system(threads)]
+#[system(threads, lanes = Search)]
 #[access(reads(
     Actor::batch_crew,
     Actor::basic_labor_minutes,
@@ -198,86 +200,22 @@ impl QuoteSlot {
     Actor::unfilled,
     Actor::wage
 ))]
-pub(crate) fn quote_inputs_by_plane(
-    mut books: Books,
-    mut control: Control,
-    mut input: Config<MarketInput>,
-    members: Members,
-) {
-    current(&mut books, &mut input.value.parameters);
-    let quote = members.item / comptime!(SEARCH_PLANE);
-    let slot = QuoteSlot::new(&books.config, quote);
-    if slot.buyer < books.config.actors {
-        let economy = EconomyView::of(&books);
-        let price = pricing::ReplacementMarket::new(
-            &input.value.spatial,
-            input.value.parameters.day,
-            comptime!(SearchLanes::Plane),
-        )
-        .replacement(
-            &input.value.tables,
-            &mut control.words,
-            &economy,
-            slot.buyer,
-            slot.input,
-        );
-        if UNIT_POS_PLANE == 0 {
-            input.value.proposals.set(quote, price);
-        }
-    }
-}
-
-#[system(threads)]
-#[access(reads(
-    Actor::basic_labor_minutes,
-    Actor::basic_output_ticks,
-    Actor::cartage_payable,
-    Actor::delivery_escrow,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::farm_hectares,
-    Actor::first_input,
-    Actor::first_input_cost,
-    Actor::food_need,
-    Actor::goods_transit,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::grain_sales,
-    Actor::first_input_ticks,
-    Actor::second_input_ticks,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::occupied_plots,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::second_input,
-    Actor::second_input_cost,
-    Actor::stock_coverage,
-    Actor::unfilled,
-    Actor::wage
-))]
 pub(crate) fn quote_inputs(
     mut books: Books,
     mut control: Control,
     mut input: Config<MarketInput>,
-    members: Members,
+    id: RowId,
+    group: Group,
 ) {
     current(&mut books, &mut input.value.parameters);
-    let slot = QuoteSlot::new(&books.config, members.item);
+    let slot = QuoteSlot::new(&books.config, id.row);
     if slot.buyer < books.config.actors {
         let economy = EconomyView::of(&books);
+        let speaks = group.leader();
         let price = pricing::ReplacementMarket::new(
             &input.value.spatial,
             input.value.parameters.day,
-            comptime!(SearchLanes::Single),
+            group,
         )
         .replacement(
             &input.value.tables,
@@ -286,7 +224,9 @@ pub(crate) fn quote_inputs(
             slot.buyer,
             slot.input,
         );
-        input.value.proposals.set(members.item, price);
+        if speaks {
+            input.value.proposals.set(id.row, price);
+        }
     }
 }
 
@@ -532,9 +472,6 @@ impl<'a> EconomyBuffers<'a> {
             GroupRangesFill => host.supply::<_, RangeInput>(fill_order_ranges, tiling, ranges()),
             GroupRangesJoin => host.supply::<_, RangeInput>(join_order_ranges, tiling, ranges()),
             RetailOrders => host.supply::<_, MarketInput>(record_retail_orders, tiling, input()),
-            InputQuotePlanes => {
-                host.supply::<_, MarketInput>(quote_inputs_by_plane, tiling, input())
-            }
             InputQuotes => host.supply::<_, MarketInput>(quote_inputs, tiling, input()),
             ApplyInputQuotes => host.supply::<_, MarketInput>(apply_input_quotes, tiling, input()),
             ClearFeedback => host.run_tiled(clear_feedback, tiling),
@@ -547,11 +484,7 @@ impl<'a> EconomyBuffers<'a> {
     }
 
     pub(crate) fn run(&self, stage: EconomyStage, count: usize, parameters: &EconomyParameters) {
-        self.launch(
-            stage,
-            Tiling::whole(ITEMS, count, self.economy.device.workgroup()),
-            parameters,
-        );
+        self.launch(stage, Tiling::items(count), parameters);
     }
 }
 

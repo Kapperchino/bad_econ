@@ -145,8 +145,8 @@ fn letting<C: Hosted>(context: &C) -> Gating {
     }
 }
 
-fn per_business(device: &Device, config: &Configuration) -> Tiling {
-    Tiling::whole(ITEMS, config.rental_businesses as usize, device.workgroup())
+fn per_business(_device: &Device, config: &Configuration) -> Tiling {
+    Tiling::items(config.rental_businesses as usize)
 }
 
 fn group_per_business(device: &Device, config: &Configuration) -> Tiling {
@@ -167,8 +167,8 @@ fn businesses<C: Hosted>(
     }
 }
 
-fn per_actor(device: &Device, config: &Configuration) -> Tiling {
-    Tiling::whole(ITEMS, config.actors as usize, device.workgroup())
+fn per_actor(_device: &Device, config: &Configuration) -> Tiling {
+    Tiling::items(config.actors as usize)
 }
 
 pub fn schedule_rentals<C: Hosted>(schedule: &mut Schedule<C>) {

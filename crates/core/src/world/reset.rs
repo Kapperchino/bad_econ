@@ -2,7 +2,7 @@ use super::{TableStore, World};
 use crate::{system, table::ColumnSpan};
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 use std::{ops::Range, sync::Arc};
@@ -50,7 +50,7 @@ impl World {
         dispatch::<_, ResetInput>(
             &self.device,
             reset_columns,
-            Tiling::whole(ITEMS, rows.len(), self.device.workgroup()),
+            Tiling::items(rows.len()),
             |_| ResetInputLaunch {
                 words: table.buffer.buffer_arg(),
                 base: table.base as u32,

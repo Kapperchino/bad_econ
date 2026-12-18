@@ -1,19 +1,21 @@
 use super::climb::{
-    Grounds, Line, Meeting, Seeking, Shelf, StallSearch, Step, StepInput, StepInputLaunch, Team,
-    Tracked, climb_step,
+    Grounds, Line, Meeting, SearchRules, SearchRulesLaunch, Seeking, SharingRules,
+    SharingRulesLaunch, Shelf, ShelfRules, ShelfRulesLaunch, SquareInput, SquareInputLaunch,
+    StallSearch, Tracked, line_up, meet, offer_stock, raise_stalls, ration, record_trades,
+    seek_stall, settle,
 };
-use super::crews::{CrewInput, CrewInputLaunch, CrewStep, Hands, crew_step};
+use super::crews::{
+    Hands, book_trades, count_trades, merge_lines, muster_buyers, offer_shelves, seat_buyers,
+    shelve_stalls, stock_stalls, total_offers,
+};
 use super::terms::{Fare, PriceOrder, Sharing, Trade};
 use crate::stream::{Record, StreamStore};
 use bad_econ_compute::{
     Device,
     gpu::{device::WordRange, tensor::word_slice},
-    parallel::{
-        crew::{CREW, DIGIT_BITS},
-        search::{SortedProbe, SortedProbeExpand, partition_point},
-    },
+    parallel::crew::DIGIT_BITS,
     storage::tiles::Words,
-    system::{AsBufferArg, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Program, Supply},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -42,12 +44,6 @@ pub(super) enum Plot {
     End = 18,
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
-struct CrowdView {
-    first: u32,
-    stands: u32,
-}
-
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct SquareView {
     pub wants: Words,
@@ -59,7 +55,6 @@ pub(super) struct SquareView {
     pub node_of: Words,
     table: Words,
     plots: u32,
-    crowd: CrowdView,
     pub shortest_trip: u32,
     pub fare: Fare,
     pub class: u32,
@@ -67,55 +62,11 @@ pub(super) struct SquareView {
     pub rung: u32,
 }
 
-#[derive(CubeType)]
-struct CrowdProbe {
-    table: Words,
-    pasts: u32,
-    group: u32,
-}
-
-#[cube]
-impl SortedProbe for CrowdProbe {
-    fn precedes(&self, index: u32) -> bool {
-        self.table.get(self.pasts + index) <= self.group
-    }
-}
-
-#[derive(CubeType)]
-pub(super) struct Seat {
-    pub stand: u32,
-    pub members: Members,
-}
-
 #[cube]
 impl SquareView {
     pub fn plot(&self, stand: u32, #[comptime] plot: Plot) -> u32 {
         self.table
             .get(self.plots + stand * comptime!(Plot::End as u32) + comptime!(plot as u32))
-    }
-
-    pub fn seat(&self, members: &Members) -> Seat {
-        let pasts = self.crowd.first + self.crowd.stands;
-        let probe = CrowdProbe {
-            table: self.table.clone(),
-            pasts,
-            group: members.group,
-        };
-        let entry = partition_point::<CrowdProbe>(&probe, 0u32, self.crowd.stands);
-        let mut earlier = 0u32;
-        if entry > 0 {
-            earlier = self.table.get(pasts + entry - 1);
-        }
-        let group = members.group - earlier;
-        Seat {
-            stand: self.table.get(self.crowd.first + entry),
-            members: Members {
-                unit: members.unit,
-                width: members.width,
-                item: group * members.width + members.unit,
-                group,
-            },
-        }
     }
 }
 
@@ -216,43 +167,22 @@ impl Route {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Crowd {
-    first: usize,
-    stands: usize,
-    groups: usize,
-}
-
 struct Lane {
-    route: Route,
-    each: Crowd,
-    selling: Crowd,
-    buying: Crowd,
-    booking: Crowd,
-    buyers: Crowd,
-    seekers: Crowd,
-    everyone: Crowd,
+    searches: Vec<StallSearch>,
+    programs: Vec<SearchProgram>,
 }
 
-#[derive(Default)]
-struct Table {
-    words: Vec<u32>,
+struct SearchProgram {
+    search: StallSearch,
+    program: Program,
 }
 
-impl Table {
-    fn crowd(&mut self, stands: &[usize], groups: impl Fn(usize) -> usize) -> Crowd {
-        let first = self.words.len();
-        self.words.extend(stands.iter().map(|&stand| stand as u32));
-        let groups = stands.iter().fold(0, |past, &stand| {
-            let past = past + groups(stand);
-            self.words.push(past as u32);
-            past
-        });
-        Crowd {
-            first,
-            stands: stands.len(),
-            groups,
-        }
+impl Lane {
+    fn at(&self, level: usize) -> &SearchProgram {
+        self.programs
+            .iter()
+            .find(|program| program.search == self.searches[level])
+            .expect("every level has a program")
     }
 }
 
@@ -358,7 +288,7 @@ impl<'a> Square<'a> {
                 )
             })
             .collect::<Vec<_>>();
-        let mut table = Table::default();
+        let mut plots = Vec::new();
         (0..classes).for_each(|class| {
             (0..levels).for_each(|level| {
                 traders.iter().enumerate().for_each(|(stand, trader)| {
@@ -401,12 +331,12 @@ impl<'a> Square<'a> {
                         .into_iter()
                         .for_each(|(field, value)| plot[field as usize] = value as u32);
                     });
-                    table.words.extend(plot);
+                    plots.extend(plot);
                 });
             });
         });
         let lanes = (0..classes)
-            .map(|class| Self::lane(device, &mut table, traders, class))
+            .map(|class| Self::lane(device, traders, class))
             .collect();
         let state = traders
             .iter()
@@ -427,7 +357,7 @@ impl<'a> Square<'a> {
             book,
             tallies: device.empty(tallies[traders.len()].max(1)),
             unmapped: device.empty(1),
-            table: device.tensor(&table.words),
+            table: device.tensor(&plots),
             lanes,
             stands: traders.len(),
             levels,
@@ -441,24 +371,71 @@ impl<'a> Square<'a> {
         }
     }
 
-    fn lane(device: &Device, table: &mut Table, traders: &[Trader<'_>], class: usize) -> Lane {
-        let width = device.workgroup() as usize;
-        let lanes = Team::new(device).lanes();
-        let stands = (0..traders.len()).collect::<Vec<_>>();
+    fn lane(device: &Device, traders: &[Trader<'_>], class: usize) -> Lane {
+        let route = traders[0].route(class);
+        let searches = traders[0]
+            .grounds
+            .iter()
+            .map(|grounds| route.seeking.search(device, grounds))
+            .collect::<Vec<_>>();
+        let programs = searches
+            .iter()
+            .enumerate()
+            .filter(|&(level, search)| !searches[..level].contains(search))
+            .map(|(_, &search)| SearchProgram {
+                search,
+                program: Self::program(device, traders, class, route, search),
+            })
+            .collect();
+        Lane { searches, programs }
+    }
+
+    fn program(
+        device: &Device,
+        traders: &[Trader<'_>],
+        class: usize,
+        route: Route,
+        search: StallSearch,
+    ) -> Program {
         let sellers = |stand: usize| traders[stand].sellers[class].count;
-        let everyone = |stand: usize| traders[stand].buyers + sellers(stand);
-        Lane {
-            route: traders[0].route(class),
-            each: table.crowd(&stands, |_| 1),
-            selling: table.crowd(&stands, |stand| Hands::over(sellers(stand)).count()),
-            buying: table.crowd(&stands, |stand| traders[stand].buying().count()),
-            booking: table.crowd(&stands, |stand| Hands::over(everyone(stand)).count()),
-            buyers: table.crowd(&stands, |stand| traders[stand].buyers.div_ceil(width)),
-            seekers: table.crowd(&stands, |stand| {
-                (traders[stand].buyers * lanes).div_ceil(width)
-            }),
-            everyone: table.crowd(&stands, |stand| everyone(stand).div_ceil(width)),
+        let buyers = |stand: usize| traders[stand].buyers;
+        let everyone = |stand: usize| buyers(stand) + sellers(stand);
+        let selling = |stand: usize| Hands::over(sellers(stand)).count();
+        let buying = |stand: usize| traders[stand].buying().count();
+        let booking = |stand: usize| Hands::over(everyone(stand)).count();
+        let program = Program::over(device, traders.len());
+        let program = match route.selling {
+            Breadth::Narrow => program.crew(raise_stalls),
+            Breadth::Wide => program
+                .crews(stock_stalls, selling)
+                .crews(shelve_stalls, selling),
+        };
+        let program = match search {
+            StallSearch::Together(_) => program.teams(seek_stall, buyers),
+            StallSearch::Alone | StallSearch::Browsing => program.items(seek_stall, buyers),
+        };
+        let program = match route.buying {
+            Breadth::Narrow => program.crew(line_up),
+            Breadth::Wide => program
+                .crews(muster_buyers, buying)
+                .crew(merge_lines)
+                .crews(seat_buyers, buying),
+        };
+        let program = match route.selling {
+            Breadth::Narrow => program.crew(offer_stock),
+            Breadth::Wide => program
+                .crews(offer_shelves, selling)
+                .crews(total_offers, selling),
+        };
+        let program = program.items(ration, everyone).items(meet, everyone);
+        match route.booking {
+            Breadth::Narrow => program.crew(record_trades),
+            Breadth::Wide => program
+                .crews(count_trades, booking)
+                .crews(book_trades, booking),
         }
+        .items(settle, everyone)
+        .build()
     }
 
     pub fn tracked(&self) -> WordRange<'_> {
@@ -481,7 +458,7 @@ impl<'a> Square<'a> {
         self.books
     }
 
-    fn view(&self, crowd: Crowd, grounds: &Grounds, standing: Standing) -> SquareViewLaunch {
+    fn view(&self, grounds: &Grounds, standing: Standing) -> SquareViewLaunch {
         let plots =
             (standing.class * self.levels + standing.level) * self.stands * Plot::End as usize;
         SquareViewLaunch {
@@ -498,10 +475,6 @@ impl<'a> Square<'a> {
                 .buffer_arg(),
             table: self.table.buffer_arg(),
             plots: plots as u32,
-            crowd: CrowdViewLaunch {
-                first: crowd.first as u32,
-                stands: crowd.stands as u32,
-            },
             shortest_trip: grounds.shortest_trip,
             fare: self.terms.fare.launch(),
             class: standing.class as u32,
@@ -511,80 +484,28 @@ impl<'a> Square<'a> {
     }
 
     pub fn climb(&self, grounds: &Grounds, standing: Standing) {
-        let lane = &self.lanes[standing.class];
-        let width = self.device.workgroup();
-        let launch = |crowd: Crowd, width: u32, step| {
-            let tiling = Tiling::whole(ITEMS, crowd.groups * width as usize, width);
-            dispatch::<_, StepInput>(self.device, climb_step, tiling, |_| StepInputLaunch {
-                square: self.view(crowd, grounds, standing),
-                step,
-            });
-        };
-        let alone = |step| launch(lane.each, CREW, step);
-        let together = |crowd: Crowd, crews, step| {
-            let tiling = Tiling::whole(ITEMS, crowd.groups * CREW as usize, CREW);
-            dispatch::<_, CrewInput>(self.device, crew_step, tiling, |_| CrewInputLaunch {
-                square: self.view(crowd, grounds, standing),
-                tallies: self.tallies.buffer_arg(),
-                crews,
-                step,
-            });
-        };
-        let Route {
-            selling,
-            buying,
-            booking,
-            seeking,
-        } = lane.route;
-        let search = seeking.search(self.device, grounds);
-        let place = grounds.place;
+        let SearchProgram { search, program } = self.lanes[standing.class].at(standing.level);
         let Terms {
             wants,
             supplies,
             prices,
             ..
         } = self.terms;
-        match selling {
-            Breadth::Narrow => alone(Step::Raise(place, prices)),
-            Breadth::Wide => {
-                together(lane.selling, Plot::Selling, CrewStep::Stock(place));
-                together(lane.selling, Plot::Selling, CrewStep::Shelve(place, prices));
-            }
-        }
-        launch(
-            match search {
-                StallSearch::Together(_) => lane.seekers,
-                StallSearch::Alone | StallSearch::Browsing => lane.buyers,
-            },
-            width,
-            Step::Seek(place, search),
+        let place = grounds.place;
+        program.run(
+            self.device,
+            &[
+                Supply::of::<SquareInput>(|| SquareInputLaunch {
+                    square: self.view(grounds, standing),
+                    tallies: self.tallies.buffer_arg(),
+                }),
+                Supply::of::<ShelfRules>(|| ShelfRulesLaunch { place, prices }),
+                Supply::of::<SearchRules>(|| SearchRulesLaunch {
+                    place,
+                    search: *search,
+                }),
+                Supply::of::<SharingRules>(|| SharingRulesLaunch { wants, supplies }),
+            ],
         );
-        match (buying, selling) {
-            (Breadth::Narrow, Breadth::Narrow) => alone(Step::LineUp(place, prices)),
-            (Breadth::Narrow, Breadth::Wide) => alone(Step::Queue),
-            (Breadth::Wide, _) => {
-                together(lane.buying, Plot::Buying, CrewStep::Muster);
-                together(lane.each, Plot::Buying, CrewStep::Merge);
-                together(lane.buying, Plot::Buying, CrewStep::Seat);
-            }
-        }
-        match (buying, selling) {
-            (Breadth::Narrow, Breadth::Narrow) => {}
-            (Breadth::Wide, Breadth::Narrow) => alone(Step::Offer(place, prices)),
-            (_, Breadth::Wide) => {
-                together(lane.selling, Plot::Selling, CrewStep::Offer(place, prices));
-                together(lane.selling, Plot::Selling, CrewStep::TotalOffers);
-            }
-        }
-        launch(lane.everyone, width, Step::Ration(wants, supplies));
-        launch(lane.everyone, width, Step::Meet);
-        match booking {
-            Breadth::Narrow => alone(Step::Record),
-            Breadth::Wide => {
-                together(lane.booking, Plot::Booking, CrewStep::CountTrades);
-                together(lane.booking, Plot::Booking, CrewStep::BookTrades);
-            }
-        }
-        launch(lane.everyone, width, Step::Settle);
     }
 }

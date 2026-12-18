@@ -12,7 +12,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{lt, ticks},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 
@@ -139,11 +139,8 @@ impl Reaching<'_> {
         ]
         .into_iter()
         .for_each(|(pass, items)| {
-            dispatch::<_, ExtremeInput>(
-                device,
-                find_extremes,
-                Tiling::whole(ITEMS, items, device.workgroup()),
-                |_| ExtremeInputLaunch {
+            dispatch::<_, ExtremeInput>(device, find_extremes, Tiling::items(items), |_| {
+                ExtremeInputLaunch {
                     source: self.stream.records().buffer_arg(),
                     counts: self.counts.words.buffer_arg(),
                     table: self.table.buffer.buffer_arg(),
@@ -159,8 +156,8 @@ impl Reaching<'_> {
                     column: self.column,
                     extreme,
                     pass,
-                },
-            );
+                }
+            });
         });
     }
 }

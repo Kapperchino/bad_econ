@@ -10,7 +10,7 @@ use bad_econ_compute::{
         layout::{TICK_WORDS, decode},
         tiles::Words,
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -56,17 +56,14 @@ pub(super) enum Direction {
 impl World {
     fn transfer(&self, source: &CubeTensor, target: &CubeTensor, span: ColumnSpan, stride: usize) {
         let words = span.row_words() as usize * stride;
-        dispatch::<_, TransferInput>(
-            &self.device,
-            transfer_words,
-            Tiling::whole(ITEMS, words, self.device.workgroup()),
-            |_| TransferInputLaunch {
+        dispatch::<_, TransferInput>(&self.device, transfer_words, Tiling::items(words), |_| {
+            TransferInputLaunch {
                 source: source.buffer_arg(),
                 target: target.buffer_arg(),
                 start: (span.start as usize * stride) as u32,
                 words: words as u32,
-            },
-        );
+            }
+        });
     }
 
     pub(super) fn copy_audited(&self, direction: Direction) {

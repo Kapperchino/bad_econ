@@ -8,7 +8,7 @@ use crate::{
     gpu::tensor::word_slice,
     storage::tiles::Words,
     system,
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -209,13 +209,7 @@ impl KeyGroups {
     fn sort_by_groups(&self, device: &Device, key_bits: u32) -> GroupedOrder {
         let passes = key_bits.div_ceil(DIGIT_BITS).max(1);
         let mode = ScanMode::new(device);
-        let tiling = || {
-            Tiling::whole(
-                ITEMS,
-                self.groups * device.workgroup() as usize,
-                device.workgroup(),
-            )
-        };
+        let tiling = || Tiling::items(self.groups * device.workgroup() as usize);
         (0..passes).for_each(|pass| {
             let bits = key_bits.saturating_sub(pass * DIGIT_BITS).min(DIGIT_BITS);
             let bins = 1 << bits;

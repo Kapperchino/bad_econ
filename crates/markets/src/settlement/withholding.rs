@@ -99,7 +99,7 @@ mod tests {
     use bad_econ_compute::storage::tiles::Words;
     use bad_econ_compute::{
         system,
-        system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+        system::{AsBufferArg, Config, Members, Tiling, dispatch},
     };
 
     #[derive(CubeType, CubeLaunch)]
@@ -176,7 +176,7 @@ mod tests {
         dispatch::<_, TeachingInput>(
             &device,
             check_teaching_cases,
-            Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup()),
+            Tiling::items(device.workgroup() as usize),
             |_| TeachingInputLaunch {
                 gross: gross.buffer_arg(),
                 output: output.buffer_arg(),

@@ -34,7 +34,7 @@ pub(super) fn list(
     let device = host.device();
     let orders = lot.len();
     let lottery = KeyGroups::new(device, orders);
-    let each_order = || Tiling::whole(ITEMS, orders, device.workgroup());
+    let each_order = || Tiling::items(orders);
     host.dispatch::<_, ConsigningInput>(list_consignments, each_order(), |_| {
         ConsigningInputLaunch {
             consignments: consignments.records().buffer_arg(),

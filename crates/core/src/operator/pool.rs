@@ -10,7 +10,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{equal, native, ticks, zero},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -273,7 +273,7 @@ impl Pool<'_> {
             first: (contribution.stand * self.buyers) as u32,
             service: contribution.service,
         };
-        let each = |rows| Tiling::whole(ITEMS, rows, device.workgroup());
+        let each = |rows| Tiling::items(rows);
         contributions.iter().for_each(|contribution| {
             dispatch::<_, ChangeInput>(
                 device,

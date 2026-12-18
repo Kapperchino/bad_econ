@@ -1,6 +1,6 @@
 use super::{
     EconomyStage,
-    market::{feedback, pricing::REPLACEMENT_QUOTES, search::quotes::SEARCH_PLANE, services},
+    market::{feedback, pricing::REPLACEMENT_QUOTES, services},
     parameters::EconomyParameters,
     policy::{self, MATCHING_ROUNDS},
     recovery::CopyDirection,
@@ -18,7 +18,6 @@ use crate::trade::{
 use crate::{market, settlement, systems, trade};
 use anyhow::Result;
 use bad_econ_compute::capabilities;
-use bad_econ_compute::capabilities::PlaneWidth;
 use bad_econ_compute::gpu::tensor;
 use bad_econ_compute::system::{Sharing, SystemSet};
 use bad_econ_core::{
@@ -247,9 +246,7 @@ fn transport_stage<C: Hosts<EconomyRuntime>>(stage: TransportStage) -> HostStage
 
 fn input_quote_stage<C: Hosts<EconomyRuntime>>(phase: Phase) -> HostStage<C> {
     hosted_stage(
-        SystemSet::of(systems::quote_inputs)
-            .and(systems::quote_inputs_by_plane)
-            .and(systems::apply_input_quotes),
+        SystemSet::of(systems::quote_inputs).and(systems::apply_input_quotes),
         move |world, runtime| launch_input_quotes(MarketsRef::new(world, runtime), phase),
     )
     .touching([market_tables(Sharing::Read)])
@@ -276,19 +273,12 @@ fn launch_input_quotes(markets: MarketsRef<'_>, phase: Phase) -> Result<()> {
     let parameters = local_parameters(markets, phase)?;
     let config = &markets.world.economy.config;
     let quotes = (config.actors - config.first_firm) as usize * REPLACEMENT_QUOTES;
-    let (stage, threads) = match markets.world.device.capabilities.plane_width() {
-        PlaneWidth::Fixed(32) => (
-            EconomyStage::InputQuotePlanes,
-            quotes * SEARCH_PLANE as usize,
-        ),
-        _ => (EconomyStage::InputQuotes, quotes),
-    };
-    [(stage, threads), (EconomyStage::ApplyInputQuotes, quotes)]
+    [EconomyStage::InputQuotes, EconomyStage::ApplyInputQuotes]
         .into_iter()
-        .for_each(|(stage, threads)| {
+        .for_each(|stage| {
             markets.context().run_stage(
                 stage,
-                threads,
+                quotes,
                 &parameters,
                 &markets.runtime.market.work.scratch,
             )

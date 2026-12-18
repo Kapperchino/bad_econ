@@ -10,7 +10,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{plus, ticks},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 use std::ops::Range;
@@ -61,11 +61,8 @@ impl World {
         self.identity_column(name).iter().for_each(|&column| {
             let next = self.next_identity(name);
             let table = self.table(name);
-            dispatch::<_, StampInput>(
-                &self.device,
-                stamp_rows,
-                Tiling::whole(ITEMS, rows.len(), self.device.workgroup()),
-                |_| StampInputLaunch {
+            dispatch::<_, StampInput>(&self.device, stamp_rows, Tiling::items(rows.len()), |_| {
+                StampInputLaunch {
                     words: table.buffer.buffer_arg(),
                     column: (table.base + table.layout.span(column).start as usize * table.stride)
                         as u32,
@@ -73,8 +70,8 @@ impl World {
                     rows: rows.len() as u32,
                     next_low: next as u32,
                     next_high: (next >> u32::BITS) as u32,
-                },
-            );
+                }
+            });
             self.identities.insert(name, next + rows.len() as u64);
         });
     }

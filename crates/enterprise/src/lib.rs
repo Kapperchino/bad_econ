@@ -30,7 +30,7 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::codes::{KernelActorKind, code_word};
 use bad_econ_compute::{
     storage::words::*,
-    system::{AsBufferArg, Binder, ITEMS, Members, Tiling, word_count},
+    system::{AsBufferArg, Binder, Members, Tiling, word_count},
 };
 use bad_econ_domain::{
     ActorKind, Field, Good, MOVING_FARE,
@@ -544,7 +544,7 @@ pub fn propose(
         },
         entrepreneurship: config.entrepreneurship,
     };
-    let tiling = || Tiling::whole(ITEMS, elements, device.workgroup());
+    let tiling = || Tiling::items(elements);
     host.dispatch::<_, ProposalInput>(quote_enterprise_entries, tiling(), input);
     host.dispatch::<_, ProposalInput>(propose_enterprises, tiling(), input);
 }

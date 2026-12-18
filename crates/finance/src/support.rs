@@ -2,7 +2,7 @@ use super::tables::*;
 use anyhow::Result;
 use bad_econ_compute::{
     storage::{layout::TICK_WORDS, tiles::Words, words::*},
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use bad_econ_core::{
     fault::{ArithmeticOverflow, FaultId, Faults, FaultsLaunch},
@@ -133,7 +133,7 @@ impl Operator<SupportRequest> for ProRata {
         let capacity = requests.capacity;
         let count_word = Counts::count_word(requests.slot) as u32;
         let needs = device.empty(prefix_words(device, capacity));
-        let tiling = || Tiling::whole(ITEMS, capacity, device.workgroup());
+        let tiling = || Tiling::items(capacity);
         dispatch::<_, NeedInput>(device, list_needs, tiling(), |_| NeedInputLaunch {
             requests: requests.records().buffer_arg(),
             counts: launch.counts.words.buffer_arg(),

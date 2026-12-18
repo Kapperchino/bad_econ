@@ -259,11 +259,7 @@ pub fn open_desks(host: &EconomyHost<'_>) {
     if matches!(config.commercial_networks, CommercialNetworks::Enabled) {
         host.dispatch::<_, MarketTables>(
             open_broker_accounts,
-            Tiling::whole(
-                ITEMS,
-                config.broker_directory.len(),
-                host.device().workgroup(),
-            ),
+            Tiling::items(config.broker_directory.len()),
             |_| config.commercial_tables(),
         );
     }

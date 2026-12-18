@@ -16,7 +16,6 @@ pub enum EconomyStage {
     GroupFinalize,
     GroupRanges,
     InputQuotes,
-    InputQuotePlanes,
     ApplyInputQuotes,
     RetailOrders,
     ScanOrderRanges,

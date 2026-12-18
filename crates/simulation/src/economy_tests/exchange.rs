@@ -2,7 +2,7 @@ use crate::Simulation;
 use bad_econ_compute::{
     parallel::ScanMode,
     system,
-    system::{Config, Tiling, dispatch},
+    system::{Config, Group, RowId, Tiling, dispatch},
 };
 use bad_econ_domain::{
     CommercialAccount, Experiment, FirmSeed, HouseholdSeed, Identity, Market, PerGood, Phase,
@@ -14,10 +14,7 @@ use bad_econ_domain::{
     enterprise::{CommercialNetworks, MerchantSite},
 };
 use bad_econ_economy::{
-    market::{
-        exchange::{Trade, desks::BrokerLabor, open_desks, relationships::Connection},
-        search::quotes::SearchLanes,
-    },
+    market::exchange::{Trade, desks::BrokerLabor, open_desks, relationships::Connection},
     prelude::*,
 };
 use bad_econ_world::tables::{actor, firm};
@@ -93,12 +90,32 @@ pub(crate) mod tests {
         buyer: u32,
         trades: Words,
         #[cube(comptime)]
-        lanes: SearchLanes,
+        reading: Reading,
     }
 
-    #[system(threads)]
-    fn settle_portfolio(input: Config<SettlePortfolioInput>) {
-        let mut input = input.value;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Reading {
+        Alone,
+        Together,
+    }
+
+    #[system(threads, lanes = Search)]
+    fn settle_portfolio(input: Config<SettlePortfolioInput>, id: RowId, group: Group) {
+        if id.row == 0 {
+            match comptime!(input.value.reading) {
+                Reading::Alone => {
+                    if group.leader() {
+                        settle_trades(input.value, &Group::alone());
+                    }
+                }
+                Reading::Together => settle_trades(input.value, &group),
+            }
+        }
+    }
+
+    #[cube]
+    fn settle_trades(input: SettlePortfolioInput, group: &Group) {
+        let mut input = input;
         for row in 0..input.trades.len() / 3 {
             input.parameters.good = input.trades.get(row * 3);
             Trade {
@@ -112,7 +129,7 @@ pub(crate) mod tests {
                 &mut input.tables,
                 &input.parameters,
                 comptime!(Connection::Supplier),
-                comptime!(input.lanes),
+                group,
             );
         }
     }
@@ -153,13 +170,13 @@ pub(crate) mod tests {
         let trades = device.tensor(&[
             tools, peers[3], 1, tools, peers[4], 50, bread, peers[4], 3, bread, peers[4], 4,
         ]);
-        for lanes in [SearchLanes::Single, SearchLanes::of(&device)] {
+        for reading in [Reading::Alone, Reading::Together] {
             let simulation =
                 Simulation::from_state(scenario.clone(), opening.clone(), device.clone())?;
             dispatch::<_, SettlePortfolioInput>(
                 &device,
                 settle_portfolio,
-                Tiling::whole(ITEMS, lanes.width() as usize, lanes.width()),
+                Tiling::items(1),
                 |_| SettlePortfolioInputLaunch {
                     config: simulation.world.economy.config.launch(),
                     tables: simulation.world.economy.config.commercial_tables(),
@@ -174,7 +191,7 @@ pub(crate) mod tests {
                     .launch(),
                     buyer: buyer as u32,
                     trades: trades.buffer_arg(),
-                    lanes,
+                    reading,
                 },
             );
             assert_eq!(
@@ -184,7 +201,7 @@ pub(crate) mod tests {
                     expected.len()
                 )?,
                 expected,
-                "{lanes:?}"
+                "{reading:?}"
             );
         }
         Ok(())

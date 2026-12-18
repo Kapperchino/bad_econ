@@ -83,7 +83,7 @@ fn fuel_sample_rotation_preserves_non_power_supplier_counts_and_wrapping_on_gpu(
         dispatch::<_, FuelRotationInput>(
             &device,
             fuel_rotation_check,
-            Tiling::whole(ITEMS, count, device.workgroup()),
+            Tiling::items(count),
             |_| FuelRotationInputLaunch {
                 cases: cases_buffer.buffer_arg(),
                 members: members.buffer_arg(),
@@ -205,7 +205,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
             dispatch::<_, FirmOffersInput>(
                 &device,
                 firm_offers,
-                Tiling::whole(ITEMS, firms.len(), device.workgroup()),
+                Tiling::items(firms.len()),
                 |_| FirmOffersInputLaunch {
                     state: simulation.world.economy.state.buffer_arg(),
                     actors: simulation.world.economy.actors.buffer_arg(),
@@ -324,7 +324,7 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
                     dispatch::<_, SampledOffersInput>(
                         &device,
                         sampled_offers,
-                        Tiling::whole(ITEMS, width, device.workgroup()),
+                        Tiling::items(width),
                         |_| SampledOffersInputLaunch {
                             spatial: spatial.buffer_arg(),
                             results: output.buffer_arg(),

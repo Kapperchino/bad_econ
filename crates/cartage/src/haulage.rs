@@ -6,7 +6,7 @@ use anyhow::Result;
 use bad_econ_compute::{
     gpu::random::mix,
     parallel::scatter::{ScatterGroups, ScatterSlots},
-    system::{AsBufferArg, ITEMS, Members, Tiling},
+    system::{AsBufferArg, Members, Tiling},
 };
 use bad_econ_core::{
     operator::{Cleared, Fare, Ladder, PriceOrder, Sharing, Supply, TradeBook, TradeRows, Want},
@@ -38,31 +38,27 @@ pub fn haul(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
         _ => {
             let clients = config.actors as usize;
             let loads = StreamStore::new::<Want>(device, "loads", clients, 0);
-            host.dispatch::<_, LoadInput>(
-                list_loads,
-                Tiling::whole(ITEMS, clients, device.workgroup()),
-                |_| LoadInputLaunch {
+            host.dispatch::<_, LoadInput>(list_loads, Tiling::items(clients), |_| {
+                LoadInputLaunch {
                     tables: config.tables(),
                     towns: config.towns.towns.buffer_arg(),
                     grid: config.towns.grid().launch(),
                     flags: loads.flags().buffer_arg(),
                     records: loads.records().buffer_arg(),
                     seed,
-                },
-            );
+                }
+            });
             let needed = needed(host, &loads);
             let firms = Fleet::Firms.assign(host, seed, &loads)?;
             let left = firms.wants_left(device);
-            host.dispatch::<_, RemainderInput>(
-                keep_remainders,
-                Tiling::whole(ITEMS, clients, device.workgroup()),
-                |_| RemainderInputLaunch {
+            host.dispatch::<_, RemainderInput>(keep_remainders, Tiling::items(clients), |_| {
+                RemainderInputLaunch {
                     left: left.buffer_arg(),
                     flags: loads.flags().buffer_arg(),
                     records: loads.records().buffer_arg(),
                     clients: clients as u32,
-                },
-            );
+                }
+            });
             let households = Fleet::Households.assign(host, seed, &loads)?;
             let trades = firms.trades.iter().chain(&households.trades);
             let shifts = match TradeBook::by_claim(device, trades, clients) {
@@ -87,20 +83,16 @@ impl Fleet {
         let config = host.config();
         let carters = config.cartage_accounts.meta.num_elements();
         let carts = StreamStore::new::<Supply>(device, "carts", carters, 0);
-        host.dispatch::<_, CartInput>(
-            list_carts,
-            Tiling::whole(ITEMS, carters, device.workgroup()),
-            |_| CartInputLaunch {
-                drivers: config.cartage_accounts.buffer_arg(),
-                firms: config.cartage_firms,
-                fleet: self,
-                towns: config.towns.towns.buffer_arg(),
-                grid: config.towns.grid().launch(),
-                flags: carts.flags().buffer_arg(),
-                records: carts.records().buffer_arg(),
-                seed,
-            },
-        );
+        host.dispatch::<_, CartInput>(list_carts, Tiling::items(carters), |_| CartInputLaunch {
+            drivers: config.cartage_accounts.buffer_arg(),
+            firms: config.cartage_firms,
+            fleet: self,
+            towns: config.towns.towns.buffer_arg(),
+            grid: config.towns.grid().launch(),
+            flags: carts.flags().buffer_arg(),
+            records: carts.records().buffer_arg(),
+            seed,
+        });
         Ladder {
             levels: &config.towns.nationwide(),
             want_bits: u32::BITS,
@@ -136,32 +128,24 @@ impl Shifts {
         let carters = config.cartage_accounts.meta.num_elements();
         let trades = book.trades.records();
         let hauled = device.empty(rows * HAUL_WORDS as usize);
-        host.dispatch::<_, HaulInput>(
-            load_carts,
-            Tiling::whole(ITEMS, clients, device.workgroup()),
-            |_| HaulInputLaunch {
-                tables: config.tables(),
-                drivers: config.cartage_accounts.buffer_arg(),
-                firms: config.cartage_firms,
-                trades: trades.buffer_arg(),
-                trade_count: rows as u32,
-                hauled: hauled.buffer_arg(),
-            },
-        );
+        host.dispatch::<_, HaulInput>(load_carts, Tiling::items(clients), |_| HaulInputLaunch {
+            tables: config.tables(),
+            drivers: config.cartage_accounts.buffer_arg(),
+            firms: config.cartage_firms,
+            trades: trades.buffer_arg(),
+            trade_count: rows as u32,
+            hauled: hauled.buffer_arg(),
+        });
         let [shifts, fleet] = [carters, 1].map(|keys| ScatterGroups::new(device, rows, keys));
-        host.dispatch::<_, ShareInput>(
-            share_fares,
-            Tiling::whole(ITEMS, rows, device.workgroup()),
-            |_| ShareInputLaunch {
-                drivers: config.cartage_accounts.buffer_arg(),
-                firms: config.cartage_firms,
-                trades: trades.buffer_arg(),
-                trade_count: rows as u32,
-                hauled: hauled.buffer_arg(),
-                shifts: shifts.buffer.buffer_arg(),
-                fleet: fleet.buffer.buffer_arg(),
-            },
-        );
+        host.dispatch::<_, ShareInput>(share_fares, Tiling::items(rows), |_| ShareInputLaunch {
+            drivers: config.cartage_accounts.buffer_arg(),
+            firms: config.cartage_firms,
+            trades: trades.buffer_arg(),
+            trade_count: rows as u32,
+            hauled: hauled.buffer_arg(),
+            shifts: shifts.buffer.buffer_arg(),
+            fleet: fleet.buffer.buffer_arg(),
+        });
         Self {
             carters: shifts.sums(device),
             fleet: fleet.sums(device),
@@ -169,20 +153,15 @@ impl Shifts {
     }
 
     fn pay(&self, host: &EconomyHost<'_>, needed: &CubeTensor) {
-        let device = host.device();
         let config = host.config();
         let carters = config.cartage_accounts.meta.num_elements();
-        host.dispatch::<_, WageInput>(
-            pay_carters,
-            Tiling::whole(ITEMS, carters, device.workgroup()),
-            |_| WageInputLaunch {
-                drivers: config.cartage_accounts.buffer_arg(),
-                firms: config.cartage_firms,
-                shifts: self.carters.buffer_arg(),
-                fleet: self.fleet.buffer_arg(),
-                needed: needed.buffer_arg(),
-            },
-        );
+        host.dispatch::<_, WageInput>(pay_carters, Tiling::items(carters), |_| WageInputLaunch {
+            drivers: config.cartage_accounts.buffer_arg(),
+            firms: config.cartage_firms,
+            shifts: self.carters.buffer_arg(),
+            fleet: self.fleet.buffer_arg(),
+            needed: needed.buffer_arg(),
+        });
     }
 }
 
@@ -190,16 +169,12 @@ fn needed(host: &EconomyHost<'_>, loads: &StreamStore) -> CubeTensor {
     let device = host.device();
     let clients = loads.capacity;
     let totals = ScatterGroups::new(device, clients, 1);
-    host.dispatch::<_, NeedInput>(
-        total_needs,
-        Tiling::whole(ITEMS, clients, device.workgroup()),
-        |_| NeedInputLaunch {
-            flags: loads.flags().buffer_arg(),
-            records: loads.records().buffer_arg(),
-            clients: clients as u32,
-            totals: totals.buffer.buffer_arg(),
-        },
-    );
+    host.dispatch::<_, NeedInput>(total_needs, Tiling::items(clients), |_| NeedInputLaunch {
+        flags: loads.flags().buffer_arg(),
+        records: loads.records().buffer_arg(),
+        clients: clients as u32,
+        totals: totals.buffer.buffer_arg(),
+    });
     totals.sums(device)
 }
 

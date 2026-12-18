@@ -12,7 +12,7 @@ use bad_econ_compute::{
         },
     },
     storage::tiles::Words,
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Program, Supply, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -45,6 +45,25 @@ struct KeySource {
     limit: u32,
     #[cube(comptime)]
     key: OrderKey,
+}
+
+impl KeySourceLaunch {
+    fn of(
+        counts: &Counts,
+        stream: &StreamStore,
+        areas: &CubeTensor,
+        key: OrderKey,
+        key_bits: u32,
+    ) -> Self {
+        Self {
+            flags: stream.flags().buffer_arg(),
+            rows: RecordsLaunch::of(stream),
+            count: RowCountLaunch::of(counts, stream),
+            areas: areas.buffer_arg(),
+            limit: key_limit(key_bits),
+            key,
+        }
+    }
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -124,6 +143,7 @@ struct GatherInput {
     count: RowCount,
     items: u32,
     region: u32,
+    span: u32,
     #[cube(comptime)]
     fields: Arc<[FieldSpan]>,
 }
@@ -144,7 +164,7 @@ fn gather_rows(input: Config<GatherInput>, members: Members) {
         );
     }
     if position == 0 {
-        input.count.publish(count, members.width);
+        input.count.publish(count, input.span);
     }
 }
 
@@ -165,15 +185,6 @@ impl Ordering {
             words: 1,
         }))?;
         Ok(counts.iter().map(|count| count[0] as usize).collect())
-    }
-
-    pub(super) fn whole(
-        device: &Device,
-        stream: &StreamStore,
-        key: OrderKey,
-        key_bits: u32,
-    ) -> Self {
-        Self::new(device, &Counts::full(device, stream), stream, key, key_bits)
     }
 
     pub fn new(
@@ -202,14 +213,7 @@ impl Ordering {
         groups: KeyGroups,
     ) -> Self {
         let (key, key_bits) = key;
-        let source = || KeySourceLaunch {
-            flags: stream.flags().buffer_arg(),
-            rows: RecordsLaunch::of(stream),
-            count: RowCountLaunch::of(counts, stream),
-            areas: areas.buffer_arg(),
-            limit: key_limit(key_bits),
-            key,
-        };
+        let source = || KeySourceLaunch::of(counts, stream, areas, key, key_bits);
         let order = match groups.route(key_bits) {
             SortRoute::Crew => {
                 dispatch::<_, KeyedSortInput>(device, fill_and_sort_keys, one_crew(), |_| {
@@ -223,15 +227,12 @@ impl Ordering {
                 groups.crew_order(key_bits)
             }
             SortRoute::Groups => {
-                dispatch::<_, KeyInput>(
-                    device,
-                    fill_keys,
-                    Tiling::whole(ITEMS, stream.capacity, device.workgroup()),
-                    |_| KeyInputLaunch {
+                dispatch::<_, KeyInput>(device, fill_keys, Tiling::items(stream.capacity), |_| {
+                    KeyInputLaunch {
                         source: source(),
                         keys: groups.keys.buffer_arg(),
-                    },
-                );
+                    }
+                });
                 groups.sort(device, key_bits)
             }
         };
@@ -243,6 +244,27 @@ impl Ordering {
     }
 }
 
+impl GatherInputLaunch {
+    fn of<R: Record>(
+        device: &Device,
+        counts: &Counts,
+        ordering: &Ordering,
+        source: &StreamStore,
+        target: &StreamStore,
+    ) -> Self {
+        Self {
+            order: ordering.groups.buffer.buffer_arg(),
+            source: RecordsLaunch::of(source),
+            target: RecordsLaunch::of(target),
+            count: RowCountLaunch::of(counts, target),
+            items: ordering.order.items,
+            region: ordering.order.region,
+            span: device.workgroup(),
+            fields: R::fields().into(),
+        }
+    }
+}
+
 pub(super) fn reorder<R: Record>(
     device: &Device,
     counts: &Counts,
@@ -250,20 +272,72 @@ pub(super) fn reorder<R: Record>(
     source: &StreamStore,
     target: &StreamStore,
 ) {
-    dispatch::<_, GatherInput>(
-        device,
-        gather_rows,
-        Tiling::whole(ITEMS, target.capacity, device.workgroup()),
-        |_| GatherInputLaunch {
-            order: ordering.groups.buffer.buffer_arg(),
-            source: RecordsLaunch::of(source),
-            target: RecordsLaunch::of(target),
-            count: RowCountLaunch::of(counts, target),
-            items: ordering.order.items,
-            region: ordering.order.region,
-            fields: R::fields().into(),
-        },
-    );
+    dispatch::<_, GatherInput>(device, gather_rows, Tiling::items(target.capacity), |_| {
+        GatherInputLaunch::of::<R>(device, counts, ordering, source, target)
+    });
+}
+
+struct Arranging<'a> {
+    counts: &'a Counts,
+    read: &'a Counts,
+    source: &'a StreamStore,
+    target: &'a StreamStore,
+    key: OrderKey,
+    key_bits: u32,
+}
+
+impl Arranging<'_> {
+    fn run<R: Record>(&self, device: &Device) {
+        let groups = KeyGroups::new(device, self.source.capacity);
+        match groups.route(self.key_bits) {
+            SortRoute::Crew => self.together::<R>(device, groups),
+            SortRoute::Groups => {
+                let areas = device.empty(1);
+                let key = (self.key, self.key_bits);
+                let ordering =
+                    Ordering::within(device, self.read, self.source, key, &areas, groups);
+                reorder::<R>(device, self.counts, &ordering, self.source, self.target);
+            }
+        }
+    }
+
+    fn together<R: Record>(&self, device: &Device, groups: KeyGroups) {
+        let areas = device.empty(1);
+        let ordering = Ordering {
+            order: groups.crew_order(self.key_bits),
+            groups,
+        };
+        Program::over(device, 1)
+            .crew(fill_and_sort_keys)
+            .items(gather_rows, |_| self.target.capacity)
+            .build()
+            .run(
+                device,
+                &[
+                    Supply::of::<KeyedSortInput>(|| KeyedSortInputLaunch {
+                        source: KeySourceLaunch::of(
+                            self.read,
+                            self.source,
+                            &areas,
+                            self.key,
+                            self.key_bits,
+                        ),
+                        buffer: ordering.groups.buffer.buffer_arg(),
+                        items: ordering.groups.items() as u32,
+                        passes: KeyGroups::crew_passes(self.key_bits),
+                    }),
+                    Supply::of::<GatherInput>(|| {
+                        GatherInputLaunch::of::<R>(
+                            device,
+                            self.counts,
+                            &ordering,
+                            self.source,
+                            self.target,
+                        )
+                    }),
+                ],
+            );
+    }
 }
 
 pub fn compact<R: Record>(
@@ -272,8 +346,15 @@ pub fn compact<R: Record>(
     source: &StreamStore,
     target: &StreamStore,
 ) {
-    let ordering = Ordering::emitted(device, counts, source);
-    reorder::<R>(device, counts, &ordering, source, target);
+    Arranging {
+        counts,
+        read: counts,
+        source,
+        target,
+        key: OrderKey::Emitted,
+        key_bits: 0,
+    }
+    .run::<R>(device);
 }
 
 pub fn sort_whole<R: Record>(
@@ -283,8 +364,15 @@ pub fn sort_whole<R: Record>(
     key_bits: u32,
 ) -> StreamStore {
     let sorted = StreamStore::new::<R>(device, "sorted", source.capacity, 0);
-    let ordering = Ordering::whole(device, source, OrderKey::Field(field), key_bits);
-    reorder::<R>(device, &Counts::new(device, 1), &ordering, source, &sorted);
+    Arranging {
+        counts: &Counts::new(device, 1),
+        read: &Counts::full(device, source),
+        source,
+        target: &sorted,
+        key: OrderKey::Field(field),
+        key_bits,
+    }
+    .run::<R>(device);
     sorted
 }
 
@@ -296,6 +384,13 @@ pub fn sort<R: Record>(
     field: FieldSpan,
     key_bits: u32,
 ) {
-    let ordering = Ordering::new(device, counts, source, OrderKey::Field(field), key_bits);
-    reorder::<R>(device, counts, &ordering, source, target);
+    Arranging {
+        counts,
+        read: counts,
+        source,
+        target,
+        key: OrderKey::Field(field),
+        key_bits,
+    }
+    .run::<R>(device);
 }

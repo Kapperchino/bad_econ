@@ -17,7 +17,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{lt, minus, plus},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -134,7 +134,7 @@ impl Scatter {
         dispatch::<_, ScatterInput>(
             device,
             scatter_amounts,
-            Tiling::whole(ITEMS, posted.stream.capacity, device.workgroup()),
+            Tiling::items(posted.stream.capacity),
             |_| ScatterInputLaunch {
                 segments: segments.launch(),
                 table: table.buffer.buffer_arg(),

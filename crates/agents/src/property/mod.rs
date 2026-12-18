@@ -162,14 +162,10 @@ pub fn schedule_regions<C: Hosted>(schedule: &mut Schedule<C>, scenario: &Scenar
                 "allocate_land",
                 tiled(allocate_land, |context: &C| {
                     let World {
-                        device, economy, ..
+                        device: _, economy, ..
                     } = context.world();
                     let words = economy.config.property_regions.meta.num_elements();
-                    Tiling::whole(
-                        ITEMS,
-                        words / PropertyRegionRecord::WORDS,
-                        device.workgroup(),
-                    )
+                    Tiling::items(words / PropertyRegionRecord::WORDS)
                 }),
             )
             .within(Phase::Opening, Slot::Main);

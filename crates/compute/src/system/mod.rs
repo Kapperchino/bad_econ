@@ -5,6 +5,7 @@ mod config;
 mod declared;
 mod dispatch;
 mod group;
+mod program;
 mod registry;
 mod resource;
 mod stage;
@@ -20,6 +21,7 @@ pub use declared::{Access, discovered, discovery_session, touch, touch_read, tou
 pub use dispatch::dispatch;
 pub use group::{Group, LaneMode, Winner};
 pub use linkme;
+pub use program::{Program, ProgramBuilder, Supply};
 pub use registry::{Registered, SYSTEMS, SystemSet};
 pub use resource::{
     Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing, Transient,
@@ -29,7 +31,7 @@ pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
 pub use unit::{Place, PlaceExpand, RowId, Spread, SystemParam, Unit};
 
-use crate::memo::Memo;
+use crate::{Device, memo::Memo};
 use std::{any::TypeId, fmt::Debug, hash::Hash, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +54,26 @@ pub enum Lanes {
     Plane,
     Fixed(u32),
     Workgroup,
+    Search,
+}
+
+impl Lanes {
+    pub fn mode(self, device: &Device) -> LaneMode {
+        match (self, LaneMode::of(device)) {
+            (Self::Plane, mode) => mode,
+            (Self::Search, LaneMode::Plane) => LaneMode::Plane,
+            (Self::Search, _) => LaneMode::Single,
+            _ => LaneMode::Shared,
+        }
+    }
+
+    pub fn under(self, mode: LaneMode) -> Self {
+        match (self, mode) {
+            (Self::Search, LaneMode::Plane) => Self::Plane,
+            (Self::Search, _) => Self::Single,
+            (lanes, _) => lanes,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

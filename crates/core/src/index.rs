@@ -8,7 +8,7 @@ use bad_econ_compute::{
     Device,
     parallel::group::{Grouped, GroupedOrder, KeyGroups, key_bits},
     storage::tiles::Words,
-    system::{AsBufferArg, BoundArgument, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, BoundArgument, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -119,11 +119,8 @@ impl IndexStore {
         let ranges = device.empty(2 * domain);
         device.clear(&ranges);
         let launch = |pass, region| {
-            dispatch::<_, RangeInput>(
-                device,
-                build_ranges,
-                Tiling::whole(ITEMS, items, device.workgroup()),
-                |_| RangeInputLaunch {
+            dispatch::<_, RangeInput>(device, build_ranges, Tiling::items(items), |_| {
+                RangeInputLaunch {
                     table: table.owned().buffer_arg(),
                     order: groups.buffer.buffer_arg(),
                     keys: groups.keys.buffer_arg(),
@@ -136,8 +133,8 @@ impl IndexStore {
                     span: table.layout.span(id.column),
                     coding: id.domain,
                     pass,
-                },
-            );
+                }
+            });
         };
         launch(RangePass::Keys, 0);
         let sorted = groups.sort(device, bits);

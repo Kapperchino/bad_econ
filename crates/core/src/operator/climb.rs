@@ -4,7 +4,6 @@ use super::terms::{Fare, PriceOrder, Sharing, Trade, Welcome, gap, trade};
 use crate::{Ticks, stream::FieldSpan, system};
 use bad_econ_compute::{
     Device,
-    capabilities::PlaneWidth,
     gpu::random::mix,
     parallel::{
         Reduction, ScanMode,
@@ -103,43 +102,9 @@ pub(super) enum Choosing {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Team {
-    mode: ScanMode,
-    lanes: u32,
-}
-
-impl Team {
-    pub fn new(device: &Device) -> Self {
-        let mode = ScanMode::new(device);
-        Self {
-            mode,
-            lanes: match (mode, device.capabilities.plane_width()) {
-                (ScanMode::Plane, PlaneWidth::Fixed(width)) => width.min(device.workgroup()),
-                _ => device.workgroup(),
-            },
-        }
-    }
-
-    pub fn lanes(self) -> usize {
-        self.lanes as usize
-    }
-}
-
-#[cube]
-fn teammates(members: &Members, #[comptime] team: Team) -> Members {
-    let lanes = comptime!(team.lanes);
-    Members {
-        unit: members.unit % lanes,
-        width: lanes,
-        item: members.item,
-        group: members.item / lanes,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum StallSearch {
     Alone,
-    Together(Team),
+    Together(ScanMode),
     Browsing,
 }
 
@@ -160,23 +125,34 @@ impl Seeking {
     pub fn search(self, device: &Device, grounds: &Grounds) -> StallSearch {
         match (grounds.choosing, grounds.place, self) {
             (Choosing::Browsing, ..) => StallSearch::Browsing,
-            (_, PlaceRule::Stalls, Self::Together) => StallSearch::Together(Team::new(device)),
+            (_, PlaceRule::Stalls, Self::Together) => StallSearch::Together(ScanMode::new(device)),
             _ => StallSearch::Alone,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Step {
-    Raise(PlaceRule, PriceOrder),
-    Seek(PlaceRule, StallSearch),
-    LineUp(PlaceRule, PriceOrder),
-    Queue,
-    Offer(PlaceRule, PriceOrder),
-    Ration(Sharing, Sharing),
-    Meet,
-    Record,
-    Settle,
+#[derive(CubeType, CubeLaunch, Clone, Copy)]
+pub(super) struct ShelfRules {
+    #[cube(comptime)]
+    pub place: PlaceRule,
+    #[cube(comptime)]
+    pub prices: PriceOrder,
+}
+
+#[derive(CubeType, CubeLaunch, Clone, Copy)]
+pub(super) struct SearchRules {
+    #[cube(comptime)]
+    pub place: PlaceRule,
+    #[cube(comptime)]
+    pub search: StallSearch,
+}
+
+#[derive(CubeType, CubeLaunch, Clone, Copy)]
+pub(super) struct SharingRules {
+    #[cube(comptime)]
+    pub wants: Sharing,
+    #[cube(comptime)]
+    pub supplies: Sharing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -547,10 +523,9 @@ pub(super) struct ClimbInput {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct StepInput {
+pub(super) struct SquareInput {
     pub square: SquareView,
-    #[cube(comptime)]
-    pub step: Step,
+    pub tallies: Words,
 }
 
 #[cube]
@@ -957,7 +932,7 @@ impl ClimbInput {
                     self.bargain(&seeker, &mut best, (start + step) % max(stalls, 1));
                 }
             }
-            StallSearch::Together(team) => {
+            StallSearch::Together(mode) => {
                 let mut radius = min(self.view.fare.speed, self.view.fare.reach);
                 let mut seeking = true;
                 while seeking {
@@ -971,7 +946,7 @@ impl ClimbInput {
                     for at in chunk.start..chunk.end {
                         self.consider(&seeker, &mut best, first + at);
                     }
-                    best.agree(members, comptime!(team.mode));
+                    best.agree(members, mode);
                     seeking = best.stall == max_word() && radius < self.view.fare.reach;
                     radius = min(
                         select(radius > max_word() / 4, max_word(), radius * 4),
@@ -1785,58 +1760,95 @@ pub(super) fn wide(value: u64) -> Ticks {
 }
 
 #[system(threads)]
-pub(super) fn climb_step(input: Config<StepInput>, members: Members) {
-    let input = input.value;
-    let seat = input.square.seat(&members);
-    let mut climb = ClimbInput::at(&input.square, seat.stand);
-    let members = seat.members;
-    let row = members.item;
+pub(super) fn raise_stalls(
+    input: Config<SquareInput>,
+    rules: Config<ShelfRules>,
+    members: Members,
+) {
+    let rules = rules.value;
+    ClimbInput::at(&input.value.square, members.part).raise(
+        &members,
+        comptime!(rules.place),
+        comptime!(rules.prices),
+    );
+}
+
+#[system(threads)]
+pub(super) fn seek_stall(input: Config<SquareInput>, rules: Config<SearchRules>, members: Members) {
+    let rules = rules.value;
+    let row = match comptime!(rules.search) {
+        StallSearch::Together(_) => members.group,
+        StallSearch::Alone | StallSearch::Browsing => members.item,
+    };
+    ClimbInput::at(&input.value.square, members.part).seek(
+        row,
+        &members,
+        comptime!(rules.place),
+        comptime!(rules.search),
+    );
+}
+
+#[system(threads)]
+pub(super) fn line_up(input: Config<SquareInput>, members: Members) {
+    ClimbInput::at(&input.value.square, members.part).line_up(&members);
+}
+
+#[system(threads)]
+pub(super) fn offer_stock(input: Config<SquareInput>, rules: Config<ShelfRules>, members: Members) {
+    let rules = rules.value;
+    ClimbInput::at(&input.value.square, members.part).offer(
+        &members,
+        comptime!(rules.place),
+        comptime!(rules.prices),
+    );
+}
+
+#[system(threads)]
+pub(super) fn ration(input: Config<SquareInput>, rules: Config<SharingRules>, members: Members) {
+    let rules = rules.value;
+    let mut climb = ClimbInput::at(&input.value.square, members.part);
     let queued = climb.view.tracked(comptime!(Tracked::Queued));
-    let rows = queued + climb.view.tracked(comptime!(Tracked::Shown));
-    match comptime!(input.step) {
-        Step::Raise(place, prices) => climb.raise(&members, place, prices),
-        Step::Seek(place, search) => match comptime!(search) {
-            StallSearch::Alone | StallSearch::Browsing => {
-                if row < climb.view.buyers {
-                    climb.seek(row, &members, place, search);
-                }
-            }
-            StallSearch::Together(team) => {
-                let members = teammates(&members, team);
-                if members.group < climb.view.buyers {
-                    climb.seek(members.group, &members, place, search);
-                }
-            }
-        },
-        Step::LineUp(place, prices) => {
-            climb.line_up(&members);
-            hand_over();
-            climb.offer(&members, place, prices);
-        }
-        Step::Queue => climb.line_up(&members),
-        Step::Offer(place, prices) => climb.offer(&members, place, prices),
-        Step::Ration(wants, supplies) => {
-            if row < queued {
-                climb.ration_claim(row, wants);
-            } else if row < rows {
-                climb.ration_offer(row - queued, wants, supplies);
-            }
-        }
-        Step::Meet => {
-            if row < queued {
-                climb.meet_claim(row);
-            } else if row < rows {
-                climb.meet_offer(row - queued);
-            }
-        }
-        Step::Record => climb.record(&members),
-        Step::Settle => {
-            if row < queued {
-                climb.settle_claim(row);
-            } else if row < rows {
-                climb.settle_offer(row - queued);
-            }
-        }
+    let shown = climb.view.tracked(comptime!(Tracked::Shown));
+    let row = members.item;
+    if row < queued {
+        climb.ration_claim(row, comptime!(rules.wants));
+    } else if row < queued + shown {
+        climb.ration_offer(
+            row - queued,
+            comptime!(rules.wants),
+            comptime!(rules.supplies),
+        );
+    }
+}
+
+#[system(threads)]
+pub(super) fn meet(input: Config<SquareInput>, members: Members) {
+    let mut climb = ClimbInput::at(&input.value.square, members.part);
+    let queued = climb.view.tracked(comptime!(Tracked::Queued));
+    let shown = climb.view.tracked(comptime!(Tracked::Shown));
+    let row = members.item;
+    if row < queued {
+        climb.meet_claim(row);
+    } else if row < queued + shown {
+        climb.meet_offer(row - queued);
+    }
+}
+
+#[system(threads)]
+pub(super) fn record_trades(input: Config<SquareInput>, members: Members) {
+    ClimbInput::at(&input.value.square, members.part).record(&members);
+}
+
+#[system(threads)]
+pub(super) fn settle(input: Config<SquareInput>, members: Members) {
+    let mut climb = ClimbInput::at(&input.value.square, members.part);
+    let queued = climb.view.tracked(comptime!(Tracked::Queued));
+    let shown = climb.view.tracked(comptime!(Tracked::Shown));
+    let row = members.item;
+    if row < queued {
+        climb.settle_claim(row);
+    } else if row < queued + shown {
+        climb.settle_offer(row - queued);
     }
 }
 

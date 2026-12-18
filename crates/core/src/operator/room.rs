@@ -12,7 +12,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{native, ticks},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -316,7 +316,7 @@ impl Room {
         opened: usize,
         shelves: &[(usize, &StreamStore)],
     ) {
-        let each = |rows| Tiling::whole(ITEMS, rows, device.workgroup());
+        let each = |rows| Tiling::items(rows);
         let launch = |stand: usize, supplies: &StreamStore| ShelfInputLaunch {
             room: self.view(stand),
             supplies: supplies.records().buffer_arg(),

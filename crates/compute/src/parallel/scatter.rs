@@ -10,7 +10,7 @@ use crate::{
     Device,
     storage::tiles::Words,
     system,
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Program, Supply},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -123,31 +123,30 @@ impl ScatterGroups {
         let sums = device.empty(2 * self.keys);
         let tiles = Self::tiles(self.items);
         let buckets = Self::buckets(self.keys);
-        dispatch::<_, ScatterInput>(
-            device,
-            sort_scatter_tiles,
-            Tiling::whole(ITEMS, tiles * LANES as usize, LANES),
-            |_| ScatterInputLaunch {
-                words: self.buffer.buffer_arg(),
-                items: self.items as u32,
-                tiles: tiles as u32,
-                buckets: buckets as u32,
-                mode: ScanMode::new(device),
-            },
-        );
-        dispatch::<_, CombineInput>(
-            device,
-            combine_scatter_buckets,
-            Tiling::whole(ITEMS, buckets * LANES as usize, LANES),
-            |_| CombineInputLaunch {
-                words: self.buffer.buffer_arg(),
-                sums: sums.buffer_arg(),
-                items: self.items as u32,
-                tiles: tiles as u32,
-                keys: self.keys as u32,
-                mode: ScanMode::new(device),
-            },
-        );
+        Program::over(device, 1)
+            .crews(sort_scatter_tiles, |_| tiles)
+            .crews(combine_scatter_buckets, |_| buckets)
+            .build()
+            .run(
+                device,
+                &[
+                    Supply::of::<ScatterInput>(|| ScatterInputLaunch {
+                        words: self.buffer.buffer_arg(),
+                        items: self.items as u32,
+                        tiles: tiles as u32,
+                        buckets: buckets as u32,
+                        mode: ScanMode::new(device),
+                    }),
+                    Supply::of::<CombineInput>(|| CombineInputLaunch {
+                        words: self.buffer.buffer_arg(),
+                        sums: sums.buffer_arg(),
+                        items: self.items as u32,
+                        tiles: tiles as u32,
+                        keys: self.keys as u32,
+                        mode: ScanMode::new(device),
+                    }),
+                ],
+            );
         sums
     }
 }

@@ -18,7 +18,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{equal, lt, minimum, minus, plus, ticks, zero},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -259,11 +259,8 @@ impl Clearing {
             offers: device.empty(offers.rows.capacity * TICK_WORDS),
         };
         let launch = |pass, rows| {
-            dispatch::<_, ClearingInput>(
-                device,
-                clear_orders,
-                Tiling::whole(ITEMS, rows, device.workgroup()),
-                |_| ClearingInputLaunch {
+            dispatch::<_, ClearingInput>(device, clear_orders, Tiling::items(rows), |_| {
+                ClearingInputLaunch {
                     claims: demand.launch(),
                     offers: supply.launch(),
                     claim_slots: claim_slots.buffer_arg(),
@@ -276,8 +273,8 @@ impl Clearing {
                     capacity: trades.capacity as u32,
                     terms: self.terms,
                     pass,
-                },
-            );
+                }
+            });
         };
         launch(ClearingPass::Claims, claims.rows.capacity);
         launch(ClearingPass::Offers, offers.rows.capacity);

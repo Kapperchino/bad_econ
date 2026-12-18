@@ -147,10 +147,8 @@ impl BidMarket<'_> {
         let [urgent, spare] =
             ["urgent", "spare"].map(|label| StreamStore::new::<Supply>(device, label, sellers, 0));
         let orders = StreamStore::new::<Want>(device, "orders", buyers.count, 0);
-        host.dispatch::<_, OrderInput>(
-            list_orders,
-            Tiling::whole(ITEMS, buyers.count, device.workgroup()),
-            |_| OrderInputLaunch {
+        host.dispatch::<_, OrderInput>(list_orders, Tiling::items(buyers.count), |_| {
+            OrderInputLaunch {
                 tables: config.tables(),
                 spatial: spatial.buffer_arg(),
                 purse: purses.purse(self.market),
@@ -162,12 +160,10 @@ impl BidMarket<'_> {
                 records: orders.records().buffer_arg(),
                 capacity: orders.capacity as u32,
                 parameters: self.parameters.launch(),
-            },
-        );
-        host.dispatch::<_, SurplusInput>(
-            list_surplus,
-            Tiling::whole(ITEMS, sellers, device.workgroup()),
-            |_| SurplusInputLaunch {
+            }
+        });
+        host.dispatch::<_, SurplusInput>(list_surplus, Tiling::items(sellers), |_| {
+            SurplusInputLaunch {
                 tables: config.tables(),
                 towns: config.towns.towns.buffer_arg(),
                 grid: config.towns.grid().launch(),
@@ -178,8 +174,8 @@ impl BidMarket<'_> {
                 spare: spare.records().buffer_arg(),
                 capacity: sellers as u32,
                 parameters: self.parameters.launch(),
-            },
-        );
+            }
+        });
         Bids {
             urgent,
             spare,
@@ -223,7 +219,6 @@ impl BidMarket<'_> {
         book: &TradeBook,
         network: NetworkActivity,
     ) -> Result<Option<StreamStore>> {
-        let device = host.device();
         let carried = self.carried(host, bids, book, network)?;
         let buyers = &host.config().producer_bids;
         Postings {
@@ -240,7 +235,7 @@ impl BidMarket<'_> {
         if let Mailbox::Kept = Mailbox::of(self.parameters.market) {
             host.dispatch::<_, CollectionInput>(
                 mark_collected,
-                Tiling::whole(ITEMS, buyers.count, device.workgroup()),
+                Tiling::items(buyers.count),
                 |_| CollectionInputLaunch {
                     firms: buyers.firms.buffer_arg(),
                     trades: book.trades.records().buffer_arg(),
