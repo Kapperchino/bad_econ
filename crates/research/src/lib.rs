@@ -412,6 +412,11 @@ impl ResearchRuntime {
                     mills: running(context)?.mills,
                 })
             })
+            .config::<WorkdayRule>(|context: &mut C| {
+                Ok(WorkdayRuleLaunch {
+                    limit: context.world().economy.config.legislation.workday(),
+                })
+            })
             .resource::<HazardTable>(|context: &mut C| {
                 Ok(HazardTable::launch(&running(context)?.hazards))
             })

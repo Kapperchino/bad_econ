@@ -49,6 +49,10 @@ pub struct ObservationSnapshot {
     pub payroll_reserves: u64,
     pub income_tax: u64,
     pub employee_charges: u64,
+    pub public_funds: u64,
+    pub public_revenue: u64,
+    pub public_benefits: u64,
+    pub public_wages: u64,
     pub rent_collected: u64,
     pub rent_arrears: u64,
     pub financial_cash: u64,
@@ -154,6 +158,10 @@ impl ObservationSnapshot {
         accumulate(&mut self.payroll_reserves, value(Field::PayrollReserve))?;
         accumulate(&mut self.income_tax, value(Field::TaxTreasury))?;
         accumulate(&mut self.employee_charges, value(Field::ChargeTreasury))?;
+        accumulate(&mut self.public_funds, value(Field::PublicFunds))?;
+        accumulate(&mut self.public_revenue, value(Field::PublicRevenue))?;
+        accumulate(&mut self.public_benefits, value(Field::PoorRelief))?;
+        accumulate(&mut self.public_wages, value(Field::PublicWages))?;
         [
             Field::Cash,
             Field::Escrow,
@@ -163,6 +171,7 @@ impl ObservationSnapshot {
             Field::PayrollReserve,
             Field::TaxTreasury,
             Field::ChargeTreasury,
+            Field::PublicFunds,
         ]
         .into_iter()
         .try_for_each(|field| accumulate(&mut self.cash, value(field)))
@@ -297,6 +306,10 @@ impl ObservationSnapshot {
         (self.cash == initial_cash)
             .then_some(())
             .context("cash conservation failed")?;
+        let spending = u128::from(self.public_benefits) + u128::from(self.public_wages);
+        (u128::from(self.public_revenue) == spending + u128::from(self.public_funds))
+            .then_some(())
+            .context("public accounts do not balance")?;
         Good::ALL.into_iter().try_for_each(|good| {
             let sources = u128::from(initial_goods[good]) + u128::from(self.produced[good]);
             let uses = u128::from(self.inventories[good])

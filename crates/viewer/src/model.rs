@@ -182,7 +182,7 @@ chart_menus! {
     Market => [Prices, Production, Consumption, Inputs, Inventories, Transit, Shortages],
     Industry => [Profits, Accounts, BusinessTypes, Industries, Businesses, BusinessChanges, Wages, Research],
     Population => [Occupations, Population, Deaths, Demography, Housing],
-    Finance => [Credit, Debt, Rent, Arrears, Taxes],
+    Finance => [Credit, Debt, Rent, Arrears, Taxes, Treasury],
 }
 
 #[derive(Clone, Copy)]
@@ -359,12 +359,13 @@ charts![
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
-            Line::new("Wage workers", |r| r
-                .daily(r.economy.wage_employed(r.employed) as f64)),
+            Line::new("Wage workers", |r| r.daily(
+                (r.economy.wage_employed(r.employed) + r.economy.medical_officers) as f64
+            )),
             Line::new("Unemployed", |r| r.daily(
-                r.economy
-                    .workforce
-                    .saturating_sub(r.economy.wage_employed(r.employed)) as f64
+                r.economy.workforce.saturating_sub(
+                    r.economy.wage_employed(r.employed) + r.economy.medical_officers
+                ) as f64
             )),
             Line::new("Farmers with paid work", |r| r
                 .daily(r.economy.rural_employed as f64)),
@@ -375,7 +376,7 @@ charts![
             )),
             Line::new("Inactive", |r| r.daily(r.economy.inactive as f64))
         ]),
-        description: "Paid work counts people who worked a paid shift that day, including farmers. Workers can keep a job through an idle day. Subsistence counts farmers with land. Inactive includes people unavailable for work.",
+        description: "Paid work counts people who worked a paid shift that day, including farmers. Medical officers count as wage workers. Workers can keep a job through an idle day. Subsistence counts farmers with land. Inactive includes people unavailable for work.",
     },
     ChartSpec {
         chart: Unemployment,
@@ -389,7 +390,7 @@ charts![
             .unemployment_rate()
             .filter(|_| r.day > 0)
             .unwrap_or(f64::NAN))]),
-        description: "Share of unemployed people among wage workers and unemployed people. Available after the first simulated day.",
+        description: "Share of unemployed people among wage workers, medical officers and unemployed people. Available after the first simulated day.",
     },
     ChartSpec {
         chart: Cash,
@@ -773,6 +774,21 @@ charts![
         description: "Changes in cumulative tax and employee-charge treasuries.",
     },
     ChartSpec {
+        chart: Treasury,
+        tab: "Treasury",
+        label: "Public funds, revenue and benefits",
+        unit: "cash",
+        format: ValueFormat::Money,
+        scale: Scale::Observed,
+        lines: Lines::Listed(&[
+            Line::new("Public funds", |r| r.public_funds as f64),
+            Line::new("Taxes and rates", |r| r.change(|s| s.public_revenue)),
+            Line::new("Benefits paid", |r| r.change(|s| s.public_benefits)),
+            Line::new("Medical officers' pay", |r| r.change(|s| s.public_wages))
+        ]),
+        description: "The public fund's balance, with the daily taxes, rates and benefits set in Parliament.",
+    },
+    ChartSpec {
         chart: Research,
         tab: "Research",
         label: "Research and industrial action",
@@ -1053,22 +1069,23 @@ mod tests {
             ..Default::default()
         };
         snapshot.population.living = 20;
-        snapshot.population.occupations = [4, 5, 2, 1, 6, 2].into();
+        snapshot.population.occupations = [4, 5, 2, 1, 6, 2, 0].into();
         assert_eq!(
             values(Chart::Occupations, &snapshot, None),
-            vec![20.0, 25.0, 10.0, 5.0, 30.0, 10.0]
+            vec![20.0, 25.0, 10.0, 5.0, 30.0, 10.0, 0.0]
         );
         assert!((values(Chart::Unemployment, &snapshot, None)[0] - 100.0 / 6.0).abs() < 0.000_001);
         snapshot.population.occupations = Default::default();
         assert!(values(Chart::Unemployment, &snapshot, None)[0].is_nan());
         snapshot.economy.workforce = 10;
         snapshot.employed = 7;
+        snapshot.economy.medical_officers = 1;
         snapshot.economy.rural_employed = 3;
         snapshot.economy.subsistence = 8;
         snapshot.economy.inactive = 2;
         assert_eq!(
             values(Chart::Employment, &snapshot, None),
-            vec![4.0, 6.0, 3.0, 5.0, 2.0]
+            vec![5.0, 5.0, 3.0, 5.0, 2.0]
         );
     }
 }

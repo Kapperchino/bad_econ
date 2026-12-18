@@ -8,7 +8,9 @@ use bad_econ_compute::{
     Device,
     storage::layout::{TICK_WORDS, decode},
 };
-use bad_econ_domain::{ColumnIndex, Scenario, ShopDiscovery, State, network::ColumnReader};
+use bad_econ_domain::{
+    ColumnIndex, Legislation, Scenario, ShopDiscovery, State, network::ColumnReader,
+};
 use burn_wgpu::CubeTensor;
 use std::ops::Range;
 
@@ -101,6 +103,27 @@ impl World {
     pub fn set_shop_discovery(&mut self, discovery: ShopDiscovery) {
         self.metadata.shop_discovery = discovery;
         self.economy.config.shop_discovery = discovery.per_mille();
+    }
+
+    pub fn legislation(&self) -> Legislation {
+        self.metadata.bill.unwrap_or(self.metadata.legislation)
+    }
+
+    pub fn enact(&mut self, legislation: Legislation) {
+        self.metadata.bill = (legislation != self.metadata.legislation).then_some(legislation);
+    }
+
+    pub fn open_session(&mut self) {
+        self.economy.config.legislation = self.legislation();
+    }
+
+    pub fn close_session(&mut self) {
+        self.metadata.legislation = self.economy.config.legislation;
+        self.metadata.bill = None;
+    }
+
+    pub fn reopen_books(&mut self) {
+        self.economy.config.legislation = self.metadata.legislation;
     }
 
     pub fn faults(&self) -> FaultControl<'_> {

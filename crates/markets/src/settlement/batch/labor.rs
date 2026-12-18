@@ -45,16 +45,14 @@ struct LaborBalances {
     cash: UniformBalance,
     escrow: UniformBalance,
     slots: UniformBalance,
-    crew_shifts: UniformBalance,
+    batch_work: UniformBalance,
 }
 
 #[cube]
 impl LaborBalances {
     fn new(ledger: &Ledger<'_>, peer: u32) -> Self {
-        let wage = times32(
-            ledger.number(Field::Wage, peer),
-            ledger.number(Field::LaborMinutes, peer),
-        );
+        let shift = firms::shift_minutes(ledger, peer);
+        let wage = times32(ledger.number(Field::Wage, peer), shift);
         LaborBalances {
             cash: UniformBalance::new(
                 ledger,
@@ -74,11 +72,11 @@ impl LaborBalances {
                 peer,
                 ticks(1, 0),
             ),
-            crew_shifts: UniformBalance::new(
+            batch_work: UniformBalance::new(
                 ledger,
-                LedgerField::of(ledger.config, Field::CrewShifts),
+                LedgerField::of(ledger.config, Field::BatchWork),
                 peer,
-                ticks(1, 0),
+                ticks(shift, 0),
             ),
         }
     }
@@ -91,7 +89,7 @@ impl LaborBalances {
             ),
             overflow: min(
                 self.escrow.credit_capacity(length),
-                self.crew_shifts.credit_capacity(length),
+                self.batch_work.credit_capacity(length),
             ),
         }
     }
@@ -100,14 +98,14 @@ impl LaborBalances {
         ledger.set(Field::Cash, peer, self.cash.debited(accepted));
         ledger.set(Field::Escrow, peer, self.escrow.credited(accepted));
         ledger.set(Field::Slots, peer, self.slots.debited(accepted));
-        ledger.set(Field::CrewShifts, peer, self.crew_shifts.credited(accepted));
+        ledger.set(Field::BatchWork, peer, self.batch_work.credited(accepted));
     }
 }
 
 #[system(raw)]
 #[access(
-    reads(Actor::labor_minutes, Actor::wage),
-    writes(Actor::cash, Actor::crew_shifts, Actor::escrow, Actor::slots)
+    reads(Actor::labor_minutes, Actor::opening_minutes, Actor::wage),
+    writes(Actor::cash, Actor::batch_work, Actor::escrow, Actor::slots)
 )]
 pub fn settle_labor_orders(
     mut books: Books,

@@ -99,6 +99,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
         publisher.data.clone(),
         Identity(4),
         Chart::Businesses,
+        Legislation::default(),
     ));
     app.add_plugins((MinimalPlugins, PresentationPlugin));
     app.init_resource::<Assets<Image>>()
@@ -222,6 +223,7 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
             publisher.data.clone(),
             Identity(1),
             Chart::Employment,
+            Legislation::default(),
         ))
         .add_systems(Update, controls);
     app.add_systems(Startup, |mut commands: Commands| {

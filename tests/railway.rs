@@ -439,7 +439,7 @@ fn one_shop_ships_several_orders_within_the_tracks_capacity_on_gpu() -> Result<(
 #[test]
 fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -> Result<()> {
     let mut config = restocking_network(1)?;
-    let working_age = config.demography.minimum_work_age_years * calendar::DAYS_PER_YEAR;
+    let working_age = config.legislation.setting(Statute::ChildLabor) * calendar::DAYS_PER_YEAR;
     config.demography.people = (1..=4)
         .map(|household| demography::PersonSeed {
             identity: demography::PersonIdentity(100 + household),
@@ -503,6 +503,50 @@ fn a_family_buys_bread_in_person_without_a_carrier_on_gpu() -> Result<()> {
     assert_eq!(state.get(Field::OutboundFreight, 4), 0);
     assert_eq!(simulation.snapshot.economy.cartage_receipts, 0);
     assert_eq!(simulation.snapshot.cash, state.initial_cash);
+    Ok(())
+}
+
+#[test]
+fn short_days_need_more_hands_to_keep_the_same_track_running_on_gpu() -> Result<()> {
+    let crews = |limit: u32| -> Result<State> {
+        let mut config = restocking_network(1)?;
+        config.shifts = shifts::ShiftLengths::Historical;
+        config.work_cap = 880;
+        config.reserved_minutes = 560;
+        config.legislation = config.legislation.enact(Statute::WorkdayLimit, limit)?;
+        config
+            .population
+            .as_mut()
+            .unwrap()
+            .firms
+            .iter_mut()
+            .filter(|firm| firm.good == Good::Railway)
+            .for_each(|firm| {
+                firm.cash = 1_000;
+                firm.technique.labor_minutes = 720;
+            });
+        let scenario = Scenario::new(config)?;
+        let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+        simulation.advance()?;
+        let state = simulation.download()?;
+        assert_eq!(
+            simulation.snapshot,
+            ObservationSnapshot::from_state(&scenario, &state)?
+        );
+        Ok(state)
+    };
+    let workers =
+        |state: &State, firm| state.get(Field::Plan, firm) - state.get(Field::Slots, firm);
+    let customary = crews(shifts::MAXIMUM_WORKDAY)?;
+    let limited = crews(360)?;
+    for firm in [5, 6] {
+        assert_eq!(customary.get(Field::RailOperating, firm), 1);
+        assert_eq!(limited.get(Field::RailOperating, firm), 1);
+        assert_eq!(customary.get(Field::LaborMinutes, firm), 720);
+        assert_eq!(limited.get(Field::LaborMinutes, firm), 720);
+        assert_eq!(workers(&customary, firm), 1);
+        assert_eq!(workers(&limited, firm), 2);
+    }
     Ok(())
 }
 

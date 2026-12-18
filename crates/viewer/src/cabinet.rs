@@ -51,6 +51,7 @@ pub(super) fn load(images: &mut Assets<Image>) {
 pub(super) enum Register {
     Section(Menu),
     Companies,
+    Parliament,
 }
 
 impl Register {
@@ -58,6 +59,7 @@ impl Register {
         match self {
             Self::Section(menu) => menu as usize,
             Self::Companies => Menu::ALL.len(),
+            Self::Parliament => Menu::Finance as usize,
         }
     }
 
@@ -65,6 +67,7 @@ impl Register {
         match self {
             Self::Section(menu) => ui::UiAction::Menu(menu),
             Self::Companies => ui::UiAction::Companies,
+            Self::Parliament => ui::UiAction::Parliament,
         }
     }
 
@@ -72,6 +75,7 @@ impl Register {
         match self {
             Self::Section(menu) => menu.label(),
             Self::Companies => "Companies",
+            Self::Parliament => "Parliament",
         }
     }
 
@@ -186,6 +190,7 @@ pub(super) fn illustrate(
 ) {
     let register = match dashboard.page {
         DashboardPage::Companies(_) => Register::Companies,
+        DashboardPage::Parliament => Register::Parliament,
         _ => Register::Section(dashboard.menu()),
     };
     let mid = Vec2::new(384.0, (register.number() as f32 + 0.5) * 192.0);

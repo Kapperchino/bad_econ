@@ -35,11 +35,14 @@ impl<'a> StateTransfer<'a> {
         let Simulation {
             world, subsystems, ..
         } = self.simulation;
+        let (day, legislation) = match direction {
+            CopyDirection::Save => (world.clock.day, world.economy.config.legislation),
+            CopyDirection::Restore => (world.clock.audited_day, world.metadata.legislation),
+        };
         let mut state = State {
-            day: match direction {
-                CopyDirection::Save => world.clock.day,
-                CopyDirection::Restore => world.clock.audited_day,
-            },
+            day,
+            legislation,
+            bill: world.metadata.bill.filter(|bill| *bill != legislation),
             values: self.read_state(direction)?,
             ..world.metadata.clone()
         };

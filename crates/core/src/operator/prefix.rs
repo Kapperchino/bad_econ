@@ -74,7 +74,11 @@ pub fn prefix_words(device: &Device, count: usize) -> usize {
 }
 
 pub fn tick_prefix(device: &Device, words: &CubeTensor, count: usize) {
-    let hierarchy = ScanHierarchy::new(0, count, device.workgroup(), TICK_WORDS);
+    tick_prefix_at(device, words, 0, count);
+}
+
+pub fn tick_prefix_at(device: &Device, words: &CubeTensor, start: usize, count: usize) {
+    let hierarchy = ScanHierarchy::new(start, count, device.workgroup(), TICK_WORDS);
     let launch = |level: &bad_econ_compute::parallel::ScanLevel, pass| {
         dispatch::<_, PrefixInput>(
             device,

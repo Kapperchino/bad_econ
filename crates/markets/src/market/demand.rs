@@ -155,7 +155,12 @@ impl PurchaseRequest {
                     economy.ledger.number(Field::FirstInputTicks, id),
                 );
                 let replenishment_days = select(mill, 2u32, 1u32);
-                let capacity = times32(firms::staffing(&*economy, id), units);
+                let handled = select(
+                    dealer,
+                    firms::batches_staffed(&*economy, id),
+                    firms::staffing(&*economy, id),
+                );
+                let capacity = times32(handled, units);
                 let replenishment = times(capacity, replenishment_days).record(control);
                 let bought = select(mill, economy.ledger.value(Field::Purchased, id), zero());
                 let lot = positive(replenishment, bought);

@@ -228,6 +228,8 @@ fn quote_enterprise_entries(
         Actor::household_budget,
         Actor::income_forecast,
         Actor::first_input_ticks,
+        Actor::medical_officers,
+        Actor::opening_minutes,
         Actor::second_input_ticks,
         Actor::inventory,
         Actor::investment_firm,

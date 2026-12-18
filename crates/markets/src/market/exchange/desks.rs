@@ -41,12 +41,13 @@ pub struct BrokerLabor {
 #[cube]
 impl BrokerLabor {
     pub fn of(tables: &MarketTables, ledger: &Ledger<'_>, broker: u32) -> Self {
+        let batch = firms::HandlingBatch::of(ledger, broker);
         BrokerLabor {
             capacity: minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD),
             prior_orders: tables.commercial().portfolios
                 [portfolio(ledger.config, broker) + comptime!(SETTLED_ORDERS)],
-            minutes: max(ledger.number(Field::BasicLaborMinutes, broker), 1),
-            output: ledger.number(Field::BasicOutputTicks, broker),
+            minutes: batch.minutes,
+            output: batch.units,
         }
     }
 
@@ -136,10 +137,10 @@ fn adjust_rate(
     let quiet = tables.commercial().portfolios[row + comptime!(QUIET_DAYS)];
     let mut stalled = equal(turnover, zero());
     if !equal(turnover, zero()) {
-        let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
-        let output = max(ledger.number(Field::BasicOutputTicks, broker), 1);
+        let batch = firms::HandlingBatch::of(ledger, broker);
         let mut faults = KernelFaults::none();
-        let handling = CheckedTicks::ceiling_ratio(units, minutes, output).accumulate(&mut faults);
+        let handling = CheckedTicks::ceiling_ratio(units, batch.minutes, max(batch.units, 1))
+            .accumulate(&mut faults);
         let administration = plus(ticks(orders, 0), ticks(comptime!(DESK_MINUTES as u32), 0)).value;
         let work = plus(handling, administration).accumulate(&mut faults);
         let wages = times(work, max(ledger.number(Field::Wage, broker), 1)).accumulate(&mut faults);
@@ -199,8 +200,9 @@ pub(crate) fn staffing(
         broker,
     );
     let orders = history[row + comptime!(SETTLED_ORDERS)];
-    let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
-    let output = max(ledger.number(Field::BasicOutputTicks, broker), 1);
+    let batch = firms::HandlingBatch::of(ledger, broker);
+    let minutes = batch.minutes;
+    let output = max(batch.units, 1);
     let wage = max(ledger.number(Field::Wage, broker), 1);
     let observed_units = maximum(units, sold);
     let observed_orders = maximum(requests, ticks(orders, 0));
@@ -273,6 +275,7 @@ pub fn open_desks(host: &EconomyHost<'_>) {
         Actor::basic_labor_minutes,
         Actor::basic_output_ticks,
         Actor::inventory,
+        Actor::opening_minutes,
         Actor::retail_margin,
         Actor::retail_open,
         Actor::wage

@@ -69,6 +69,7 @@ pub(super) fn run(
                     SimulationCommand::Reset(_) | SimulationCommand::Restore(_) => {
                         (Publication::Restart, Cue::Reset)
                     }
+                    SimulationCommand::Enact(_) => (Publication::Snapshot, Cue::Enacted),
                 };
                 simulation.command(*command).and_then(|()| {
                     if let Publication::Restart = publication {
@@ -147,6 +148,7 @@ fn inspect(
 
 fn compare(simulation: &mut Simulation, publisher: &Publisher<impl Fn()>) -> Result<RunTarget> {
     let mut config = simulation.scenario().config().clone();
+    config.legislation = simulation.legislation();
     config.seed = config
         .seed
         .checked_add(1)
@@ -243,6 +245,7 @@ fn publish(
             display.history.push_back(display.snapshot.clone());
         }
         display.status = DisplayState::Active(simulation.status.clone());
+        display.legislation = simulation.legislation();
         display.seed = simulation.scenario().config().seed;
         display.error = None;
         display.cues.extend(cue);

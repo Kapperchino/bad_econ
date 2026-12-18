@@ -17,11 +17,11 @@ struct Parish {
 }
 
 impl Parish {
-    fn new(law: Option<PoorLaw>) -> Result<Self> {
+    fn new(law: Legislation) -> Result<Self> {
         let mut config = Scenario::industrial(2_000, 7, Experiment::Baseline)?
             .config()
             .clone();
-        config.poor_law = law;
+        config.legislation = law;
         let scenario = Scenario::new(config)?;
         let mut opening = scenario.initial()?;
         let ratepayer = scenario.population_rows();
@@ -80,7 +80,7 @@ fn total(state: &State, field: Field) -> u64 {
 
 #[test]
 fn the_poor_rate_brings_destitute_households_up_to_a_weeks_bread_and_fuel_on_gpu() -> Result<()> {
-    let parish = Parish::new(Some(PoorLaw::default()))?;
+    let parish = Parish::new(Legislation::poor_law())?;
     let state = parish.after_work()?;
     let relieved = parish
         .households()
@@ -116,7 +116,7 @@ fn the_poor_rate_brings_destitute_households_up_to_a_weeks_bread_and_fuel_on_gpu
 
 #[test]
 fn scenarios_without_a_poor_law_raise_no_rate_on_gpu() -> Result<()> {
-    let parish = Parish::new(None)?;
+    let parish = Parish::new(Legislation::default())?;
     let state = parish.after_work()?;
     assert_eq!(total(&state, Field::PoorRelief), 0);
     assert_eq!(total(&state, Field::PoorRate), 0);

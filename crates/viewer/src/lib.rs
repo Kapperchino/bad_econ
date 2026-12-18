@@ -5,6 +5,7 @@ mod feedback;
 mod graph;
 mod model;
 mod pacing;
+mod parliament;
 mod presentation;
 mod railway;
 mod theme;
@@ -52,6 +53,7 @@ struct Dashboard {
     page: DashboardPage,
     period: Period,
     series: SeriesSelection,
+    bill: Legislation,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,6 +62,7 @@ enum DashboardPage {
     Metrics,
     Chart,
     Companies(companies::CompanyPage),
+    Parliament,
 }
 
 impl DashboardPage {
@@ -86,6 +89,7 @@ struct Display {
     speed: Speed,
     revisions: Revisions,
     cues: VecDeque<Cue>,
+    legislation: Legislation,
 }
 impl Display {
     fn new(scenario: &Scenario) -> Self {
@@ -104,6 +108,7 @@ impl Display {
             speed: Speed::Normal,
             revisions: Revisions::default(),
             cues: VecDeque::new(),
+            legislation: scenario.config().legislation,
         }
     }
 }
@@ -234,6 +239,7 @@ pub fn run(scenario: Scenario, workgroup: u32, mode: ViewMode) -> Result<()> {
         ui::UiPlugin,
         companies::CompaniesPlugin,
         presentation::PresentationPlugin,
+        parliament::ParliamentPlugin,
         pacing::PacingPlugin,
         feedback::FeedbackPlugin,
     ))
@@ -257,6 +263,7 @@ fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopP
         data.clone(),
         launch.scenario.identity(Row(0)).expect("first household"),
         Chart::Employment,
+        launch.scenario.config().legislation,
     ));
     let scenario = launch.scenario.clone();
     let workgroup = launch.workgroup;
@@ -338,7 +345,13 @@ fn shortcuts(keys: &ButtonInput<KeyCode>, space: SpaceKey) -> Vec<UiAction> {
 }
 
 impl Dashboard {
-    fn new(sender: Sender<Control>, data: SharedDisplay, selected: Identity, chart: Chart) -> Self {
+    fn new(
+        sender: Sender<Control>,
+        data: SharedDisplay,
+        selected: Identity,
+        chart: Chart,
+        bill: Legislation,
+    ) -> Self {
         Self {
             sender,
             data,
@@ -347,6 +360,7 @@ impl Dashboard {
             page: DashboardPage::default(),
             period: Period::default(),
             series: SeriesSelection::default(),
+            bill,
         }
     }
 
@@ -392,9 +406,18 @@ impl Dashboard {
                 _ => SimulationCommand::Resume,
             })),
             UiAction::Step => Some(Control::command(SimulationCommand::AdvanceDay)),
-            UiAction::Reset => Some(Control::command(SimulationCommand::Reset(
-                scenario.clone().into(),
-            ))),
+            UiAction::Reset => {
+                self.bill = scenario.config().legislation;
+                Some(Control::command(SimulationCommand::Reset(
+                    scenario.clone().into(),
+                )))
+            }
+            UiAction::Parliament => {
+                self.page = DashboardPage::Parliament;
+                None
+            }
+            UiAction::Amend(statute, setting) => self.amend(statute, setting),
+            UiAction::RestoreLaw => self.propose(scenario.config().legislation),
             UiAction::Compare => Some(Control::Compare),
             UiAction::Speed(speed) => Some(Control::Speed(speed)),
             UiAction::Inspect(selection) => self.inspect(selection),
@@ -402,6 +425,20 @@ impl Dashboard {
                 None
             }
         }
+    }
+
+    fn amend(&mut self, statute: Statute, setting: u32) -> Option<Control> {
+        self.bill
+            .enact(statute, setting)
+            .ok()
+            .and_then(|bill| self.propose(bill))
+    }
+
+    fn propose(&mut self, bill: Legislation) -> Option<Control> {
+        (bill != self.bill || bill != self.data.lock().legislation).then(|| {
+            self.bill = bill;
+            Control::command(SimulationCommand::Enact(bill))
+        })
     }
 
     fn show(&mut self, page: DashboardPage, chart: Chart) -> Option<Control> {

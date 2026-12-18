@@ -2,7 +2,7 @@ use super::fixtures::{Households, ScenarioFixture, resume_state};
 use bad_econ_compute::testing as support;
 
 use anyhow::Result;
-use bad_econ_domain::{research::*, *};
+use bad_econ_domain::{research::*, shifts::MAXIMUM_WORKDAY, *};
 use bad_econ_simulation::{Simulation, runtime::SimulationCommand};
 
 fn steelworks(coal: u64) -> Result<ScenarioConfig> {
@@ -112,11 +112,179 @@ fn a_steelworks_crew_produces_whole_batches_on_gpu() -> Result<()> {
         assert_eq!(simulation.snapshot.used[Good::Iron], batches * 3);
         assert_eq!(simulation.snapshot.used[Good::Coal], batches * 5);
         let state = simulation.download()?;
-        assert_eq!(state.get(Field::CrewShifts, 6), 0);
+        assert_eq!(state.get(Field::BatchWork, 6), 0);
         assert_eq!(
             simulation.snapshot,
             ObservationSnapshot::from_state(&scenario, &state)?
         );
+    }
+    Ok(())
+}
+
+fn short_days(good: Good, limit: u32, capacity: u32, technique: Technique) -> Result<Scenario> {
+    let mut config = steelworks(20)?;
+    config.work_cap = 1_200;
+    config.reserved_minutes = 240;
+    config.legislation = config.legislation.enact(Statute::WorkdayLimit, limit)?;
+    let works = &mut config.population.as_mut().unwrap().firms[0];
+    works.good = good;
+    works.capacity = capacity;
+    works.technique = technique;
+    good.inputs()
+        .into_iter()
+        .flatten()
+        .for_each(|input| works.inventories[input] = 20);
+    Scenario::new(config)
+}
+
+fn expect_shifts(scenario: Scenario, good: Good, days: &[ShiftDay]) -> Result<()> {
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    for (index, &expected) in days.iter().enumerate() {
+        simulation.advance()?;
+        let state = simulation.download()?;
+        let worked = ShiftDay {
+            shift: state.shift_minutes(6),
+            planned: state.get(Field::Plan, 6),
+            vacant: state.get(Field::Slots, 6),
+            produced: simulation.snapshot.produced[good],
+            banked: state.get(Field::BatchWork, 6),
+        };
+        assert_eq!(worked, expected, "day {}", index + 1);
+        assert_eq!(
+            simulation.snapshot,
+            ObservationSnapshot::from_state(&scenario, &state)?
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShiftDay {
+    shift: u64,
+    planned: u64,
+    vacant: u64,
+    produced: u64,
+    banked: u64,
+}
+
+#[test]
+fn ironworks_run_day_and_night_so_the_next_shift_finishes_the_batch_on_gpu() -> Result<()> {
+    let technique = Technique::batch(720, 2, InputTicks::slots(3, 5), 4)?;
+    expect_shifts(
+        short_days(Good::Steel, 360, 2, technique)?,
+        Good::Steel,
+        &[
+            ShiftDay {
+                shift: 360,
+                planned: 4,
+                vacant: 0,
+                produced: 4,
+                banked: 0,
+            },
+            ShiftDay {
+                shift: 360,
+                planned: 4,
+                vacant: 0,
+                produced: 8,
+                banked: 0,
+            },
+        ],
+    )
+}
+
+#[test]
+fn a_workshop_that_shuts_at_night_leaves_its_batch_for_the_morning_on_gpu() -> Result<()> {
+    let technique = Technique::batch(600, 1, InputTicks::slots(1, 1), 4)?;
+    let day = |produced, banked| ShiftDay {
+        shift: 480,
+        planned: 1,
+        vacant: 0,
+        produced,
+        banked,
+    };
+    expect_shifts(
+        short_days(Good::Tools, 480, 1, technique)?,
+        Good::Tools,
+        &[
+            day(0, 480),
+            day(4, 360),
+            day(8, 240),
+            day(12, 120),
+            day(16, 0),
+        ],
+    )
+}
+
+#[test]
+fn a_batch_longer_than_fourteen_hours_takes_more_than_one_shift_on_gpu() -> Result<()> {
+    let technique = Technique::batch(1_000, 1, InputTicks::slots(1, 1), 4)?;
+    let day = |produced, banked| ShiftDay {
+        shift: 840,
+        planned: 1,
+        vacant: 0,
+        produced,
+        banked,
+    };
+    expect_shifts(
+        short_days(Good::Tools, MAXIMUM_WORKDAY, 1, technique)?,
+        Good::Tools,
+        &[day(0, 840), day(4, 680), day(8, 520)],
+    )
+}
+
+#[test]
+fn a_batch_waits_for_the_next_shift_that_can_be_staffed_on_gpu() -> Result<()> {
+    let technique = Technique::batch(720, 4, InputTicks::slots(3, 5), 4)?;
+    expect_shifts(
+        short_days(Good::Steel, 360, 4, technique)?,
+        Good::Steel,
+        &[
+            ShiftDay {
+                shift: 360,
+                planned: 8,
+                vacant: 2,
+                produced: 0,
+                banked: 2160,
+            },
+            ShiftDay {
+                shift: 360,
+                planned: 2,
+                vacant: 0,
+                produced: 4,
+                banked: 0,
+            },
+        ],
+    )
+}
+
+#[test]
+fn machines_wear_by_the_batch_however_short_the_shifts_on_gpu() -> Result<()> {
+    let mut config = steelworks(20)?;
+    config.legislation = config.legislation.enact(Statute::WorkdayLimit, 360)?;
+    config.population.as_mut().unwrap().firms[0].technique = Technique::new(480, 2, 3)?;
+    config.research = Some(ResearchConfig {
+        equipment: vec![Equipment {
+            firm: Identity(100),
+            remaining_service: 10,
+            condition: 1000,
+            nameplate: 2,
+            downtime: 0,
+            wear_per_packet: 10,
+            maintenance_good: Good::Tools,
+            maintenance_ticks: 1,
+            restoration_per_tick: 0,
+        }],
+        ..Default::default()
+    });
+    let scenario = Scenario::new(config)?;
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    for (batches, workers, banked) in [(1, 2, 240), (2, 1, 120), (3, 1, 0)] {
+        simulation.advance()?;
+        let state = simulation.download()?;
+        assert_eq!(state.get(Field::Plan, 6), workers);
+        assert_eq!(state.get(Field::BatchWork, 6), banked);
+        assert_eq!(simulation.snapshot.produced[Good::Steel], batches * 3);
+        assert_eq!(simulation.snapshot.research.remaining_service, 10 - batches);
     }
     Ok(())
 }

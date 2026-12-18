@@ -5,7 +5,7 @@ pub(super) mod memory;
 #[cfg(test)]
 mod tests;
 
-use bad_econ_domain::{Checkpoint, Phase, Scenario};
+use bad_econ_domain::{Checkpoint, Legislation, Phase, Scenario};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug)]
@@ -15,6 +15,7 @@ pub enum SimulationCommand {
     AdvanceDay,
     Reset(Box<Scenario>),
     Restore(Box<Checkpoint>),
+    Enact(Legislation),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeState {

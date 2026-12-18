@@ -1,6 +1,7 @@
 use super::*;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::railway::FUEL_UNITS;
+use bad_econ_world::firms::Workday;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,8 +234,10 @@ pub fn infrastructure(
                 .ledger
                 .code::<EnterpriseState>(firm)
                 .is(EnterpriseState::Operating);
-            let crew = economy.ledger.number(Field::Plan, firm)
+            let workers = economy.ledger.number(Field::Plan, firm)
                 - economy.ledger.number(Field::Slots, firm);
+            let day = Workday::of(&economy.ledger, firm);
+            let crew = day.days_of(ticks(workers, 0)).extract(LOW_WORD);
             let upkeep_crew = ceildiv(
                 built,
                 comptime!(bad_econ_domain::railway::SEGMENTS_PER_CREW),
@@ -269,10 +272,11 @@ pub fn infrastructure(
                     .good_value(GoodAccount::Inventory, good_word(Good::Coal), firm),
             );
             let rail_crews = select(maintained, upkeep_crew, 0) + u32::cast_from(build);
-            let shift = economy.ledger.number(Field::LaborMinutes, firm);
-            economy
-                .ledger
-                .set_number(Field::CrewMinutes, firm, (crew - rail_crews) * shift);
+            economy.ledger.set_number(
+                Field::CrewMinutes,
+                firm,
+                workers * day.shift - rail_crews * day.batch(),
+            );
             *built_count = built + u32::cast_from(build);
             *service = u32::cast_from(maintained);
             let mut affordable = ticks(config.transport.rail.region_count, 0);

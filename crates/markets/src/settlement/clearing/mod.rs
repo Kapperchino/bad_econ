@@ -55,7 +55,7 @@ pub struct EmployerBalances {
     cash: Ticks,
     escrow: Ticks,
     slots: Ticks,
-    crew_shifts: Ticks,
+    batch_work: Ticks,
     wage: u32,
 }
 
@@ -66,7 +66,7 @@ impl EmployerBalances {
             cash: economy.ledger.value(Field::Cash, peer),
             escrow: economy.ledger.value(Field::Escrow, peer),
             slots: economy.ledger.value(Field::Slots, peer),
-            crew_shifts: economy.ledger.value(Field::CrewShifts, peer),
+            batch_work: economy.ledger.value(Field::BatchWork, peer),
             wage: economy.ledger.number(Field::Wage, peer),
         }
     }
@@ -91,7 +91,7 @@ impl EmployerBalances {
         if comptime!(config.bargaining.wages == WageSetting::Bargained) {
             rate = quantity.extract(LOW_WORD);
         }
-        let labor = ledger.number(Field::LaborMinutes, peer);
+        let labor = firms::shift_minutes(ledger, peer);
         if comptime!(config.household_members == HouseholdMembers::Multiple) {
             shifts = minimum(ticks(shifts, 0), self.slots).extract(LOW_WORD);
             shifts = batch::bounded_capacity(self.cash, times32(rate, labor), shifts);
@@ -100,15 +100,15 @@ impl EmployerBalances {
         }
         let wage = times32(rate, labor * shifts);
         let escrow = plus(self.escrow, wage);
-        let crew_shifts = plus(self.crew_shifts, ticks(shifts, 0));
-        faults.insert(escrow.faults.union(crew_shifts.faults));
+        let batch_work = plus(self.batch_work, times32(labor, shifts));
+        faults.insert(escrow.faults.union(batch_work.faults));
         valid = valid && !lt(self.cash, wage) && !lt(self.slots, ticks(shifts, 0));
         let status = KernelEventStatus::decide_after(&prior, valid, faults, control);
         if status.contains(comptime!(EventStatus::Accepted)) {
             self.cash = minus(self.cash, wage);
             self.escrow = escrow.value;
             self.slots = minus(self.slots, ticks(shifts, 0));
-            self.crew_shifts = crew_shifts.value;
+            self.batch_work = batch_work.value;
         }
         status
     }
@@ -117,8 +117,6 @@ impl EmployerBalances {
         economy.ledger.set(Field::Cash, peer, self.cash);
         economy.ledger.set(Field::Escrow, peer, self.escrow);
         economy.ledger.set(Field::Slots, peer, self.slots);
-        economy
-            .ledger
-            .set(Field::CrewShifts, peer, self.crew_shifts);
+        economy.ledger.set(Field::BatchWork, peer, self.batch_work);
     }
 }

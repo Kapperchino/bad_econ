@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub const SCENARIO_VERSION: u32 = 8;
+pub const SCENARIO_VERSION: u32 = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScenarioFeature {
@@ -10,16 +10,18 @@ pub enum ScenarioFeature {
     ConstructionSupply,
     DistributorDemand,
     SeparateStores,
+    Legislation,
 }
 
 impl ScenarioFeature {
-    const fn introduced(self) -> u32 {
+    pub(super) const fn introduced(self) -> u32 {
         match self {
             Self::HouseholdMilling => 3,
             Self::GrainDealers => 5,
             Self::ConstructionSupply => 6,
             Self::DistributorDemand => 7,
             Self::SeparateStores => 8,
+            Self::Legislation => 9,
         }
     }
 }

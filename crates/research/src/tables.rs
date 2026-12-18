@@ -164,6 +164,13 @@ pub struct MillRule {
 
 impl Constant for MillRule {}
 
+#[derive(CubeType, CubeLaunch)]
+pub struct WorkdayRule {
+    pub limit: u32,
+}
+
+impl Constant for WorkdayRule {}
+
 macro_rules! shared_words {
     ($($resource:ident, $launch:ident => $name:literal),+ $(,)?) => {
         $(

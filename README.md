@@ -34,6 +34,7 @@ This opens the default industrial economy with 10,000 people and seed 42. Add op
 | `--experiment NAME` | Pick `baseline`, `shortage`, `transport` or `concentrated`. |
 | `--scenario PATH` | Load a scenario file, such as one from [`scenarios/`](scenarios/). |
 | `--worker-cohort-size N`, `--farmer-cohort-size N` | Set how many people share one starting cohort. Both default to 10 and accept 10 through 100. |
+| `--law NAME=SETTING` | Enact a statute at launch, such as `--law income_tax=120`. Repeat it for more statutes. See [Policy](#policy). |
 
 ```sh
 cargo run --release --features viewer -- view --people 100000 --seed 7
@@ -58,14 +59,15 @@ The viewer starts paused on the **Overview** dashboard.
 
 Around the dashboard:
 
-- Pick a register along the top: **Overview**, **Market**, **Industry**, **Population**, **Finance** or **Companies**.
+- Pick a register along the top: **Overview**, **Market**, **Industry**, **Population**, **Finance**, **Companies** or **Parliament**.
 - Change **Time range** to update every chart.
 - Hover over a plot to mark the same day on every chart.
 - Open a chart to see exact values. Click a legend entry to isolate that series.
 - The regional survey shows where open sites cluster. Select **Bread shortage** to see unmet demand in each survey square.
 - Click a firm on the regional map to inspect its accounts.
 - **Companies** ranks businesses by worker capacity or daily cash profit. **Inspect site** shows one facility's accounts and its owner's stubbornness.
-- **Compare seed** overlays a second run.
+- **Parliament** has a slider for every statute in [Policy](#policy) and shows the public funds. A change takes effect from the next day while the run continues. **Restore launch law** returns to the scenario's own law. The **Treasury** chart under **Finance** follows the public funds over time.
+- **Compare seed** overlays a second run, under the law in force when you press it.
 - The viewer follows your system appearance. The **Dark mode** switch in the footer overrides it for the session.
 
 To run without a window, save results, or resume from a checkpoint, see the [command line reference](CODEBASE.md#command-line).
@@ -119,7 +121,7 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 | Luxury clothes | Clothes and dye |
 | Luxury furniture | Furniture and glass |
 
-- Firms are built from production units, such as an oven, a colliery or a windmill, each with its own crew. They plan shifts from their orders, stock and cash. A shift is the trade's working day around 1850, from 10 hours in building to 14 in shops and bakehouses.
+- Firms are built from production units, such as an oven, a colliery or a windmill, each with its own crew. They plan shifts from their orders, stock and cash. A shift is the trade's working day around 1850, from 10 hours in building to 14 in shops and bakehouses. Each business also keeps the opening hours of its trade, from 10 hours for builders to day and night for ironworks (see [Policy](#policy)).
 - Each industry has one recipe per building and day, in abstract units, with its inputs sized to what they cost Britain's 1850 industries as a share of output: ore and coal for iron, cotton and dyes for cloth, cloth and linen for clothes, timber for furniture and building.
 - Every unit has a weight and a packed volume: it weighs what its opening price bought at 1850 prices. A unit of coal weighs 16 kg, a unit of cloth 2.5 kg (about a 25-yard piece) and a unit of raw cotton 10 g.
 - Firms expand by adding units when demand outgrows them, as many as their cash can build. Each unit needs a building and machines (counted in tools) sized by its production method, and a firm runs a better method only once it has bought the machines. Not every owner wants to grow: by default 29.8% of small-business owners and 46.0% of industrial owners expand, after the 1851–61 careers of English and Welsh proprietors.
@@ -142,19 +144,79 @@ Every run starts from a scenario: a seed, a map, a population and a set of firms
 - Construction and carting are labor services that work the same way: providers raise their price when they turn work away and cut it when work goes idle, and clients value each service at its going price. Landlords set rent by the same rule, and those willing to expand build for the tenants they turn away.
 - Households start firms, own shares and receive a share of each day's profit as dividends. Every household wants cloth, linen, clothes, furniture and glass for each member and replaces what wears out once it has cash beyond a month of food and rent, so poorer households wait for lower prices or higher pay. Households with more spare cash, mostly firm owners, buy luxury clothes and furniture. Firms grow, go dormant and close. Every firm pays rent for each building unit it occupies.
 - Estates pass to children or neighbours. Companies and entrepreneurs can buy businesses.
-- Generated industrial scenarios open with a poor law, set by `poor_law`. Each day it tops up every landless household that is short of a week's bread, and of a week's fuel in frost, counting the cash and stores it already holds. The money is a poor rate on firms, shared out by the cash each holds beyond its running costs. If firms cannot cover it, every claim is cut in the same proportion.
+- Generated industrial scenarios open with the poor law of 1834: seven days of poor relief and a full poor rate (see [Policy](#policy)). Each day it tops up every landless household that is short of a week's bread, and of a week's fuel in frost, counting the cash and stores it already holds. When the public funds cannot pay, the shortfall is a poor rate on firms, shared out by the cash each holds beyond its running costs. If firms cannot cover it, every claim is cut in the same proportion.
 - In frost a household short of cash splits it between bread and fuel instead of buying bread first.
 - Scenarios can add banks, loans with interest, and a support fund for poor households.
+
+**Policy**
+
+The law is a set of statutes. Each one is a sliding scale with a customary setting, which leaves the economy exactly as it runs without the statute. A scenario sets its starting law in a `legislation` block, and any statute it leaves out keeps its customary setting:
+
+```json
+"legislation": { "income_tax": 120, "pensions": 400, "healthcare": 500 }
+```
+
+The law can change while the simulation runs, from **Parliament** in the viewer or with `SimulationCommand::Enact`. A change takes effect at the next day boundary and is saved in checkpoints, so a restored run continues under the same law.
+
+| Statute | Setting | Customary | Effect |
+| --- | --- | --- | --- |
+| `minimum_wage` | 0–40 per minute | 0 | Firms may not post a lower wage. Firms that cannot fund it hire fewer workers. Negotiated wages respect it too. |
+| `workday_limit` | 360–840 minutes | 840 (14 hours) | Longest day an employer may ask of one person. It binds firms, shops, railways and medical officers, but not households working for themselves. |
+| `child_labor` | 8–18 years | 15 | The age from which people may take paid work. Below 15 a share of each cohort's children joins the workforce, above it a share of its young adults leaves. |
+| `labor_protection` | 0–900 ‰ | 0 | The safety standard. Firms below it fit guards with a tool when they hold one, which cuts deaths at work. |
+| `union_protection` | 0–1000 ‰ | 0 | The chance each day that a firm's workers are organised. Organised firms cannot cut wages, and grant a raise when they hold a month's spare payroll. |
+| `income_tax` | 0–500 ‰ | 0 | Share of each day's wages paid into the public funds. |
+| `corporate_tax` | 0–500 ‰ | 0 | Share of each firm's daily profit paid into the public funds before dividends. |
+| `poor_rate` | 0–1000 ‰ | 0 | Most of its spare cash a firm can be rated in a day to cover claims the public funds cannot pay. |
+| `poor_relief` | 0–28 days | 0 | Days of bread, and fuel in frost, guaranteed to landless households. |
+| `income_floor` | 0–2000 a head | 0 | Daily income per head every household is topped up to, after income tax. |
+| `pensions` | 0–2000 a head | 0 | Daily pension for each member past retirement age. |
+| `unemployment_benefit` | 0–6000 a head | 0 | Daily benefit for each worker without paid work, land or a business. |
+| `healthcare` | 0–1000 ‰ | 0 | Share of the population under public medical officers. Full care takes 10 minutes of an officer's time a head each day and halves deaths from illness. |
+
+Taxes and rates fill one public fund, held in the accounts of those who paid. Each day, after wages, the fund first pays the medical officers. Every household's claims are then added up across poor relief, the income floor, pensions and unemployment benefit, and the fund pays what it can. The poor rate covers what is left, up to its share of each firm's spare cash. If the claims are still not covered, each is cut in the same proportion. All of it is audited with the rest of the money: what was raised must equal the benefits and public wages paid plus what is left in the fund.
+
+Medical care is work, so it takes people out of the labour market. Each morning the parish works out how many officers the covered population needs, at a practice day of 10 hours or the legal limit, and how many it can pay from the fund, the day's expected income tax and the rates. It fills vacancies from the unemployed and from workers who earn no more than the post pays, and dismisses officers when coverage or money falls. Officers earn the average wage of the day before tax, get tired, need food and run their own risk of dying at work. They are paid only for the minutes the fund can cover, and a household's protection from illness follows the minutes of care it received. With no taxes or rates to pay for it, the statute appoints nobody. Officers pay income tax, but the separate payroll-tax scheme does not cover them.
+
+Nobody works more than 14 hours a day under any law. The ceiling covers all of a person's work together: paid shifts, farm and home work, carting, medical duty and research. Travel to work is not counted. A recipe that takes longer than 14 hours is split between shifts.
+
+A lower limit on the working day shortens shifts and leaves the technology alone. A batch still takes the same labour and inputs. When a shift's hours run out, the next shift takes over the unfinished work, as long as the business is still open. Each person works one shift a day. How many shifts fit depends on the hours the trade kept around 1851:
+
+| Trade | Open each day | Evidence |
+| --- | --- | --- |
+| Ironworks, steelworks | 24 hours | Forges and rolling mills worked "night and day, in relays" of 12 hours ([Children's Employment Commission, 1864–65][day]). |
+| Glassworks | 24 hours | "The system of 6 hours' relays is in force" ([same, 1865][day]). |
+| Corn mills | 24 hours | Local mill histories describe windmills grinding whenever the wind blew and steam mills running through the night; no period figures found. Their weekly output still limits them. |
+| Railways | 24 hours | Drivers averaged 14 to 16½ hours in the 24 ([Commons, 1862][rail]). Running through the night is assumed. |
+| Bakehouses | 18 hours | Work began at 11 p.m. and ran to about 4 p.m. the next day, "upwards of eighteen hours" on average ([Chambers's Journal, 1848][bakers]). |
+| Needlework | 16 hours | Needlewomen worked 15, 16 and up to 18 hours ([1863][day]). |
+| Shops | 15 hours | London fish and poultry shops averaged 15 hours ([1863][day]). Drapers often closed earlier. |
+| Collieries | 12 hours | A pit's day "seldom exceeds twelve hours", and night work was "now very rare" ([Lords, 1842][pits]). |
+| Textile mills, engineering | 10½ hours | The Factory Act of 1850 fixed the day for women and young persons between 6 a.m. and 6 p.m. less meals, and ended their relays ([Factory Acts][day]). Steelmakers' day departments kept the same 6 to 6. |
+| Building | 10 hours | London's building trades had won a ten-hour day in 1834 ([builders' strike of 1859][builders]). |
+| Farms, warehouses, woodworking | The trade's own shift | No evidence found of longer hours. |
+
+[day]: https://www.marxists.org/archive/marx/works/1867-c1/ch10.htm
+[rail]: https://api.parliament.uk/historic-hansard/commons/1862/jul/22/committee-moved-for
+[bakers]: https://www.victorianlondon.org/professions/bakers.htm
+[pits]: https://api.parliament.uk/historic-hansard/lords/1842/jun/24/mines-and-collieries
+[builders]: https://en.wikipedia.org/wiki/London_builders%27_strike_(1859)
+
+A business runs the number of turns that comes closest to filling its day, and shortens them if they would not all fit. Under an 8-hour law an ironworks goes from two turns to three and a colliery to two of 6 hours, so both can make as much as before with more people. A textile mill has room for one 8-hour shift, so it shuts with work on the looms and takes it up in the morning. Crews already count every turn a works ran in 1851, so at the 14-hour setting these hours change nothing for the recipes of 1851. If a firm cannot find or pay the next shift, the work waits for the first one that can be staffed. Unfinished work is kept in minutes, so no labour is lost or created when the law changes. Daily pay falls with the hours, because wages are paid by the minute.
+
+Tariffs are not a statute yet, because the economy has no imports for a tariff to tax.
+
+To add a statute, add a variant to `Statute` in [`crates/domain/src/legislation.rs`](crates/domain/src/legislation.rs) with its scale, chapter, title and summary. Scenario files, checkpoints, `--law` and the **Parliament** slider pick it up without further changes. Kernels read the setting with `config.statutes.setting(Statute::Name)`, which costs no recompilation when the law changes.
 
 **One day**
 
 Each simulated day runs the same nine phases:
 
-1. **Opening.** Deliveries due today arrive. Daily counters start from zero.
+1. **Opening.** A newly enacted law comes into force. Medical officers are appointed or dismissed. Deliveries due today arrive. Daily counters start from zero.
 2. **Observation.** Households are counted: who can work and who depends on them.
 3. **Proposal.** Firms plan production, set wages and post jobs. Carriers quote transport.
 4. **Commitment.** The labor market matches workers to jobs.
-5. **Work and payment.** People work and get paid. Firms pay rent and the poor rate, and relief is paid out. Railways run.
+5. **Work and payment.** People work and get paid. Firms pay rent. Income tax is collected, and the public funds and the poor rate pay medical officers, relief and benefits. Railways run.
 6. **Provision and purchase.** Firms buy inputs. Households buy bread, fuel and other goods. Freight is booked and hauled.
 7. **Physical close.** Production finishes. Households eat and heat their homes. Deaths are recorded.
 8. **Accounts and decisions.** Books are updated, prices move and dividends are paid.
@@ -175,7 +237,7 @@ The workspace is split into layers. Each crate depends only on crates listed abo
 | `bad_econ_cartage` | Road transport: tariffs, cart crews and carter dispatch. |
 | `bad_econ_freight` | Rail transport: networks, routes, crews and capacity booking. |
 | `bad_econ_routing` | Combines road and rail and picks the best route for each delivery. |
-| `bad_econ_agents` | What households and firms do on their own: food, heating, production and property. |
+| `bad_econ_agents` | What households and firms do on their own: food, heating, production and property. Also the public sector: taxes, relief and medical officers. |
 | `bad_econ_markets` | How they meet: assignment, orders, pricing, settlement, jobs, shopping and moving. |
 | `bad_econ_economy` | The economy subsystem: the daily phases and market rounds. |
 | `bad_econ_demography` | Births, aging and deaths. |

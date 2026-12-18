@@ -294,7 +294,7 @@ impl<'a, 'b> FarmPlan<'a, 'b> {
                 self.day.days_to_harvest(),
             )
             .record(control);
-            let shifts = divide(positive(budget.cash, rent), budget.pay);
+            let shifts = divide(positive(budget.cash, rent), budget.customary);
             let units = ledger.number(Field::OutputTicks, actor);
             let standing = ledger.value(Field::CropWork, actor);
             let pace = comptime!(WheatHusbandry::HARVEST_WORK_PER_PACKET);
@@ -306,7 +306,8 @@ impl<'a, 'b> FarmPlan<'a, 'b> {
                 minimum(positive(shifts, committed), ticks(u32::MAX, 0)).extract(LOW_WORD);
             let remaining_work =
                 positive(times32(unreserved, pace), ticks(ceildiv(partial, units), 0));
-            funded = divide(remaining_work, pace + 1);
+            funded = crate::firms::Workday::of(ledger, actor)
+                .shifts_within(divide(remaining_work, pace + 1));
         }
         funded
     }

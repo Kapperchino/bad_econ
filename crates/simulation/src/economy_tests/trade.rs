@@ -26,12 +26,12 @@ pub(crate) mod tests {
             },
             MarketFault {
                 phase: Phase::Commitment,
-                field: Field::CrewShifts,
+                field: Field::BatchWork,
                 actor: 3,
             },
             MarketFault {
                 phase: Phase::Commitment,
-                field: Field::CrewShifts,
+                field: Field::BatchWork,
                 actor: 4,
             },
             MarketFault {

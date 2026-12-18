@@ -24,6 +24,7 @@ pub(crate) mod tests {
     #[access(
         reads(
             Actor::active_method,
+            Actor::batches_finished,
             Actor::cartage_income,
             Actor::cartage_minutes,
             Actor::enterprise_model,
@@ -35,6 +36,8 @@ pub(crate) mod tests {
             Actor::home_minutes,
             Actor::hours,
             Actor::first_input_ticks,
+            Actor::medical_minutes,
+            Actor::public_pay,
             Actor::second_input_ticks,
             Actor::living_members,
             Actor::nutrition_need,

@@ -1,8 +1,8 @@
 use super::version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 use crate::{
-    BehaviorPolicy, CohortSizes, Economy, Good, HouseholdLiquidity, HouseholdPolicy, PayrollPolicy,
-    PerMille, PoorLaw, Population, Position, RentPolicy, ResourceMap, bargaining, company,
-    demography, enterprise, finance, food, property, railway, research, supply,
+    BehaviorPolicy, CohortSizes, Economy, Good, HouseholdLiquidity, HouseholdPolicy, Legislation,
+    PayrollPolicy, PerMille, Population, Position, RentPolicy, ResourceMap, Statute, bargaining,
+    company, demography, enterprise, finance, food, property, railway, research, supply,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -109,8 +109,8 @@ scenario_config! {
     pub payroll: Option<PayrollPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rent: Option<RentPolicy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub poor_law: Option<PoorLaw>,
+    #[serde(default, skip_serializing_if = "Legislation::is_customary")]
+    pub legislation: Legislation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub household_policy: Option<HouseholdPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -324,7 +324,7 @@ impl ScenarioConfig {
             behavior: BehaviorPolicy::default(),
             payroll: None,
             rent: None,
-            poor_law: None,
+            legislation: Legislation::default(),
             household_policy: None,
             finance: None,
             research: None,
@@ -398,6 +398,14 @@ impl TryFrom<ScenarioDocument> for ScenarioConfig {
                 "unsupported scenario format; expected version 1 through {SCENARIO_VERSION}"
             ))?,
         }
+        let legislated = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|version| version >= u64::from(ScenarioFeature::Legislation.introduced()));
+        match legislated {
+            true => (),
+            false => legislate(&mut value)?,
+        }
         let current = CurrentScenario::deserialize(value)?;
         match (current.people, current.households) {
             (Some(_), 1..) => Err(anyhow!("choose one population count: people or households"))?,
@@ -408,4 +416,51 @@ impl TryFrom<ScenarioDocument> for ScenarioConfig {
         }
         Ok(current)
     }
+}
+
+fn legislate(value: &mut serde_json::Value) -> Result<()> {
+    let relief = value
+        .as_object_mut()
+        .and_then(|scenario| scenario.remove("poor_law"))
+        .map(|law| {
+            law.get("relief_days")
+                .and_then(serde_json::Value::as_u64)
+                .context("a poor law requires relief days")
+        })
+        .transpose()?;
+    let working_age = value
+        .get_mut("demography")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|demography| demography.remove("minimum_work_age_years"))
+        .map(|age| age.as_u64().context("a working age requires whole years"))
+        .transpose()?;
+    let settings = relief
+        .into_iter()
+        .flat_map(|days| {
+            [
+                (Statute::PoorRelief, days),
+                (
+                    Statute::PoorRate,
+                    u64::from(crate::legislation::SETTING_SCALE),
+                ),
+            ]
+        })
+        .chain(working_age.map(|years| (Statute::ChildLabor, years)))
+        .map(|(statute, setting)| {
+            Ok((
+                serde_json::to_value(statute)?
+                    .as_str()
+                    .context("statutes serialize as names")?
+                    .to_owned(),
+                serde_json::Value::from(setting),
+            ))
+        })
+        .collect::<Result<serde_json::Map<_, _>>>()?;
+    match (settings.is_empty(), value.as_object_mut()) {
+        (false, Some(scenario)) => {
+            scenario.insert("legislation".into(), settings.into());
+        }
+        _ => (),
+    }
+    Ok(())
 }

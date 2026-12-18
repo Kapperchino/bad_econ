@@ -17,8 +17,8 @@ use bad_econ_compute::{
 };
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
-    ActorKind, ActorRows, Field, Identity, NextIdentity, Phase, Scenario, ScenarioConfig, State,
-    codes::WordCode, demography::*,
+    ActorKind, ActorRows, Field, Identity, Legislation, NextIdentity, Phase, Scenario,
+    ScenarioConfig, State, Statute, codes::WordCode, demography::*,
 };
 use bad_econ_world::configuration::scalar_launch;
 use bad_econ_world::host::EconomyHost;
@@ -224,12 +224,13 @@ scalar_launch! {
     #[derive(CubeType, CubeLaunch, Clone, Copy)]
     #[expand(derive(Clone))]
     struct DemographyParameters => DemographyParametersLaunch {
-        minimum_age: u32,
+        working_age: u32,
         retirement_age: u32,
         births: u32,
         spacing: u32,
         work_food: u32,
         reference_minutes: u32,
+        medical: u32,
         famine: u32,
         recovery: u32,
         cold: u32,
@@ -239,12 +240,13 @@ impl DemographyParameters {
     fn new(policy: &DemographicPolicy) -> Self {
         let mortality = &policy.mortality;
         Self {
-            minimum_age: policy.minimum_work_age_years * DAYS_PER_YEAR,
+            working_age: ADOLESCENCE_DAYS,
             retirement_age: policy.retirement_age_years * DAYS_PER_YEAR,
             births: policy.annual_births_per_million_fertile_women,
             spacing: policy.birth_spacing_days,
             work_food: policy.work_food_per_mille.get(),
             reference_minutes: mortality.reference_work_minutes_per_year,
+            medical: mortality.medical_annual_ppm,
             famine: mortality.famine_daily_ppm_at_thirty_days,
             recovery: mortality.exposure_recovery_per_day,
             cold: mortality.cold_daily_ppm_at_seven_days,
@@ -252,10 +254,19 @@ impl DemographyParameters {
     }
 }
 
+impl DemographyParameters {
+    fn enacting(self, legislation: &Legislation) -> Self {
+        Self {
+            working_age: legislation.setting(Statute::ChildLabor) * DAYS_PER_YEAR,
+            ..self
+        }
+    }
+}
+
 #[cube]
 impl DemographyParameters {
     pub(crate) fn is_working_age(&self, age: u32) -> bool {
-        age >= self.minimum_age && age < self.retirement_age
+        age >= self.working_age && age < self.retirement_age
     }
 
     pub(crate) fn is_dependent(&self, age: u32) -> bool {

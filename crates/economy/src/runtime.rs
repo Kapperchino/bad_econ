@@ -82,6 +82,7 @@ impl EconomyRuntime {
                 .stage("quote_services", services_stage())
                 .within(phase, Slot::Prepare);
         });
+        bad_econ_agents::public::medicine::schedule_appointments(schedule);
         Self::schedule_opening(schedule, scenario);
         landlords::schedule_rentals(schedule);
         Self::schedule_proposal(schedule);
@@ -164,7 +165,7 @@ impl EconomyRuntime {
                 .stage("collect_firm_rent", actors::collect_firm_rent)
                 .within(Phase::WorkPayment, Slot::Main);
         });
-        crate::households::relief::schedule_relief(schedule);
+        bad_econ_agents::public::treasury::schedule_treasury(schedule);
         schedule
             .stage(
                 "operate_transport",

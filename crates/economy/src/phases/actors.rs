@@ -15,8 +15,9 @@ use bad_econ_world::{
 #[access(
     reads(
         batch_crew,
-        crew_shifts,
+        batch_work,
         basic_batch_crew,
+        Actor::opening_minutes,
         Actor::premises_rent,
         installed_tools,
         reserved_plots,
@@ -98,6 +99,11 @@ pub fn plan_production(
 #[access(
     reads(
         batch_crew,
+        Actor::eligible_workers,
+        Actor::employed,
+        Actor::medical_minutes,
+        Actor::opening_minutes,
+        Actor::public_pay,
         Actor::storage_space,
         Actor::storage_wanted,
         Actor::premises_rent,
@@ -144,6 +150,7 @@ pub fn plan_production(
     ),
     writes(
         baking_remainder,
+        batch_work,
         business_revenue,
         cartage_minutes,
         construction_days_remaining,
@@ -196,11 +203,13 @@ pub fn finish_work(
         batch_crew,
         first_input,
         first_input_ticks,
+        labor_minutes,
+        opening_minutes,
         output_ticks,
         second_input,
         second_input_ticks
     ),
-    writes(crew_shifts, goods_used, inventory, pipeline, used)
+    writes(batch_work, batches_finished, goods_used, inventory, pipeline, used)
 )]
 pub fn produce_batches(id: RowId, books: Books, mut control: Control, clock: Clock) {
     let mut economy = EconomyView::of(&books);
@@ -211,6 +220,7 @@ pub fn produce_batches(id: RowId, books: Books, mut control: Control, clock: Clo
 #[access(
     reads(
         active_method,
+        batches_finished,
         cartage_income,
         cartage_minutes,
         eligible_workers,
@@ -223,6 +233,9 @@ pub fn produce_batches(id: RowId, books: Books, mut control: Control, clock: Clo
         home_minutes,
         hours,
         first_input_ticks,
+        medical_minutes,
+        medical_officers,
+        public_pay,
         second_input_ticks,
         living_members,
         nutrition_need,
@@ -264,6 +277,9 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
 #[access(
     reads(
         batch_crew,
+        Actor::batches_finished,
+        Actor::medical_minutes,
+        Actor::opening_minutes,
         Actor::premises_rent,
         installed_tools,
         plant_method,
@@ -315,7 +331,8 @@ pub fn close_production(id: RowId, books: Books, mut control: Control, clock: Cl
         slots,
         stock_coverage,
         unfilled,
-        workers_per_plot
+        workers_per_plot,
+        Actor::public_pay
     ),
     writes(
         Actor::maintenance_days,

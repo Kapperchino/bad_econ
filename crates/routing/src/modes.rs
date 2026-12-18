@@ -5,7 +5,7 @@ use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
 use bad_econ_freight::Railways;
 use bad_econ_world::configuration::Configuration;
-use bad_econ_world::firms::ShiftBudget;
+use bad_econ_world::firms::{ShiftBudget, Workday};
 use bad_econ_world::transport::{
     BookingPlan, BookingStorage, Delivery, NetworkActivity, OperatorDemand, Route, TradeBooking,
     TradeSession, TransportMode, TransportRuntime, TransportStage, travel_days,
@@ -140,22 +140,26 @@ pub fn operator_workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
 
 #[cube]
 pub fn offer_crew_jobs(economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
-    let requested = min(
+    let crews = min(
         Modes::crews(&*economy, firm),
         comptime!(MAXIMUM_CREW_CAPACITY),
     );
     let limit = economy.actors.capacity(firm);
+    let day = Workday::of(&economy.ledger, firm);
+    let requested = day.workers_for(ticks(crews, 0));
     let budget = ShiftBudget::new(&economy.ledger, control, firm);
     let funded = divide(budget.cash, max(budget.pay, 1));
     let operating = economy
         .ledger
         .code::<EnterpriseState>(firm)
         .is(EnterpriseState::Operating);
-    let jobs = minimum(
-        funded,
-        ticks(select(operating, min(requested, limit), 0), 0),
-    );
-    let affordable = minimum(funded, ticks(requested, 0)).extract(LOW_WORD);
+    let staffed = minimum(requested, ticks(day.roster(limit), 0));
+    let jobs = minimum(funded, select(operating, staffed, zero()));
+    let affordable = minimum(
+        day.positions_for(minimum(funded, requested)),
+        ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
+    )
+    .extract(LOW_WORD);
     economy.ledger.set_number(
         Field::PendingCapacity,
         firm,

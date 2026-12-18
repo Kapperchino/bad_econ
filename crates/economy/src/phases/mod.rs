@@ -121,16 +121,14 @@ impl ActorDay {
             )
             .starts(control);
         }
-        let crew = firms::batch_crew(&economy.ledger, id);
         let quotient = divide_up(
             desired,
             economy.ledger.number(Field::OutputTicks, id),
             control,
         );
-        let capacity = milling::shift_limit(&*economy, id, day) / crew;
         let mut planned = minimum(
             maximum(quotient, trial_packet(&economy.ledger, id, kind.bits())),
-            ticks(capacity, 0u32),
+            ticks(milling::daily_batches(&*economy, id, day), 0u32),
         );
         for input in 0u32..2 {
             let good = economy
@@ -157,10 +155,12 @@ impl ActorDay {
             day,
         )
         .funded_shifts(control, &budget);
-        let batches = minimum(planned, divide(funded, crew));
-        positive(
-            times(batches, crew).record(control),
-            ticks(economy.ledger.number(Field::CrewShifts, id), 0),
+        let shifts = firms::Workday::of(&economy.ledger, id);
+        let roster = shifts.roster(milling::positions(&*economy, id));
+        shifts.shifts(
+            planned,
+            economy.ledger.value(Field::BatchWork, id),
+            minimum(funded, ticks(roster, 0)).extract(LOW_WORD),
         )
     }
 
@@ -178,11 +178,12 @@ impl ActorDay {
         if kind.produces(Good::Railway) {
             let crew =
                 economy.ledger.number(Field::Plan, id) - economy.ledger.number(Field::Slots, id);
-            let shift = economy.ledger.number(Field::LaborMinutes, id);
+            let shift = firms::shift_minutes(&economy.ledger, id);
             economy
                 .ledger
                 .set_number(Field::CrewMinutes, id, crew * shift);
             economy.ledger.set_number(Field::Pipeline, id, 0);
+            economy.ledger.set_number(Field::BatchWork, id, 0);
         }
         if kind.is_household() {
             employment::finish_day(economy, control, id);
@@ -240,9 +241,10 @@ impl ActorDay {
     pub fn produce_batches(&self, control: &mut [u32], economy: &mut EconomyView<'_>) {
         let id = self.actor;
         let config = economy.ledger.config;
-        let crew = firms::batch_crew(&economy.ledger, id);
-        let counted = economy.ledger.number(Field::CrewShifts, id);
-        let mut batches = counted / crew;
+        let day = firms::Workday::of(&economy.ledger, id);
+        let batch = max(day.batch(), 1);
+        let banked = economy.ledger.value(Field::BatchWork, id);
+        let mut batches = divide(banked, batch).extract(LOW_WORD);
         for slot in 0u32..INPUT_SLOTS {
             let good = economy.ledger.number_at(input_good_field(config, slot), id);
             let amount = economy
@@ -277,10 +279,13 @@ impl ActorDay {
             id,
             times32(economy.ledger.number(Field::OutputTicks, id), batches),
         );
-        economy.ledger.set_number(
-            Field::CrewShifts,
+        economy
+            .ledger
+            .set_number(Field::BatchesFinished, id, batches);
+        economy.ledger.set(
+            Field::BatchWork,
             id,
-            min(counted - batches * crew, crew - 1),
+            day.carried(minus(banked, times32(batch, batches))),
         );
     }
 
@@ -347,9 +352,11 @@ impl ActorDay {
                 let previous_fatigue = economy.ledger.number(Field::Fatigue, id);
                 let work = paid.minutes;
                 let workers = match comptime!(config.household_members) {
-                    HouseholdMembers::Multiple => {
-                        max(economy.ledger.number(Field::EligibleWorkers, id), 1)
-                    }
+                    HouseholdMembers::Multiple => max(
+                        economy.ledger.number(Field::EligibleWorkers, id)
+                            + economy.ledger.number(Field::MedicalOfficers, id),
+                        1,
+                    ),
                     HouseholdMembers::Single => 1u32,
                 };
                 let home = economy.ledger.number(Field::HomeMinutes, id);
@@ -397,7 +404,7 @@ impl ActorDay {
         let id = self.actor;
         let unused = ledger.value(Field::Pipeline, id);
         if !equal(unused, zero()) {
-            let shifts = ledger.number(Field::Plan, id) - ledger.number(Field::Slots, id);
+            let batches = ledger.number(Field::BatchesFinished, id);
             let available = plus(unused, ledger.value(Field::Sales, id)).record(control);
             for input in 0u32..2u32 {
                 let good = ledger.number_at(
@@ -405,7 +412,7 @@ impl ActorDay {
                     id,
                 );
                 if good > 0 {
-                    let reserved = shifts
+                    let reserved = batches
                         * ledger.number_at(
                             LedgerField::member(ledger.config, Field::FirstInputTicks, input),
                             id,
@@ -489,15 +496,23 @@ impl ActorDay {
             );
             economy.ledger.set(Field::Demand, id, forecast);
             firm.reserve_operating_costs(tables, control, economy);
-            employment::adjust_wage(&mut economy.ledger, control, id);
+            employment::adjust_wage(&mut economy.ledger, control, id, day);
             if comptime!(config.home_production == HomeProduction::Available) {
                 firm.advance_lifecycle(tables, control, economy, day);
             }
         }
         if kind.is_trading_firm() {
             if comptime!(config.home_production == HomeProduction::Available) {
-                let packets = economy.ledger.number(Field::Plan, id)
-                    - economy.ledger.number(Field::Slots, id);
+                let packets = firms::Workday::of(&economy.ledger, id).packets(
+                    economy.ledger.number(Field::Plan, id)
+                        - economy.ledger.number(Field::Slots, id),
+                    economy.ledger.number(Field::BatchesFinished, id),
+                );
+                let packets = select(
+                    pricing::merchant(&economy.ledger, id),
+                    min(packets, economy.actors.capacity(id)),
+                    packets,
+                );
                 firm.maintain(control, &mut economy.ledger, packets);
             }
             if comptime!(config.home_production == HomeProduction::Available)
@@ -575,7 +590,7 @@ impl ActorDay {
             }
             firm.reserve_operating_costs(tables, control, economy);
 
-            employment::adjust_wage(&mut economy.ledger, control, id);
+            employment::adjust_wage(&mut economy.ledger, control, id, day);
         }
     }
 }

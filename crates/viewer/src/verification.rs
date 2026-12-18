@@ -3,12 +3,12 @@ use super::{
     SeriesSelection, Speed, UiAction, atlas, companies, feedback,
     graph::{HoverDot, PLOT_MARGIN},
     model::{self, Reading},
-    presentation,
+    parliament, presentation,
     theme::{Appearance, AppearanceSettings, Surface, Theme, Tone},
     ui,
 };
 use anyhow::{Context, Result};
-use bad_econ_domain::Identity;
+use bad_econ_domain::{Identity, Statute, shifts::MAXIMUM_WORKDAY};
 use bad_econ_simulation::runtime::RuntimeState;
 use bevy::{
     camera::RenderTarget,
@@ -63,6 +63,7 @@ enum VerificationClick {
     Idle,
     Move(UiAction),
     Hover(UiAction),
+    Slide(Statute, f32),
     Press { window: Entity, position: Vec2 },
     Release { window: Entity, position: Vec2 },
 }
@@ -92,6 +93,10 @@ enum VerificationState {
     AwaitCompanies,
     AwaitCompanyRanking,
     LeaveCompanies,
+    AwaitParliament,
+    AwaitEnactment,
+    LeaveParliament,
+    AwaitLaunchLaw,
     AwaitOverview,
     AwaitOverviewHover,
     AwaitOverviewLine(Vec2),
@@ -120,6 +125,7 @@ enum VerificationState {
 enum Capture {
     StepFeedback,
     Companies,
+    Parliament,
     Chart,
     Compact,
     Light,
@@ -131,6 +137,7 @@ impl Capture {
         match self {
             Self::StepFeedback => screenshot.observe(capture_step_feedback),
             Self::Companies => screenshot.observe(capture_companies),
+            Self::Parliament => screenshot.observe(capture_parliament),
             Self::Chart => screenshot.observe(capture_verified_frame),
             Self::Compact => screenshot.observe(capture_compact_frame),
             Self::Light => screenshot.observe(capture_light_frame),
@@ -534,10 +541,32 @@ fn verify(
             {
                 Capture::Companies.take(&mut commands)
             }
-            VerificationState::LeaveCompanies => verification.press(
-                UiAction::Menu(model::Menu::Overview),
-                VerificationState::AwaitOverview,
-            ),
+            VerificationState::LeaveCompanies => {
+                verification.press(UiAction::Parliament, VerificationState::AwaitParliament)
+            }
+            VerificationState::AwaitParliament
+                if dashboard.page == DashboardPage::Parliament && idle =>
+            {
+                verification.click = VerificationClick::Slide(Statute::WorkdayLimit, 0.3);
+                VerificationState::AwaitEnactment
+            }
+            VerificationState::AwaitEnactment
+                if display.legislation.workday() < MAXIMUM_WORKDAY && idle =>
+            {
+                assert_eq!(dashboard.bill, display.legislation, "enacted bill");
+                Capture::Parliament.take(&mut commands)
+            }
+            VerificationState::LeaveParliament => {
+                verification.press(UiAction::RestoreLaw, VerificationState::AwaitLaunchLaw)
+            }
+            VerificationState::AwaitLaunchLaw
+                if display.legislation == launch.scenario.config().legislation && idle =>
+            {
+                verification.press(
+                    UiAction::Menu(model::Menu::Overview),
+                    VerificationState::AwaitOverview,
+                )
+            }
             VerificationState::AwaitOverview
                 if dashboard.page == DashboardPage::Metrics
                     && presentation.grid_ready(model::Menu::Overview)
@@ -749,10 +778,34 @@ fn verify_clicks(
         &UiGlobalTransform,
         Has<ui::ChartTab>,
     )>,
+    clauses: Query<(&parliament::Clause, &ComputedNode, &UiGlobalTransform)>,
     mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
     mut input: MessageWriter<PointerInput>,
 ) {
     verification.click = match verification.click {
+        VerificationClick::Slide(statute, fraction) => windows
+            .single()
+            .ok()
+            .and_then(|(window, properties)| {
+                clauses
+                    .iter()
+                    .find(|(clause, node, _)| clause.0 == statute && node.size().x > 0.0)
+                    .map(|(_, node, transform)| {
+                        let offset = Vec2::new((fraction - 0.5) * node.size().x, 0.0);
+                        let position = (transform.translation + offset) / properties.scale_factor();
+                        assert!(
+                            Rect::from_corners(Vec2::ZERO, properties.size()).contains(position),
+                            "{statute:?} lies outside the window at {position:?}"
+                        );
+                        input.write(pointer_input(
+                            window,
+                            position,
+                            PointerAction::Move { delta: Vec2::ZERO },
+                        ));
+                        VerificationClick::Press { window, position }
+                    })
+            })
+            .unwrap_or(verification.click),
         VerificationClick::Move(action) | VerificationClick::Hover(action) => windows
             .single_mut()
             .ok()
@@ -850,6 +903,11 @@ fn capture_step_feedback(captured: On<ScreenshotCaptured>, mut verification: Res
 fn capture_companies(captured: On<ScreenshotCaptured>, mut verification: ResMut<Verification>) {
     verification.capture(&captured.image, "companies");
     verification.state = VerificationState::LeaveCompanies;
+}
+
+fn capture_parliament(captured: On<ScreenshotCaptured>, mut verification: ResMut<Verification>) {
+    verification.capture(&captured.image, "parliament");
+    verification.state = VerificationState::LeaveParliament;
 }
 
 fn capture_verified_frame(

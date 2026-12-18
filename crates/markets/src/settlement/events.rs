@@ -118,7 +118,7 @@ pub fn construct(
             match comptime!(parameters.market) {
                 MarketFlag::Labor => {
                     let shifts = employment::shifts(config, quantity);
-                    let labor = economy.ledger.number(Field::LaborMinutes, other);
+                    let labor = firms::shift_minutes(&economy.ledger, other);
                     let mut offered_wage = economy.ledger.number(Field::Wage, other);
                     if comptime!(config.bargaining.wages == WageSetting::Bargained) {
                         offered_wage = quantity.extract(LOW_WORD);
@@ -163,10 +163,10 @@ pub fn construct(
                         ticks(labor * shifts, 0u32),
                     );
                     event.transfer(
-                        LedgerField::of(config, Field::CrewShifts),
+                        LedgerField::of(config, Field::BatchWork),
                         other,
                         zero,
-                        ticks(shifts, 0u32),
+                        ticks(labor * shifts, 0u32),
                     );
                     event.guarded(
                         LedgerField::of(config, Field::Wage),

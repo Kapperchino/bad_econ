@@ -6,6 +6,7 @@ use crate::commerce::{
     directory::BrokerDirectory,
 };
 use crate::fatigue::FatigueConfig;
+use crate::legislation::Statutes;
 use crate::service::Service;
 use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
 use crate::transport::{Transport, TransportNetworks, TransportTables, rail::RAIL_BUFFERS};
@@ -23,8 +24,8 @@ use bad_econ_compute::{
     system::{AsBufferArg, Resource, ResourceTouch, Sharing},
 };
 use bad_econ_domain::{
-    ActorKind, ActorRows, Economy, Good, MillModel, RetailAccount, Scenario, State, StoreNetwork,
-    UnitSizing, Vehicle,
+    ActorKind, ActorRows, Economy, Good, Legislation, MillModel, RetailAccount, Scenario, State,
+    StoreNetwork, UnitSizing, Vehicle,
     arithmetic::PRICE_TABLE,
     calendar::{self, DAYS_PER_YEAR, Weather},
     commerce::PORTFOLIO_WORDS,
@@ -336,7 +337,7 @@ pub struct EconomyConfig {
     pub employee_charge: u32,
     pub household_rent: u32,
     pub firm_rent: u32,
-    pub relief_days: u32,
+    pub statutes: Statutes,
     pub bargaining: BargainingConfig,
     #[cube(comptime)]
     pub home_production: HomeProduction,
@@ -557,7 +558,7 @@ pub struct Configuration {
     pub employee_charge: u32,
     pub household_rent: u32,
     pub firm_rent: u32,
-    pub relief_days: u32,
+    pub legislation: Legislation,
     pub bargaining: BargainingConfig,
     pub price_table: CubeTensor,
     pub portfolios: CubeTensor,
@@ -808,7 +809,7 @@ impl Configuration {
         let networks = self.modes.updated(&self.transport, device, scenario, state);
         let firms = state.actors.len() - scenario.population_rows();
         let config = scenario.config();
-        Self::from_tables(
+        let updated = Self::from_tables(
             device,
             scenario,
             state,
@@ -830,7 +831,11 @@ impl Configuration {
                 broker_directory: directory,
                 towns: self.towns.clone(),
             },
-        )
+        );
+        Self {
+            legislation: self.legislation,
+            ..updated
+        }
     }
 
     pub fn relocate_brokers(&mut self, device: &Device, state: &State) {
@@ -1029,7 +1034,7 @@ impl Configuration {
             tax_base_rate: config.payroll.as_ref().map_or(0, |policy| policy.base_rate),
             household_rent: config.rent.map_or(0, |policy| policy.household_daily),
             firm_rent: config.rent.map_or(0, |policy| policy.firm_daily),
-            relief_days: config.poor_law.map_or(0, |law| law.relief_days),
+            legislation: state.legislation,
             employee_charge: config
                 .payroll
                 .as_ref()
@@ -1132,7 +1137,6 @@ impl Configuration {
             employee_charge,
             household_rent,
             firm_rent,
-            relief_days,
             home_production,
         };
             rental_accounts: self.rental_accounts.buffer_arg(),
@@ -1145,6 +1149,7 @@ impl Configuration {
             fatigue: self.fatigue.launch(),
             market_table: self.market_table.buffer_arg(),
             bargaining: self.bargaining.launch(),
+            statutes: Statutes::launch(&self.legislation),
             tax_brackets: self
                 .tax_brackets
                 .iter()

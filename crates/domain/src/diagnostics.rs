@@ -45,6 +45,7 @@ pub struct EconomyObservation {
     pub inactive: u64,
     pub rural_employed: u64,
     pub transport_workers: u64,
+    pub medical_officers: u64,
     pub cartage_minutes: u64,
     pub cartage_receipts: u64,
     pub awaiting_pickup: u64,
@@ -146,9 +147,9 @@ impl EconomyObservation {
         let labor = match scenario.config().people {
             Some(_) => HouseholdLabor {
                 population: state.get(Field::LivingMembers, index),
-                participants: state
-                    .get(Field::EligibleWorkers, index)
-                    .min(state.get(Field::LivingMembers, index)),
+                participants: (state.get(Field::EligibleWorkers, index)
+                    + state.get(Field::MedicalOfficers, index))
+                .min(state.get(Field::LivingMembers, index)),
             },
             None => HouseholdLabor {
                 population: 1,
@@ -158,6 +159,7 @@ impl EconomyObservation {
         let counted = Self {
             household_cash,
             rural_employed: self.rural_employed + livelihood.employed(state, index),
+            medical_officers: self.medical_officers + state.get(Field::MedicalOfficers, index),
             inactive: self.inactive + (labor.population - labor.participants),
             ..self
         };

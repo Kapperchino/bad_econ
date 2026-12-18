@@ -80,6 +80,9 @@ impl<'a> Lifecycle<'a> {
         self.simulation.status.operational()?;
         self.simulation.world.clock.expect(phase)?;
         let previous = (phase == Phase::Audit).then(|| self.simulation.snapshot.clone());
+        if let Phase::Opening = phase {
+            self.simulation.world.open_session();
+        }
         self.simulation.status = RuntimeState::Advancing(phase);
         let result = self
             .simulation
@@ -100,6 +103,7 @@ impl<'a> Lifecycle<'a> {
                     self.simulation
                         .transfer()
                         .copy_audited(CopyDirection::Save)?;
+                    self.simulation.world.close_session();
                     self.simulation.status = RuntimeState::Running;
                 }
                 self.simulation.world.clock.complete(phase);
@@ -107,6 +111,7 @@ impl<'a> Lifecycle<'a> {
             }
             Err(error) => {
                 self.simulation.world.clock.rewind();
+                self.simulation.world.reopen_books();
                 if let Some(snapshot) = previous {
                     self.simulation.snapshot = snapshot;
                 }
@@ -220,6 +225,11 @@ impl<'a> Lifecycle<'a> {
             SimulationCommand::Restore(checkpoint) => {
                 let restored = checkpoint.restore()?;
                 self.simulation.replace(restored.scenario, restored.state)
+            }
+            SimulationCommand::Enact(legislation) => {
+                self.simulation.world.clock.expect(Phase::Opening)?;
+                self.simulation.world.enact(legislation);
+                Ok(())
             }
         }
     }

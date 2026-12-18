@@ -488,6 +488,7 @@ impl DeskInput {
 
 #[system(threads)]
 #[access(reads(
+    Actor::opening_minutes,
     Actor::basic_labor_minutes,
     Actor::basic_output_ticks,
     Firm::brokerage,
@@ -820,7 +821,12 @@ struct AccountInput {
 
 #[system(threads)]
 #[access(
-    reads(Actor::basic_labor_minutes, Actor::basic_output_ticks, Actor::sales),
+    reads(
+        Actor::basic_labor_minutes,
+        Actor::basic_output_ticks,
+        Actor::opening_minutes,
+        Actor::sales
+    ),
     writes(
         Actor::business_revenue,
         Actor::cash,

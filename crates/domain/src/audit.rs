@@ -2,8 +2,12 @@ use super::codes::WordCode;
 use super::{
     Actor, ActorKind, ColumnIndex, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good,
     HiringTerm, HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig,
-    State, StateColumn, Technique, company, demography, employment, enterprise, food::FlourMill,
-    industry, inputs::InputTicks, property, railway, research,
+    State, StateColumn, Statute, Technique, company, demography, employment, enterprise,
+    food::FlourMill,
+    industry,
+    inputs::InputTicks,
+    property, railway, research,
+    shifts::{Counter, DAY_MINUTES, Handling, MAXIMUM_WORKDAY, Trade},
 };
 use anyhow::{Context, Result, anyhow};
 
@@ -103,6 +107,9 @@ enumerated! {
         Job,
         Settled,
         Labor,
+        Rest,
+        Medicine,
+        Opening,
         Planning,
         Production,
         Role,
@@ -121,6 +128,9 @@ impl RowInvariant {
             Self::Job => row.job(),
             Self::Settled => row.settled(),
             Self::Labor => row.labor(),
+            Self::Rest => row.rest(),
+            Self::Medicine => row.medicine(),
+            Self::Opening => row.opening(),
             Self::Planning => row.planning(),
             Self::Production => row.production(),
             Self::Role => row.role(),
@@ -237,6 +247,7 @@ impl<'s> ActorRow<'s> {
         let hours = self.get(Field::Hours);
         let other_minutes = [
             Field::Time,
+            Field::MedicalMinutes,
             Field::CartageMinutes,
             Field::HomeMinutes,
             Field::ResearchMinutes,
@@ -255,7 +266,6 @@ impl<'s> ActorRow<'s> {
             {
                 let employer = (employer - 1) as usize;
                 let employer_capacity = scenario.operating_capacity(state, employer);
-                let labor_minutes = state.get(Field::LaborMinutes, employer);
                 let commute = self
                     .actor
                     .position
@@ -270,7 +280,7 @@ impl<'s> ActorRow<'s> {
                     && (hours == 0
                         || (employer_capacity > 0
                             && u128::from(hours)
-                                == u128::from(labor_minutes) * u128::from(workers)))
+                                == u128::from(state.shift_minutes(employer)) * u128::from(workers)))
                     && u128::from(hours) + other_minutes + u128::from(travel) * u128::from(workers)
                         <= daily_budget
             }
@@ -279,9 +289,99 @@ impl<'s> ActorRow<'s> {
         }
     }
 
+    fn rest(&self) -> bool {
+        let paid = self.get(Field::Hours)
+            + self.get(Field::MedicalMinutes)
+            + self.get(Field::ResearchMinutes);
+        let longest = u64::from(MAXIMUM_WORKDAY);
+        match (self.actor.kind, self.config.people) {
+            (ActorKind::Household, Some(_)) => {
+                let workers = self.get(Field::EligibleWorkers) + self.get(Field::MedicalOfficers);
+                paid + self.get(Field::HomeMinutes) + self.get(Field::CartageMinutes)
+                    <= workers * longest
+            }
+            (ActorKind::Household, None) => paid <= longest,
+            (ActorKind::Firm(_), _) => {
+                self.get(Field::LaborMinutes) == 0
+                    || self.state.shift_minutes(self.index) <= longest
+            }
+        }
+    }
+
+    fn medicine(&self) -> bool {
+        let funded = self.state.legislation.setting(Statute::Healthcare) > 0;
+        let minutes = self.get(Field::MedicalMinutes);
+        let pay = self.get(Field::PublicPay);
+        let officers = self.get(Field::MedicalOfficers).max(1);
+        let practice = u64::from(Trade::Practice.minutes()).min(self.workday());
+        match (self.actor.kind, funded) {
+            (ActorKind::Household, true) => {
+                minutes <= officers * practice
+                    && match minutes {
+                        0 => pay == 0,
+                        worked => pay > 0 && pay.is_multiple_of(worked),
+                    }
+            }
+            _ => self.all_zero([
+                Field::MedicalOfficers,
+                Field::MedicalMinutes,
+                Field::MedicalCare,
+                Field::PublicPay,
+            ]),
+        }
+    }
+
+    fn workday(&self) -> u64 {
+        self.state.legislation.workday().into()
+    }
+
     fn planning(&self) -> bool {
         self.get(Field::Slots) <= self.get(Field::Plan)
-            && self.get(Field::Plan) <= u64::from(self.capacity)
+            && self.get(Field::Plan) <= self.daily_shifts()
+    }
+
+    fn longest_workday(&self) -> u64 {
+        u64::from(
+            self.config
+                .work_cap
+                .min(DAY_MINUTES - self.config.reserved_minutes),
+        )
+    }
+
+    fn handling(&self) -> Handling {
+        Handling {
+            minutes: self.get(Field::BasicLaborMinutes),
+            units: self.get(Field::BasicOutputTicks),
+        }
+    }
+
+    fn counter(&self) -> Counter {
+        Counter::new(
+            self.handling(),
+            self.get(Field::OpeningMinutes),
+            self.longest_workday(),
+            self.workday(),
+        )
+    }
+
+    fn daily_shifts(&self) -> u64 {
+        let positions = u64::from(self.capacity);
+        match enterprise::EnterpriseModel::at(self.state, self.index).is_merchant() {
+            true => self
+                .counter()
+                .roster(positions, self.get(Field::OutputTicks)),
+            false => self
+                .state
+                .business_day(self.index)
+                .roster(positions, self.get(Field::LaborMinutes)),
+        }
+    }
+
+    fn opening(&self) -> bool {
+        let model = enterprise::EnterpriseModel::at(self.state, self.index);
+        self.get(Field::OpeningMinutes)
+            == Trade::of(self.actor.kind, model)
+                .map_or(0, |trade| u64::from(trade.opening_minutes()))
     }
 
     fn production(&self) -> bool {
@@ -351,15 +451,20 @@ impl<'s> ActorRow<'s> {
         ) {
             (_, true) => {
                 let minutes = self.get(Field::LaborMinutes);
-                let workday = u64::from(c.work_cap.min(1440 - c.reserved_minutes));
-                let batch_minutes = self.get(Field::BasicLaborMinutes);
-                let batch_units = self.get(Field::BasicOutputTicks);
+                let customary = self.handling();
+                let counter = self.counter();
+                let batches = minutes / counter.batch.minutes.max(1);
+                let unopened = self.get(Field::Plan) == 0
+                    && minutes == customary.minutes
+                    && self.get(Field::OutputTicks) == customary.units;
                 self.all_zero([Field::FirstInput, Field::SecondInput])
-                    && (1..=1440).contains(&batch_minutes)
-                    && (1..=u64::from(crate::shifts::MAXIMUM_SHIFT_UNITS)).contains(&batch_units)
-                    && (1..=workday.max(batch_minutes)).contains(&minutes)
-                    && minutes.is_multiple_of(batch_minutes)
-                    && self.get(Field::OutputTicks) == minutes / batch_minutes * batch_units
+                    && (1..=1440).contains(&customary.minutes)
+                    && (1..=u64::from(crate::shifts::MAXIMUM_SHIFT_UNITS))
+                        .contains(&customary.units)
+                    && (unopened
+                        || ((1..=counter.longest).contains(&batches)
+                            && minutes == batches * counter.batch.minutes
+                            && self.get(Field::OutputTicks) == batches * counter.batch.units))
             }
             (ActorKind::Firm(Good::Railway), false) => {
                 (1..=1440).contains(&self.get(Field::LaborMinutes))

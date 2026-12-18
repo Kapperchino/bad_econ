@@ -61,10 +61,12 @@ pub enum RailStage {
 #[system(threads)]
 #[access(
     reads(
+        Actor::batch_crew,
         Actor::enterprise_model,
         Actor::enterprise_status,
         Actor::labor_minutes,
         Actor::occupied_plots,
+        Actor::opening_minutes,
         Actor::output_ticks,
         Actor::plan,
         Actor::slots

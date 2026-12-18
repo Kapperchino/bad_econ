@@ -12,6 +12,7 @@ pub mod firms;
 pub mod flags;
 pub mod host;
 pub mod layout;
+pub mod legislation;
 pub mod parameters;
 pub mod policy;
 pub mod prelude;

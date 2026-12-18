@@ -2,7 +2,7 @@ use super::codes::WordCode;
 use super::{
     Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, Identity, MillModel,
     PerGood, ProductionMethod, Row, Scenario, State, calendar, diagnostics, enterprise, industry,
-    landlords, property, railway,
+    landlords, property, railway, shifts::BusinessDay,
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -39,6 +39,8 @@ pub struct Inspection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flour_mill: Option<super::food::FlourMill>,
     pub labor_minutes: u64,
+    pub shift_minutes: u64,
+    pub opening_minutes: u64,
     pub output_ticks: u64,
     pub actor: Actor,
     pub day: u64,
@@ -66,6 +68,10 @@ pub struct Inspection {
     pub workers_per_plot: u64,
     pub scale_bonus_per_mille: u32,
     pub available_minutes: u64,
+    pub medical_officers: u64,
+    pub medical_minutes: u64,
+    pub medical_care: u64,
+    pub public_pay: u64,
     pub living_members: u64,
     pub heating_need: u64,
     pub heating_served: u64,
@@ -144,6 +150,13 @@ impl Inspection {
             production_method,
             flour_mill,
             labor_minutes: value(Field::LaborMinutes),
+            shift_minutes: BusinessDay::new(
+                value(Field::OpeningMinutes),
+                value(Field::LaborMinutes),
+                state.legislation.workday().into(),
+            )
+            .shift(value(Field::LaborMinutes)),
+            opening_minutes: value(Field::OpeningMinutes),
             output_ticks: value(Field::OutputTicks),
             day,
             weather: scenario.weather(day),
@@ -178,6 +191,10 @@ impl Inspection {
                 .unwrap_or_default(),
             owner_identity: state.actors.at(actor.owner.0).identity,
             available_minutes: value(Field::Time),
+            medical_officers: value(Field::MedicalOfficers),
+            medical_minutes: value(Field::MedicalMinutes),
+            medical_care: value(Field::MedicalCare),
+            public_pay: value(Field::PublicPay),
             living_members: value(Field::LivingMembers),
             heating_need: value(Field::HeatingNeed),
             heating_served: value(Field::HeatingServed),

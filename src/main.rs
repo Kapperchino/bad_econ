@@ -95,6 +95,12 @@ struct ScenarioArgs {
     households: Option<u32>,
     #[command(flatten)]
     generation: GenerationArgs,
+    #[arg(
+        long = "law",
+        value_parser = Amendment::parse,
+        help = "Enact a statute at launch as name=setting, for example income_tax=120 (repeatable)"
+    )]
+    laws: Vec<Amendment>,
 }
 
 #[derive(Args)]
@@ -326,10 +332,17 @@ impl GenerationArgs {
 
 impl ScenarioArgs {
     fn scenario(&self) -> Result<Scenario> {
-        match (&self.scenario, self.households) {
+        let scenario = match (&self.scenario, self.households) {
             (Some(path), _) => self.generation.load(path),
             (None, Some(households)) => self.generation.households(households),
             (None, None) => self.generation.people(self.people),
+        }?;
+        match self.laws.as_slice() {
+            [] => Ok(scenario),
+            laws => Scenario::new(ScenarioConfig {
+                legislation: Amendment::amend(laws, scenario.config().legislation),
+                ..scenario.config().clone()
+            }),
         }
     }
 }

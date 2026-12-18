@@ -412,8 +412,7 @@ pub fn plan_shifts(
     firm: u32,
     day: u32,
 ) -> Ticks {
-    let batch_minutes = economy.ledger.number(Field::BasicLaborMinutes, firm);
-    let batch_units = economy.ledger.number(Field::BasicOutputTicks, firm);
+    let batch = firms::HandlingBatch::of(&economy.ledger, firm);
     let workers = max(economy.actors.capacity(firm), 1);
     let mut demand = handling_demand(&*economy, control, firm);
     if comptime!(
@@ -426,21 +425,21 @@ pub fn plan_shifts(
         demand = plus(demand, service).record(control);
     }
     let units = minimum(demand, daily_handling_capacity(&*economy, firm));
-    let needed = CheckedTicks::ceiling_ratio(units, 1, batch_units).record(control);
+    let needed = CheckedTicks::ceiling_ratio(units, 1, batch.units).record(control);
     economy
         .ledger
-        .set_number(Field::LaborMinutes, firm, batch_minutes);
+        .set_number(Field::LaborMinutes, firm, batch.minutes);
     employment::post_wage(&mut economy.ledger, control, firm);
     let budget = employment::ShiftBudget::new(&economy.ledger, control, firm);
     let funded = divide(budget.cash, budget.pay);
     let batches = minimum(needed, funded).extract(LOW_WORD);
-    let per_worker = max(ceildiv(batches, workers), 1);
+    let per_worker = clamp(ceildiv(batches, workers), 1, batch.longest);
     economy
         .ledger
-        .set_number(Field::LaborMinutes, firm, batch_minutes * per_worker);
+        .set_number(Field::LaborMinutes, firm, batch.minutes * per_worker);
     economy
         .ledger
-        .set_number(Field::OutputTicks, firm, batch_units * per_worker);
+        .set_number(Field::OutputTicks, firm, batch.units * per_worker);
     minimum(
         ticks(ceildiv(batches, per_worker), 0),
         divide(funded, per_worker),

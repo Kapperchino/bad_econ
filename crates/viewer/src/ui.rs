@@ -4,9 +4,10 @@ use super::{
     companies::{self, Direction, Ranking},
     feedback,
     model::{Chart, Menu, Period, SeriesSelection},
-    railway, reveal,
+    parliament, railway, reveal,
     theme::{Appearance, AppearanceSettings, Theme, Tone},
 };
+use bad_econ_domain::Statute;
 use bevy::{
     a11y::AccessibilityNode,
     asset::uuid_handle,
@@ -79,6 +80,9 @@ pub(super) enum UiAction {
     ToggleDarkMode,
     Sound,
     Motion,
+    Parliament,
+    Amend(Statute, u32),
+    RestoreLaw,
 }
 
 impl UiAction {
@@ -117,6 +121,9 @@ impl UiAction {
             Self::ToggleDarkMode => "Toggle dark mode for this session".into(),
             Self::Sound => "M: toggle feedback sounds".into(),
             Self::Motion => "V: toggle feedback flashes".into(),
+            Self::Parliament => "Set labour law, taxes and welfare while the run continues".into(),
+            Self::Amend(statute, _) => statute.summary().into(),
+            Self::RestoreLaw => "Return every statute to the launch scenario's law".into(),
         }
     }
 }
@@ -420,6 +427,7 @@ fn setup(
                 context(workspace);
                 report(workspace);
                 companies::panel(workspace);
+                parliament::panel(workspace);
             });
             footer(root);
         });
@@ -473,7 +481,7 @@ fn navigation(parent: &mut ChildSpawnerCommands) {
             for register in Menu::ALL
                 .into_iter()
                 .map(Register::Section)
-                .chain([Register::Companies])
+                .chain([Register::Companies, Register::Parliament])
             {
                 nav_button(nav, register);
             }
@@ -1025,7 +1033,9 @@ fn style_workspace(dashboard: Res<Dashboard>, mut nodes: Query<(&WorkspaceSectio
     if dashboard.is_changed() {
         for (section, node) in &mut nodes {
             let display = match (dashboard.page, section) {
-                (DashboardPage::Companies(_), _) => bevy::ui::Display::None,
+                (DashboardPage::Companies(_) | DashboardPage::Parliament, _) => {
+                    bevy::ui::Display::None
+                }
                 (_, WorkspaceSection::Report)
                 | (DashboardPage::Chart, WorkspaceSection::Detail)
                 | (DashboardPage::Metrics, WorkspaceSection::Grid) => bevy::ui::Display::Flex,
@@ -1061,11 +1071,16 @@ fn style_buttons(
 ) {
     let speed = dashboard.data.lock().speed;
     let page = dashboard.page.company_page();
+    let dashboards = matches!(
+        dashboard.page,
+        DashboardPage::Metrics | DashboardPage::Chart
+    );
     buttons.iter_mut().for_each(|mut button| {
         let selected = match *button.action {
             UiAction::Atlas(selection) => selection == *layer,
-            UiAction::Menu(menu) => page.is_none() && menu == dashboard.menu(),
+            UiAction::Menu(menu) => dashboards && menu == dashboard.menu(),
             UiAction::Companies => page.is_some(),
+            UiAction::Parliament => dashboard.page == DashboardPage::Parliament,
             UiAction::Rank(order) => page.is_some_and(|page| page.ranking == order),
             UiAction::Chart(chart) => button.tab && chart == dashboard.chart,
             UiAction::Period(period) => period == dashboard.period,

@@ -25,10 +25,14 @@ pub fn seed_reserve(ledger: &Ledger<'_>, control: &mut [u32], actor: u32) -> Tic
 
 #[cube]
 pub fn wages_earned(ledger: &Ledger<'_>, actor: u32) -> Ticks {
-    positive(
-        ledger.value(Field::GrossIncome, actor),
-        ledger.value(Field::OpeningGrossIncome, actor),
+    plus(
+        positive(
+            ledger.value(Field::GrossIncome, actor),
+            ledger.value(Field::OpeningGrossIncome, actor),
+        ),
+        ledger.value(Field::PublicPay, actor),
     )
+    .value
 }
 
 #[derive(CubeType)]
@@ -47,7 +51,8 @@ impl PaidWork {
             )
             .record(control),
             minutes: ledger.number(Field::Hours, actor)
-                + ledger.number(Field::CartageMinutes, actor),
+                + ledger.number(Field::CartageMinutes, actor)
+                + ledger.number(Field::MedicalMinutes, actor),
         }
     }
 }
@@ -269,8 +274,9 @@ impl<'a> HouseholdFarm<'a> {
         let standing = self.ledger.value(Field::CropWork, actor);
         let annual = times32(plots, config.home.annual_yield_per_plot);
         let grain = self.ledger.value(Field::Grain, actor);
-        let paid_minutes =
-            self.ledger.number(Field::Hours, actor) + self.ledger.number(Field::HomeMinutes, actor);
+        let paid_minutes = self.ledger.number(Field::Hours, actor)
+            + self.ledger.number(Field::HomeMinutes, actor)
+            + self.ledger.number(Field::MedicalMinutes, actor);
         let wage = divide(wages_earned(&self.ledger, actor), max(paid_minutes, 1));
         let price = self.ledger.number(Field::GrainQuote, actor);
         let profitable = paid_minutes == 0

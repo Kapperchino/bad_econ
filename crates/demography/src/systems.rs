@@ -46,7 +46,7 @@ use cubecl::prelude::*;
         land_plots,
         move_due,
         older_adults,
-        seniors,
+        public_pay,
         young_adults
     ),
     writes(
@@ -57,8 +57,11 @@ use cubecl::prelude::*;
         home_time,
         household_budget,
         living_members,
+        medical_minutes,
+        medical_officers,
         nutrition_need,
         opening_gross_income,
+        seniors,
         split_person,
         time,
         worker
@@ -89,6 +92,7 @@ pub(super) fn observe_households(
         living_members,
         older_adults,
         opening_gross_income,
+        public_pay,
         seniors,
         young_adults
     ),
@@ -120,8 +124,10 @@ pub(super) fn plan_household_diets(
         inventory,
         land_plots,
         living_members,
+        medical_minutes,
         older_adults,
         opening_gross_income,
+        public_pay,
         seniors,
         young_adults
     ),
@@ -141,6 +147,7 @@ pub(super) fn assess_food_requirements(
 #[access(
     reads(
         active_method,
+        medical_care,
         baking_remainder,
         cartage_minutes,
         cash,
@@ -163,9 +170,11 @@ pub(super) fn assess_food_requirements(
         rent_arrears,
         safety_provision,
         shortage,
-        worker
+        worker,
+        Actor::medical_minutes,
+        Actor::research_minutes
     ),
-    writes(cohort_delegate, living_members, split_person)
+    writes(cohort_delegate, living_members, medical_officers, split_person)
 )]
 pub(super) fn age_people(
     id: RowId,
@@ -186,6 +195,7 @@ pub(super) fn age_people(
 #[access(
     reads(
         active_method,
+        medical_care,
         baking_remainder,
         cartage_minutes,
         cash,
@@ -208,7 +218,9 @@ pub(super) fn age_people(
         price,
         rent_arrears,
         safety_provision,
-        shortage
+        shortage,
+        Actor::medical_minutes,
+        Actor::medical_officers
     ),
     writes(
         background_deaths,
@@ -306,6 +318,11 @@ fn occupation(
         code_word::<Occupation>(Occupation::Owner),
         category,
     );
+    category = select(
+        selected && ledger.number(Field::MedicalOfficers, household) > 0,
+        code_word::<Occupation>(Occupation::MedicalOfficer),
+        category,
+    );
     select(
         parameters.is_dependent(age),
         code_word::<Occupation>(Occupation::Dependent),
@@ -362,6 +379,7 @@ fn widen_halves(sums: &mut Array<u32>, #[comptime] low: usize, #[comptime] high:
     Actor::enterprise_status,
     Actor::investment_firm,
     Actor::land_plots,
+    Actor::medical_officers,
     Actor::worker
 ))]
 pub(super) fn count_people(books: Books, mut input: Config<PopulationInput>, members: Members) {

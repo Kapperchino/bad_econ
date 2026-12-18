@@ -6,6 +6,7 @@ use crate::{
     storage::{
         codes::Code,
         flags::{FaultFlags, KernelFaults},
+        layout::TICK_WORDS,
         tiles::{Row, RowMut},
         words::native,
     },
@@ -13,6 +14,7 @@ use crate::{
     system::{AsBufferArg, Config, Members, Partitioning, Tiling, dispatch},
 };
 use anyhow::{Context, Result};
+use burn::tensor::{DType, Shape};
 use burn_wgpu::CubeTensor;
 use cubecl::tile::TileTensor;
 use cubecl::{
@@ -160,6 +162,23 @@ pub fn sum_ticks(
         );
     }
     Ok(output)
+}
+
+pub fn sum_tick_columns(
+    device: &Device,
+    rows: CubeTensor,
+    shape: [usize; 2],
+    control: &CubeTensor,
+) -> Result<CubeTensor> {
+    let input = TensorHandle::new_contiguous(shape, rows.handle, u64::elem_type_native());
+    let sums = sum_ticks(device, &input, 0, control)?;
+    Ok(CubeTensor::new_contiguous(
+        device.client.clone(),
+        device.cube.clone(),
+        Shape::new([shape[1] * TICK_WORDS]),
+        sums.handle,
+        DType::U32,
+    ))
 }
 
 #[derive(CubeType)]

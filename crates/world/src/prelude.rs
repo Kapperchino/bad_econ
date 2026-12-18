@@ -12,6 +12,7 @@ pub use crate::{
         MarketFlag, RANGE_SLOTS_WORD,
     },
     layout::*,
+    legislation::Statutes,
     scratch::{ScratchRegion, SortedOrders, scratch_slot},
     spatial::*,
     state::*,
@@ -35,7 +36,7 @@ pub use bad_econ_compute::{
     system::{AsBufferArg, ITEMS, LANES, Members, System, Tiling},
 };
 pub use bad_econ_domain::{
-    ActorKind, BASE_FIELDS, Field, Good, GoodAccount, MillModel, PRODUCTION_FIELDS, Phase,
+    ActorKind, BASE_FIELDS, Field, Good, GoodAccount, MillModel, PRODUCTION_FIELDS, Phase, Statute,
     StoreNetwork, TRANSIT_FIELDS,
     arithmetic::PRICE_LIMIT,
     enterprise::EnterpriseState,

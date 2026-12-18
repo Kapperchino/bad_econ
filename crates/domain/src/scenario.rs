@@ -179,6 +179,8 @@ impl Scenario {
             commercial_history: Vec::new(),
             shop_discovery: self.basis.config.behavior.shop_discovery,
             ground: Vec::new(),
+            legislation: self.basis.config.legislation,
+            bill: None,
         }
     }
 

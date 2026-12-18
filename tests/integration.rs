@@ -17,6 +17,7 @@ mod heating;
 mod industry;
 mod institutions;
 mod landlords;
+mod legislation;
 mod payroll;
 mod population;
 mod pricing;

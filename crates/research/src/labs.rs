@@ -4,6 +4,7 @@ use super::{
 };
 use bad_econ_compute::storage::{
     codes::{Code, code_word},
+    layout::LOW_WORD,
     tiles::Words,
     words::*,
 };
@@ -18,7 +19,10 @@ use bad_econ_domain::{
     Good, MillModel, ProductionMethod,
     research::{AdoptionPolicy, Consent, HAZARD_LIMIT, RESEARCH_SCALE},
 };
-use bad_econ_world::tables::{ActorRow, Actors, EachGood, actor};
+use bad_econ_world::{
+    firms::Workday,
+    tables::{ActorRow, ActorView, Actors, EachGood, actor},
+};
 use cubecl::prelude::*;
 
 #[cube]
@@ -29,6 +33,42 @@ pub(super) fn cap_plan<A: Reads<actor::plan> + Writes<actor::plan> + Writes<acto
     let capped = minimum(firm.plan(), capacity);
     firm.set_plan(capped);
     firm.set_slots(capped);
+}
+
+#[cube]
+pub(super) fn cap_packets<
+    A: Reads<actor::batch_crew>
+        + Reads<actor::batch_work>
+        + Reads<actor::labor_minutes>
+        + Reads<actor::opening_minutes>
+        + Reads<actor::plan>
+        + Writes<actor::plan>
+        + Writes<actor::slots>,
+>(
+    firm: &mut ActorRow<A>,
+    law: &WorkdayRule,
+    packets: Ticks,
+) {
+    let crew = max(firm.batch_crew().extract(LOW_WORD), 1);
+    let workers = Workday::within(
+        law.limit,
+        firm.opening_minutes().extract(LOW_WORD),
+        firm.labor_minutes().extract(LOW_WORD),
+        crew,
+    )
+    .staff(divide(packets, crew), firm.batch_work());
+    cap_plan(firm, workers);
+}
+
+#[cube]
+pub(super) fn packets_used<A: Reads<actor::batch_crew> + Reads<actor::batches_finished>>(
+    firm: &ActorView<A>,
+) -> Ticks {
+    times(
+        firm.batches_finished(),
+        max(firm.batch_crew().extract(LOW_WORD), 1),
+    )
+    .value
 }
 
 #[derive(CubeType)]

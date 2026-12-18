@@ -127,17 +127,32 @@ pub fn select_method(economy: &mut EconomyView<'_>, firm: u32, day: u32) {
 }
 
 #[cube]
-pub fn shift_limit(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
-    let capacity = economy.actors.geographic_capacity(firm);
-    let mut limit = crate::firms::staffing(economy, firm);
-    if historical(economy, firm) {
-        limit = min(
-            capacity,
-            crate::firms::installed_units(economy, firm)
-                * scheduled_shifts(weekday(economy, firm, day), 1, weekly_shifts(economy, firm)),
-        );
-    }
-    limit
+fn scheduled_batches(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
+    let scheduled = crate::firms::installed_units(economy, firm)
+        * scheduled_shifts(weekday(economy, firm, day), 1, weekly_shifts(economy, firm));
+    select(
+        historical(economy, firm),
+        scheduled / crate::firms::batch_crew(&economy.ledger, firm),
+        u32::MAX,
+    )
+}
+
+#[cube]
+pub fn positions(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    select(
+        historical(economy, firm),
+        economy.actors.geographic_capacity(firm),
+        crate::firms::staffing(economy, firm),
+    )
+}
+
+#[cube]
+pub fn daily_batches(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
+    let positions = positions(economy, firm);
+    min(
+        scheduled_batches(economy, firm, day),
+        positions / crate::firms::batch_crew(&economy.ledger, firm),
+    )
 }
 
 #[cube]

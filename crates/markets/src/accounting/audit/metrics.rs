@@ -76,6 +76,10 @@ impl Metric {
             S::PAYROLL_RESERVES => field(Field::PayrollReserve, MetricScope::Everyone),
             S::INCOME_TAX => field(Field::TaxTreasury, MetricScope::Everyone),
             S::EMPLOYEE_CHARGES => field(Field::ChargeTreasury, MetricScope::Everyone),
+            S::PUBLIC_FUNDS => field(Field::PublicFunds, MetricScope::Everyone),
+            S::PUBLIC_REVENUE => field(Field::PublicRevenue, MetricScope::Everyone),
+            S::PUBLIC_BENEFITS => field(Field::PoorRelief, MetricScope::Everyone),
+            S::PUBLIC_WAGES => field(Field::PublicWages, MetricScope::Everyone),
             S::RENT_COLLECTED => field(Field::RentTreasury, MetricScope::Everyone),
             S::RENT_ARREARS => field(Field::RentArrears, MetricScope::Everyone),
             S::HOMELESS_HOUSEHOLDS => sum(Source::Homeless, 0, MetricScope::Households),
@@ -172,6 +176,7 @@ impl Metric {
                 Field::Employed as u32,
                 MetricScope::Households,
             ),
+            S::MEDICAL_OFFICERS => field(Field::MedicalOfficers, MetricScope::Households),
             S::CARTAGE_MINUTES => field(Field::CartageMinutes, MetricScope::Everyone),
             S::CARTAGE_RECEIPTS => field(Field::CartageIncome, MetricScope::Everyone),
             S::AWAITING_PICKUP => field(Field::RoadFreight, MetricScope::Everyone),
@@ -548,7 +553,11 @@ impl Metric {
                 amount = u64::cast_from(category == self.field);
                 if comptime!(config.household_members == HouseholdMembers::Multiple) {
                     let living = ledger.number(Field::LivingMembers, actor);
-                    let workers = min(living, ledger.number(Field::EligibleWorkers, actor));
+                    let workers = min(
+                        living,
+                        ledger.number(Field::EligibleWorkers, actor)
+                            + ledger.number(Field::MedicalOfficers, actor),
+                    );
                     amount = u64::cast_from(select(
                         self.field == code_word::<LaborCategory>(LaborCategory::Inactive),
                         living - workers,

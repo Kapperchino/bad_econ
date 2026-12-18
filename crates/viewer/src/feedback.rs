@@ -35,6 +35,7 @@ pub(super) enum Cue {
     Compared,
     Error,
     Preferences,
+    Enacted,
 }
 impl Cue {
     fn label(self) -> &'static str {
@@ -47,6 +48,7 @@ impl Cue {
             Self::Compared => "Seed comparison ready",
             Self::Error => "Action failed: see the error above",
             Self::Preferences => "Feedback preferences updated",
+            Self::Enacted => "Law enacted: it applies from the next day",
         }
     }
 

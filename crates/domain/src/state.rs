@@ -7,14 +7,15 @@ use super::{
 use crate::{
     arithmetic::{accumulate, add, hex, mul},
     ledger::Coordinate,
+    shifts::{BusinessDay, Trade},
 };
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v53";
-pub const USED_FIELDS: usize = Field::PoorRelief as usize + 1;
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v56";
+pub const USED_FIELDS: usize = Field::OpeningMinutes as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
 pub const PRODUCTION_FIELDS: usize = CONSUMPTION_FIELDS + Good::COUNT;
@@ -259,7 +260,7 @@ pub enum Field {
     SecondInput,
     BatchCrew,
     ActiveMethod,
-    CrewShifts,
+    BatchWork,
     FoodNeed,
     FoodFraction,
     LivingMembers,
@@ -398,6 +399,16 @@ pub enum Field {
     ForeignPrice,
     PoorRate,
     PoorRelief,
+    PublicFunds,
+    PublicRevenue,
+    MedicalCare,
+    MedicalOfficers,
+    MedicalMinutes,
+    PublicPay,
+    PublicWages,
+    PublicClaims,
+    BatchesFinished,
+    OpeningMinutes,
 }
 impl Field {
     pub fn inventory(good: Good) -> Self {
@@ -487,6 +498,10 @@ pub struct State {
     pub shop_discovery: super::ShopDiscovery,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ground: Vec<OccupiedGround>,
+    #[serde(default, skip_serializing_if = "super::Legislation::is_customary")]
+    pub legislation: super::Legislation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bill: Option<super::Legislation>,
 }
 impl State {
     pub(super) fn retire_construction_stock(
@@ -560,6 +575,28 @@ impl State {
         ] {
             self.set(basic, actor, self.get(current, actor));
         }
+        let trade = Trade::of(
+            self.actors.at(actor).kind,
+            super::enterprise::EnterpriseModel::at(self, actor),
+        );
+        self.set(
+            Field::OpeningMinutes,
+            actor,
+            trade.map_or(0, |trade| trade.opening_minutes().into()),
+        );
+    }
+
+    pub fn shift_minutes(&self, firm: usize) -> u64 {
+        self.business_day(firm)
+            .shift(self.get(Field::LaborMinutes, firm))
+    }
+
+    pub fn business_day(&self, firm: usize) -> BusinessDay {
+        BusinessDay::new(
+            self.get(Field::OpeningMinutes, firm),
+            self.get(Field::LaborMinutes, firm),
+            self.legislation.workday().into(),
+        )
     }
     pub fn set_recipe(&mut self, actor: usize, recipe: industry::Recipe) {
         for (field, value) in recipe.columns() {
@@ -641,6 +678,10 @@ impl State {
         self.values
             .iter()
             .for_each(|value| hash.update(value.to_le_bytes()));
+        std::iter::once(self.legislation)
+            .chain(self.bill)
+            .flat_map(|law| law.settings())
+            .for_each(|setting| hash.update(setting.to_le_bytes()));
         if !self.ground.is_empty() {
             hash.update((self.ground.len() as u64).to_le_bytes());
             self.ground.iter().for_each(|place| {

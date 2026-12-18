@@ -75,7 +75,7 @@ pub(crate) use policy_document;
 
 #[cfg(test)]
 mod tests {
-    use crate::{Experiment, Scenario, ScenarioConfig};
+    use crate::{Experiment, SCENARIO_VERSION, Scenario, ScenarioConfig};
     use serde_json::json;
 
     #[test]
@@ -103,7 +103,7 @@ mod tests {
                 "rent",
                 json!({"household_daily": 1_000_001, "firm_daily": 1}),
             ),
-            ("version", json!(9)),
+            ("version", json!(SCENARIO_VERSION + 1)),
             ("distribution_rate", json!(1001)),
             ("forecast_weight", json!(1001)),
             ("minimum_price", json!(0)),

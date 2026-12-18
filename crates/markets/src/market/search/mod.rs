@@ -103,6 +103,7 @@ impl MarketSearch {
     Actor::labor_minutes,
     Actor::land_plots,
     Actor::living_members,
+    Actor::opening_minutes,
     Actor::output_ticks,
     Actor::pipeline,
     Actor::plan,

@@ -4,7 +4,7 @@ use crate::{
 };
 use bad_econ_compute::storage::{codes::Code, flags::KernelFaults, layout::LOW_WORD, words::*};
 use bad_econ_domain::{
-    PAYROLL_SCALE,
+    PAYROLL_SCALE, Statute,
     bargaining::{BargainingPolicy, REFUSAL_SCALE},
     codes::word_codes,
 };
@@ -293,7 +293,15 @@ fn required_gross(
 #[cube]
 pub fn legal_grid_rate(config: &EconomyConfig) -> u32 {
     let quantum = config.bargaining.quantum;
-    ceildiv(config.bargaining.legal_minimum, quantum) * quantum
+    ceildiv(legal_minimum(config), quantum) * quantum
+}
+
+#[cube]
+fn legal_minimum(config: &EconomyConfig) -> u32 {
+    max(
+        config.bargaining.legal_minimum,
+        config.statutes.setting(Statute::MinimumWage),
+    )
 }
 
 #[cube]
@@ -341,7 +349,7 @@ pub fn negotiate(
     let gross = required_gross(request.prior_gross, payment, denominator, config, control);
     let mut faults = KernelFaults::none();
     let mut quote = KernelWageBounds {
-        legal: ticks(config.bargaining.legal_minimum, 0),
+        legal: ticks(legal_minimum(config), 0),
         gross_needed: gross,
         funded: request.funded_per_packet,
         payable_hours: request.payable_minutes,

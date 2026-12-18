@@ -270,6 +270,8 @@ fn staged_state(metadata: &State, actors: ActorRows, values: Vec<u64>) -> State 
         research: None,
         shop_discovery: metadata.shop_discovery,
         ground: Vec::new(),
+        legislation: metadata.legislation,
+        bill: metadata.bill,
     }
 }
 

@@ -12,7 +12,9 @@ use bad_econ_core::{
     table::Ref,
     world::TableStore,
 };
-use bad_econ_domain::{Identity, State, enterprise::EstateStatus};
+use bad_econ_domain::{
+    Identity, State, Statute, enterprise::EstateStatus, legislation::SETTING_SCALE,
+};
 use bad_econ_world::{
     host::{Books, InvalidCoordinate, raise},
     policy::POLICY_SCALE,
@@ -169,4 +171,33 @@ pub fn distribute_dividends(
     for at in 0..issued.count(actor) {
         row.sub_cash(shares.at(issued.nth(actor, at)).payment());
     }
+}
+
+#[system(over = Actor)]
+#[access(
+    reads(business_opening_cash),
+    writes(business_closing_cash, cash, public_funds, public_revenue),
+    faults(ArithmeticOverflow, ArithmeticUnderflow)
+)]
+pub fn levy_corporate_tax(mut row: ActorRow, books: Books, mut faults: Faults) {
+    let firm = row.id().row();
+    let mut raised = KernelFaults::none();
+    let closing = row.business_closing_cash();
+    let profit = positive(closing, row.business_opening_cash());
+    let due = ratio(
+        profit,
+        books.config.statutes.setting(Statute::CorporateTax),
+        SETTING_SCALE,
+    )
+    .accumulate(&mut raised);
+    let tax = select(
+        books.actors.kind(firm).is_household(),
+        zero(),
+        minimum(due, row.cash()),
+    );
+    row.sub_cash(tax);
+    row.add_public_funds(tax);
+    row.add_public_revenue(tax);
+    row.set_business_closing_cash(minus(closing, tax));
+    raise(&mut faults, raised);
 }

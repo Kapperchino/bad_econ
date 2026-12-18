@@ -15,7 +15,7 @@ use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
 use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_core::world::TableStore;
 use bad_econ_domain::{
-    ActorKind, ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Market,
+    ActorKind, ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Legislation, Market,
     ObservationSnapshot, Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
     property::PropertySnapshot,
 };
@@ -382,6 +382,10 @@ impl Simulation {
 
     pub fn set_shop_discovery(&mut self, discovery: ShopDiscovery) {
         self.world.set_shop_discovery(discovery);
+    }
+
+    pub fn legislation(&self) -> Legislation {
+        self.world.legislation()
     }
 
     #[cfg(test)]

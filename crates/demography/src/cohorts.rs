@@ -1,4 +1,4 @@
-use super::{kernels::*, read_record, tables::*};
+use super::{DemographyParameters, kernels::*, read_record, tables::*};
 use anyhow::{Context, Result};
 use bad_econ_agents::households::freezing_need;
 use bad_econ_compute::gpu::random::mix;
@@ -17,7 +17,10 @@ use bad_econ_core::{system, system::Config};
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
     Economy, Field,
-    demography::{DAYS_PER_YEAR, Occupation, PROBABILITY_SCALE, PopulationObservation},
+    demography::{
+        ADOLESCENCE_DAYS, DAYS_PER_YEAR, Occupation, PROBABILITY_SCALE, PopulationObservation,
+        WORKFORCE_DITHER,
+    },
     enterprise::EnterpriseState,
 };
 use bad_econ_world::{
@@ -54,6 +57,8 @@ const FARMERS: usize = CohortTotals::OCCUPATIONS as usize + Occupation::Farmer a
 const WAGE_WORKERS: usize = CohortTotals::OCCUPATIONS as usize + Occupation::WageWorker as usize;
 const OWNERS: usize = CohortTotals::OCCUPATIONS as usize + Occupation::Owner as usize;
 const UNEMPLOYED: usize = CohortTotals::OCCUPATIONS as usize + Occupation::Unemployed as usize;
+const MEDICAL_OFFICERS: usize =
+    CohortTotals::OCCUPATIONS as usize + Occupation::MedicalOfficer as usize;
 const DEPENDENT_OCCUPATION: usize =
     CohortTotals::OCCUPATIONS as usize + Occupation::Dependent as usize;
 
@@ -75,6 +80,59 @@ fn share(amount: u32, subgroup: u32, population: u32, seed: u32, stream: u32) ->
         amount - min(amount, population - subgroup),
         min(amount, subgroup),
     )
+}
+
+#[derive(CubeType)]
+pub(super) struct CohortWorkforce {
+    children: u32,
+    young: u32,
+    older: u32,
+}
+
+#[cube]
+impl CohortWorkforce {
+    pub fn of(ledger: &Ledger<'_>, row: u32, parameters: &DemographyParameters) -> Self {
+        let adolescence = comptime!(ADOLESCENCE_DAYS);
+        let middle = min(FERTILITY_END, parameters.retirement_age);
+        let early = adolescence - min(parameters.working_age, adolescence);
+        let late = min(
+            max(parameters.working_age, adolescence) - adolescence,
+            middle - adolescence,
+        );
+        let children = ledger.number(Field::Children, row);
+        let young = ledger.number(Field::YoungAdults, row);
+        let child_span = comptime!((ADOLESCENCE_DAYS - DAYS_PER_YEAR) as u64);
+        let adult_span = u64::cast_from(max(middle - adolescence, 1));
+        let dither = u64::cast_from(row) * comptime!(WORKFORCE_DITHER);
+        let excluded =
+            (u64::cast_from(young) * u64::cast_from(late) + dither % adult_span) / adult_span;
+        CohortWorkforce {
+            children: u32::cast_from(
+                (u64::cast_from(children) * u64::cast_from(early) + dither % child_span)
+                    / child_span,
+            ),
+            young: young - u32::cast_from(excluded),
+            older: ledger.number(Field::OlderAdults, row),
+        }
+    }
+
+    pub fn total(&self) -> u32 {
+        self.children + self.young + self.older
+    }
+
+    fn in_band(&self, band: u32) -> u32 {
+        let mut workers = 0u32;
+        if band == code_word::<AgeBand>(AgeBand::Child) {
+            workers = self.children;
+        }
+        if band == code_word::<AgeBand>(AgeBand::YoungAdult) {
+            workers = self.young;
+        }
+        if band == code_word::<AgeBand>(AgeBand::OlderAdult) {
+            workers = self.older;
+        }
+        workers
+    }
 }
 
 #[cube]
@@ -113,19 +171,25 @@ pub(super) fn advance(
         let employer = ledger.number(Field::Employer, row);
         let adults =
             ledger.number(Field::YoungAdults, row) + ledger.number(Field::OlderAdults, row);
+        let workforce = CohortWorkforce::of(&*ledger, row, &policy.parameters);
+        let care = u64::cast_from(medical_care(&*ledger, row));
         let fatigue = ledger.number(Field::Fatigue, row);
-        let mut occupational = 0u64;
+        let mut workplace = 0u64;
         if employer > 0 && paid > 0 {
             let shift = ledger.number(Field::Hours, row) / paid;
-            occupational =
+            workplace =
                 native(policy.workplace_risk(&*ledger, actors, employer - 1, shift, fatigue))
                     * u64::cast_from(paid)
-                    / u64::cast_from(max(adults, 1));
+                    / u64::cast_from(max(workforce.total(), 1));
         }
+        let officers = ledger.number(Field::MedicalOfficers, row);
+        let practice = ledger.number(Field::MedicalMinutes, row) / max(officers, 1);
+        workplace += native(policy.medical_risk(practice, fatigue)) * u64::cast_from(officers)
+            / u64::cast_from(max(workforce.total(), 1));
         let home = ledger.number(Field::HomeMinutes, row) / max(adults, 1);
         let cartage = ledger.number(Field::CartageMinutes, row) / max(adults, 1);
-        occupational += native(policy.cartage_risk(cartage, fatigue));
-        occupational += native(policy.household_risk(home, fatigue));
+        let domestic = native(policy.cartage_risk(cartage, fatigue))
+            + native(policy.household_risk(home, fatigue));
         let supported = family_support(&*ledger, row, food + config.household_need)
             .is(FamilySupport::Secure)
             && (comptime!(config.economy == Economy::Agrarian) || max(hunger, cold) == 0);
@@ -133,7 +197,7 @@ pub(super) fn advance(
         let mut births = 0u32;
         let mut incoming = 0u32;
         let mut incoming_female = 0u32;
-        let minimum = policy.parameters.minimum_age;
+        let minimum = comptime!(ADOLESCENCE_DAYS);
         let retirement = policy.parameters.retirement_age;
         let middle = min(FERTILITY_END, retirement);
         let young_adults = code_word::<AgeBand>(AgeBand::YoungAdult);
@@ -147,12 +211,15 @@ pub(super) fn advance(
             let mut allocated = 0u32;
             for cause in 0..4u32 {
                 let probability = match cause {
-                    0 => native(rate(policy.background(band))),
-                    1 => select(
-                        band == young_adults || band == older_adults,
-                        occupational,
-                        0u64,
-                    ),
+                    0 => {
+                        native(rate(policy.background(band))) * care
+                            / comptime!(bad_econ_world::policy::POLICY_SCALE as u64)
+                    }
+                    1 => {
+                        workplace * u64::cast_from(workforce.in_band(band))
+                            / u64::cast_from(max(count, 1))
+                            + select(band == young_adults || band == older_adults, domestic, 0u64)
+                    }
                     2 => native(famine_risk(
                         hunger,
                         policy.parameters.famine,
@@ -232,8 +299,7 @@ pub(super) fn advance(
         let born = plus(ledger.value(Field::CohortBirths, row), ticks(births, 0)).value;
         ledger.set(Field::CohortBirths, row, born);
         ledger.set_number(Field::LivingMembers, row, survivors + births);
-        let workers =
-            ledger.number(Field::YoungAdults, row) + ledger.number(Field::OlderAdults, row);
+        let workers = CohortWorkforce::of(&*ledger, row, &policy.parameters).total();
         ledger.set_number(Field::CohortDelegate, row, u32::cast_from(workers > 0));
     }
 }
@@ -241,6 +307,7 @@ pub(super) fn advance(
 #[derive(CubeType, CubeLaunch)]
 struct CohortPartials {
     partials: Words,
+    parameters: DemographyParameters,
     #[cube(comptime)]
     lanes: PartialLanes,
 }
@@ -249,6 +316,7 @@ struct CohortPartials {
 #[access(reads(
     Actor::background_deaths,
     Actor::cartage_minutes,
+    Actor::children,
     Actor::cohort_births,
     Actor::cohort_cold_exposure,
     Actor::cohort_famine_exposure,
@@ -263,6 +331,8 @@ struct CohortPartials {
     Actor::investment_firm,
     Actor::land_plots,
     Actor::living_members,
+    Actor::medical_minutes,
+    Actor::medical_officers,
     Actor::occupational_deaths,
     Actor::older_adults,
     Actor::young_adults
@@ -270,7 +340,12 @@ struct CohortPartials {
 fn count_cohorts(books: Books, mut input: Config<CohortPartials>, members: Members) {
     let row = members.item;
     let actors = books.config.actors;
-    let totals = cohort_totals(&Ledger::new(&books.words, &books.config), row, actors);
+    let totals = cohort_totals(
+        &Ledger::new(&books.words, &books.config),
+        &input.value.parameters,
+        row,
+        actors,
+    );
     let partial = PartialRow::of(row, &members, input.value.lanes);
     for metric in 0..CohortTotals::TICKS {
         let total = lane_sum_wide(totals[metric], &members, input.value.lanes);
@@ -285,7 +360,12 @@ fn count_cohorts(books: Books, mut input: Config<CohortPartials>, members: Membe
 }
 
 #[cube]
-fn cohort_totals(ledger: &Ledger<'_>, row: u32, actors: u32) -> Array<u64> {
+fn cohort_totals(
+    ledger: &Ledger<'_>,
+    parameters: &DemographyParameters,
+    row: u32,
+    actors: u32,
+) -> Array<u64> {
     let mut totals = Array::<u64>::new(CohortTotals::TICKS);
     #[unroll]
     for metric in 0..CohortTotals::TICKS {
@@ -293,9 +373,10 @@ fn cohort_totals(ledger: &Ledger<'_>, row: u32, actors: u32) -> Array<u64> {
     }
     if row < actors {
         let living = ledger.number(Field::LivingMembers, row);
-        let adults =
-            ledger.number(Field::YoungAdults, row) + ledger.number(Field::OlderAdults, row);
+        let adults = CohortWorkforce::of(ledger, row, parameters).total();
         let investment = ledger.number(Field::InvestmentFirm, row);
+        let officers = min(adults, ledger.number(Field::MedicalOfficers, row));
+        let adults = adults - officers;
         let owner = u32::cast_from(
             adults > 0
                 && investment > 0
@@ -309,7 +390,7 @@ fn cohort_totals(ledger: &Ledger<'_>, row: u32, actors: u32) -> Array<u64> {
             adults - owner - farmers,
         );
         totals[LIVING] = u64::cast_from(living);
-        totals[DEPENDENTS] = u64::cast_from(living - adults);
+        totals[DEPENDENTS] = u64::cast_from(living - adults - officers);
         for metric in 0..5u32 {
             totals[BIRTHS + metric as usize] = native(ledger.value_at(
                 LedgerField::member(ledger.config, Field::CohortBirths, metric),
@@ -317,6 +398,7 @@ fn cohort_totals(ledger: &Ledger<'_>, row: u32, actors: u32) -> Array<u64> {
             ));
         }
         totals[WORK_MINUTES] = u64::cast_from(ledger.number(Field::Hours, row))
+            + u64::cast_from(ledger.number(Field::MedicalMinutes, row))
             + u64::cast_from(select(
                 ledger.number(Field::HouseholdBudget, row) > 0,
                 ledger.number(Field::CartageMinutes, row),
@@ -331,12 +413,16 @@ fn cohort_totals(ledger: &Ledger<'_>, row: u32, actors: u32) -> Array<u64> {
         totals[WAGE_WORKERS] = u64::cast_from(paid);
         totals[OWNERS] = u64::cast_from(owner);
         totals[UNEMPLOYED] = u64::cast_from(adults - owner - farmers - paid);
-        totals[DEPENDENT_OCCUPATION] = u64::cast_from(living - adults);
+        totals[DEPENDENT_OCCUPATION] = u64::cast_from(living - adults - officers);
+        totals[MEDICAL_OFFICERS] = u64::cast_from(officers);
     }
     totals
 }
 
-pub(super) fn totals(host: &EconomyHost<'_>) -> Result<CubeTensor> {
+pub(super) fn totals(
+    host: &EconomyHost<'_>,
+    parameters: DemographyParameters,
+) -> Result<CubeTensor> {
     let device = host.device();
     let rows = host.config().actors as usize;
     let lanes = PartialLanes::new(device);
@@ -347,6 +433,7 @@ pub(super) fn totals(host: &EconomyHost<'_>) -> Result<CubeTensor> {
         Tiling::whole(HOUSEHOLD, rows, device.workgroup()),
         |_| CohortPartialsLaunch {
             partials: totals.buffer_arg(),
+            parameters: parameters.launch(),
             lanes,
         },
     );

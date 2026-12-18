@@ -1,12 +1,51 @@
 use super::codes::{Counts, word_codes};
 use super::policy::policy_document;
-use super::{Field, Good, Identity, PerMille, State, enterprise::EnterpriseState};
+use super::{
+    Field, Good, Identity, PerMille, State, enterprise::EnterpriseState, legislation::Statute,
+    shifts::MAXIMUM_WORKDAY,
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub use super::calendar::DAYS_PER_YEAR;
 pub const PROBABILITY_SCALE: u64 = 1_000_000_000_000;
+pub const ADOLESCENCE_YEARS: u32 = 15;
+pub const ADOLESCENCE_DAYS: u32 = ADOLESCENCE_YEARS * DAYS_PER_YEAR;
+pub const FERTILITY_END_DAYS: u32 = 45 * DAYS_PER_YEAR;
+pub const WORKFORCE_DITHER: u64 = 0x9E37_79B1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CohortWorkforce {
+    pub children: u64,
+    pub young: u64,
+    pub older: u64,
+}
+
+impl CohortWorkforce {
+    pub fn of(state: &State, row: usize, working_age_days: u32, retirement_days: u32) -> Self {
+        let middle = FERTILITY_END_DAYS.min(retirement_days);
+        let early = u64::from(ADOLESCENCE_DAYS - working_age_days.min(ADOLESCENCE_DAYS));
+        let late = u64::from(
+            (working_age_days.max(ADOLESCENCE_DAYS) - ADOLESCENCE_DAYS)
+                .min(middle - ADOLESCENCE_DAYS),
+        );
+        let children = state.get(Field::Children, row);
+        let young = state.get(Field::YoungAdults, row);
+        let child_span = u64::from(ADOLESCENCE_DAYS - DAYS_PER_YEAR);
+        let adult_span = u64::from((middle - ADOLESCENCE_DAYS).max(1));
+        let dither = row as u64 * WORKFORCE_DITHER;
+        Self {
+            children: (children * early + dither % child_span) / child_span,
+            young: young - (young * late + dither % adult_span) / adult_span,
+            older: state.get(Field::OlderAdults, row),
+        }
+    }
+
+    pub fn total(self) -> u64 {
+        self.children + self.young + self.older
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AgeShare {
@@ -116,6 +155,8 @@ policy_document! {
         pub background_annual_ppm: [u32; 5],
         #[serde(deserialize_with = "super::industry::goods_array")]
         pub occupational_annual_ppm: [u32; Good::COUNT],
+        #[serde(default = "default_medical_annual_ppm")]
+        pub medical_annual_ppm: u32,
         pub reference_work_minutes_per_year: u32,
         pub famine_daily_ppm_at_thirty_days: u32,
         pub famine_vulnerability_per_mille: [u32; 5],
@@ -125,6 +166,10 @@ policy_document! {
         #[serde(default = "default_cold_vulnerability")]
         pub cold_vulnerability_per_mille: [u32; 5],
     }
+}
+
+fn default_medical_annual_ppm() -> u32 {
+    500
 }
 
 fn default_cold_daily_ppm() -> u32 {
@@ -146,6 +191,7 @@ impl Default for MortalityProfile {
             ],
             background_annual_ppm: [150_000, 15_000, 6_000, 15_000, 80_000],
             occupational_annual_ppm: [300, 200, 200, 960, 1280, 200, 300, 100, 100, 100, 500, 200, 200, 300, 300, 200, 600, 0, 200, 960, 100, 200, 300],
+            medical_annual_ppm: default_medical_annual_ppm(),
             reference_work_minutes_per_year: 300 * 480,
             famine_daily_ppm_at_thirty_days: 20_000,
             famine_vulnerability_per_mille: [2000, 1500, 1000, 1200, 2000],
@@ -173,6 +219,7 @@ impl TryFrom<MortalityDocument> for MortalityProfile {
                 .occupational_annual_ppm
                 .iter()
                 .all(|&rate| rate <= 1_000_000),
+            profile.medical_annual_ppm <= 1_000_000,
             (1..=525_600).contains(&profile.reference_work_minutes_per_year),
             profile.famine_daily_ppm_at_thirty_days <= 100_000,
             profile
@@ -199,7 +246,6 @@ policy_document! {
     #[serde(try_from = "DemographicDocument")]
     pub struct DemographicPolicy from #[serde(deny_unknown_fields)] DemographicDocument {
         pub initial_household_members: u32,
-        pub minimum_work_age_years: u32,
         pub retirement_age_years: u32,
         pub annual_births_per_million_fertile_women: u32,
         pub birth_spacing_days: u32,
@@ -215,7 +261,6 @@ impl Default for DemographicPolicy {
     fn default() -> Self {
         Self {
             initial_household_members: 1,
-            minimum_work_age_years: 15,
             retirement_age_years: 65,
             annual_births_per_million_fertile_women: 120_000,
             birth_spacing_days: 365,
@@ -234,7 +279,6 @@ impl TryFrom<DemographicDocument> for DemographicPolicy {
         let policy = document.policy();
         let valid = [
             (1..=8).contains(&policy.initial_household_members),
-            (10..=30).contains(&policy.minimum_work_age_years),
             (40..=90).contains(&policy.retirement_age_years),
             policy.annual_births_per_million_fertile_women <= 1_000_000,
             (270..=3650).contains(&policy.birth_spacing_days),
@@ -307,7 +351,7 @@ impl DemographicPolicy {
         let years = age_days / DAYS_PER_YEAR;
         match years {
             0 => 0,
-            age if age < self.minimum_work_age_years => 1,
+            age if age < ADOLESCENCE_YEARS => 1,
             age if age >= self.retirement_age_years => 4,
             1..45 => 2,
             _ => 3,
@@ -401,6 +445,7 @@ pub enum Occupation {
     Unemployed = 3,
     Dependent = 4,
     OtherAdult = 5,
+    MedicalOfficer = 6,
 }
 }
 
@@ -413,6 +458,7 @@ impl Occupation {
             Self::Unemployed => "Unemployed",
             Self::Dependent => "Dependents",
             Self::OtherAdult => "Other adults",
+            Self::MedicalOfficer => "Medical officers",
         }
     }
 }
@@ -435,7 +481,9 @@ pub struct PopulationObservation {
 impl PopulationObservation {
     pub fn unemployment_rate(&self) -> Option<f64> {
         let unemployed = self.occupations[Occupation::Unemployed];
-        let workforce = unemployed + self.occupations[Occupation::WageWorker];
+        let workforce = unemployed
+            + self.occupations[Occupation::WageWorker]
+            + self.occupations[Occupation::MedicalOfficer];
         match workforce {
             0 => None,
             count => Some(100.0 * unemployed as f64 / count as f64),
@@ -444,7 +492,9 @@ impl PopulationObservation {
 
     pub fn for_scenario(state: &State, scenario: &super::Scenario) -> Self {
         match scenario.demographic_records() {
-            super::DemographicRecords::Cohorts => CohortPopulation::observation(state),
+            super::DemographicRecords::Cohorts => {
+                CohortPopulation::observation(state, &scenario.config().demography)
+            }
             super::DemographicRecords::Registry => {
                 Self::individual_observation(state, &scenario.config().demography)
             }
@@ -472,11 +522,15 @@ impl PopulationObservation {
                         let owner = owns_open_firm(state, household);
                         let category = match () {
                             _ if person.age_days
-                                < policy.minimum_work_age_years * DAYS_PER_YEAR
+                                < state.legislation.setting(Statute::ChildLabor)
+                                    * DAYS_PER_YEAR
                                 || person.age_days
                                     >= policy.retirement_age_years * DAYS_PER_YEAR =>
                             {
                                 Occupation::Dependent
+                            }
+                            _ if selected && state.get(Field::MedicalOfficers, household) > 0 => {
+                                Occupation::MedicalOfficer
                             }
                             _ if selected && owner => Occupation::Owner,
                             _ if selected && state.get(Field::LandPlots, household) > 0 => {
@@ -535,7 +589,7 @@ impl PersonRegistry {
                     .is_some_and(|kind| kind.is_household())
                 && person.age_days <= 150 * DAYS_PER_YEAR
                 && person.fatigue <= 1000
-                && person.work_minutes <= 1440
+                && person.work_minutes <= MAXIMUM_WORKDAY
                 && person.famine_exposure <= 365_000
                 && person.cold_exposure <= 365_000
                 && person
@@ -607,8 +661,10 @@ impl CohortPopulation {
         .context("cohort births, deaths and living population do not balance")
     }
 
-    fn observation(state: &State) -> PopulationObservation {
+    fn observation(state: &State, policy: &DemographicPolicy) -> PopulationObservation {
         use super::Field::*;
+        let working_age = state.legislation.setting(Statute::ChildLabor) * DAYS_PER_YEAR;
+        let retirement = policy.retirement_age_years * DAYS_PER_YEAR;
         let mut total = PopulationObservation::default();
         for (row, _) in state
             .actors
@@ -618,8 +674,10 @@ impl CohortPopulation {
         {
             let value = |field| state.get(field, row);
             let living = value(LivingMembers);
-            let adults = value(YoungAdults) + value(OlderAdults);
-            let dependents = living - adults;
+            let workforce = CohortWorkforce::of(state, row, working_age, retirement).total();
+            let officers = value(MedicalOfficers).min(workforce);
+            let adults = workforce - officers;
+            let dependents = living - workforce;
             let owner = u64::from(adults > 0 && owns_open_firm(state, row));
             let farmers = match value(LandPlots) {
                 0 => 0,
@@ -632,6 +690,7 @@ impl CohortPopulation {
                 (Occupation::Owner, owner),
                 (Occupation::Unemployed, adults - owner - farmers - paid),
                 (Occupation::Dependent, dependents),
+                (Occupation::MedicalOfficer, officers),
             ]
             .into_iter()
             .for_each(|(occupation, count)| total.occupations[occupation] += count);
@@ -641,7 +700,8 @@ impl CohortPopulation {
             DeathCause::ALL
                 .into_iter()
                 .for_each(|cause| total.deaths[cause] += value(cause.field()));
-            total.work_minutes += value(Hours) + value(HomeMinutes) + value(CartageMinutes);
+            total.work_minutes +=
+                value(Hours) + value(MedicalMinutes) + value(HomeMinutes) + value(CartageMinutes);
             total.famine_exposure += living * value(CohortFamineExposure);
             total.cold_exposure += living * value(CohortColdExposure);
         }

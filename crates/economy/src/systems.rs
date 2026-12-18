@@ -332,6 +332,7 @@ fn apply_feedback(books: Books, control: Control, members: Members) {
     reads(
         Actor::first_input,
         Actor::first_input_ticks,
+        Actor::opening_minutes,
         Actor::second_input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
@@ -339,7 +340,7 @@ fn apply_feedback(books: Books, control: Control, members: Members) {
         Actor::wage
     ),
     writes(
-        Actor::crew_shifts,
+        Actor::batch_work,
         Actor::cash,
         Actor::escrow,
         Actor::goods_used,
@@ -392,13 +393,14 @@ fn post_actor(
     reads(
         Actor::first_input,
         Actor::first_input_ticks,
+        Actor::opening_minutes,
         Actor::second_input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
         Actor::second_input
     ),
     writes(
-        Actor::crew_shifts,
+        Actor::batch_work,
         Actor::cash,
         Actor::due,
         Actor::employed,
@@ -437,13 +439,14 @@ fn check_actor_orders(
     reads(
         Actor::first_input,
         Actor::first_input_ticks,
+        Actor::opening_minutes,
         Actor::second_input_ticks,
         Actor::labor_minutes,
         Actor::output_ticks,
         Actor::second_input
     ),
     writes(
-        Actor::crew_shifts,
+        Actor::batch_work,
         Actor::cash,
         Actor::due,
         Actor::employed,

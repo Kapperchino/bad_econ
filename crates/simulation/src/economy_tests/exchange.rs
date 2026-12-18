@@ -353,6 +353,7 @@ pub(crate) mod tests {
     #[access(reads(
         Actor::basic_labor_minutes,
         Actor::basic_output_ticks,
+        Actor::opening_minutes,
         Actor::retail_open,
         Actor::sales,
         Firm::brokerage

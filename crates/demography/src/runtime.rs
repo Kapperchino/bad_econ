@@ -31,7 +31,12 @@ impl DemographyRuntime {
             .collect::<HashMap<_, _>>();
         let people = EncodedPeople::new(state, &rows)?;
         let policy = Policy::new(device, &scenario.config().demography);
-        WorkerSelection::assign(state, &rows, &people, &policy.parameters);
+        WorkerSelection::assign(
+            state,
+            &rows,
+            &people,
+            &policy.parameters.enacting(&state.legislation),
+        );
         people.restore_order(state, &rows);
         let ranges = HouseholdRange::occupied(&people.records, state.actors.len());
         Ok(Self {
@@ -73,12 +78,12 @@ impl DemographyRuntime {
         }
     }
 
-    fn registry(&self) -> HouseholdRegistryLaunch {
+    fn registry(&self, legislation: &Legislation) -> HouseholdRegistryLaunch {
         *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
         HouseholdRegistryLaunch {
             people: People::launch(&self.people),
             ranges: RangeTable::launch(&self.ranges),
-            policy: PolicyTables::launch(&self.policy),
+            policy: PolicyTables::launch(&self.policy, legislation),
             births: self.births.buffer_arg(),
             model: self.model,
         }
@@ -102,7 +107,12 @@ impl DemographyRuntime {
 
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .resource::<HouseholdRegistry>(|context: &mut C| Ok(context.turn().runtime.registry()))
+            .resource::<HouseholdRegistry>(|context: &mut C| {
+                let turn = context.turn();
+                Ok(turn
+                    .runtime
+                    .registry(&turn.world.economy.config.legislation))
+            })
             .resource::<Samples>(|context: &mut C| {
                 let turn = context.turn();
                 let day = turn.world.clock.kernel_day()?;
@@ -161,7 +171,10 @@ impl DemographyRuntime {
 
     pub fn observation_totals(&self, host: &EconomyHost<'_>) -> Result<CubeTensor> {
         match self.model {
-            PopulationModel::Cohorts => cohorts::totals(host),
+            PopulationModel::Cohorts => cohorts::totals(
+                host,
+                self.policy.parameters.enacting(&host.config().legislation),
+            ),
             PopulationModel::Individuals => self.individual_totals(host),
         }
     }
@@ -178,7 +191,11 @@ impl DemographyRuntime {
             |_| PopulationInputLaunch {
                 people: People::launch(&self.people),
                 partials: buffer.buffer_arg(),
-                parameters: self.policy.parameters.launch(),
+                parameters: self
+                    .policy
+                    .parameters
+                    .enacting(&host.config().legislation)
+                    .launch(),
                 count: self.count as u32,
                 lanes,
             },
@@ -239,7 +256,11 @@ impl DemographyRuntime {
                     ranges: RangeTable::launch(&self.ranges),
                     previous_people: People::launch(&previous.people),
                     previous_ranges: RangeTable::launch(&previous.ranges),
-                    parameters: self.policy.parameters.launch(),
+                    parameters: self
+                        .policy
+                        .parameters
+                        .enacting(&host.config().legislation)
+                        .launch(),
                     remapping,
                 },
             );

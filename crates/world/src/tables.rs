@@ -99,7 +99,7 @@ pub struct Actor {
     second_input: Ticks,
     batch_crew: Ticks,
     active_method: Ticks,
-    crew_shifts: Ticks,
+    batch_work: Ticks,
     food_need: Ticks,
     food_fraction: Ticks,
     living_members: Ticks,
@@ -245,6 +245,22 @@ pub struct Actor {
     foreign_price: Ticks,
     poor_rate: Ticks,
     poor_relief: Ticks,
+    #[policy(Conserved<Cash>)]
+    public_funds: Ticks,
+    public_revenue: Ticks,
+    #[policy(Reset<Daily>)]
+    medical_care: Ticks,
+    medical_officers: Ticks,
+    #[policy(Reset<Daily>)]
+    medical_minutes: Ticks,
+    #[policy(Reset<Daily>)]
+    public_pay: Ticks,
+    public_wages: Ticks,
+    #[policy(Reset<Daily>)]
+    public_claims: Ticks,
+    #[policy(Reset<Daily>)]
+    batches_finished: Ticks,
+    opening_minutes: Ticks,
     goods_used: Indexed<EachGood, Ticks>,
     #[underflow(TransitUnderflow)]
     goods_transit: Indexed<EachGood, Ticks>,
@@ -373,7 +389,7 @@ mod tests {
         Firm::schema().layout(&extents(layout.ring(), layout.fields()))
     }
 
-    const FIELDS: [Field; 197] = [
+    const FIELDS: [Field; 207] = [
         Field::Cash,
         Field::Grain,
         Field::Flour,
@@ -432,7 +448,7 @@ mod tests {
         Field::SecondInput,
         Field::BatchCrew,
         Field::ActiveMethod,
-        Field::CrewShifts,
+        Field::BatchWork,
         Field::FoodNeed,
         Field::FoodFraction,
         Field::LivingMembers,
@@ -571,6 +587,16 @@ mod tests {
         Field::ForeignPrice,
         Field::PoorRate,
         Field::PoorRelief,
+        Field::PublicFunds,
+        Field::PublicRevenue,
+        Field::MedicalCare,
+        Field::MedicalOfficers,
+        Field::MedicalMinutes,
+        Field::PublicPay,
+        Field::PublicWages,
+        Field::PublicClaims,
+        Field::BatchesFinished,
+        Field::OpeningMinutes,
     ];
 
     fn snake(field: Field) -> String {

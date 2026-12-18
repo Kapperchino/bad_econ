@@ -11,7 +11,7 @@ use bad_econ_compute::{
     system::{AsBufferArg, Members},
 };
 use bad_econ_core::system::Resource;
-use bad_econ_domain::{Field, Good};
+use bad_econ_domain::{Field, Good, Legislation};
 use bad_econ_world::state::{ActorTable, Ledger};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -203,9 +203,9 @@ pub(super) struct PolicyTables {
 }
 
 impl PolicyTables {
-    pub fn launch(policy: &Policy) -> PolicyTablesLaunch {
+    pub fn launch(policy: &Policy, legislation: &Legislation) -> PolicyTablesLaunch {
         PolicyTablesLaunch {
-            parameters: policy.parameters.launch(),
+            parameters: policy.parameters.enacting(legislation).launch(),
             food: policy.food.buffer_arg(),
             background: policy.background.buffer_arg(),
             occupational: policy.occupational.buffer_arg(),
@@ -259,6 +259,11 @@ impl PolicyTables {
             self.occupational.get(comptime!(good.index() as u32)),
             self.parameters.reference_minutes,
         )
+    }
+
+    pub fn medical_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
+        OccupationalExposure::unprotected(minutes, fatigue)
+            .risk(self.parameters.medical, self.parameters.reference_minutes)
     }
 
     pub fn household_risk(&self, minutes: u32, fatigue: u32) -> Ticks {

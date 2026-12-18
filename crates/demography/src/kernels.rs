@@ -2,12 +2,14 @@ use super::tables::*;
 use super::{LIVING, NO_WORKER, PersonLayout as P, PopulationModel};
 use bad_econ_agents::{
     households::{
-        DAY_MINUTES, NORMAL_WORK_MINUTES,
+        NORMAL_WORK_MINUTES, daily_capacity,
         food::{BreadDemand, HomeKitchen},
         freezing_need,
         home_production::wages_earned,
+        working_capacity,
     },
     property::rent,
+    public::medicine::{officers_in_post, practice_day},
 };
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::{
@@ -21,13 +23,11 @@ use bad_econ_domain::{
     Economy, Field, Good, HousingState,
     codes::word_codes,
     demography::{DAYS_PER_YEAR, DeathCause, PROBABILITY_SCALE},
+    legislation::{CARE_MINUTES_PER_HEAD, HEALTH_MORTALITY_EFFECT},
 };
 use bad_econ_world::state::*;
 use bad_econ_world::{
-    configuration::{EconomyConfig, HouseholdMembers},
-    field::LedgerField,
-    host::Books,
-    policy::POLICY_SCALE,
+    configuration::HouseholdMembers, field::LedgerField, host::Books, policy::POLICY_SCALE,
 };
 use cubecl::prelude::*;
 
@@ -73,14 +73,6 @@ fn band(age: u32) -> u32 {
         result = code_word::<AgeBand>(AgeBand::Infant);
     }
     result
-}
-
-#[cube]
-fn daily_capacity(config: &EconomyConfig, fatigue: u32) -> u32 {
-    min(
-        config.work_cap * (POLICY_SCALE - fatigue) / POLICY_SCALE,
-        DAY_MINUTES - config.reserved_minutes,
-    )
 }
 
 #[cube]
@@ -237,6 +229,24 @@ impl OccupationalExposure {
 }
 
 #[cube]
+pub(super) fn medical_care(ledger: &Ledger<'_>, household: u32) -> u32 {
+    let full = times32(
+        CARE_MINUTES_PER_HEAD,
+        max(ledger.number(Field::LivingMembers, household), 1),
+    );
+    let cover = minimum(
+        bounded_product_ratio(
+            ledger.value(Field::MedicalCare, household),
+            ticks(POLICY_SCALE, 0),
+            full,
+        ),
+        ticks(POLICY_SCALE, 0),
+    )
+    .extract(LOW_WORD);
+    POLICY_SCALE - HEALTH_MORTALITY_EFFECT * cover / POLICY_SCALE
+}
+
+#[cube]
 pub(super) fn famine_exposure(prior: u32, deficit: u32, recovery: u32) -> u32 {
     let reduction = recovery * (POLICY_SCALE - deficit) / POLICY_SCALE;
     min(max(prior + deficit, reduction) - reduction, 365_000)
@@ -314,12 +324,14 @@ impl MortalityRisks {
 #[derive(CubeType)]
 struct HouseholdProfile {
     living: u32,
+    pensioners: u32,
     demand: u64,
     worker: u32,
     available: u32,
     workers: u32,
     shortest_day: u32,
     household_time: u32,
+    household_work: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -392,12 +404,14 @@ impl<'a> HouseholdDay<'a> {
         let config = self.ledger.config;
         let mut profile = HouseholdProfile {
             living: 0,
+            pensioners: 0,
             demand: 0,
             worker: NO_WORKER,
             available: 0,
             workers: 0,
             shortest_day: config.work_cap,
             household_time: 0,
+            household_work: 0,
         };
         if comptime!(model == PopulationModel::Cohorts) {
             profile.living = self.number(Field::LivingMembers);
@@ -408,9 +422,15 @@ impl<'a> HouseholdDay<'a> {
                 )) * u64::cast_from(self.policy.food(band));
             }
             profile.demand *= u64::cast_from(config.household_need);
-            profile.workers = self.number(Field::YoungAdults) + self.number(Field::OlderAdults);
+            profile.workers = super::cohorts::CohortWorkforce::of(
+                &self.ledger,
+                self.household,
+                &self.policy.parameters,
+            )
+            .total();
             profile.shortest_day = daily_capacity(config, self.number(Field::Fatigue));
             profile.household_time = profile.workers * profile.shortest_day;
+            profile.household_work = profile.workers * working_capacity(profile.shortest_day);
             profile.worker = select(profile.workers > 0, self.household, NO_WORKER);
             profile.workers = select(profile.shortest_day > 0, profile.workers, 0);
         }
@@ -425,11 +445,13 @@ impl<'a> HouseholdDay<'a> {
             if person.number(P::CAUSE) == LIVING {
                 let age = person.number(P::AGE);
                 profile.living += 1;
+                profile.pensioners += u32::cast_from(age >= self.policy.parameters.retirement_age);
                 profile.demand +=
                     u64::cast_from(self.policy.food(band(age)) * config.household_need);
                 let eligible = self.policy.parameters.is_working_age(age);
                 let capacity = daily_capacity(config, person.number(P::FATIGUE));
                 profile.household_time += select(eligible, capacity, 0);
+                profile.household_work += select(eligible, working_capacity(capacity), 0);
                 if eligible && capacity > 0 {
                     profile.workers += 1;
                     profile.shortest_day = min(profile.shortest_day, capacity);
@@ -455,12 +477,26 @@ impl<'a> HouseholdDay<'a> {
         );
         self.set_number(Field::HeatingServed, 0);
         self.set_number(Field::Worker, profile.worker);
-        let mut available = profile.available;
+        if comptime!(model == PopulationModel::Individuals) {
+            self.set_number(Field::Seniors, profile.pensioners);
+        }
+        let mut workers = u32::cast_from(profile.available > 0);
+        let mut capacity = profile.available;
         if comptime!(config.household_members == HouseholdMembers::Multiple) {
-            available = profile.shortest_day * profile.workers;
-            self.set_number(Field::EligibleWorkers, profile.workers);
+            workers = profile.workers;
+            capacity = profile.shortest_day;
+        }
+        let officers = officers_in_post(&self.ledger, self.household, workers);
+        let practice = practice_day(config, capacity);
+        let duty = officers * practice;
+        let work = working_capacity(capacity);
+        let available = capacity * (workers - officers);
+        self.set_number(Field::MedicalOfficers, officers);
+        if comptime!(config.household_members == HouseholdMembers::Multiple) {
+            self.set_number(Field::EligibleWorkers, workers - officers);
         }
         let moving = self.number(Field::MoveDue) > 0;
+        self.set_number(Field::MedicalMinutes, select(moving, 0, duty));
         self.set_number(
             Field::HouseholdBudget,
             select(moving, 0, profile.household_time),
@@ -468,7 +504,11 @@ impl<'a> HouseholdDay<'a> {
         self.set_number(Field::Time, select(moving, 0, available));
         self.set_number(
             Field::HomeTime,
-            select(moving, 0, profile.household_time - available),
+            select(
+                moving,
+                0,
+                profile.household_work - work * workers + officers * (work - practice),
+            ),
         );
         self.plan_nutrition(profile.living, profile.demand.div_ceil(WIDE_SCALE) as u32);
         let gross = self.value(Field::GrossIncome);
@@ -485,6 +525,7 @@ impl<'a> HouseholdDay<'a> {
         let config = self.ledger.config;
         let profile = self.profile(LaborRecords::Kept, model);
         let work = self.number(Field::Hours)
+            + self.number(Field::MedicalMinutes)
             + self.number(Field::CartageMinutes)
             + self.number(Field::HomeMinutes);
         let additional = u64::cast_from(work)
@@ -557,6 +598,9 @@ impl<'a> HouseholdDay<'a> {
         let selected = self.number(Field::Worker);
         let employer = self.number(Field::Employer);
         let minutes = self.number(Field::Hours);
+        let practice = self.number(Field::MedicalMinutes);
+        let research = self.number(Field::ResearchMinutes);
+        let mut officers = self.number(Field::MedicalOfficers);
         let home = self.number(Field::HomeMinutes);
         let mut home_remaining = home;
         let mut cartage_remaining = self.number(Field::CartageMinutes);
@@ -579,14 +623,13 @@ impl<'a> HouseholdDay<'a> {
                     work = select(hired, shift, 0);
                     paid_workers -= u32::cast_from(hired);
                 }
-                let home_work =
-                    select(eligible, min(home_remaining, max(capacity, work) - work), 0);
+                let medical = select(index == selected, practice, 0);
+                let duties = work + medical;
+                let busy = duties + select(index == selected, research, 0);
+                let spare = max(working_capacity(capacity), busy) - busy;
+                let home_work = select(eligible, min(home_remaining, spare), 0);
                 home_remaining -= home_work;
-                let cartage = select(
-                    eligible,
-                    min(cartage_remaining, max(capacity, work) - work - home_work),
-                    0,
-                );
+                let cartage = select(eligible, min(cartage_remaining, spare - home_work), 0);
                 cartage_remaining -= cartage;
                 let prior = person.number(P::EXPOSURE);
                 let exposure = famine_exposure(prior, deficit, self.policy.parameters.recovery);
@@ -600,8 +643,13 @@ impl<'a> HouseholdDay<'a> {
                 );
                 person.set_number(P::SEX_AND_COLD_EXPOSURE, sex | (cold_exposure << 1));
                 person.set_number(P::EMPLOYER, select(work > 0, employer, 0));
-                person.set_number(P::WORK, work + home_work + cartage);
-                let background = rate(self.policy.background(group));
+                person.set_number(P::WORK, duties + home_work + cartage);
+                let background = ratio_fixed(
+                    rate(self.policy.background(group)),
+                    medical_care(&self.ledger, self.household),
+                    POLICY_SCALE,
+                )
+                .value;
                 let mut occupational = zero();
                 if employer > 0 && work > 0 {
                     occupational = self.policy.workplace_risk(
@@ -611,6 +659,10 @@ impl<'a> HouseholdDay<'a> {
                         work,
                         person.number(P::FATIGUE),
                     );
+                }
+                if medical > 0 {
+                    let medical_risk = self.policy.medical_risk(medical, person.number(P::FATIGUE));
+                    occupational = plus(occupational, medical_risk).value;
                 }
                 if home_work > 0 {
                     let household_risk = self
@@ -644,6 +696,7 @@ impl<'a> HouseholdDay<'a> {
                 }
                 .cause(draw);
                 person.set_number(P::CAUSE, cause);
+                officers = select(index == selected && cause > 0, 0, officers);
                 living -= u32::cast_from(cause > 0);
                 if comptime!(config.household_members == HouseholdMembers::Multiple)
                     && eligible
@@ -697,6 +750,7 @@ impl<'a> HouseholdDay<'a> {
         if comptime!(config.household_members == HouseholdMembers::Multiple) {
             self.set(Field::CohortDelegate, delegate);
         }
+        self.set_number(Field::MedicalOfficers, officers);
         self.set_number(Field::LivingMembers, living);
     }
 }

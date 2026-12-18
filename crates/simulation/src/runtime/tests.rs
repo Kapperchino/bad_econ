@@ -36,6 +36,24 @@ fn property_allocation_fault_restores_the_audited_gpu_state() -> Result<()> {
 }
 
 #[test]
+fn a_faulted_day_keeps_the_old_law_in_force_and_the_bill_pending_on_gpu() -> Result<()> {
+    let config = serde_json::from_str(include_str!("../../../../scenarios/property.json"))?;
+    let scenario = Scenario::new(config)?;
+    let mut initial = scenario.initial()?;
+    initial.set(Field::DisplacedPlots, 1, u64::MAX);
+    let mut simulation = Simulation::from_state(scenario, initial, device(64)?)?;
+    let law = simulation.legislation();
+    let bill = law.enact(Statute::WorkdayLimit, 360)?;
+    simulation.command(crate::runtime::SimulationCommand::Enact(bill))?;
+    let before = simulation.download()?;
+    assert_eq!((before.legislation, before.bill), (law, Some(bill)));
+    assert!(simulation.advance().is_err());
+    assert_eq!(simulation.download()?, before);
+    assert_eq!(simulation.legislation(), bill);
+    Ok(())
+}
+
+#[test]
 fn finance_refuses_days_past_the_kernel_day_range_on_gpu() -> Result<()> {
     let mut config = Scenario::baseline(3, 42, Experiment::Baseline)?
         .config()

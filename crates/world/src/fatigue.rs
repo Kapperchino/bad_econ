@@ -3,7 +3,7 @@ use crate::policy::POLICY_SCALE;
 use bad_econ_domain::ScenarioConfig;
 use cubecl::prelude::*;
 
-pub const DAY_MINUTES: u32 = 1440;
+pub use bad_econ_domain::shifts::{DAY_MINUTES, MAXIMUM_WORKDAY};
 
 pub const NORMAL_WORK_MINUTES: u32 = 480;
 

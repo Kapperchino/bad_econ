@@ -1,7 +1,6 @@
 pub mod food;
 pub mod heating;
 pub mod home_production;
-pub mod relief;
 
 pub use bad_econ_world::fatigue::*;
 pub use heating::{HeatingDemand, freezing_need};
@@ -27,6 +26,44 @@ pub fn consumers(ledger: &Ledger<'_>, actor: u32) -> u32 {
     match comptime!(config.household_members) {
         HouseholdMembers::Multiple => ledger.number(Field::LivingMembers, actor),
         HouseholdMembers::Single => u32::new(1),
+    }
+}
+
+#[cube]
+pub fn daily_capacity(config: &EconomyConfig, fatigue: u32) -> u32 {
+    min(
+        config.work_cap * (POLICY_SCALE - fatigue) / POLICY_SCALE,
+        DAY_MINUTES - config.reserved_minutes,
+    )
+}
+
+#[cube]
+pub fn working_capacity(capacity: u32) -> u32 {
+    min(capacity, MAXIMUM_WORKDAY)
+}
+
+#[derive(CubeType)]
+pub struct WorkerDay {
+    pub capacity: u32,
+    pub shift: u32,
+    pub commute: u32,
+}
+
+#[cube]
+impl WorkerDay {
+    pub fn duration(&self) -> u32 {
+        self.shift + self.commute
+    }
+
+    fn spare(&self) -> u32 {
+        min(
+            self.capacity - min(self.capacity, self.duration()),
+            MAXIMUM_WORKDAY - min(MAXIMUM_WORKDAY, self.shift),
+        )
+    }
+
+    pub fn left_for(&self, hired: u32, idle: u32) -> u32 {
+        hired * self.spare() + idle * working_capacity(self.capacity)
     }
 }
 

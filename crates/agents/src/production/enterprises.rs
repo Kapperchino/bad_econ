@@ -1,6 +1,16 @@
 use crate::columns::{INPUT_SLOTS, input_cost_field, input_good_field, input_ticks_field};
 use crate::*;
+use bad_econ_domain::{codes::word_codes, legislation::VOLUNTARY_SAFETY};
 pub use bad_econ_world::firms::expands;
+
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum SafetyDuty {
+        Met = 0,
+        Voluntary = 1,
+        Mandated = 2,
+    }
+}
 
 #[derive(CubeType)]
 struct Expansion {
@@ -212,9 +222,27 @@ impl FirmPolicy {
         let safety = ledger.number(Field::SafetyProvision, firm);
         let spare = ledger.value(Field::Tools, firm);
         let funded = !lt(ledger.value(Field::Cash, firm), ticks(5000, 0));
-        if safety == 0 && !equal(spare, zero()) && funded {
+        let mandate = ledger.config.statutes.setting(Statute::LaborProtection);
+        let duty = Code::<SafetyDuty>::select(
+            safety < mandate,
+            Code::<SafetyDuty>::of(SafetyDuty::Mandated),
+            Code::<SafetyDuty>::select(
+                safety == 0 && funded,
+                Code::<SafetyDuty>::of(SafetyDuty::Voluntary),
+                Code::<SafetyDuty>::of(SafetyDuty::Met),
+            ),
+        );
+        if duty.is_not(SafetyDuty::Met) && !equal(spare, zero()) {
             ledger.use_input(control, good_word(Good::Tools), firm, spare, ticks(1, 0));
-            ledger.set_number(Field::SafetyProvision, firm, 750);
+            ledger.set_number(
+                Field::SafetyProvision,
+                firm,
+                select(
+                    duty.is(SafetyDuty::Mandated),
+                    max(mandate, VOLUNTARY_SAFETY),
+                    VOLUNTARY_SAFETY,
+                ),
+            );
         }
     }
 
@@ -231,7 +259,7 @@ impl FirmPolicy {
         let cash = economy.ledger.value(Field::Cash, firm);
         let payroll = times32(
             economy.ledger.number(Field::Wage, firm),
-            economy.ledger.number(Field::LaborMinutes, firm),
+            crate::firms::shift_minutes(&economy.ledger, firm),
         );
         let good = economy.actors.kind(firm).bits();
         let crop = farming::FarmSite::new(firm, good).is_farm(&economy.ledger);

@@ -221,8 +221,10 @@ fn work_target(
         rent,
     )
     .value;
-    let nearby = employer > 0
+    let posted = economy.ledger.number(Field::MedicalOfficers, household) > 0;
+    let commutes = employer > 0
         && economy.actors.distance(household, assigned_row(employer)) <= config.commute_speed;
+    let nearby = posted || commutes;
     let scheduled = (day + household).is_multiple_of(REVIEW_DAYS);
     let plots = economy.ledger.number(Field::LandPlots, household);
     let cultivation = CheckedTicks::ceiling_ratio(
@@ -285,7 +287,7 @@ fn work_target(
         };
         let paid = times32(
             economy.ledger.number(Field::Wage, firm),
-            economy.ledger.number(Field::LaborMinutes, firm) * shifts,
+            firms::shift_minutes(&economy.ledger, firm) * shifts,
         );
         let trip = economy.actors.distance(household, firm);
         let hiring = select(

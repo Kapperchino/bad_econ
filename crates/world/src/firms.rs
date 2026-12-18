@@ -1,4 +1,6 @@
 use crate::configuration::HomeProduction;
+use crate::fatigue::DAY_MINUTES;
+use crate::legislation::workday_limit;
 use crate::service::{Service, going_price};
 use crate::*;
 use bad_econ_domain::RetailAccount;
@@ -142,9 +144,179 @@ pub fn batch_payroll(ledger: &Ledger<'_>, firm: u32) -> Ticks {
     times32(ledger.number(Field::Wage, firm), batch_labor(ledger, firm))
 }
 
+#[derive(CubeType)]
+pub struct BusinessDay {
+    open: u32,
+    limit: u32,
+}
+
+#[cube]
+impl BusinessDay {
+    pub fn new(open: u32, customary: u32, limit: u32) -> Self {
+        BusinessDay {
+            open: max(open, customary),
+            limit,
+        }
+    }
+
+    pub fn turns(&self, shift: u32) -> u32 {
+        max((2 * self.open + shift) / max(2 * shift, 1), 1)
+    }
+
+    pub fn shift(&self, labor: u32) -> u32 {
+        select(
+            labor > self.limit,
+            min(self.limit, self.open / self.turns(self.limit)),
+            labor,
+        )
+    }
+}
+
+#[derive(CubeType)]
+pub struct Workday {
+    labor: u32,
+    crew: u32,
+    turns: u32,
+    customary_turns: u32,
+    pub shift: u32,
+}
+
+#[cube]
+impl Workday {
+    pub fn within(limit: u32, open: u32, labor: u32, crew: u32) -> Self {
+        let day = BusinessDay::new(open, labor, limit);
+        let shift = day.shift(labor);
+        Workday {
+            labor,
+            crew,
+            turns: day.turns(shift),
+            customary_turns: day.turns(labor),
+            shift,
+        }
+    }
+
+    pub fn of(ledger: &Ledger<'_>, firm: u32) -> Self {
+        Workday::within(
+            workday_limit(ledger.config),
+            ledger.number(Field::OpeningMinutes, firm),
+            ledger.number(Field::LaborMinutes, firm),
+            batch_crew(ledger, firm),
+        )
+    }
+
+    pub fn roster(&self, positions: u32) -> u32 {
+        positions * self.turns / self.customary_turns
+    }
+
+    pub fn positions_for(&self, workers: Ticks) -> Ticks {
+        CheckedTicks::ceiling_ratio(workers, self.customary_turns, self.turns).value
+    }
+
+    pub fn shortened(&self) -> bool {
+        self.shift < self.labor
+    }
+
+    pub fn batch(&self) -> u32 {
+        self.labor * self.crew
+    }
+
+    fn worked(&self, workers: u32) -> u64 {
+        u64::cast_from(workers) * u64::cast_from(self.shift)
+    }
+
+    fn crewed(&self, workers: u32) -> u32 {
+        select(self.shortened(), workers, workers - workers % self.crew)
+    }
+
+    pub fn staff(&self, batches: Ticks, banked: Ticks) -> Ticks {
+        let work = positive(
+            times32(batches.extract(LOW_WORD), max(self.batch(), 1)),
+            banked,
+        );
+        CheckedTicks::ceiling_ratio(work, 1, max(self.shift, 1)).value
+    }
+
+    pub fn shifts(&self, batches: Ticks, banked: Ticks, workers: u32) -> Ticks {
+        let batch = max(self.batch(), 1);
+        let crewed = self.crewed(workers);
+        let reachable = (native(banked) + self.worked(crewed)).div_ceil(u64::cast_from(batch));
+        let target = minimum(
+            batches,
+            select(
+                self.shortened(),
+                wide(reachable),
+                ticks(crewed / self.crew, 0),
+            ),
+        );
+        minimum(self.staff(target, banked), ticks(crewed, 0))
+    }
+
+    pub fn workers_for(&self, days: Ticks) -> Ticks {
+        select(
+            self.shortened(),
+            CheckedTicks::ceiling_ratio(days, self.labor, max(self.shift, 1)).value,
+            days,
+        )
+    }
+
+    pub fn packets(&self, workers: u32, finished: u32) -> u32 {
+        select(self.shortened(), finished * self.crew, workers)
+    }
+
+    pub fn carried(&self, rest: Ticks) -> Ticks {
+        let batch = max(self.batch(), 1);
+        select(
+            lt(rest, ticks(batch, 0)),
+            rest,
+            ticks(batch - max(self.shift, 1), 0),
+        )
+    }
+
+    pub fn days_of(&self, workers: Ticks) -> Ticks {
+        select(
+            self.shortened(),
+            ratio(workers, self.shift, max(self.labor, 1)).value,
+            workers,
+        )
+    }
+
+    pub fn shifts_within(&self, days: Ticks) -> Ticks {
+        select(
+            self.shortened(),
+            ratio(days, self.labor, max(self.shift, 1)).value,
+            days,
+        )
+    }
+}
+
+#[cube]
+fn wide(value: u64) -> Ticks {
+    ticks(u32::cast_from(value), u32::cast_from(value >> 32))
+}
+
+#[cube]
+pub fn shift_minutes(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    let labor = ledger.number(Field::LaborMinutes, firm);
+    BusinessDay::new(
+        ledger.number(Field::OpeningMinutes, firm),
+        labor,
+        workday_limit(ledger.config),
+    )
+    .shift(labor)
+}
+
 #[cube]
 pub fn batches_staffed(economy: &EconomyView<'_>, firm: u32) -> u32 {
-    staffing(economy, firm) / batch_crew(&economy.ledger, firm)
+    let ledger = &economy.ledger;
+    let relieved = ceildiv(
+        economy.actors.capacity(firm) * HandlingBatch::of(ledger, firm).daily,
+        max(ledger.number(Field::OutputTicks, firm), 1),
+    );
+    select(
+        merchant(ledger, firm) && HandlingBatch::of(ledger, firm).relieved(),
+        relieved,
+        staffing(economy, firm) / batch_crew(ledger, firm),
+    )
 }
 
 #[cube]
@@ -179,6 +351,7 @@ pub fn staffing(economy: &EconomyView<'_>, firm: u32) -> u32 {
 pub struct ShiftBudget {
     pub cash: Ticks,
     pub pay: u32,
+    pub customary: u32,
 }
 
 #[cube]
@@ -193,10 +366,60 @@ impl ShiftBudget {
             WageSetting::Bargained => legal_grid_rate(config),
             WageSetting::Posted => ledger.number(Field::Wage, firm),
         };
+        ShiftBudget::at(ledger, firm, cash, wage)
+    }
+
+    pub fn at(ledger: &Ledger<'_>, firm: u32, cash: Ticks, wage: u32) -> Self {
         ShiftBudget {
             cash,
-            pay: wage * ledger.number(Field::LaborMinutes, firm),
+            pay: wage * shift_minutes(ledger, firm),
+            customary: wage * ledger.number(Field::LaborMinutes, firm),
         }
+    }
+}
+
+#[derive(CubeType)]
+pub struct HandlingBatch {
+    pub minutes: u32,
+    pub units: u32,
+    pub longest: u32,
+    pub daily: u32,
+    turns: u32,
+}
+
+#[cube]
+impl HandlingBatch {
+    pub fn of(ledger: &Ledger<'_>, firm: u32) -> Self {
+        let config = ledger.config;
+        let customary = max(ledger.number(Field::BasicLaborMinutes, firm), 1);
+        let handled = ledger.number(Field::BasicOutputTicks, firm);
+        let batches = min(config.work_cap, DAY_MINUTES - config.reserved_minutes) / customary;
+        let full = max(batches, 1) * customary;
+        let day = BusinessDay::new(
+            ledger.number(Field::OpeningMinutes, firm),
+            full,
+            workday_limit(config),
+        );
+        let shift = day.shift(full);
+        let minutes = min(customary, shift);
+        let units = select(
+            minutes < customary,
+            max(handled * minutes / customary, 1),
+            handled,
+        );
+        let turns = select(shift < full, day.turns(shift), 1);
+        let longest = max(shift / minutes, 1);
+        HandlingBatch {
+            minutes,
+            units,
+            longest,
+            daily: min(batches * handled, turns * longest * units),
+            turns,
+        }
+    }
+
+    pub fn relieved(&self) -> bool {
+        self.turns > 1
     }
 }
 
@@ -342,15 +565,9 @@ impl PriceQuote {
 
 #[cube]
 pub fn daily_handling_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
-    let ledger = &economy.ledger;
-    let minutes = min(
-        ledger.config.work_cap,
-        1440u32 - ledger.config.reserved_minutes,
-    );
-    let batches = minutes / max(ledger.number(Field::BasicLaborMinutes, firm), 1);
     times32(
-        economy.actors.capacity(firm) * batches,
-        ledger.number(Field::BasicOutputTicks, firm),
+        economy.actors.capacity(firm),
+        HandlingBatch::of(&economy.ledger, firm).daily,
     )
 }
 

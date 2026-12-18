@@ -741,18 +741,19 @@ fn inspection_text(display: &Display) -> String {
                 .map(|i| {
                     let detail = match i.actor.kind {
                         bad_econ_domain::ActorKind::Household => format!(
-                            "{} | members {} | fatigue {} | labor {} min\nEmployer {}{} | days left in term {}\nGross paid {} | tax {} | charges {} | payroll reserve {}\nHeating fuel: wood {} | coal {}\nHeat supplied {} / {} | deficit {}",
+                            "{} | members {} | fatigue {} | labor {} min\nEmployer {}{} | days left in term {}\nMedical officers {} | {} min | paid {} | care received {} min\nGross paid {} | tax {} | charges {} | payroll reserve {}\nHeating fuel: wood {} | coal {}\nHeat supplied {} / {} | deficit {}",
                             i.housing_state.map(|state| format!("{state:?}")).unwrap_or_default(),
                             i.living_members, i.fatigue, i.available_minutes, i.employer,
                             i.contract_employer.filter(|&employer| employer != i.employer)
                                 .map(|employer| format!(" | farm contract {employer}")).unwrap_or_default(),
                             i.job_days_remaining,
+                            i.medical_officers, i.medical_minutes, i.public_pay, i.medical_care,
                             i.gross_income, i.income_tax, i.employee_charges, i.payroll_reserve,
                             i.inventory[Good::Wood], i.inventory[Good::Coal],
                             i.heating_served, i.heating_need, i.heating_need.saturating_sub(i.heating_served)
                         ),
                         bad_econ_domain::ActorKind::Firm(_) => format!(
-                            "{} {:?} | {}\nCondition {} | safety {}\nRent overdue {} days\nCompany {} ({} sites) | owner {}\nOwner stubbornness {}/1000\nWage {} | price {}\nCapacity {} (+{}) | planned {} | open {}\nMethod {} | {} output / {} min",
+                            "{} {:?} | {}\nCondition {} | safety {}\nRent overdue {} days\nCompany {} ({} sites) | owner {}\nOwner stubbornness {}/1000\nWage {} | price {}\nCapacity {} (+{}) | planned {} | open {}\nMethod {} | {} output / {} min\nOpen {} h a day | shift {} min",
                             i.enterprise_state.map(|state| format!("{state:?}")).unwrap_or_default(),
                             i.enterprise_model, i.business_scale.map(|scale| format!("{scale:?}")).unwrap_or_default(),
                             i.equipment_condition, i.safety_provision,
@@ -765,7 +766,7 @@ fn inspection_text(display: &Display) -> String {
                             i.pending_capacity,
                             i.planned_packets,
                             i.open_slots, i.flour_mill.map_or_else(|| format!("{:?}", i.production_method),
-                                |mill| format!("{mill} ({} t/week)", mill.weekly_flour_kg() / 1000)), i.output_ticks, i.labor_minutes
+                                |mill| format!("{mill} ({} t/week)", mill.weekly_flour_kg() / 1000)), i.output_ticks, i.labor_minutes, i.opening_minutes as f64 / 60.0, i.shift_minutes
                         ),
                     };
                     let property = match i.property_region.region() {
