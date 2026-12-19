@@ -1,6 +1,7 @@
 use super::configuration::scalar_launch;
 use crate::flags::{InputMarket, MarketFlag};
 use bad_econ_compute::storage::tiles::Words;
+use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{parallel::ScanMode, storage::rows::word_layout};
 use bad_econ_domain::{Good, Phase};
 use cubecl::prelude::*;
@@ -31,7 +32,7 @@ pub fn clock_word(config: &crate::configuration::EconomyConfig, #[comptime] word
 }
 
 scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy)]
+    #[derive(CubeType, CubeLaunch, FrameArg, Clone, Copy)]
     pub struct EconomyParameters => EconomyParametersLaunch {
         #[cube(comptime)]
         pub clock: MarketClock,

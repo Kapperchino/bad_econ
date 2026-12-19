@@ -1,5 +1,6 @@
 use super::layout::{HIGH_WORD, LOW_WORD};
 use super::words::{Ticks, native, ticks};
+use crate::system::{FrameArg, FrameContents};
 use cubecl::prelude::*;
 use cubecl::tile::procedural::MemoryValues;
 use cubecl::tile::{Dimension, Tile};
@@ -236,6 +237,12 @@ impl LaunchArg for Words {
     fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> WordsExpand {
         let buffer = <Box<[u32]> as LaunchArg>::expand(arg, builder);
         Words::__expand_buffer(&builder.scope, buffer)
+    }
+}
+
+impl FrameArg for Words {
+    fn record(argument: &mut Self::RuntimeArg, contents: &mut FrameContents) {
+        <Box<[u32]> as FrameArg>::record(argument, contents);
     }
 }
 

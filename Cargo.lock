@@ -3601,6 +3601,8 @@ dependencies = [
 [[package]]
 name = "cubecl-core"
 version = "0.12.0-pre.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f516c9263e3c8a762447790d6c660443a75fc46e11925ce9e9dfc57c40726246"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",

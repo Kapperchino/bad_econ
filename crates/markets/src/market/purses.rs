@@ -6,6 +6,7 @@ use super::{
 };
 use crate::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::{configuration::Configuration, *};
+use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::system::{Chain, Instance};
 use bad_econ_compute::{gpu::tensor::word_slice, system::Tiling};
 use bad_econ_core::{
@@ -35,7 +36,7 @@ pub enum PurseRule {
     Shared,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 pub struct Purse {
     #[cube(comptime)]
     rule: PurseRule,
@@ -104,7 +105,7 @@ enum Estimate {
     End = 8,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 pub struct Estimates {
     words: Words,
     buyers: u32,
@@ -421,7 +422,7 @@ fn mask_shop_prices(books: Books, mut input: Config<PriceInput>, members: Member
     );
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct CostInput {
     tables: MarketTables,
     spatial: Words,

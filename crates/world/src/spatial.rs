@@ -2,13 +2,14 @@ use crate::configuration::EconomyConfig;
 use bad_econ_compute::storage::rows::WordWindow;
 use bad_econ_compute::storage::segments::{Member, Segmented};
 use bad_econ_compute::storage::tiles::Words;
+use bad_econ_compute::system::FrameArg;
 use bad_econ_domain::enumerated;
 use bad_econ_domain::{Actor, ActorRows, Position, Scenario, ScenarioConfig, State};
 use cubecl::prelude::*;
 
 pub const QUERY_GRID: u32 = 128;
 
-#[derive(CubeType, CubeLaunch, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(CubeType, CubeLaunch, FrameArg, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpatialGrid {
     pub side: u32,
     pub tile: u32,

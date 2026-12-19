@@ -1,5 +1,6 @@
 use super::{
-    AsBufferArg, Binding, BoundArgument, ConfigId, ProgramBuilder, ProgramHost, Stage, System,
+    AsBufferArg, Binding, BoundArgument, ConfigId, FrameArg, FrameContents, ProgramBuilder,
+    ProgramHost, Stage, System,
     argument::{CompiledArgument, FrameShape},
     program::{Gathering, Linked, Planned, RosterLaunch, Work},
     stage::Seating,
@@ -7,17 +8,18 @@ use super::{
 use crate::storage::layout::WORD_BYTES;
 use cubecl::{
     ir::{
-        AddressType, ElemType, UIntKind,
+        AddressType,
         settings::{ExecutionMode, KernelSettings},
     },
     prelude::*,
-    server::{BufferBinding, KernelResource},
+    server::BufferBinding,
 };
 use std::ops::Range;
 
 struct InstanceArgument {
     config: ConfigId,
     argument: BoundArgument,
+    contents: FrameContents,
 }
 
 #[derive(Default)]
@@ -34,37 +36,32 @@ impl Instance {
         }
     }
 
-    pub fn of<C: LaunchArg>(items: usize, input: C::RuntimeArg) -> Self
+    pub fn of<C: FrameArg>(items: usize, input: C::RuntimeArg) -> Self
     where
         C::RuntimeArg: 'static,
     {
         Self::counting([items]).with::<C>(input)
     }
 
-    pub fn with<C: LaunchArg>(mut self, input: C::RuntimeArg) -> Self
+    pub fn with<C: FrameArg>(mut self, mut input: C::RuntimeArg) -> Self
     where
         C::RuntimeArg: 'static,
     {
+        let mut contents = FrameContents::default();
+        C::record(&mut input, &mut contents);
         self.arguments.push(InstanceArgument {
             config: ConfigId::of::<C>(),
             argument: ConfigId::argument::<C>(input),
+            contents,
         });
         self
     }
 }
 
-#[derive(Clone, Copy)]
-struct ScalarBytes {
-    ty: ElemType,
-    bytes: usize,
-}
-
 struct ProbedArgument {
     config: ConfigId,
     compiled: CompiledArgument,
-    buffers: Vec<BufferBinding>,
-    sizes: Vec<ScalarBytes>,
-    scalars: Vec<u32>,
+    contents: FrameContents,
 }
 
 impl ProbedArgument {
@@ -75,100 +72,80 @@ impl ProbedArgument {
             AddressType::U32,
         ));
         let compiled = instance.argument.register(&mut launcher);
-        let sizes = launcher
-            .scalar_sizes()
-            .into_iter()
-            .map(|(ty, bytes)| ScalarBytes { ty, bytes })
-            .collect::<Vec<_>>();
-        assert!(
-            sizes
-                .iter()
-                .all(|size| size.ty == ElemType::UInt(UIntKind::U32)),
-            "an instanced launch takes only u32 scalars"
-        );
-        let arguments = launcher.into_bindings();
-        let words = sizes.iter().map(|size| size.bytes / WORD_BYTES).sum();
-        let info: &[u32] = bytemuck::cast_slice(&arguments.info.data);
+        launcher.discard();
         Self {
             config: instance.config,
-            scalars: info[..words].to_vec(),
-            buffers: arguments
-                .resources
-                .into_iter()
-                .map(|resource| match resource {
-                    KernelResource::Buffer(binding) => binding,
-                    _ => panic!("an instanced launch binds only plain buffers"),
-                })
-                .collect(),
             compiled,
-            sizes,
+            contents: instance.contents,
         }
     }
 
     fn shares(&self, other: &Self) -> bool {
         self.compiled == other.compiled
             && self
+                .contents
                 .buffers
                 .iter()
-                .zip(&other.buffers)
+                .zip(&other.contents.buffers)
                 .all(|(own, other)| own.memory.id() == other.memory.id())
     }
 
     fn shape(&self, start: usize) -> FrameShape {
         FrameShape {
             start,
-            scalars: self.scalars.len(),
-            buffers: self.buffers.len(),
+            scalars: self.contents.scalars.len(),
+            buffers: self.contents.buffers.len(),
         }
     }
 
     fn row(&self, spans: &[Range<u64>]) -> impl Iterator<Item = u32> {
-        let buffers = self.buffers.iter().zip(spans).flat_map(|(buffer, span)| {
-            let range = buffer.range();
-            [range.start - span.start, range.end - range.start]
-                .map(|bytes| (bytes / WORD_BYTES as u64) as u32)
-        });
-        self.scalars.iter().copied().chain(buffers)
+        let buffers = self
+            .contents
+            .buffers
+            .iter()
+            .zip(spans)
+            .flat_map(|(buffer, span)| {
+                let range = buffer.range();
+                [range.start - span.start, range.end - range.start]
+                    .map(|bytes| (bytes / WORD_BYTES as u64) as u32)
+            });
+        self.contents.scalars.iter().copied().chain(buffers)
     }
 
     fn bound(&self) -> BoundArgument {
         let buffers = self
+            .contents
             .buffers
             .iter()
             .map(|buffer| spanning(buffer, &buffer.range()))
-            .collect::<Vec<_>>();
-        let sizes = self.sizes.clone();
-        let scalars = self.scalars.clone();
-        self.compiled.bound(move |launcher| {
-            buffers
-                .into_iter()
-                .for_each(|buffer| launcher.register_buffer(buffer, WORD_BYTES, 1));
-            let bytes = bytemuck::cast_slice::<u32, u8>(&scalars);
-            sizes.iter().fold(0, |start, size| {
-                let end = start + size.bytes;
-                launcher.register_scalar_raw(&bytes[start..end], size.ty);
-                end
-            });
-        })
+            .collect();
+        let scalars = self.contents.scalars.clone();
+        self.compiled
+            .bound(move |launcher| register(launcher, buffers, scalars))
     }
 
     fn framed(&self, framing: &Framing) -> BoundArgument {
         let buffers = self
+            .contents
             .buffers
             .iter()
             .zip(&framing.spans)
             .map(|(buffer, span)| spanning(buffer, span))
-            .collect::<Vec<_>>();
-        let sizes = self.sizes.clone();
+            .collect();
+        let scalars = vec![0; framing.shape.scalars];
         self.compiled.framed(framing.shape, move |launcher| {
-            buffers
-                .into_iter()
-                .for_each(|buffer| launcher.register_buffer(buffer, WORD_BYTES, 1));
-            sizes.iter().for_each(|size| {
-                launcher.register_scalar_raw(&vec![0; size.bytes], size.ty);
-            });
+            register(launcher, buffers, scalars);
         })
     }
+}
+
+fn register(launcher: &mut KernelLauncher, buffers: Vec<BufferArg>, scalars: Vec<u32>) {
+    buffers
+        .into_iter()
+        .for_each(|buffer| launcher.register_buffer(buffer, WORD_BYTES, 1));
+    scalars
+        .into_iter()
+        .for_each(|scalar| launcher.register_scalar(scalar));
 }
 
 fn spanning(buffer: &BufferBinding, span: &Range<u64>) -> BufferArg {
@@ -234,7 +211,7 @@ impl Batch {
         let span = |argument: usize, buffer: usize| {
             self.instances
                 .iter()
-                .map(|instance| instance.arguments[argument].buffers[buffer].range())
+                .map(|instance| instance.arguments[argument].contents.buffers[buffer].range())
                 .reduce(|span, range| span.start.min(range.start)..span.end.max(range.end))
                 .unwrap_or_default()
         };
@@ -247,7 +224,7 @@ impl Batch {
                 *start = shape.end();
                 Some(Framing {
                     shape,
-                    spans: (0..argument.buffers.len())
+                    spans: (0..argument.contents.buffers.len())
                         .map(|buffer| span(at, buffer))
                         .collect(),
                 })
@@ -391,15 +368,20 @@ mod tests {
         Multiply,
     }
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(CubeType, CubeLaunch, FrameArg)]
+    struct Perks {
+        bonus: u32,
+        shared: Words,
+    }
+
+    #[derive(CubeType, CubeLaunch, FrameArg)]
     struct LotInput {
         prices: Words,
         stock: Box<[u32]>,
-        output: Words,
-        shared: Words,
         rows: u32,
+        perks: Perks,
+        output: Words,
         rate: u32,
-        bonus: u32,
         #[cube(comptime)]
         rule: Rule,
     }
@@ -409,7 +391,8 @@ mod tests {
         let mut input = input.value;
         let row = members.item;
         if row < input.rows {
-            let price = input.prices.get(row) + input.shared.get(row % input.shared.len());
+            let price =
+                input.prices.get(row) + input.perks.shared.get(row % input.perks.shared.len());
             let stock = input.stock[row as usize] + input.stock.len() as u32;
             let priced = match comptime!(input.rule) {
                 Rule::Add => price + input.rate * stock,
@@ -417,7 +400,7 @@ mod tests {
             };
             input
                 .output
-                .set(row, priced + input.bonus * input.prices.len());
+                .set(row, priced + input.perks.bonus * input.prices.len());
         }
     }
 
@@ -433,12 +416,12 @@ mod tests {
             }
             let least = group.minimum(least);
             if group.leader() {
-                input.output.set(id.row, least + input.bonus);
+                input.output.set(id.row, least + input.perks.bonus);
             }
         }
     }
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(CubeType, CubeLaunch, FrameArg)]
     struct TotalInput {
         output: Words,
         totals: Words,
@@ -516,10 +499,12 @@ mod tests {
                 prices: self.prices[lot].buffer_arg(),
                 stock: self.stock[lot].buffer_arg(),
                 output: self.output[lot].buffer_arg(),
-                shared: self.shared.buffer_arg(),
+                perks: PerksLaunch {
+                    bonus: 100 * lot as u32,
+                    shared: self.shared.buffer_arg(),
+                },
                 rows: self.lots[lot] as u32,
                 rate: 3 + lot as u32,
-                bonus: 100 * lot as u32,
                 rule: match lot % 2 {
                     0 => Rule::Add,
                     _ => Rule::Multiply,

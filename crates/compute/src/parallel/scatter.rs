@@ -6,6 +6,7 @@ use super::{
     sort::sort_pairs,
     workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree},
 };
+use crate::system::FrameArg;
 use crate::{
     Device,
     storage::{strip::Strip, tiles::Words},
@@ -189,7 +190,7 @@ impl ScatterGroups {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct ScatterInput {
     words: Words,
     items: u32,
@@ -358,7 +359,7 @@ fn sort_scatter_tiles(input: Config<ScatterInput>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct CombineInput {
     words: Words,
     sums: Words,

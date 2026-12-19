@@ -12,6 +12,7 @@ use super::{
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
 use bad_econ_compute::Device;
+use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::system::{Chain, Instance};
 use bad_econ_compute::{
     gpu::random::mix,
@@ -956,7 +957,7 @@ impl Homes {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct JointInput {
     #[cube(comptime)]
     side: Buyers,
@@ -1041,7 +1042,7 @@ fn list_joint_buyers(mut books: Books, mut input: Config<JointInput>, members: M
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct ShopInput {
     #[cube(comptime)]
     side: Buyers,
@@ -1224,7 +1225,7 @@ pub struct Display {
     pub available: Ticks,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct DisplayInput {
     tables: MarketTables,
     first_seller: u32,
@@ -1287,7 +1288,7 @@ fn arrange_displays(mut books: Books, mut input: Config<DisplayInput>, members: 
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct ShelfWindow {
     #[cube(comptime)]
     side: Buyers,
@@ -1300,7 +1301,7 @@ struct ShelfWindow {
     parameters: EconomyParameters,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct UnmetInput {
     window: ShelfWindow,
     alarm: Box<[u32]>,
@@ -1350,7 +1351,7 @@ fn note_food_access(books: Books, input: Config<AccessInput>, members: Members) 
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct TurnedAwayInput {
     wants: Words,
     claims: u32,

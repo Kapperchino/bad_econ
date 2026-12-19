@@ -2,6 +2,7 @@ use super::rows::{Records, RecordsLaunch, RowCount, RowCountLaunch};
 use crate::stream::{Counts, FieldSpan, Record, StreamStore};
 use crate::system;
 use anyhow::Result;
+use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     Device,
     gpu::device::WordRange,
@@ -33,7 +34,7 @@ pub enum OrderKey {
     },
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct KeySource {
     flags: Words,
     rows: Records,
@@ -50,7 +51,7 @@ struct KeyInput {
     keys: Words,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct KeyedSortInput {
     source: KeySource,
     buffer: Words,
@@ -113,7 +114,7 @@ fn fill_and_sort_keys(input: Config<KeyedSortInput>, members: Members) {
     );
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct GatherInput {
     order: Words,
     source: Records,

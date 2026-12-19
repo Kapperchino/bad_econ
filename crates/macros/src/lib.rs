@@ -1,5 +1,6 @@
 mod columns;
 mod filter;
+mod frame;
 mod record;
 mod system;
 mod table;
@@ -40,4 +41,9 @@ pub fn filter(arguments: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn system(arguments: TokenStream, item: TokenStream) -> TokenStream {
     expanded(system::expand(arguments.into(), item.into()))
+}
+
+#[proc_macro_derive(FrameArg, attributes(cube))]
+pub fn frame_arg(item: TokenStream) -> TokenStream {
+    expanded(frame::expand(item.into()))
 }

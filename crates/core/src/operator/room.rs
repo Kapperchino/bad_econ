@@ -4,6 +4,7 @@ use crate::{
     stream::{FieldSpan, Part, Parts},
     system,
 };
+use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     Device,
     gpu::tensor::word_slice,
@@ -31,7 +32,7 @@ enum Cell {
     End = 10,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 pub struct RoomView {
     table: Words,
     sellers: u32,

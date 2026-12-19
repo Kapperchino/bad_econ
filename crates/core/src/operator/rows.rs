@@ -2,6 +2,7 @@ use crate::{
     Ticks,
     stream::{Counts, DISPATCH_GROUPS, FieldSpan, StreamStore},
 };
+use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     storage::{tiles::Words, words::ceildiv},
     system::AsBufferArg,
@@ -10,7 +11,7 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::sync::Arc;
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
 #[expand(derive(Clone))]
 pub(super) struct Records {
     words: Words,
@@ -73,7 +74,7 @@ impl Records {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
 #[expand(derive(Clone))]
 pub(super) struct RowCount {
     counts: Words,

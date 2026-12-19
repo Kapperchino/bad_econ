@@ -18,6 +18,7 @@ use crate::{
 };
 use bad_econ_compute::capabilities::{Backend, PlaneProfile};
 use bad_econ_compute::storage::rows::word_layout;
+use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     Device,
     gpu::tensor,
@@ -229,14 +230,14 @@ impl FoodConfig {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
 #[expand(derive(Clone))]
 pub struct CommercialTables {
     pub portfolios: Box<[u32]>,
     pub brokers: Box<[u32]>,
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
 #[expand(derive(Clone))]
 pub struct MarketTables {
     pub price_table: Box<[u32]>,
