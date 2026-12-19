@@ -3,9 +3,12 @@
 
 use crate::MetalCompiler;
 use crate::compute::pipelines::MetalCompiledKernel;
+use crate::compute::shelf::{Pipelines, SourceHash};
+use bad_econ_schedule::ConstantBuffers;
 use cubecl_core::{ir::DeviceProperties, prelude::*};
 use cubecl_cpp::shared::signature::source_forbids_contraction;
 use cubecl_environment::backtrace::BackTrace;
+use cubecl_opt::analyses::constant_writes::constant_writes;
 use cubecl_server::compiler::CompilationError;
 use cubecl_server::compiler::{ArtifactCompiler, ArtifactId, CompilationRecording};
 use cubecl_server::kernel::{BufferIOAttr, CompiledKernel, CubeKernel, DebugInformation};
@@ -18,15 +21,22 @@ use objc2_metal::{
     MTLCompileOptions, MTLComputePipelineDescriptor, MTLComputePipelineState, MTLDevice,
     MTLLibrary, MTLPipelineOption,
 };
+use std::sync::Arc;
 
-/// Compiles kernels to MSL for one Metal device, and has the device build
-/// their pipelines.
+/// Has the device build pipelines from MSL.
 ///
 /// The device is shared by every thread compiling at once: Metal's device
 /// and the pipeline states it creates are thread-safe.
 #[derive(Debug)]
-pub(crate) struct MetalArtifactCompiler {
+pub(crate) struct PipelineBuilder {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
+}
+
+/// Compiles kernels to MSL for one Metal device, and has the device build
+/// their pipelines.
+#[derive(Debug)]
+pub(crate) struct MetalArtifactCompiler {
+    pipelines: Arc<Pipelines>,
     properties: DeviceProperties,
     options: cubecl_cpp::shared::CompilationOptions,
 }
@@ -38,21 +48,21 @@ impl MetalArtifactCompiler {
         options: cubecl_cpp::shared::CompilationOptions,
     ) -> Self {
         Self {
-            device,
+            pipelines: Arc::new(Pipelines::new(PipelineBuilder { device })),
             properties,
             options,
         }
     }
 
-    /// The device kernels are compiled and loaded for.
-    pub(crate) fn device(&self) -> &ProtocolObject<dyn MTLDevice> {
-        &self.device
+    /// The pipelines built so far, which every thread building more shares.
+    pub(crate) fn pipelines(&self) -> &Arc<Pipelines> {
+        &self.pipelines
     }
 }
 
 /// MSL ready for the driver to build a library from, with what launching it
 /// needs: what the compilation store keeps for a kernel.
-#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct MslCacheEntry {
     pub entrypoint_name: String,
     pub cube_dim: (u32, u32, u32),
@@ -61,20 +71,28 @@ pub struct MslCacheEntry {
     /// defaulted for entries persisted before the field existed.
     #[serde(default)]
     pub io: Option<Vec<BufferIOAttr>>,
+    #[serde(default)]
+    pub constants: ConstantBuffers,
 }
 
-/// MSL, and the pipeline finalizing built from it.
+pub struct LoweredKernel {
+    kernel: CompiledKernel<MetalCompiler>,
+    constants: ConstantBuffers,
+}
+
+/// A kernel's pipeline, and what the store keeps of it when it holds nothing yet.
 #[derive(Debug)]
-pub struct MetalArtifact {
-    /// What the store keeps.
-    pub entry: MslCacheEntry,
-    /// `None` for MSL read from the store, which is built when it is loaded.
-    pub pipeline: Option<MetalCompiledKernel>,
+pub enum MetalArtifact {
+    Stored(MetalCompiledKernel),
+    Compiled {
+        entry: MslCacheEntry,
+        kernel: MetalCompiledKernel,
+    },
 }
 
 impl ArtifactCompiler for MetalArtifactCompiler {
     type Variant = ();
-    type Lowered = CompiledKernel<MetalCompiler>;
+    type Lowered = LoweredKernel;
     type Artifact = MetalArtifact;
 
     fn lower(
@@ -89,7 +107,9 @@ impl ArtifactCompiler for MetalArtifactCompiler {
 
         log::trace!("Compiling kernel to MSL");
 
+        let mut constants = ConstantBuffers::default();
         let mut lowered = CompiledKernel::lower(kernel, recording, |definition| {
+            constants = constant_writes(&definition.body);
             CompiledKernel::compile(
                 kernel,
                 definition,
@@ -111,7 +131,10 @@ impl ArtifactCompiler for MetalArtifactCompiler {
             lowered.repr.as_ref().map(|repr| repr.shared_memory_size),
         )?;
 
-        Ok(lowered)
+        Ok(LoweredKernel {
+            kernel: lowered,
+            constants,
+        })
     }
 
     /// Has the device build the library and the pipeline too: the driver's
@@ -119,26 +142,33 @@ impl ArtifactCompiler for MetalArtifactCompiler {
     fn finalize(
         &self,
         _id: &ArtifactId<()>,
-        mut lowered: Self::Lowered,
+        lowered: Self::Lowered,
     ) -> Result<MetalArtifact, LaunchError> {
+        let LoweredKernel {
+            kernel: mut lowered,
+            constants,
+        } = lowered;
         let cube_dim = lowered.cube_dim;
         let entry = MslCacheEntry {
             io: lowered.io.take(),
             entrypoint_name: lowered.entrypoint_name,
             cube_dim: (cube_dim.x, cube_dim.y, cube_dim.z),
             source: lowered.source,
+            constants,
         };
-        let pipeline = self.build(&entry)?;
-        Ok(MetalArtifact {
-            entry,
-            pipeline: Some(pipeline),
-        })
+        let kernel = self.pipelines.compiled(SourceHash::of(&entry), &entry)?;
+        Ok(MetalArtifact::Compiled { entry, kernel })
     }
 }
 
-impl MetalArtifactCompiler {
+impl PipelineBuilder {
+    /// The device's name, which keeps MSL built for another GPU out of the store.
+    pub(crate) fn device_name(&self) -> String {
+        self.device.name().to_string()
+    }
+
     /// Has the device build `entry`'s library and pipeline.
-    pub fn build(&self, entry: &MslCacheEntry) -> Result<MetalCompiledKernel, CompilationError> {
+    pub(crate) fn build(&self, entry: &MslCacheEntry) -> Result<MetalCompiledKernel, CompilationError> {
         let cube_dim = entry.cube_dim.into();
         let source = rewrite_atomics(&entry.source);
         let pipeline = self.create_pipeline(&source, &entry.entrypoint_name, cube_dim)?;
@@ -146,6 +176,7 @@ impl MetalArtifactCompiler {
             pipeline,
             cube_dim,
             io: entry.io.clone().map(std::sync::Arc::from),
+            constants: std::sync::Arc::new(entry.constants.clone()),
         })
     }
 

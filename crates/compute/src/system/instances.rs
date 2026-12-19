@@ -2,7 +2,7 @@ use super::{
     AsBufferArg, Binding, BoundArgument, ConfigId, FrameArg, FrameContents, ProgramBuilder,
     ProgramHost, Stage, System,
     argument::{CompiledArgument, FrameShape, SharedSlots, scratch_settings},
-    program::{Footing, Gathering, Linked, Planned, RosterLaunch, Work},
+    program::{Footing, Gathering, Linked, Planned, RosterLaunch, Rows, Work},
     stage::{Fit, Seating},
 };
 use crate::storage::layout::WORD_BYTES;
@@ -17,19 +17,19 @@ struct InstanceArgument {
 
 #[derive(Default)]
 pub struct Instance {
-    counts: Vec<usize>,
+    counts: Vec<Rows>,
     arguments: Vec<InstanceArgument>,
 }
 
 impl Instance {
-    pub fn counting(counts: impl Into<Vec<usize>>) -> Self {
+    pub fn counting<E: Into<Rows>>(counts: impl IntoIterator<Item = E>) -> Self {
         Self {
-            counts: counts.into(),
+            counts: counts.into_iter().map(Into::into).collect(),
             arguments: Vec::new(),
         }
     }
 
-    pub fn of<C: FrameArg>(items: usize, input: C::RuntimeArg) -> Self
+    pub fn of<C: FrameArg>(items: impl Into<Rows>, input: C::RuntimeArg) -> Self
     where
         C::RuntimeArg: 'static,
     {
@@ -156,7 +156,7 @@ struct Framing {
 }
 
 struct Probed {
-    counts: Vec<usize>,
+    counts: Vec<Rows>,
     arguments: Vec<ProbedArgument>,
 }
 

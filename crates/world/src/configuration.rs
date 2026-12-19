@@ -33,7 +33,7 @@ use bad_econ_domain::{
     commerce::PORTFOLIO_WORDS,
     enterprise::{CommercialNetworks, HouseholdProduction},
     food::{FoodIncome, FoodPolicy, WheatHusbandry},
-    landlords::{RentalChanges, RentalRefresh, RentalRegistry},
+    landlords::{RentalChanges, RentalPlan, RentalRegistry},
     railway,
 };
 use burn_wgpu::CubeTensor;
@@ -853,16 +853,20 @@ impl Configuration {
         }
     }
 
-    pub fn update_rentals(
-        &mut self,
-        device: &Device,
+    pub fn plan_rentals(
+        &self,
         scenario: &Scenario,
-        state: &State,
+        actors: &ActorRows,
         changes: impl IntoIterator<Item = usize>,
-    ) {
-        match self.rentals.refresh(scenario, state, changes) {
-            RentalRefresh::Current => (),
-            RentalRefresh::Changed => {
+    ) -> RentalPlan {
+        self.rentals.plan(scenario, actors, changes)
+    }
+
+    pub fn update_rentals(&mut self, device: &Device, plan: RentalPlan) {
+        match plan {
+            RentalPlan::Current => (),
+            plan => {
+                self.rentals.apply(plan);
                 let words = self.rentals.words();
                 let businesses = self.rentals.accounts.len() as u32;
                 match (

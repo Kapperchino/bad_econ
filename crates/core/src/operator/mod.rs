@@ -3,6 +3,7 @@ mod clearing;
 mod climb;
 mod crews;
 mod extreme;
+mod forecast;
 mod interface;
 mod ladder;
 mod order;

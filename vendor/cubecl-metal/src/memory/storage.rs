@@ -1,3 +1,4 @@
+use bad_econ_schedule::Span;
 use cubecl_environment::backtrace::BackTrace;
 use cubecl_server::command::CopyLayout;
 use cubecl_server::server::IoError;
@@ -42,6 +43,14 @@ impl MetalResource {
     /// The bytes in the slice.
     pub fn size(&self) -> usize {
         self.size as usize
+    }
+
+    pub fn span(&self) -> Span {
+        Span {
+            buffer: std::ptr::from_ref(self.buffer()).cast::<()>() as usize,
+            start: self.offset(),
+            end: self.offset() + self.size(),
+        }
     }
 
     /// The slice's first byte, as the host sees it, for a host copy of `len`

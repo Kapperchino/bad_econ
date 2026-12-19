@@ -10,7 +10,7 @@ use bad_econ_compute::{
         CrewKeys, CrewKeysExpand, Grouped, GroupedOrder, KeyGroups, SortRoute, sort_in_crew,
     },
     storage::tiles::Words,
-    system::{AsBufferArg, Chain, Config, Instance, Members, Tiling, dispatch},
+    system::{AsBufferArg, Chain, Config, Instance, Members, Rows, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -219,12 +219,16 @@ pub struct Ordering {
 }
 
 impl Ordering {
-    pub(super) fn counts(device: &Device, orderings: &[Self]) -> Result<Vec<usize>> {
-        let counts = device.read_batch(orderings.iter().map(|ordering| WordRange {
-            tensor: &ordering.groups.buffer,
-            start: 4 * ordering.order.items as usize,
+    pub(super) fn counted(&self) -> WordRange<'_> {
+        WordRange {
+            tensor: &self.groups.buffer,
+            start: 4 * self.order.items as usize,
             words: 1,
-        }))?;
+        }
+    }
+
+    pub(super) fn counts(device: &Device, orderings: &[Self]) -> Result<Vec<usize>> {
+        let counts = device.read_batch(orderings.iter().map(Self::counted))?;
         Ok(counts.iter().map(|count| count[0] as usize).collect())
     }
 
@@ -284,6 +288,7 @@ impl GatherInputLaunch {
 }
 
 pub(super) struct Reordering<'a> {
+    pub rows: Rows,
     pub counts: &'a Counts,
     pub ordering: &'a Ordering,
     pub source: &'a StreamStore,
@@ -296,7 +301,7 @@ impl Reordering<'_> {
             .items(gather_rows)
             .launch(reorderings.iter().map(|reordering| {
                 Instance::of::<GatherInput>(
-                    reordering.target.capacity,
+                    reordering.rows,
                     GatherInputLaunch::of::<R>(
                         device,
                         reordering.counts,
@@ -317,6 +322,7 @@ pub(super) struct Arranging<'a> {
     pub key: OrderKey,
     pub key_bits: u32,
     pub items: usize,
+    pub rows: Rows,
 }
 
 impl Arranging<'_> {
@@ -375,14 +381,11 @@ impl Arranged<'_> {
         let input = self.gathering::<R>(device);
         Chain::on(device)
             .items(gather_rows)
-            .launch([Instance::of::<GatherInput>(
-                self.arranging.target.capacity,
-                input,
-            )]);
+            .launch([Instance::of::<GatherInput>(self.arranging.rows, input)]);
     }
 
     fn together<R: Record>(self, device: &Device) -> Instance {
-        Instance::counting([1, self.arranging.target.capacity])
+        Instance::counting([1.into(), self.arranging.rows])
             .with::<KeyedSortInput>(self.keying.sorting())
             .with::<GatherInput>(self.gathering::<R>(device))
     }
@@ -425,6 +428,7 @@ impl<'a> Compaction<'a> {
             key: OrderKey::Emitted,
             key_bits: 0,
             items: self.source.capacity,
+            rows: self.target.capacity.into(),
         }
     }
 }
@@ -459,6 +463,7 @@ pub fn sort_whole<R: Record>(
         key: OrderKey::Field(field),
         key_bits,
         items: source.capacity,
+        rows: sorted.capacity.into(),
     }
     .run::<R>(device);
     sorted
@@ -480,6 +485,7 @@ pub fn sort<R: Record>(
         key: OrderKey::Field(field),
         key_bits,
         items: source.capacity,
+        rows: target.capacity.into(),
     }
     .run::<R>(device);
 }

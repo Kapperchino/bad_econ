@@ -10,6 +10,7 @@ use bad_econ_compute::{
         flags::{FaultFlags, KernelFaults},
         layout::NO_ACTOR,
         rows::word_layout,
+        segments::{Member, Segmented},
         tiles::Words,
         words::*,
     },
@@ -24,7 +25,6 @@ use bad_econ_economy::buffers::DeviceEconomy;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 word_layout!(
     #[derive(Default)]
@@ -34,6 +34,19 @@ word_layout!(
         later: u32 => LATER,
     }
 );
+
+struct MoveAccounts {
+    rows: Vec<Option<MoveAccount>>,
+}
+
+impl MoveAccounts {
+    fn of(&mut self, actor: u32) -> &mut MoveAccount {
+        self.rows[actor as usize].get_or_insert(MoveAccount {
+            actor,
+            ..MoveAccount::default()
+        })
+    }
+}
 
 struct Movement {
     from: usize,
@@ -52,59 +65,102 @@ impl Movement {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settling {
+    Apart,
+    Together,
+}
+
+pub(super) struct SettlingRows {
+    rows: Vec<Settling>,
+}
+
+impl SettlingRows {
+    pub fn connected(
+        actors: usize,
+        requests: &[PendingRecord],
+        selected: impl Iterator<Item = usize>,
+    ) -> Self {
+        let neighbors = Segmented::grouped(
+            actors,
+            requests
+                .iter()
+                .filter_map(Movement::of)
+                .flat_map(|Movement { from, to }| {
+                    [
+                        Member {
+                            group: from,
+                            entry: to,
+                        },
+                        Member {
+                            group: to,
+                            entry: from,
+                        },
+                    ]
+                }),
+        );
+        let mut settling = Self {
+            rows: vec![Settling::Apart; actors],
+        };
+        let mut connected = selected
+            .filter(|&actor| settling.join(actor) == Settling::Apart)
+            .collect::<Vec<_>>();
+        while let Some(actor) = connected.pop() {
+            connected.extend(
+                neighbors
+                    .group(actor)
+                    .iter()
+                    .copied()
+                    .filter(|&other| settling.join(other) == Settling::Apart),
+            );
+        }
+        settling
+    }
+
+    fn join(&mut self, actor: usize) -> Settling {
+        std::mem::replace(&mut self.rows[actor], Settling::Together)
+    }
+
+    pub fn rows(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|&(_, &settling)| settling == Settling::Together)
+            .map(|(actor, _)| actor)
+            .collect()
+    }
+}
+
 pub(super) struct IndependentMoves {
     accounts: Option<CubeTensor>,
 }
 
 impl IndependentMoves {
-    pub fn new(
-        device: &Device,
-        requests: &[PendingRecord],
-        settlement: &mut BTreeSet<usize>,
-    ) -> Self {
-        let mut neighbors = HashMap::<usize, Vec<usize>>::new();
-        for movement in requests.iter().filter_map(Movement::of) {
-            neighbors
-                .entry(movement.from)
-                .or_default()
-                .push(movement.to);
-            neighbors
-                .entry(movement.to)
-                .or_default()
-                .push(movement.from);
-        }
-        let mut connected = settlement.iter().copied().collect::<Vec<_>>();
-        while let Some(actor) = connected.pop() {
-            for &other in neighbors.get(&actor).into_iter().flatten() {
-                if settlement.insert(other) {
-                    connected.push(other);
-                }
-            }
-        }
-
-        let mut accounts = BTreeMap::<u32, MoveAccount>::new();
+    pub fn new(device: &Device, requests: &[PendingRecord], settling: &SettlingRows) -> Self {
+        let mut accounts = MoveAccounts {
+            rows: vec![None; settling.rows.len()],
+        };
         for record in requests
             .iter()
-            .filter(|record| !settlement.contains(&(record.actor as usize)))
+            .filter(|record| settling.rows[record.actor as usize] == Settling::Apart)
         {
             match record.request.decode() {
                 Request::Move(target) => {
-                    accounts.entry(record.actor).or_default().actor = record.actor;
+                    accounts.of(record.actor);
                     let target = target as u32;
-                    let receiver = accounts.entry(target).or_default();
-                    receiver.actor = target;
+                    let receiver = accounts.of(target);
                     match record.actor.cmp(&target) {
                         Ordering::Less => receiver.earlier += 1,
                         Ordering::Equal | Ordering::Greater => receiver.later += 1,
                     }
                 }
                 Request::Arrive => {
-                    accounts.entry(record.actor).or_default().actor = record.actor;
+                    accounts.of(record.actor);
                 }
                 _ => (),
             }
         }
-        let accounts = accounts.into_values().collect::<Vec<_>>();
+        let accounts = accounts.rows.into_iter().flatten().collect::<Vec<_>>();
         Self {
             accounts: (!accounts.is_empty()).then(|| device.record_tensor(&accounts)),
         }

@@ -1,4 +1,4 @@
-use super::views::SelectedWords;
+use super::views::{SelectedWords, SelectionShape, SelectionShapeLaunch};
 use super::*;
 use bad_econ_compute::capabilities::Backend;
 use bad_econ_compute::gpu::device::WordRange;
@@ -15,13 +15,33 @@ use bad_econ_core::{
     system::{Config, dispatch},
 };
 
+use bad_econ_domain::{BASE_FIELDS, StateLayout};
+
 #[derive(Default)]
-pub(super) struct LivingRows {
+pub(crate) struct LivingRows {
     words: Vec<u32>,
 }
 
 impl LivingRows {
-    pub(super) fn read(
+    pub(super) fn requested(
+        source: RegistrySource<'_>,
+        requests: &[PendingRecord],
+    ) -> Result<Self> {
+        match requests
+            .iter()
+            .any(|record| record.request.is(RequestKind::Estate))
+        {
+            true => Self::read(
+                source.device,
+                source.state,
+                source.shape,
+                source.metadata.actors.len(),
+            ),
+            false => Ok(Self::default()),
+        }
+    }
+
+    fn read(
         device: &Device,
         state: &CubeTensor,
         shape: LedgerShape,
@@ -78,8 +98,36 @@ fn pack_living_rows(input: Config<LivingRowsInput>, members: Members) {
     }
 }
 
-pub(super) struct StagedRows {
+pub(crate) struct Selection {
+    pub(super) rows: CubeTensor,
     pub(super) indices: CubeTensor,
+    delivering: usize,
+}
+
+impl Selection {
+    pub(super) fn new(device: &Device, rows: &[u32], delivering: &[u32]) -> Self {
+        let selected = device.tensor(rows);
+        Self {
+            indices: match delivering {
+                [] => selected.clone(),
+                _ => device.tensor(&[rows, delivering].concat()),
+            },
+            rows: selected,
+            delivering: delivering.len(),
+        }
+    }
+
+    pub(super) fn launch(&self, shape: LedgerShape) -> SelectionShapeLaunch {
+        SelectionShapeLaunch {
+            rows: self.rows.meta.num_elements() as u32,
+            delivering: self.delivering as u32,
+            ledger: shape.launch(),
+        }
+    }
+}
+
+pub(super) struct StagedRows {
+    pub(super) selection: Selection,
     pub(super) shape: LedgerShape,
     pub(super) elements: usize,
 }
@@ -92,19 +140,16 @@ impl StagedRows {
     pub(super) fn new(
         device: &Device,
         shape: LedgerShape,
-        selected: &[usize],
+        rows: &[usize],
+        delivering: &[usize],
         purpose: &str,
-        fields: usize,
     ) -> Result<Self> {
-        let elements = selected.len() * fields;
+        let words = |rows: &[usize]| rows.iter().map(|&row| row as u32).collect::<Vec<_>>();
+        let deliveries = StateLayout::ring_end_for(shape.ring) - BASE_FIELDS;
+        let elements = rows.len() * BASE_FIELDS + delivering.len() * deliveries;
         device.admit(purpose, elements as u64 * STAGED_ELEMENT_BYTES)?;
         Ok(Self {
-            indices: device.tensor(
-                &selected
-                    .iter()
-                    .map(|&actor| actor as u32)
-                    .collect::<Vec<_>>(),
-            ),
+            selection: Selection::new(device, &words(rows), &words(delivering)),
             shape,
             elements,
         })
@@ -130,15 +175,14 @@ impl StagedRows {
             device.empty(parallel::ScanHierarchy::new(pairs, blocks, device.workgroup(), 1).end);
         let tiling = || Tiling::over(pairs, device.workgroup());
         let pair_rows = || EntryPairRowsLaunch {
-            rows: self.indices.meta.num_elements() as u32,
-            shape: self.shape.launch(),
+            selection: self.selection.launch(self.shape),
             elements: self.elements as u32,
             pairs: pairs as u32,
         };
         dispatch::<_, EntryPairCountInput>(device, count_wide_entries, tiling(), || {
             EntryPairCountInputLaunch {
                 state: state.buffer_arg(),
-                indices: self.indices.buffer_arg(),
+                indices: self.selection.indices.buffer_arg(),
                 slots: slots.buffer_arg(),
                 pairs: pair_rows(),
                 scan: parallel::ScanMode::new(device),
@@ -148,7 +192,7 @@ impl StagedRows {
         dispatch::<_, EntryPairInput>(device, gather_entry_pairs, tiling(), || {
             EntryPairInputLaunch {
                 state: state.buffer_arg(),
-                indices: self.indices.buffer_arg(),
+                indices: self.selection.indices.buffer_arg(),
                 slots: slots.buffer_arg(),
                 packed: packed.buffer_arg(),
                 written: written.buffer_arg(),
@@ -185,7 +229,7 @@ impl StagedRows {
             device,
             state,
             &values,
-            &self.indices,
+            &self.selection,
             self.shape,
             Transfer::Gather,
         );
@@ -195,8 +239,7 @@ impl StagedRows {
 
 #[derive(CubeType, CubeLaunch)]
 struct EntryPairRows {
-    rows: u32,
-    shape: StoredShape,
+    selection: SelectionShape,
     elements: u32,
     pairs: u32,
 }
@@ -223,7 +266,7 @@ impl EntryPairRows {
     }
 
     fn selected(&self, indices: &Words) -> SelectedWords {
-        SelectedWords::new(indices.clone(), self.rows, self.shape)
+        SelectedWords::new(indices.clone(), self.selection)
     }
 
     fn store(&self, packed: &mut Words, entry: &EntryPart, id: u32, slot: u32) {
@@ -328,8 +371,7 @@ struct TransferInput {
     source: Words,
     target: Words,
     indices: Words,
-    rows: u32,
-    shape: StoredShape,
+    selection: SelectionShape,
     count: u32,
     #[cube(comptime)]
     stage: Transfer,
@@ -340,7 +382,7 @@ fn transfer_registry_rows(input: Config<TransferInput>, members: Members) {
     let mut input = input.value;
     let source = input.source;
     let mut target = input.target;
-    let selected = SelectedWords::new(input.indices, input.rows, input.shape);
+    let selected = SelectedWords::new(input.indices, input.selection);
     let tick = comptime!(TICK_WORDS as u32);
     let id = members.item;
     if id < input.count {
@@ -359,7 +401,7 @@ pub(super) fn transfer(
     device: &Device,
     source: &CubeTensor,
     target: &CubeTensor,
-    indices: &CubeTensor,
+    selection: &Selection,
     shape: LedgerShape,
     stage: Transfer,
 ) {
@@ -374,9 +416,8 @@ pub(super) fn transfer(
         || TransferInputLaunch {
             source: source.buffer_arg(),
             target: target.buffer_arg(),
-            indices: indices.buffer_arg(),
-            rows: indices.meta.num_elements() as u32,
-            shape: shape.launch(),
+            indices: selection.indices.buffer_arg(),
+            selection: selection.launch(shape),
             count: count as u32,
             stage,
         },
@@ -392,7 +433,7 @@ mod tests {
         let device = bad_econ_compute::testing::device(64)?.metered();
         let selected = [5u32, 2, 0];
         let rows = StagedRows {
-            indices: device.tensor(&selected),
+            selection: Selection::new(&device, &selected, &[]),
             shape: LedgerShape {
                 stride: 7,
                 first_firm: 0,

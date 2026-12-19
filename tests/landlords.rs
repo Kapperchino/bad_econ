@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use bad_econ_compute::testing as support;
 use bad_econ_domain::ActorKind;
 use bad_econ_domain::PerMille;
-use bad_econ_domain::landlords::{RentalChanges, RentalRefresh, RentalRegistry};
+use bad_econ_domain::landlords::{RentalChanges, RentalPlan, RentalRegistry};
 use bad_econ_domain::*;
 use bad_econ_simulation::Simulation;
 
@@ -449,11 +449,12 @@ fn sparse_and_dense_rental_moves_match_rebuilt_assignments_after_gpu_days() -> R
             count
         );
         let mut cached = original.clone();
-        let refresh = cached.refresh(&scenario, &state, (0..count).rev().chain(0..count));
-        match (count, refresh) {
-            (0, RentalRefresh::Current) | (1.., RentalRefresh::Changed) => (),
+        let plan = cached.plan(&scenario, &state.actors, (0..count).rev().chain(0..count));
+        match (count, &plan) {
+            (0, RentalPlan::Current) | (1.., RentalPlan::Moved(_)) => (),
             _ => panic!("rental refresh classification changed"),
         }
+        cached.apply(plan);
         assert_eq!(cached.assignments, rebuilt.assignments, "moves {count}");
         assert_eq!(cached.words(), rebuilt.words(), "moves {count}");
         assert!(

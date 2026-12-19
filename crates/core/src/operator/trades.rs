@@ -159,6 +159,7 @@ impl TradeBook {
                     let counts = Counts::new(device, SLOTS);
                     let trades = StreamStore::new::<Trade>(device, "flagged", count, SORTED);
                     let reordering = Reordering {
+                        rows: count.into(),
                         counts: &counts,
                         ordering,
                         source: &book.trades,
@@ -225,6 +226,7 @@ impl TradeBook {
                 key: OrderKey::Field(FieldSpan::of::<trade::claim>()),
                 key_bits: key_bits(claimed.claims),
                 items: claimed.trades(),
+                rows: claimed.trades().into(),
             })
             .collect::<Vec<_>>();
         Arranging::all::<Trade>(device, &arrangings);

@@ -1,8 +1,10 @@
+use bad_econ_schedule::Span;
+use core::hash::{Hash, Hasher};
 use cubecl_core::server::IoError;
 use cubecl_environment::backtrace::BackTrace;
 use cubecl_environment::collections::HashMap;
 use cubecl_server::storage::{StorageAllocator, StorageHandle, StorageId, StorageUtilization};
-use std::{num::NonZeroU64, ptr::NonNull};
+use std::{hash::DefaultHasher, num::NonZeroU64, ptr::NonNull};
 use wgpu::BufferUsages;
 
 /// Minimum buffer size in bytes. The WebGPU spec requires buffer sizes > 0, and shaders
@@ -68,6 +70,16 @@ pub struct WgpuMemory {
 }
 
 impl WgpuResource {
+    pub(crate) fn span(&self) -> Span {
+        let mut hasher = DefaultHasher::new();
+        self.buffer.hash(&mut hasher);
+        Span {
+            buffer: hasher.finish() as usize,
+            start: self.offset as usize,
+            end: (self.offset + self.size) as usize,
+        }
+    }
+
     /// Return the binding view of the buffer.
     pub fn as_wgpu_bind_resource(&self) -> wgpu::BindingResource<'_> {
         // wgpu enforces 4-byte alignment for buffer binding sizes per the WebGPU spec.

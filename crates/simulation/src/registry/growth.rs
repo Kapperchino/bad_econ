@@ -3,10 +3,11 @@ use super::commit::{
 };
 use super::entries::{EntryBatch, EntryGrowth, registry_stride};
 use super::{
-    RegistrySource, RegistryTransition, extend_actors,
+    Lineage, MigrationRegistry, RegistrySource, RegistryTransition, extend_actors,
     records::{PendingRecord, upload_requests},
     settlement::SettlementBatch,
     spatial,
+    staging::LivingRows,
 };
 use crate::{Simulation, Subsystems, World};
 use anyhow::Result;
@@ -21,7 +22,8 @@ use bad_econ_economy::{
     runtime::EconomyRuntime,
 };
 use bad_econ_enterprise::{
-    management::EnterpriseManagement, ownership::OwnershipRuntime, runtime::EnterpriseRuntime,
+    companies::CompanyRoster, management::EnterpriseManagement, ownership::OwnershipRuntime,
+    runtime::EnterpriseRuntime,
 };
 use std::cmp::Ordering;
 
@@ -111,16 +113,21 @@ impl<'a> EntryCommit<'a> {
         let allocation = StateStride::allocate(world, &batch.metadata.actors)?;
         let shape = source.shape.with_stride(allocation.rows());
         let state = batch.grow(device, source.state, source.shape, allocation);
+        let grown = RegistrySource {
+            metadata: &batch.metadata,
+            state: &state,
+            shape,
+            ..source
+        };
         let mut settlement = SettlementBatch::new(
-            RegistrySource {
-                metadata: &batch.metadata,
-                state: &state,
-                shape,
-                ..source
-            },
+            grown,
             &entries.transitions,
             world.clock.day,
-            &plan.migrations,
+            Lineage {
+                registry: &current.migrations,
+                changes: &plan.migrations,
+            },
+            &LivingRows::requested(grown, &entries.transitions)?,
         )?;
         let mut metadata = batch.metadata;
         if let Some(mut actors) = plan.actors.take() {
@@ -165,8 +172,11 @@ impl<'a> EntryCommit<'a> {
             &previous_actors,
             &metadata.actors,
             &enterprise_requests,
-            settlement.as_ref(),
         );
+        let actors = match &settlement {
+            Some(batch) => batch.patch_owners(world, actors, &metadata.actors),
+            None => actors,
+        };
         config.towns = config
             .towns
             .after_moves(device, world.clock.day, &metadata.actors);
@@ -243,7 +253,7 @@ impl<'a> EntryCommit<'a> {
                 research,
                 finance: None,
             },
-            migrations: plan.migrations,
+            migrations: MigrationRegistry::default(),
             enterprise_requests,
             enterprise_records: world.device.resize_scratch(
                 &current.enterprise_records,
@@ -269,10 +279,13 @@ impl<'a> EntryCommit<'a> {
         next.subsystems
             .demography
             .remap_workers_from(&next.world.hosted()?, &current.subsystems.demography);
-        next.snapshot = next
-            .observer()
-            .observe_with_control(ring_validation(Some(&batch.indices), settlement.as_ref()))?;
+        next.snapshot = next.observer().observe_with_control(ring_validation(
+            Some(&batch.selection.rows),
+            settlement.as_ref(),
+        ))?;
         next.world.device.admit("registry allocation", 0)?;
+        next.migrations = std::mem::take(&mut self.simulation.migrations);
+        next.migrations.update(count, plan.migrations);
         *self.simulation = next;
         Ok(())
     }
@@ -288,8 +301,16 @@ struct RegistryRuntimes {
 impl RegistryRuntimes {
     fn new(device: &Device, scenario: &Scenario, metadata: &State) -> Result<Self> {
         std::thread::scope(|scope| {
-            let ownership = scope.spawn(|| OwnershipRuntime::new(device, metadata));
-            let management = scope.spawn(|| EnterpriseManagement::new(device, metadata));
+            let ownership = scope.spawn(|| {
+                OwnershipRuntime::new(device, metadata.actors.identities(), &metadata.ownership)
+            });
+            let management = scope.spawn(|| {
+                EnterpriseManagement::new(
+                    device,
+                    &metadata.actors,
+                    CompanyRoster::new(device, &metadata.actors, &metadata.companies),
+                )
+            });
             let cloned = scope.spawn(|| scenario.clone());
             let audit = AuditBuffers::new(device, &metadata.actors);
             Ok(Self {
@@ -302,7 +323,7 @@ impl RegistryRuntimes {
     }
 }
 
-fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+pub(super) fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
     handle
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))

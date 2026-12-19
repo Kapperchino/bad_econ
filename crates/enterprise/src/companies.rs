@@ -1,7 +1,7 @@
 use bad_econ_compute::{Device, storage::tiles::Words};
 use bad_econ_domain::{
-    Identity, State,
-    company::{DIVERSIFYING_SITES, DIVERSIFYING_WORKERS},
+    ActorRows, Identity,
+    company::{Company, DIVERSIFYING_SITES, DIVERSIFYING_WORKERS},
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use bad_econ_world::state::*;
@@ -17,9 +17,9 @@ pub struct CompanyRoster {
 }
 
 impl CompanyRoster {
-    pub fn new(device: &Device, state: &State) -> Self {
+    pub fn new(device: &Device, actors: &ActorRows, companies: &[Company]) -> Self {
         Self {
-            words: device.tensor(&Self::layout(state)),
+            words: device.tensor(&Self::layout(actors, companies)),
         }
     }
 
@@ -27,10 +27,9 @@ impl CompanyRoster {
         &self.words
     }
 
-    fn layout(state: &State) -> Vec<u32> {
-        let rows = Self::rows(state);
-        let groups = state
-            .companies
+    fn layout(actors: &ActorRows, companies: &[Company]) -> Vec<u32> {
+        let rows = Self::rows(actors, companies);
+        let groups = companies
             .iter()
             .map(|company| {
                 company
@@ -67,14 +66,12 @@ impl CompanyRoster {
             .collect()
     }
 
-    fn rows(state: &State) -> BTreeMap<Identity, u32> {
-        let sites = state
-            .companies
+    fn rows(actors: &ActorRows, companies: &[Company]) -> BTreeMap<Identity, u32> {
+        let sites = companies
             .iter()
             .flat_map(|company| company.sites.iter().copied())
             .collect::<BTreeSet<_>>();
-        state
-            .actors
+        actors
             .identities()
             .iter()
             .enumerate()

@@ -101,10 +101,10 @@ impl KernelFaults {
     }
     pub fn record(&self, control: &mut [u32]) {
         if !self.is_empty() {
-            for kind in 0..FAULT_KINDS as u32 {
-                let bit = self.bits & (1u32 << kind);
-                if bit != 0 {
-                    control[(FAULT_WORD as u32 + kind) as usize] = bit;
+            #[unroll]
+            for kind in 0..FAULT_KINDS {
+                if self.bits & comptime!(1u32 << kind) != 0 {
+                    control[comptime!(FAULT_WORD + kind)] = comptime!(1u32 << kind);
                 }
             }
         }
@@ -150,6 +150,50 @@ mod tests {
             bits: bit & comptime!(FaultFlags::all().bits()),
         };
         faults.record(control);
+    }
+
+    #[system(threads)]
+    fn raise_overflow(input: Config<FlagInput>, members: Members) {
+        let mut input = input.value;
+        KernelFaults::when(
+            members.item == 0,
+            KernelFaults::new(FaultFlags::ARITHMETIC_OVERFLOW),
+        )
+        .record(&mut input.control);
+    }
+
+    #[system(threads)]
+    fn raise_underflow(input: Config<FlagInput>, members: Members) {
+        let mut input = input.value;
+        KernelFaults::when(
+            members.item == 0,
+            KernelFaults::new(FaultFlags::TRANSIT_UNDERFLOW),
+        )
+        .record(&mut input.control);
+    }
+
+    #[test]
+    fn a_clear_stays_between_the_faults_raised_around_it() -> Result<()> {
+        let device = crate::testing::device(TEST_WORKGROUP)?;
+        let control = ControlBuffer::new(&device);
+        let tiling = || Tiling::over(TEST_WORKGROUP as usize, TEST_WORKGROUP);
+        let input = || FlagInputLaunch {
+            control: control.tensor().buffer_arg(),
+        };
+        let raised = || -> Result<FaultFlags> {
+            FaultFlags::gather(&control.read(&device)?.layout()?.faults)
+        };
+        dispatch::<_, FlagInput>(&device, raise_overflow, tiling(), input);
+        dispatch::<_, FlagInput>(&device, raise_underflow, tiling(), input);
+        assert_eq!(
+            raised()?,
+            FaultFlags::ARITHMETIC_OVERFLOW | FaultFlags::TRANSIT_UNDERFLOW
+        );
+        dispatch::<_, FlagInput>(&device, raise_overflow, tiling(), input);
+        control.clear(&device);
+        dispatch::<_, FlagInput>(&device, raise_underflow, tiling(), input);
+        assert_eq!(raised()?, FaultFlags::TRANSIT_UNDERFLOW);
+        Ok(())
     }
 
     #[test]

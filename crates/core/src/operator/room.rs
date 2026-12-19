@@ -1,4 +1,4 @@
-use super::ladder::supply;
+use super::{ladder::supply, pool::Census};
 use crate::{
     Ticks, record,
     stream::{FieldSpan, Part, Parts},
@@ -7,7 +7,7 @@ use crate::{
 use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     Device,
-    gpu::tensor::word_slice,
+    gpu::tensor::{copy_contiguous, word_slice},
     storage::{
         layout::TICK_WORDS,
         tiles::Words,
@@ -139,16 +139,26 @@ pub struct Stocking {
     rows: u32,
     stand: u32,
     skipped: u32,
+    counted: u32,
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct ShelfInput {
     room: RoomView,
     supplies: Words,
+    stocked: Words,
 }
 
 #[cube]
 impl ShelfInput {
+    fn holds(&self, part: &Stocking, row: u32) -> bool {
+        let mut holds = row < self.stocked.get(part.counted);
+        if holds {
+            holds = self.owner(part, row) >= part.skipped;
+        }
+        holds
+    }
+
     fn owner(&self, part: &Stocking, row: u32) -> u32 {
         self.supplies.get(
             part.supplies + comptime!(FieldSpan::of::<supply::owner>().start) * part.rows + row,
@@ -168,12 +178,13 @@ fn count_left(input: Config<ShelfInput>, part: Part<Stocking>, members: Members)
     let mut input = input.value;
     let part = part.value;
     let row = members.item;
-    let owner = input.owner(&part, row);
-    if owner >= part.skipped {
+    if input.holds(&part, row) {
         let left = input.supplies.amount(amount_at(&part, row));
-        let cell = input
-            .room
-            .cell(part.stand, owner - part.skipped, comptime!(Cell::Left));
+        let cell = input.room.cell(
+            part.stand,
+            input.owner(&part, row) - part.skipped,
+            comptime!(Cell::Left),
+        );
         input.room.table.set_amount(cell, left);
     }
 }
@@ -183,11 +194,10 @@ fn reshelve(input: Config<ShelfInput>, part: Part<Stocking>, members: Members) {
     let mut input = input.value;
     let part = part.value;
     let row = members.item;
-    let owner = input.owner(&part, row);
-    if owner >= part.skipped {
+    if input.holds(&part, row) {
         let left = input.room.table.amount(input.room.cell(
             part.stand,
-            owner - part.skipped,
+            input.owner(&part, row) - part.skipped,
             comptime!(Cell::Left),
         ));
         input.supplies.set_amount(amount_at(&part, row), left);
@@ -322,8 +332,25 @@ impl Room {
         }
     }
 
-    pub(super) fn stocking(&self, stand: usize, supplies: usize, rows: usize) -> StockingHost {
+    pub(super) fn saved(&self, device: &Device) -> CubeTensor {
+        let saved = device.empty(self.table.meta.num_elements());
+        copy_contiguous(device, &self.table, &saved);
+        saved
+    }
+
+    pub(super) fn restore(&self, device: &Device, saved: &CubeTensor) {
+        copy_contiguous(device, saved, &self.table);
+    }
+
+    pub(super) fn stocking(
+        &self,
+        stand: usize,
+        supplies: usize,
+        rows: usize,
+        counted: usize,
+    ) -> StockingHost {
         StockingHost {
+            counted: counted as u32,
             supplies: supplies as u32,
             rows: rows as u32,
             stand: stand as u32,
@@ -336,6 +363,7 @@ impl Room {
         device: &Device,
         opened: usize,
         supplies: &CubeTensor,
+        census: Census<'_>,
         stocked: &[StockingHost],
     ) {
         let parts = Parts::<Stocking>::new(device, stocked);
@@ -344,6 +372,7 @@ impl Room {
             Binding::of::<ShelfInput>(|| ShelfInputLaunch {
                 room: self.whole(),
                 supplies: supplies.buffer_arg(),
+                stocked: census.stocked.buffer_arg(),
             }),
         ];
         let rows = |part: usize| stocked[part].rows as usize;

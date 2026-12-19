@@ -3,6 +3,8 @@
 
 #[cfg(feature = "spirv")]
 use alloc::sync::Arc;
+#[cfg(feature = "spirv")]
+use bad_econ_schedule::ConstantBuffers;
 
 use crate::{WgpuCompiledKernel, WgpuCompiler};
 use cubecl_core::server::MetadataBindingInfo;
@@ -54,6 +56,8 @@ pub(crate) struct WgpuPipelines<C> {
     properties_hash: u64,
     #[cfg(feature = "spirv")]
     built_by: cubecl_environment::environment::BuildStamp,
+    #[cfg(feature = "spirv")]
+    constants_store: Option<Store<KernelCacheKey, ConstantBuffers>>,
 }
 
 impl<C> WgpuPipelines<C> {
@@ -64,8 +68,11 @@ impl<C> WgpuPipelines<C> {
             Store<KernelCacheKey, cubecl_spirv::SpirvCacheEntry>,
         >,
         #[cfg(feature = "spirv")] properties_hash: u64,
+        #[cfg(feature = "spirv")] constants_store: Option<Store<KernelCacheKey, ConstantBuffers>>,
     ) -> Self {
         Self {
+            #[cfg(feature = "spirv")]
+            constants_store,
             compiler,
             #[cfg(feature = "spirv")]
             spirv_store,
@@ -107,6 +114,10 @@ impl<C: WgpuCompiler> CompilationTarget for WgpuPipelines<C> {
                 .in_variant(self.properties_hash.into());
             let entry = self.spirv_store.as_mut()?.remove(&key)?;
             log::trace!("Using SPIR-V cache");
+            let constants = self
+                .constants_store
+                .as_mut()
+                .and_then(|constants| constants.remove(&key));
 
             let params_transfer = match entry.kernel.immediate_size {
                 Some(_) => ParamsTransfer::Immediate,
@@ -120,6 +131,7 @@ impl<C: WgpuCompiler> CompilationTarget for WgpuPipelines<C> {
                 io: entry.kernel.io.clone().map(Arc::from),
                 repr: Some(AutoRepresentation::SpirV(entry.kernel)),
                 compiler_info: CompilerInfo::Vulkan { params_transfer },
+                constants: Arc::new(constants.unwrap_or_default()),
                 pipeline: None,
             })
         }
@@ -158,6 +170,9 @@ impl<C: WgpuCompiler> CompilationTarget for WgpuPipelines<C> {
             };
             let key = KernelCacheKey::new(&id.kernel, self.built_by)
                 .in_variant(self.properties_hash.into());
+            if let Some(constants) = self.constants_store.as_mut() {
+                store_compiled(constants, key.clone(), artifact.constants.as_ref().clone());
+            }
             store_compiled(
                 store,
                 key,

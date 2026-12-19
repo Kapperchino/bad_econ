@@ -3,6 +3,7 @@ use crate::compute::driver::MetalBindings;
 use crate::compute::pipelines::MetalCompiledKernel;
 use crate::memory::MetalStorage;
 use crate::memory::storage::MetalResource;
+use bad_econ_schedule::{Level, Levels, Touch};
 use cubecl_core::{
     MemoryConfiguration,
     server::{DeviceCaptures, Handle, IoError, LaunchError, ProfilingToken, ServerError},
@@ -10,7 +11,6 @@ use cubecl_core::{
 use cubecl_environment::sync::Mutex;
 use cubecl_ir::MemoryDeviceProperties;
 use cubecl_server::{
-    kernel::BufferIOAttr,
     logging::ServerLogger,
     memory_management::{
         ErrorGraph, FailureId, MemoryAllocationMode, MemoryManagement, MemoryManagementOptions,
@@ -29,7 +29,6 @@ use objc2_metal::{
     MTLSharedEvent, MTLSize,
 };
 use std::cell::{RefCell, RefMut};
-use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -73,104 +72,39 @@ enum WriteSource {
     Staged(Retained<ProtocolObject<dyn MTLBuffer>>),
 }
 
-/// The latest levels that touched one span of a buffer.
-struct Span {
-    start: usize,
-    end: usize,
-    read: u32,
-    written: u32,
+impl Work {
+    fn touches(&self) -> Vec<Touch> {
+        match self {
+            Work::Dispatch {
+                kernel, bindings, ..
+            } => kernel.touches(&bindings.buffers),
+            Work::Write { target, .. } => vec![Touch::write(target.span())],
+        }
+    }
 }
 
 /// Work waiting to be encoded, each piece at the first level whose earlier
 /// levels hold everything it depends on. Work that shares a level touches no
-/// bytes another piece of that level writes, so a level runs concurrently and
-/// one barrier separates it from the next.
+/// bytes another piece of that level writes differently, so a level runs
+/// concurrently and one barrier separates it from the next.
 #[derive(Default)]
 struct Schedule {
-    depth: u32,
-    work: Vec<(u32, Work)>,
-    touched: HashMap<usize, Vec<Span>>,
+    levels: Levels,
+    work: Vec<(Level, Work)>,
 }
 
 impl Schedule {
-    fn spans(&mut self, resource: &MetalResource) -> &mut Vec<Span> {
-        let buffer = std::ptr::from_ref(resource.buffer()).cast::<()>() as usize;
-        self.touched.entry(buffer).or_default()
-    }
-
-    fn level_after(&mut self, resource: &MetalResource, io: BufferIOAttr) -> u32 {
-        let (start, end) = (resource.offset(), resource.offset() + resource.size());
-        self.spans(resource)
-            .iter()
-            .filter(|span| span.start < end && start < span.end)
-            .map(|span| match io.is_writable() {
-                true => span.read.max(span.written),
-                false => span.written,
-            })
-            .max()
-            .map_or(1, |level| level + 1)
-    }
-
-    fn touch(&mut self, resource: &MetalResource, io: BufferIOAttr, level: u32) {
-        let (start, end) = (resource.offset(), resource.offset() + resource.size());
-        let read = if io.is_readable() { level } else { 0 };
-        let written = if io.is_writable() { level } else { 0 };
-        let spans = self.spans(resource);
-        match spans
-            .iter_mut()
-            .find(|span| span.start == start && span.end == end)
-        {
-            Some(span) => {
-                span.read = span.read.max(read);
-                span.written = span.written.max(written);
-            }
-            None => spans.push(Span {
-                start,
-                end,
-                read,
-                written,
-            }),
-        }
+    fn depth(&self) -> u32 {
+        self.levels.depth()
     }
 
     fn push(&mut self, work: Work) {
-        let accesses = |work: &Work| -> Vec<(MetalResource, BufferIOAttr)> {
-            match work {
-                Work::Dispatch {
-                    kernel, bindings, ..
-                } => bindings
-                    .buffers
-                    .iter()
-                    .enumerate()
-                    .map(|(index, resource)| {
-                        let io = kernel
-                            .io
-                            .as_ref()
-                            .and_then(|io| io.get(index).copied())
-                            .unwrap_or(BufferIOAttr::ReadWrite);
-                        (resource.clone(), io)
-                    })
-                    .filter(|(_, io)| !io.is_dead())
-                    .collect(),
-                Work::Write { target, .. } => vec![(target.clone(), BufferIOAttr::WriteOnly)],
-            }
-        };
-        let accesses = accesses(&work);
-        let level = accesses
-            .iter()
-            .map(|(resource, io)| self.level_after(resource, *io))
-            .max()
-            .unwrap_or(1);
-        accesses
-            .iter()
-            .for_each(|(resource, io)| self.touch(resource, *io, level));
-        self.depth = self.depth.max(level);
+        let level = self.levels.place(&work.touches());
         self.work.push((level, work));
     }
 
-    fn take(&mut self) -> Vec<(u32, Work)> {
-        self.touched.clear();
-        self.depth = 0;
+    fn take(&mut self) -> Vec<(Level, Work)> {
+        self.levels.clear();
         let mut work = std::mem::take(&mut self.work);
         work.sort_by_key(|(level, _)| *level);
         work
@@ -478,7 +412,7 @@ impl MetalQueue {
             return;
         }
         let batch = self.batch.get_or_insert_with(|| Batch::open(&self.queue));
-        let mut level = 0;
+        let mut level = Level::default();
         for (at, work) in work {
             if at != level {
                 batch.compute();
@@ -612,7 +546,7 @@ impl MetalQueue {
             2 => 32,
             _ => u32::MAX,
         };
-        if self.schedule.depth >= threshold || self.batch_ops >= self.max_ops_per_batch {
+        if self.schedule.depth() >= threshold || self.batch_ops >= self.max_ops_per_batch {
             self.flush();
         }
     }

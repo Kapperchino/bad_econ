@@ -266,6 +266,8 @@ struct Bases {
 #[derive(CubeType, Clone, Copy)]
 #[expand(derive(Clone))]
 struct Strides {
+    wants: u32,
+    supplies: u32,
     shelf: u32,
     line: u32,
 }
@@ -380,21 +382,23 @@ impl ClimbView {
 
     fn want(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
         self.wants
-            .get(self.bases.wants + comptime!(field.start) * self.buyers + row)
+            .get(self.bases.wants + comptime!(field.start) * self.strides.wants + row)
     }
 
     fn supply(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
         self.supplies
-            .get(self.bases.supplies + comptime!(field.start) * self.sellers + row)
+            .get(self.bases.supplies + comptime!(field.start) * self.strides.supplies + row)
     }
 
     fn want_at(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
-        self.bases.wants + comptime!(field.start) * self.buyers + row * comptime!(TICK_WORDS as u32)
+        self.bases.wants
+            + comptime!(field.start) * self.strides.wants
+            + row * comptime!(TICK_WORDS as u32)
     }
 
     fn stock_at(&self, row: u32) -> u32 {
         self.bases.supplies
-            + comptime!(FieldSpan::of::<supply::amount>().start) * self.sellers
+            + comptime!(FieldSpan::of::<supply::amount>().start) * self.strides.supplies
             + row * comptime!(TICK_WORDS as u32)
     }
 
@@ -544,6 +548,8 @@ impl ClimbInput {
                     state: square.plot(stand, comptime!(Plot::State)),
                 },
                 strides: Strides {
+                    wants: square.plot(stand, comptime!(Plot::WantRows)),
+                    supplies: square.plot(stand, comptime!(Plot::SupplyRows)),
                     shelf: square.plot(stand, comptime!(Plot::Shelf)),
                     line: square.plot(stand, comptime!(Plot::Line)),
                 },
@@ -998,10 +1004,13 @@ impl ClimbInput {
         #[comptime] place: PlaceRule,
         #[comptime] search: StallSearch,
     ) {
-        let wanted = self.view.wants.amount(
-            self.view
-                .want_at(row, comptime!(FieldSpan::of::<want::amount>())),
-        );
+        let mut wanted = zero();
+        if row < self.view.buyers {
+            wanted = self.view.wants.amount(
+                self.view
+                    .want_at(row, comptime!(FieldSpan::of::<want::amount>())),
+            );
+        }
         let mut stand = max_word();
         let mut admitted = zero();
         if !equal(wanted, zero()) && self.view.tracked(comptime!(Tracked::Shown)) > 0 {

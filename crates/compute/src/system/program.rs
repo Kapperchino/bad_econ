@@ -324,21 +324,37 @@ impl Linked {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rows {
+    pub most: usize,
+    pub likely: usize,
+}
+
+impl From<usize> for Rows {
+    fn from(count: usize) -> Self {
+        Self {
+            most: count,
+            likely: count,
+        }
+    }
+}
+
 struct Link {
     linked: Linked,
-    counts: Vec<usize>,
+    counts: Vec<Rows>,
 }
 
 impl Link {
     fn lone(&self) -> bool {
-        self.linked.work == Work::Crews && self.counts.iter().all(|&count| count <= 1)
+        self.linked.work == Work::Crews && self.counts.iter().all(|count| count.most <= 1)
     }
 
     fn light(&self, part: usize, lanes: u32) -> bool {
+        let Rows { most, likely } = self.counts[part];
         match self.linked.work {
-            Work::Items => self.counts[part] <= FUSED_THREADS,
-            Work::Teams => self.counts[part] * lanes as usize <= FUSED_THREADS,
-            Work::Crews => self.counts[part] <= 1,
+            Work::Items => likely <= FUSED_THREADS,
+            Work::Teams => likely * lanes as usize <= FUSED_THREADS,
+            Work::Crews => most <= 1,
         }
     }
 }
@@ -361,7 +377,7 @@ pub struct ProgramBuilder<'a> {
 }
 
 impl<'a> ProgramBuilder<'a> {
-    pub(super) fn counted(device: &'a Device, linked: &[Linked], counts: &[&[usize]]) -> Self {
+    pub(super) fn counted(device: &'a Device, linked: &[Linked], counts: &[&[Rows]]) -> Self {
         Self {
             device,
             parts: counts.len(),
@@ -376,19 +392,24 @@ impl<'a> ProgramBuilder<'a> {
         }
     }
 
-    fn link<S: System>(mut self, system: S, work: Work, count: impl Fn(usize) -> usize) -> Self {
+    fn link<S: System, E: Into<Rows>>(
+        mut self,
+        system: S,
+        work: Work,
+        count: impl Fn(usize) -> E,
+    ) -> Self {
         self.links.push(Link {
             linked: Linked::new(self.device, system, work),
-            counts: (0..self.parts).map(count).collect(),
+            counts: (0..self.parts).map(|part| count(part).into()).collect(),
         });
         self
     }
 
-    pub fn items<S: System>(self, system: S, count: impl Fn(usize) -> usize) -> Self {
+    pub fn items<S: System, E: Into<Rows>>(self, system: S, count: impl Fn(usize) -> E) -> Self {
         self.link(system, Work::Items, count)
     }
 
-    pub fn teams<S: System>(self, system: S, count: impl Fn(usize) -> usize) -> Self {
+    pub fn teams<S: System, E: Into<Rows>>(self, system: S, count: impl Fn(usize) -> E) -> Self {
         self.link(system, Work::Teams, count)
     }
 
@@ -447,7 +468,7 @@ impl<'a> ProgramBuilder<'a> {
 
     fn groups(&self, at: usize, part: usize, width: u32) -> usize {
         let step = self.step(at, width);
-        let count = self.links[at].counts[part];
+        let count = self.links[at].counts[part].most;
         match step.work {
             Work::Items => count.div_ceil(width as usize),
             Work::Teams => (count * step.lanes as usize).div_ceil(width as usize),
@@ -500,7 +521,7 @@ impl<'a> ProgramBuilder<'a> {
         let mut table = self
             .links
             .iter()
-            .flat_map(|link| link.counts.iter().map(|&count| count as u32))
+            .flat_map(|link| link.counts.iter().map(|count| count.most as u32))
             .collect::<Vec<_>>();
         let launches = self
             .segments()

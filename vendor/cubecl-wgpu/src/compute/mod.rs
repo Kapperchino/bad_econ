@@ -4,6 +4,7 @@ pub(crate) mod device_poison;
 mod relocation_copier;
 
 mod graph;
+mod pending;
 mod storage;
 
 pub(super) mod mem_manager;

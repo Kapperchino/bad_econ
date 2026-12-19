@@ -58,6 +58,9 @@ version = "1.16.1"
 version = "0.12.0-pre.3"
 default-features = false
 
+[dependencies.bad_econ_schedule]
+path = "../../crates/schedule"
+
 [dependencies.cubecl-core]
 version = "0.12.0-pre.3"
 default-features = false
@@ -78,6 +81,10 @@ default-features = false
 [dependencies.cubecl-monitoring]
 version = "0.12.0-pre.3"
 features = ["io-accelerator"]
+default-features = false
+
+[dependencies.cubecl-opt]
+version = "0.12.0-pre.3"
 default-features = false
 
 [dependencies.cubecl-server]

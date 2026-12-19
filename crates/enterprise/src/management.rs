@@ -11,7 +11,7 @@ use bad_econ_core::{
     table::{Ref, Unique},
     world::TableStore,
 };
-use bad_econ_domain::{Row, State, enterprise::EnterpriseState};
+use bad_econ_domain::{ActorRows, Row, enterprise::EnterpriseState};
 use bad_econ_world::tables::{Actor, Actors, actor};
 use cubecl::prelude::*;
 
@@ -40,16 +40,15 @@ pub struct EnterpriseManagement {
 }
 
 impl EnterpriseManagement {
-    pub fn new(device: &Device, state: &State) -> Self {
+    pub fn new(device: &Device, actors: &ActorRows, companies: CompanyRoster) -> Self {
         let holder = |firm: usize| {
-            let Row(owner) = state.actors.at(firm).owner;
+            let Row(owner) = actors.at(firm).owner;
             owner as u32
         };
-        let mut owners = state.actors.firm_indices().map(holder).collect::<Vec<_>>();
+        let mut owners = actors.firm_indices().map(holder).collect::<Vec<_>>();
         owners.sort_unstable();
         owners.dedup();
-        let holdings = state
-            .actors
+        let holdings = actors
             .firm_indices()
             .map(|firm| Holding {
                 owner: owners.partition_point(|&owner| owner < holder(firm)) as u32,
@@ -70,7 +69,7 @@ impl EnterpriseManagement {
                     firms.set_firm(row, holding.firm);
                 },
             ),
-            companies: CompanyRoster::new(device, state),
+            companies,
         }
     }
 

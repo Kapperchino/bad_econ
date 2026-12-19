@@ -34,9 +34,10 @@ pub struct RentalRegistry {
     regions: Arc<BTreeMap<RegionIndex, RentalRegion>>,
 }
 
-pub enum RentalRefresh {
+pub enum RentalPlan {
     Current,
-    Changed,
+    Moved(RentalMoves),
+    Rebuilt(RentalRegistry),
 }
 
 pub enum RentalChanges<'a> {
@@ -45,10 +46,70 @@ pub enum RentalChanges<'a> {
     Selected(&'a [usize]),
 }
 
+pub struct RentalMoves {
+    moves: Vec<RentalMove>,
+    accounts: Vec<TenantList>,
+}
+
+impl RentalMoves {
+    fn new(registry: &RentalRegistry, moves: Vec<RentalMove>) -> Self {
+        let mut changes = moves
+            .iter()
+            .flat_map(|movement| {
+                [movement.previous, movement.current]
+                    .into_iter()
+                    .flatten()
+                    .map(|account| TenantChange {
+                        account,
+                        tenant: movement.actor,
+                    })
+            })
+            .collect::<Vec<_>>();
+        changes.sort_unstable();
+        let accounts = changes
+            .chunk_by(|change, next| change.account == next.account)
+            .map(|changes| TenantList::changed(registry, changes))
+            .collect();
+        Self { moves, accounts }
+    }
+}
+
 struct RentalMove {
     actor: usize,
     previous: Option<usize>,
     current: Option<usize>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct TenantChange {
+    account: usize,
+    tenant: usize,
+}
+
+struct TenantList {
+    account: usize,
+    tenants: Vec<usize>,
+}
+
+impl TenantList {
+    fn changed(registry: &RentalRegistry, changes: &[TenantChange]) -> Self {
+        let account = changes[0].account;
+        let mut members = registry.accounts[account]
+            .tenants
+            .iter()
+            .copied()
+            .chain(changes.iter().map(|change| change.tenant))
+            .collect::<Vec<_>>();
+        members.sort();
+        Self {
+            account,
+            tenants: members
+                .chunk_by(|member, next| member == next)
+                .filter(|listed| listed.len() == 1)
+                .map(|listed| listed[0])
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -219,7 +280,7 @@ fn region(scenario: &Scenario, position: Position) -> RegionIndex {
 
 impl RentalRegistry {
     pub fn new(scenario: &Scenario, state: &State) -> Self {
-        Self::build(scenario, state, None)
+        Self::build(scenario, &state.actors, None)
     }
 
     pub fn updated(
@@ -282,12 +343,13 @@ impl RentalRegistry {
                     RentalChanges::Compared => previous.rental_changes(&state.actors),
                     RentalChanges::Selected(changes) => changes.to_vec(),
                 };
-                current.refresh(scenario, state, changes);
+                let plan = current.plan(scenario, &state.actors, changes);
+                current.apply(plan);
                 current
             }
             _ => Self::build(
                 scenario,
-                state,
+                &state.actors,
                 Some(RentalHistory {
                     registry: self,
                     actors: previous,
@@ -296,18 +358,18 @@ impl RentalRegistry {
         }
     }
 
-    pub fn refresh(
-        &mut self,
+    pub fn plan(
+        &self,
         scenario: &Scenario,
-        state: &State,
+        actors: &ActorRows,
         changes: impl IntoIterator<Item = usize>,
-    ) -> RentalRefresh {
+    ) -> RentalPlan {
         let mut changes = changes.into_iter().collect::<Vec<_>>();
         changes.sort_unstable();
         changes.dedup();
-        let current = self.assignments.len() == state.actors.len()
+        let located = self.assignments.len() == actors.len()
             && changes.iter().all(|&index| {
-                let actor = state.actors.at(index);
+                let actor = actors.at(index);
                 match (
                     self.locations
                         .binary_search_by_key(&index, |site| site.landlord),
@@ -318,67 +380,49 @@ impl RentalRegistry {
                     _ => false,
                 }
             });
-        if current {
-            let moves = changes
-                .iter()
-                .filter_map(|&index| {
-                    let assignment = RentalTenant::new(index, &state.actors.at(index))
-                        .assignment(scenario, &self.regions);
-                    (self.assignments[index] != assignment).then_some(RentalMove {
-                        actor: index,
-                        previous: self.assignments[index],
-                        current: assignment,
+        match located {
+            true => {
+                let moves = changes
+                    .iter()
+                    .filter_map(|&index| {
+                        let assignment = RentalTenant::new(index, &actors.at(index))
+                            .assignment(scenario, &self.regions);
+                        (self.assignments[index] != assignment).then_some(RentalMove {
+                            actor: index,
+                            previous: self.assignments[index],
+                            current: assignment,
+                        })
                     })
-                })
-                .collect::<Vec<_>>();
-            match moves.len() {
-                0 => RentalRefresh::Current,
-                1..=255 => {
-                    for movement in moves {
-                        if let Some(account) = movement.previous {
-                            let tenants = &mut self.accounts[account].tenants;
-                            let position = tenants
-                                .binary_search(&movement.actor)
-                                .expect("assigned tenant");
-                            tenants.remove(position);
-                        }
-                        if let Some(account) = movement.current {
-                            let tenants = &mut self.accounts[account].tenants;
-                            let position = tenants
-                                .binary_search(&movement.actor)
-                                .expect_err("new tenant");
-                            tenants.insert(position, movement.actor);
-                        }
-                        self.assignments[movement.actor] = movement.current;
-                    }
-                    RentalRefresh::Changed
-                }
-                _ => {
-                    for movement in moves {
-                        self.assignments[movement.actor] = movement.current;
-                    }
-                    for account in &mut self.accounts {
-                        account.tenants.clear();
-                    }
-                    for (actor, &assignment) in self.assignments.iter().enumerate() {
-                        if let Some(account) = assignment {
-                            self.accounts[account].tenants.push(actor);
-                        }
-                    }
-                    RentalRefresh::Changed
+                    .collect::<Vec<_>>();
+                match moves.as_slice() {
+                    [] => RentalPlan::Current,
+                    _ => RentalPlan::Moved(RentalMoves::new(self, moves)),
                 }
             }
-        } else {
-            *self = Self::new(scenario, state);
-            RentalRefresh::Changed
+            false => RentalPlan::Rebuilt(Self::build(scenario, actors, None)),
         }
     }
 
-    fn build(scenario: &Scenario, state: &State, history: Option<RentalHistory<'_>>) -> Self {
+    pub fn apply(&mut self, plan: RentalPlan) {
+        match plan {
+            RentalPlan::Current => (),
+            RentalPlan::Moved(RentalMoves { moves, accounts }) => {
+                for movement in moves {
+                    self.assignments[movement.actor] = movement.current;
+                }
+                for TenantList { account, tenants } in accounts {
+                    self.accounts[account].tenants = tenants;
+                }
+            }
+            RentalPlan::Rebuilt(registry) => *self = registry,
+        }
+    }
+
+    fn build(scenario: &Scenario, actors: &ActorRows, history: Option<RentalHistory<'_>>) -> Self {
         let mut buildings = BTreeMap::<RegionIndex, Vec<RentalSite>>::new();
         let mut accounts = Vec::<RentalAccount>::new();
-        for index in state.actors.firm_indices() {
-            let actor = state.actors.at(index);
+        for index in actors.firm_indices() {
+            let actor = actors.at(index);
             if actor.kind == ActorKind::Firm(Good::Housing) {
                 let sites = buildings
                     .entry(region(scenario, actor.position))
@@ -402,12 +446,12 @@ impl RentalRegistry {
             .iter()
             .map(|account| RentalLocation {
                 landlord: account.landlord,
-                position: state.actors.at(account.landlord).position,
+                position: actors.at(account.landlord).position,
             })
             .collect::<Vec<_>>();
         let history = history.filter(|history| history.registry.locations == locations);
-        let mut assignments = Vec::with_capacity(state.actors.len());
-        for (index, actor) in state.actors.iter().enumerate() {
+        let mut assignments = Vec::with_capacity(actors.len());
+        for (index, actor) in actors.iter().enumerate() {
             let tenant = RentalTenant::new(index, &actor);
             let cached = history.as_ref().and_then(|history| {
                 history

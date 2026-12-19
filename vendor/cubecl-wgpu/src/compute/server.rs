@@ -1,4 +1,6 @@
+use bad_econ_schedule::{ConstantBuffers, Touch};
 use cubecl_core::server::{DeviceCaptures, ServerStorage};
+use cubecl_opt::analyses::constant_writes::touch;
 use cubecl_server::kernel::BufferIOAttr;
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -68,6 +70,24 @@ pub struct WgpuCompiledKernel {
     /// bookkeeping stages from. It rides here because on a cache hit nothing
     /// else of the compilation survives.
     pub io: Option<Arc<[BufferIOAttr]>>,
+    pub constants: Arc<ConstantBuffers>,
+}
+
+impl WgpuCompiledKernel {
+    fn touches(&self, resources: &[WgpuResource]) -> Vec<Touch> {
+        resources
+            .iter()
+            .enumerate()
+            .filter_map(|(index, resource)| {
+                let io = self
+                    .io
+                    .as_ref()
+                    .and_then(|io| io.get(index).copied())
+                    .unwrap_or(BufferIOAttr::ReadWrite);
+                touch(&self.constants, index, io, resource.span())
+            })
+            .collect()
+    }
 }
 
 /// Compiler kind and info used when compiling a specific kernel. Used to determine parameter passing strategies.
@@ -166,6 +186,11 @@ impl<C: WgpuCompiler> WgpuServer<C> {
             ),
             #[cfg(feature = "spirv")]
             utilities.properties_hash,
+            #[cfg(feature = "spirv")]
+            compilation_store(
+                ArtifactRoot::Vulkan,
+                format!("constants_{}_{}", adapter_info.vendor, adapter_info.device),
+            ),
         );
 
         Self {
@@ -192,7 +217,7 @@ impl<C: WgpuCompiler> WgpuServer<C> {
         &mut self,
         stream_id: StreamId,
         bindings: KernelArguments,
-        compiler_info: CompilerInfo,
+        kernel: &WgpuCompiledKernel,
     ) -> Result<BindingsResource, IoError> {
         // Store all the resources we'll be using. This could be eliminated if
         // there was a way to tie the lifetime of the resource to the memory handle.
@@ -218,9 +243,10 @@ impl<C: WgpuCompiler> WgpuServer<C> {
         }
 
         Ok(BindingsResource {
+            touches: kernel.touches(&resources),
             resources,
             info: bindings.info,
-            compiler_info,
+            compiler_info: kernel.compiler_info,
         })
     }
 }
@@ -452,12 +478,8 @@ impl<C: WgpuCompiler> Server for WgpuServer<C> {
             variant: layout,
         };
         let loaded = self.pipelines.load(&*kernel, &id, &self.scheduler.logger);
-        let WgpuCompiledKernel {
-            pipeline,
-            compiler_info,
-            io,
-        } = match loaded {
-            Ok(entry) => entry,
+        let compiled = match loaded {
+            Ok(compiled) => compiled,
             Err(err) => {
                 let error = ServerError::Launch(err);
                 self.scheduler.stream(&stream_id).profile_failure(&error);
@@ -472,6 +494,7 @@ impl<C: WgpuCompiler> Server for WgpuServer<C> {
         if launch_mode.discards_launch() {
             return;
         }
+        let io = compiled.io.clone();
         let kernel_id = id.kernel;
 
         // Skip, do not taint: a launch whose input cannot be trusted does not
@@ -542,11 +565,11 @@ impl<C: WgpuCompiler> Server for WgpuServer<C> {
             );
 
             let resources = server
-                .prepare_bindings(stream_id, args, compiler_info)
+                .prepare_bindings(stream_id, args, &compiled)
                 .map_err(ServerError::Io)?;
 
             let task = ScheduleTask::Execute {
-                pipeline,
+                pipeline: compiled.pipeline,
                 count,
                 resources,
                 shared_inputs,

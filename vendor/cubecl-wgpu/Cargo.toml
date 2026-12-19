@@ -87,6 +87,9 @@ path = "src/lib.rs"
 version = "0.38"
 optional = true
 
+[dependencies.bad_econ_schedule]
+path = "../../crates/schedule"
+
 [dependencies.bytemuck]
 version = "1.16.1"
 

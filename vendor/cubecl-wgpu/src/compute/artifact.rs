@@ -9,7 +9,9 @@ use crate::backend::{ModuleSource, wgsl};
 use crate::{
     AutoRepresentation, AutoRepresentationRef, CompilerInfo, WgpuCompiledKernel, WgpuCompiler,
 };
+use bad_econ_schedule::ConstantBuffers;
 use cubecl_core::{ExecutionMode, WgpuCompilationOptions, prelude::*};
+use cubecl_opt::analyses::constant_writes::constant_writes;
 use cubecl_server::compiler::CompilationError;
 use wgpu::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BufferBindingType,
@@ -72,14 +74,20 @@ pub struct WgpuArtifact {
     pub repr: Option<AutoRepresentation>,
     pub compiler_info: CompilerInfo,
     pub io: Option<Arc<[BufferIOAttr]>>,
+    pub constants: Arc<ConstantBuffers>,
     /// The pipeline finalizing built from it; `None` for one read from the
     /// store, which is built when it is loaded.
     pub pipeline: Option<WgpuCompiledKernel>,
 }
 
+pub struct LoweredKernel<C: WgpuCompiler> {
+    kernel: CompiledKernel<C>,
+    constants: ConstantBuffers,
+}
+
 impl<C: WgpuCompiler> ArtifactCompiler for WgpuArtifactCompiler<C> {
     type Variant = MetadataLayout;
-    type Lowered = CompiledKernel<C>;
+    type Lowered = LoweredKernel<C>;
     type Artifact = WgpuArtifact;
 
     fn lower(
@@ -93,7 +101,9 @@ impl<C: WgpuCompiler> ArtifactCompiler for WgpuArtifactCompiler<C> {
         validate_units(&self.properties, &id.kernel)?;
 
         let mut compiler = C::init(self.backend, &self.options);
+        let mut constants = ConstantBuffers::default();
         let mut lowered = CompiledKernel::lower(kernel, recording, |definition| {
+            constants = constant_writes(&definition.body);
             compiler.compile_kernel(kernel, definition, &self.options)
         })?;
 
@@ -107,7 +117,10 @@ impl<C: WgpuCompiler> ArtifactCompiler for WgpuArtifactCompiler<C> {
 
         compiler.validate_ir(&lowered.repr, &self.properties)?;
 
-        Ok(lowered)
+        Ok(LoweredKernel {
+            kernel: lowered,
+            constants,
+        })
     }
 
     /// Has the device build the pipeline too: naga and the driver compile
@@ -115,8 +128,12 @@ impl<C: WgpuCompiler> ArtifactCompiler for WgpuArtifactCompiler<C> {
     fn finalize(
         &self,
         id: &ArtifactId<MetadataLayout>,
-        mut lowered: Self::Lowered,
+        lowered: Self::Lowered,
     ) -> Result<WgpuArtifact, LaunchError> {
+        let LoweredKernel {
+            kernel: mut lowered,
+            constants,
+        } = lowered;
         let compiler = C::init(self.backend, &self.options);
         // The compiled kernel's per-buffer answer, before the repr is
         // consumed: what the write scope stages from.
@@ -130,6 +147,7 @@ impl<C: WgpuCompiler> ArtifactCompiler for WgpuArtifactCompiler<C> {
             repr,
             compiler_info,
             io,
+            constants: Arc::new(constants),
             pipeline: None,
         };
         artifact.pipeline = Some(self.build(id, &artifact)?);
@@ -157,6 +175,7 @@ impl<C> WgpuArtifactCompiler<C> {
             pipeline,
             compiler_info: artifact.compiler_info,
             io: artifact.io.clone(),
+            constants: artifact.constants.clone(),
         })
     }
 

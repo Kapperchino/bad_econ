@@ -201,7 +201,10 @@ pub(crate) mod tests {
                 }
             };
             match previous.len() == state.actors.len() {
-                true => cached.update_rentals(&device, &scenario, &state, [changed]),
+                true => {
+                    let plan = cached.plan_rentals(&scenario, &state.actors, [changed]);
+                    cached.update_rentals(&device, plan);
+                }
                 false => cached = cached.updated(&device, &scenario, &previous, &state),
             }
             let rebuilt =

@@ -14,7 +14,17 @@ use bad_econ_compute::{
     storage::{flags::FaultFlags, layout::TICK_WORDS},
 };
 use bad_econ_domain::{demography::PersonIdentity, *};
-use bad_econ_economy::{layout::ActorMetadataRows, recovery::CopyDirection};
+use bad_econ_economy::{
+    configuration::Configuration,
+    layout::ActorMetadataRows,
+    recovery::CopyDirection,
+    spatial::{SpatialIndex, SpatialIndexLayout, SpatialSegment},
+};
+use bad_econ_enterprise::{
+    companies::CompanyRoster,
+    management::EnterpriseManagement,
+    ownership::{OwnershipRuntime, ShareMirror},
+};
 
 fn registry_plan(
     scenario: &Scenario,
@@ -1142,5 +1152,84 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
             rows.words()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn registry_indexes_match_a_rebuild_after_every_day_on_gpu() -> Result<()> {
+    let scenario = Scenario::for_people(
+        100_000,
+        CohortSizes::default(),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
+    let opening = simulation.download()?;
+    for day in 1..=8 {
+        simulation.advance()?;
+        let state = simulation.download()?;
+        let world = &simulation.world;
+        let device = &world.device;
+        let enterprise = &simulation.subsystems.enterprise;
+        assert!(
+            simulation.migrations == registry::MigrationRegistry::new(&state),
+            "day {day} migrations"
+        );
+        let rebuilt = Configuration::new(device, &scenario, &state, &bad_econ_routing::Transports);
+        assert!(
+            device.read(&world.economy.config.rental_accounts)?
+                == device.read(&rebuilt.rental_accounts)?,
+            "day {day} rentals"
+        );
+        let members = SpatialIndexLayout::new(scenario.config(), state.actors.len())
+            .segment(SpatialSegment::Actors);
+        assert!(
+            device.read(&world.economy.spatial)?[members..]
+                == SpatialIndex::new(&scenario, &state).words[members..],
+            "day {day} spatial members"
+        );
+        assert!(
+            device.read(&world.economy.actors)?
+                == ActorMetadataRows::from_actors(&scenario, &state.actors).words(),
+            "day {day} actor metadata"
+        );
+        let companies = CompanyRoster::new(device, &state.actors, &state.companies);
+        assert!(
+            device.read(enterprise.management.companies().words())?
+                == device.read(companies.words())?,
+            "day {day} companies"
+        );
+        let management = EnterpriseManagement::new(device, &state.actors, companies);
+        for (current, rebuilt) in enterprise
+            .management
+            .tables()
+            .iter()
+            .zip(management.tables())
+        {
+            assert!(
+                device.read(current.owned())? == device.read(rebuilt.owned())?,
+                "day {day} management"
+            );
+        }
+        let [current] = enterprise.ownership.tables();
+        let [rebuilt] =
+            OwnershipRuntime::new(device, state.actors.identities(), &state.ownership)?.tables();
+        let current = ShareMirror::from(current.download(device)?);
+        let rebuilt = ShareMirror::from(rebuilt.download(device)?);
+        for row in 0..state
+            .ownership
+            .iter()
+            .map(|issued| issued.shares.len())
+            .sum::<usize>()
+        {
+            assert_eq!(current.firm(row), rebuilt.firm(row));
+            assert_eq!(current.holder(row), rebuilt.holder(row));
+            assert_eq!(current.units(row), rebuilt.units(row));
+        }
+    }
+    let closing = simulation.download()?;
+    assert!(opening.actors != closing.actors);
+    assert!(opening.ownership != closing.ownership);
     Ok(())
 }

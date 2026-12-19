@@ -1,6 +1,6 @@
 use super::growth::StateStride;
 use super::request::{Request, RequestWord};
-use super::staging::{StagedRows, Transfer, transfer};
+use super::staging::{Selection, StagedRows, Transfer, transfer};
 use super::*;
 use bad_econ_compute::storage::layout::{TICK_WORDS, encode};
 use bad_econ_compute::system::Members;
@@ -97,7 +97,7 @@ pub(crate) struct EntryBatch {
     pub metadata: State,
     pub formations: Vec<HouseholdFormation>,
     pub brokers: Vec<u32>,
-    pub indices: CubeTensor,
+    pub selection: Selection,
     values: CubeTensor,
 }
 
@@ -128,7 +128,7 @@ impl EntryBatch {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let staged = StagedRows::new(device, shape, &selected, "entry staging", BASE_FIELDS)?;
+        let staged = StagedRows::new(device, shape, &selected, &[], "entry staging")?;
         let gathered = staged.read_entry(device, state)?;
         let owner_row = |record: &PendingRecord| {
             selected
@@ -253,7 +253,7 @@ impl EntryBatch {
                 .collect(),
             metadata: grown,
             formations,
-            indices: device.tensor(&indices),
+            selection: Selection::new(device, &indices, &[]),
             values: device.tensor(bytemuck::cast_slice(&encode(&values))),
         })
     }
@@ -279,7 +279,7 @@ impl EntryBatch {
             device,
             &self.values,
             &grown,
-            &self.indices,
+            &self.selection,
             target,
             Transfer::Scatter,
         );

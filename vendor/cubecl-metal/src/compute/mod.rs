@@ -4,6 +4,7 @@ pub mod context;
 pub(crate) mod driver;
 pub(crate) mod pipelines;
 pub mod server;
+pub(crate) mod shelf;
 pub mod stream;
 
 pub use context::MetalContext;

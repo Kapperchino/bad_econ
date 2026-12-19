@@ -26,13 +26,21 @@ impl Counts {
         }
     }
 
-    pub fn unset_strip(device: &Device, streams: usize, count: usize) -> Vec<Self> {
-        let width = streams.max(1) * COUNT_WORDS;
-        Strip::new(device, std::iter::repeat_n(width, count))
-            .parts()
-            .into_iter()
-            .map(|words| Self { words })
-            .collect()
+    pub const fn width(streams: usize) -> usize {
+        match streams {
+            0 => COUNT_WORDS,
+            _ => streams * COUNT_WORDS,
+        }
+    }
+
+    pub fn unset_strip(device: &Device, streams: usize, count: usize) -> Strip {
+        Strip::new(device, std::iter::repeat_n(Self::width(streams), count))
+    }
+
+    pub fn part(strip: &Strip, part: usize) -> Self {
+        Self {
+            words: strip.part(part),
+        }
     }
 
     pub fn strip(

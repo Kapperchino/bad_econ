@@ -39,7 +39,8 @@ use bad_econ_economy::{
     trade::{MarketWork, MarketsRef},
 };
 use bad_econ_enterprise::{
-    management::EnterpriseManagement, ownership::OwnershipRuntime, runtime::EnterpriseRuntime,
+    companies::CompanyRoster, management::EnterpriseManagement, ownership::OwnershipRuntime,
+    runtime::EnterpriseRuntime,
 };
 use bad_econ_finance::{FinanceRuntime, FinancialActor, FinancialActorKind};
 use bad_econ_research::ResearchRuntime;
@@ -195,14 +196,19 @@ impl Simulation {
             })
             .transpose()?;
         let migrations = registry::MigrationRegistry::new(&initial);
-        let management = EnterpriseManagement::new(&device, &initial);
+        let management = EnterpriseManagement::new(
+            &device,
+            &initial.actors,
+            CompanyRoster::new(&device, &initial.actors, &initial.companies),
+        );
         initial.values = Vec::new();
         initial.research = None;
         initial.people = Vec::new();
         let work = PhaseBuffers::new(&device, count);
         let control = device.tensor(bytemuck::cast_slice(&[ObservationControlLayout::zeroed()]));
         let summary = device.empty((scenario.fields() * TICK_WORDS).max(SummaryLayout::WORDS));
-        let ownership = OwnershipRuntime::new(&device, &initial)?;
+        let ownership =
+            OwnershipRuntime::new(&device, initial.actors.identities(), &initial.ownership)?;
         let enterprise_requests = device.tensor(&vec![0; initial.actors.len()]);
         let enterprise_records = device.empty(RecordBuffers::record_words(initial.actors.len()));
         let audit = AuditBuffers::new(&device, &initial.actors);

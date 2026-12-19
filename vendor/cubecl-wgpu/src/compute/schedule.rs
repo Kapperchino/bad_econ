@@ -5,6 +5,7 @@ use crate::{
     timings::{TimestampQuerySetBudget, TimestampSampling},
 };
 use alloc::sync::Arc;
+use bad_econ_schedule::Touch;
 use core::sync::atomic::AtomicUsize;
 use cubecl_common::{bytes::Bytes, pool::LeaseHandle, profile::TimingMethod};
 use cubecl_core::server::{BufferBinding, DeviceCaptures, ServerError};
@@ -71,6 +72,7 @@ pub struct BindingsResource {
     /// Which compiler was used. This determines the passing strategy of params.
     /// WGSL and metal use bindings, Vulkan uses buffer addresses sent via a uniform buffer.
     pub compiler_info: CompilerInfo,
+    pub touches: Vec<Touch>,
 }
 
 /// Represents a WGPU backend for scheduling tasks on streams.

@@ -1,7 +1,10 @@
-use super::{ladder::want, room::Room};
+use super::{
+    ladder::{SLOTS, want},
+    room::Room,
+};
 use crate::{
     record,
-    stream::{FieldSpan, Part, Parts},
+    stream::{Counts, FieldSpan, Part, Parts},
     system,
 };
 use bad_econ_compute::{
@@ -41,6 +44,9 @@ pub struct Contribution {
     rows: u32,
     stand: u32,
     seeks: u32,
+    counted: u32,
+    stocked: u32,
+    classes: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,11 +61,33 @@ struct ChangeInput {
     change: Words,
     seeking: Words,
     left: Words,
+    wanted: Words,
+    stocked: Words,
     buyers: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Census<'a> {
+    pub wanted: &'a CubeTensor,
+    pub stocked: &'a CubeTensor,
 }
 
 #[cube]
 impl ChangeInput {
+    fn contributes(&self, part: &Contribution, row: u32) -> bool {
+        row < self.wanted.get(part.counted)
+    }
+
+    fn served(&self, part: &Contribution) -> bool {
+        let mut sellers = 0u32;
+        for class in 0..part.classes {
+            sellers += self
+                .stocked
+                .get(part.stocked + class * comptime!(Counts::width(SLOTS) as u32));
+        }
+        part.seeks != 0 && sellers > 0
+    }
+
     fn cell(&self, part: &Contribution, row: u32) -> u32 {
         part.stand * self.buyers
             + self
@@ -78,26 +106,28 @@ fn return_change(input: Config<ChangeInput>, part: Part<Contribution>, members: 
     let mut input = input.value;
     let part = part.value;
     let row = members.item;
-    let at = input.cell(&part, row);
-    let budget = input.wants.amount(field_at(
-        &part,
-        row,
-        comptime!(FieldSpan::of::<want::budget>()),
-    ));
-    let wanted = input.wants.amount(field_at(
-        &part,
-        row,
-        comptime!(FieldSpan::of::<want::amount>()),
-    ));
-    let seeks = part.seeks != 0 && !equal(wanted, zero());
-    input
-        .change
-        .set_amount(at * comptime!(TICK_WORDS as u32), budget);
-    input.seeking.set(at, u32::cast_from(seeks));
-    input.left.set(
-        at,
-        u32::cast_from(min(native(wanted), comptime!(u64::from(u32::MAX)))),
-    );
+    if input.contributes(&part, row) {
+        let at = input.cell(&part, row);
+        let budget = input.wants.amount(field_at(
+            &part,
+            row,
+            comptime!(FieldSpan::of::<want::budget>()),
+        ));
+        let wanted = input.wants.amount(field_at(
+            &part,
+            row,
+            comptime!(FieldSpan::of::<want::amount>()),
+        ));
+        let seeks = input.served(&part) && !equal(wanted, zero());
+        input
+            .change
+            .set_amount(at * comptime!(TICK_WORDS as u32), budget);
+        input.seeking.set(at, u32::cast_from(seeks));
+        input.left.set(
+            at,
+            u32::cast_from(min(native(wanted), comptime!(u64::from(u32::MAX)))),
+        );
+    }
 }
 
 #[system(threads)]
@@ -105,13 +135,15 @@ fn refill(input: Config<ChangeInput>, part: Part<Contribution>, members: Members
     let mut input = input.value;
     let part = part.value;
     let row = members.item;
-    let budget = input
-        .change
-        .amount(input.cell(&part, row) * comptime!(TICK_WORDS as u32));
-    input.wants.set_amount(
-        field_at(&part, row, comptime!(FieldSpan::of::<want::budget>())),
-        budget,
-    );
+    if input.contributes(&part, row) {
+        let budget = input
+            .change
+            .amount(input.cell(&part, row) * comptime!(TICK_WORDS as u32));
+        input.wants.set_amount(
+            field_at(&part, row, comptime!(FieldSpan::of::<want::budget>())),
+            budget,
+        );
+    }
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -258,6 +290,7 @@ impl Pool<'_> {
         stands: usize,
         opened: usize,
         wants: &CubeTensor,
+        census: Census<'_>,
         contributions: &[ContributionHost],
     ) {
         let cells = stands * self.buyers;
@@ -274,6 +307,8 @@ impl Pool<'_> {
                 change: change.buffer_arg(),
                 seeking: seeking.buffer_arg(),
                 left: left.buffer_arg(),
+                wanted: census.wanted.buffer_arg(),
+                stocked: census.stocked.buffer_arg(),
                 buyers: self.buyers as u32,
             }),
         ];

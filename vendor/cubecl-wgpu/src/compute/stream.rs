@@ -1,6 +1,7 @@
 use super::{
     graph::{GraphRecording, ReplayDispatch, ReplayTask, WgpuGraph},
     mem_manager::{self, AuxiliaryMemory},
+    pending::PendingTasks,
     poll::WgpuPoll,
     timings::{QueryProfiler, TimestampQuerySetBudget, TimestampSampling},
 };
@@ -11,6 +12,7 @@ use crate::{
     controller::MappingStaging,
     schedule::{Addresses, ScheduleTask},
 };
+use bad_econ_schedule::Touch;
 use core::iter;
 use core::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(renderdoc)]
@@ -89,6 +91,7 @@ pub struct WgpuStream {
     /// Whether the device is poisoned, shared with every other stream on the device.
     poison: PoisonWatch,
     compute_pass: Option<wgpu::ComputePass<'static>>,
+    pending: PendingTasks,
     timings: Timings,
     tasks_count: usize,
     tasks_max: usize,
@@ -229,6 +232,7 @@ impl WgpuStream {
             memory,
             auxiliary,
             compute_pass: None,
+            pending: PendingTasks::default(),
             timings,
             encoder: {
                 device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -343,7 +347,7 @@ impl WgpuStream {
             ScheduleTask::Execute {
                 pipeline,
                 count,
-                resources,
+                mut resources,
                 mut shared_inputs,
             } => {
                 // The capture lifecycle drives the info cache: while a graph is
@@ -365,8 +369,16 @@ impl WgpuStream {
                 // Drain into the stream's pending pins; the handle returns its buffer to the
                 // server pool when it drops at the end of this arm.
                 self.shared_bindings.append(&mut shared_inputs);
-                let (resources, custom_handles, addresses) = resources.into_resources(self);
-                self.register_pipeline(pipeline, &resources, &custom_handles, addresses, &count);
+                let touches = core::mem::take(&mut resources.touches);
+                let (resources, transitions, addresses) = resources.into_resources(self);
+                self.register_pipeline(
+                    pipeline,
+                    &resources,
+                    transitions,
+                    addresses,
+                    &count,
+                    touches,
+                );
             }
         }
     }
@@ -386,6 +398,7 @@ impl WgpuStream {
         descriptors: Vec<(WgpuResource, Shape, usize)>,
         stream_id: StreamId,
     ) -> DynFut<Result<Vec<Bytes>, ServerError>> {
+        self.encode_pending();
         self.compute_pass = None;
         let mut staging_info = Vec::with_capacity(descriptors.len());
         let mut callbacks = Vec::with_capacity(descriptors.len());
@@ -589,6 +602,7 @@ impl WgpuStream {
             }
             Timings::Device(..) => {
                 let poll = self.poll.start_polling();
+                self.encode_pending();
                 self.compute_pass = None;
 
                 // Submit commands needed for profiling.
@@ -891,6 +905,8 @@ impl WgpuStream {
             return;
         }
 
+        self.encode_pending();
+
         // End the current compute pass.
         self.compute_pass = None;
 
@@ -957,6 +973,18 @@ impl WgpuStream {
         }
     }
 
+    fn encode_pending(&mut self) {
+        if !self.pending.is_empty() {
+            let pass = Self::current_pass(
+                &mut self.compute_pass,
+                &mut self.timings,
+                &mut self.encoder,
+                &self.device,
+            );
+            self.pending.encode(pass);
+        }
+    }
+
     /// Start a new compute pass if needed. The `forget_lifetime` allows
     /// storing this with a 'static lifetime, but the compute pass must
     /// be dropped before the encoder. This isn't unsafe - it's still checked at runtime.
@@ -1002,22 +1030,7 @@ impl WgpuStream {
             return;
         }
 
-        let bind_group = (!resources.is_empty()).then(|| {
-            let entries = resources
-                .iter()
-                .enumerate()
-                .map(|(i, r)| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource: r.as_wgpu_bind_resource(),
-                })
-                .collect::<Vec<_>>();
-            let group_layout = pipeline.get_bind_group_layout(0);
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &group_layout,
-                entries: &entries,
-            })
-        });
+        let bind_group = (!resources.is_empty()).then(|| self.bind_group(&pipeline, resources));
 
         if let CubeCount::Dynamic(binding) = dispatch {
             self.capturing
@@ -1059,6 +1072,7 @@ impl WgpuStream {
     /// batching decide when to submit. Fire-and-forget like a launch: the
     /// work lands on this stream's encoder in recorded order.
     pub(crate) fn replay_graph(&mut self, graph: &WgpuGraph) {
+        self.encode_pending();
         // Consecutive tasks often share a pipeline (decode loops); skip the
         // redundant `set_pipeline`. Pass state does not survive a flush, so
         // the tracking resets whenever the pass was closed.
@@ -1111,14 +1125,46 @@ impl WgpuStream {
         &mut self,
         pipeline: Arc<ComputePipeline>,
         resources: &[WgpuResource],
-        custom_resources: &[WgpuResource],
-        addresses: Option<Addresses>,
+        transitions: Vec<WgpuResource>,
+        immediates: Option<Addresses>,
         dispatch: &CubeCount,
+        mut touches: Vec<Touch>,
     ) {
         if dispatch.is_empty() {
             return;
         }
 
+        let bind_group = (!resources.is_empty()).then(|| self.bind_group(&pipeline, resources));
+        let dispatch = match dispatch.clone() {
+            CubeCount::Static(x, y, z) => ReplayDispatch::Static(x, y, z),
+            CubeCount::Dynamic(binding) => {
+                let count = self
+                    .memory
+                    .get_resource(binding.memory, binding.offset_start, binding.offset_end)
+                    .unwrap();
+                touches.push(Touch::read(count.span()));
+                ReplayDispatch::Dynamic(count)
+            }
+        };
+        self.pending.push(
+            ReplayTask {
+                pipeline,
+                bind_group,
+                immediates,
+                transitions,
+                dispatch,
+            },
+            &touches,
+        );
+        self.tasks_count += 1;
+        self.flush_if_needed();
+    }
+
+    fn bind_group(
+        &self,
+        pipeline: &ComputePipeline,
+        resources: &[WgpuResource],
+    ) -> wgpu::BindGroup {
         let entries = resources
             .iter()
             .enumerate()
@@ -1127,58 +1173,11 @@ impl WgpuStream {
                 resource: r.as_wgpu_bind_resource(),
             })
             .collect::<Vec<_>>();
-
-        let pass = Self::current_pass(
-            &mut self.compute_pass,
-            &mut self.timings,
-            &mut self.encoder,
-            &self.device,
-        );
-
-        self.tasks_count += 1;
-
-        pass.set_pipeline(&pipeline);
-
-        if !resources.is_empty() {
-            let group_layout = pipeline.get_bind_group_layout(0);
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &group_layout,
-                entries: &entries,
-            });
-
-            pass.set_bind_group(0, &bind_group, &[]);
-        }
-
-        if let Some(addresses) = addresses {
-            pass.set_immediates(0, bytemuck::cast_slice(&addresses));
-        }
-
-        if !custom_resources.is_empty() {
-            let buffer_transitions =
-                custom_resources
-                    .iter()
-                    .map(|resource| wgpu::BufferTransition {
-                        buffer: &resource.buffer,
-                        state: wgpu::BufferUses::STORAGE_READ_WRITE,
-                    });
-            pass.transition_resources(buffer_transitions, iter::empty())
-        }
-
-        match dispatch.clone() {
-            CubeCount::Static(x, y, z) => {
-                pass.dispatch_workgroups(x, y, z);
-            }
-            CubeCount::Dynamic(binding) => {
-                let res = self
-                    .memory
-                    .get_resource(binding.memory, binding.offset_start, binding.offset_end)
-                    .unwrap();
-                pass.dispatch_workgroups_indirect(&res.buffer, res.offset);
-            }
-        }
-
-        self.flush_if_needed();
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        })
     }
 }
 

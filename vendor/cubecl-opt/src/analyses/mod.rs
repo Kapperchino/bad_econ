@@ -6,6 +6,7 @@ use hi_sparse_bitset::{BitSetBase, BitSetInterface};
 use crate::{BitSetExt, SparseBitSet, analyses::dataflow_solver::ChangeResult};
 
 pub mod alias_analysis;
+pub mod constant_writes;
 pub mod dataflow_solver;
 pub mod dominance;
 pub mod liveness;

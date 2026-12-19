@@ -6,6 +6,7 @@ use bad_econ_economy::{
     accounting::audit::{AuditInput, ObservationBuffers, RingValidation},
     layout::{ObservationControlLayout, SummaryLayout},
 };
+use burn_wgpu::CubeTensor;
 
 struct QuoteTotals {
     count: TickLayout,
@@ -30,6 +31,10 @@ impl QuoteTotals {
     }
 }
 
+pub(crate) struct LaunchedObservation {
+    population: CubeTensor,
+}
+
 pub(crate) struct Observer<'a> {
     simulation: &'a Simulation,
 }
@@ -52,11 +57,14 @@ impl<'a> Observer<'a> {
         &self,
         rings: RingValidation<'_>,
     ) -> Result<ObservationSnapshot> {
+        self.collect(self.launch(rings)?)
+    }
+
+    pub(crate) fn launch(&self, rings: RingValidation<'_>) -> Result<LaunchedObservation> {
         let Simulation {
             world, subsystems, ..
         } = self.simulation;
         let ObservationBuffers { summary, audit } = &subsystems.economy.observation;
-        let actors = &world.metadata.actors;
         let host = world.hosted()?;
         audit.summarize(AuditInput {
             host: &host,
@@ -67,8 +75,20 @@ impl<'a> Observer<'a> {
             rings,
         })?;
         let population = subsystems.demography.observation_totals(&host)?;
+        Ok(LaunchedObservation { population })
+    }
+
+    pub(crate) fn collect(&self, launched: LaunchedObservation) -> Result<ObservationSnapshot> {
+        let Simulation {
+            world, subsystems, ..
+        } = self.simulation;
+        let actors = &world.metadata.actors;
+        let population = launched.population;
         let ranges = [
-            WordRange::prefix(summary, SummaryLayout::WORDS),
+            WordRange::prefix(
+                &subsystems.economy.observation.summary,
+                SummaryLayout::WORDS,
+            ),
             WordRange::prefix(&world.economy.control, SummaryLayout::CONTROL_WORDS),
             WordRange::prefix(&population, population.meta.num_elements()),
         ];

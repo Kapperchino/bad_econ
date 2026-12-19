@@ -54,24 +54,51 @@ impl<'a> RegistrySource<'a> {
     }
 }
 
-#[derive(Clone, Default)]
+struct Departure {
+    actor: usize,
+    destination: Position,
+}
+
+struct ChildHousehold {
+    parent: Identity,
+    household: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct MigrationChanges {
+    departures: Vec<Departure>,
+    arrivals: Vec<usize>,
+    households: Vec<ChildHousehold>,
+}
+
+impl MigrationChanges {
+    pub fn extend_households(
+        &mut self,
+        actors: &ActorRows,
+        formations: &[bad_econ_economy::registry::HouseholdFormation],
+    ) {
+        self.households
+            .extend(formations.iter().map(|formation| ChildHousehold {
+                parent: actors.at(formation.parent).identity,
+                household: formation.household,
+            }));
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct MigrationRegistry {
-    destinations: BTreeMap<usize, Position>,
+    destinations: Vec<Option<Position>>,
     children: BTreeMap<Identity, Vec<usize>>,
 }
 impl MigrationRegistry {
     pub fn new(state: &State) -> Self {
         Self {
             destinations: (0..state.actors.len())
-                .filter(|&actor| state.get(Field::MoveDue, actor) > 0)
                 .map(|actor| {
-                    (
-                        actor,
-                        Position {
-                            x: state.get(Field::MoveX, actor) as u32,
-                            y: state.get(Field::MoveY, actor) as u32,
-                        },
-                    )
+                    (state.get(Field::MoveDue, actor) > 0).then(|| Position {
+                        x: state.get(Field::MoveX, actor) as u32,
+                        y: state.get(Field::MoveY, actor) as u32,
+                    })
                 })
                 .collect(),
             children: (0..state.actors.len())
@@ -86,21 +113,43 @@ impl MigrationRegistry {
         }
     }
 
-    pub fn extend_households(
-        &mut self,
-        actors: &ActorRows,
-        formations: &[bad_econ_economy::registry::HouseholdFormation],
-    ) {
-        for formation in formations {
-            self.children
-                .entry(actors.at(formation.parent).identity)
-                .or_default()
-                .push(formation.household);
+    fn destination(&self, actor: usize) -> Option<Position> {
+        self.destinations.get(actor).copied().flatten()
+    }
+
+    pub fn update(&mut self, actors: usize, changes: MigrationChanges) {
+        self.destinations.resize(actors, None);
+        for actor in changes.arrivals {
+            self.destinations[actor] = None;
+        }
+        for Departure { actor, destination } in changes.departures {
+            self.destinations[actor] = Some(destination);
+        }
+        for ChildHousehold { parent, household } in changes.households {
+            self.children.entry(parent).or_default().push(household);
         }
     }
 
     pub fn children(&self, household: Identity) -> impl Iterator<Item = usize> + '_ {
         self.children.get(&household).into_iter().flatten().copied()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Lineage<'a> {
+    pub registry: &'a MigrationRegistry,
+    pub changes: &'a MigrationChanges,
+}
+
+impl<'a> Lineage<'a> {
+    fn children(self, parent: Identity) -> impl Iterator<Item = usize> + 'a {
+        self.registry.children(parent).chain(
+            self.changes
+                .households
+                .iter()
+                .filter(move |child| child.parent == parent)
+                .map(|child| child.household),
+        )
     }
 }
 
@@ -126,7 +175,7 @@ pub(crate) struct RegistryPlan {
     pub transition: RegistryTransition,
     pub actors: Option<ActorRows>,
     pub changes: Vec<PendingRecord>,
-    pub migrations: MigrationRegistry,
+    pub migrations: MigrationChanges,
 }
 impl RegistryPlan {
     pub fn new(
@@ -153,14 +202,14 @@ impl RegistryPlan {
         supported
             .then(|| -> Result<Self> {
                 let initial = PlannedRegistry {
-                    migrations: migrations.clone(),
+                    migrations: MigrationChanges::default(),
                     actors: (arriving || expanding)
                         .then(|| metadata.actors.clone_for_growth(additions)),
                     capacity: CapacityUpdate::Patch,
                 };
-                let planned = requests
-                    .iter()
-                    .try_fold(initial, |planned, record| planned.apply(record, metadata))?;
+                let planned = requests.iter().try_fold(initial, |planned, record| {
+                    planned.apply(record, metadata, migrations)
+                })?;
                 Ok(Self {
                     transition: match (arriving, expanding) {
                         (true, _) => RegistryTransition::Migration,
@@ -200,18 +249,34 @@ impl RegistryPlan {
         )
     }
 
+    fn buffers(&self, world: &World, requests: &CubeTensor) -> Result<RegistryBuffers> {
+        let rows = match self.transition {
+            RegistryTransition::Capacity(CapacityUpdate::Rebuild)
+            | RegistryTransition::Migration => {
+                self.actors.as_ref().context("missing changed actor rows")?
+            }
+            _ => self.actors.as_ref().unwrap_or(&world.metadata.actors),
+        };
+        Ok(RegistryBuffers {
+            spatial: match self.transition {
+                RegistryTransition::Migration => self.migrate_spatial(world, rows),
+                _ => world.economy.spatial.clone(),
+            },
+            actors: self.patch_actors(world, &world.economy.actors, rows, requests),
+        })
+    }
+
     fn patch_actors(
         &self,
         world: &World,
         buffer: &CubeTensor,
         rows: &ActorRows,
         requests: &CubeTensor,
-        settlement: Option<&SettlementBatch>,
     ) -> CubeTensor {
         let World {
             device, scenario, ..
         } = world;
-        let patched = match self.transition {
+        match self.transition {
             RegistryTransition::Unchanged => buffer.clone(),
             RegistryTransition::Capacity(CapacityUpdate::Patch) => {
                 patch_capacity(device, buffer, requests)
@@ -224,16 +289,6 @@ impl RegistryPlan {
                 rows,
                 self.changes.iter().map(|record| record.actor as usize),
             ),
-        };
-        match settlement.filter(|batch| !batch.owners.is_empty()) {
-            Some(batch) => metadata::patch_actors(
-                device,
-                scenario,
-                &patched,
-                rows,
-                batch.owners.iter().map(|change| change.firm),
-            ),
-            None => patched,
         }
     }
 
@@ -274,31 +329,38 @@ fn staged_state(metadata: &State, actors: ActorRows, values: Vec<u64>) -> State 
 }
 
 struct PlannedRegistry {
-    migrations: MigrationRegistry,
+    migrations: MigrationChanges,
     actors: Option<ActorRows>,
     capacity: CapacityUpdate,
 }
 
 impl PlannedRegistry {
-    fn apply(mut self, record: &PendingRecord, metadata: &State) -> Result<Self> {
+    fn apply(
+        mut self,
+        record: &PendingRecord,
+        metadata: &State,
+        registry: &MigrationRegistry,
+    ) -> Result<Self> {
         let index = record.actor as usize;
         match record.request.decode() {
             Request::Move(destination) => {
-                let position = self
+                let destination = self
                     .actors
                     .as_ref()
                     .unwrap_or(&metadata.actors)
                     .get(destination)
                     .context("unknown moving destination")?
                     .position;
-                self.migrations.destinations.insert(index, position);
+                self.migrations.departures.push(Departure {
+                    actor: index,
+                    destination,
+                });
             }
             Request::Arrive => {
-                let position = self
-                    .migrations
-                    .destinations
-                    .remove(&index)
+                let position = registry
+                    .destination(index)
                     .context("missing migration in progress")?;
+                self.migrations.arrivals.push(index);
                 let rows = self.actors.as_mut().context("missing arrival registry")?;
                 let mut actor = rows.at(index);
                 actor.position = position;

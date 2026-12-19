@@ -8,14 +8,16 @@ use super::crews::{
     Hands, book_trades, count_trades, merge_lines, muster_buyers, offer_shelves, seat_buyers,
     shelve_stalls, stock_stalls, total_offers,
 };
+use super::forecast::Listed;
 use super::terms::{Fare, PriceOrder, Sharing, Trade};
 use crate::stream::{Record, StreamStore, starts};
+use crate::system;
 use bad_econ_compute::{
     Device,
     gpu::{device::WordRange, tensor::word_slice},
     parallel::crew::DIGIT_BITS,
     storage::tiles::Words,
-    system::{AsBufferArg, Binding, Program},
+    system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -41,7 +43,9 @@ pub(super) enum Plot {
     Selling = 15,
     Buying = 16,
     Booking = 17,
-    End = 18,
+    WantRows = 18,
+    SupplyRows = 19,
+    End = 20,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -88,14 +92,16 @@ pub(super) struct Standing {
 
 pub(super) struct Sellers {
     pub first: usize,
-    pub count: usize,
+    pub listed: Listed,
+    pub counted: usize,
     pub spots: usize,
     pub places: Vec<Option<usize>>,
 }
 
 pub(super) struct Trader<'a> {
     pub first: usize,
-    pub buyers: usize,
+    pub buyers: Listed,
+    pub counted: usize,
     pub sellers: Vec<&'a Sellers>,
     pub grounds: &'a [Grounds],
 }
@@ -104,17 +110,33 @@ impl Trader<'_> {
     fn stalls(&self) -> usize {
         self.sellers
             .iter()
-            .map(|sellers| sellers.count)
+            .map(|sellers| sellers.listed.room)
             .max()
             .unwrap_or(0)
     }
 
     fn buying(&self) -> Hands {
-        Hands::at_stalls(self.buyers, self.stalls())
+        Hands::at_stalls(self.buyers.expected, self.stalls())
+    }
+
+    fn selling(&self, class: usize) -> Hands {
+        Hands::over(self.sellers[class].listed.expected)
+    }
+
+    fn booking(&self, class: usize) -> Hands {
+        Hands::over(self.everyone(class).expected)
+    }
+
+    fn everyone(&self, class: usize) -> Listed {
+        let sellers = self.sellers[class].listed;
+        Listed {
+            expected: self.buyers.expected + sellers.expected,
+            room: self.buyers.room + sellers.room,
+        }
     }
 
     fn board_words(&self) -> usize {
-        let (shelf, line) = (self.stalls() + 1, self.buyers + 1);
+        let (shelf, line) = (self.stalls() + 1, self.buyers.room + 1);
         Shelf::End as usize * shelf
             + Line::End as usize * line
             + Meeting::End as usize * (shelf + line)
@@ -125,11 +147,15 @@ impl Trader<'_> {
     }
 
     fn room(&self, rungs: usize) -> usize {
-        self.climbs(rungs) * (self.buyers + self.stalls())
+        self.climbs(rungs) * (self.buyers.room + self.stalls())
     }
 
     fn route(&self, class: usize) -> Route {
-        Route::among(self.buyers, self.stalls(), self.sellers[class].count)
+        Route::among(
+            self.buyers.expected,
+            self.stalls(),
+            self.sellers[class].listed.expected,
+        )
     }
 }
 
@@ -148,12 +174,12 @@ pub(super) struct Route {
 }
 
 impl Route {
-    pub fn all(buyers: usize, sellers: &[usize]) -> Vec<Self> {
-        let stalls = sellers.iter().copied().max().unwrap_or(0);
+    pub fn all(buyers: Listed, sellers: &[Listed]) -> Vec<Self> {
+        let stalls = sellers.iter().map(|sellers| sellers.room).max();
         sellers
             .iter()
-            .filter(|&&sellers| buyers > 0 && sellers > 0)
-            .map(|&sellers| Self::among(buyers, stalls, sellers))
+            .filter(|sellers| buyers.room > 0 && sellers.room > 0)
+            .map(|sellers| Self::among(buyers.expected, stalls.unwrap_or(0), sellers.expected))
             .collect()
     }
 
@@ -190,6 +216,41 @@ pub(super) struct Goods {
     pub wants: CubeTensor,
     pub supplies: CubeTensor,
     pub arranged: CubeTensor,
+    pub wanted: CubeTensor,
+    pub stocked: CubeTensor,
+}
+
+const NOBODY: u32 = u32::MAX;
+
+#[derive(CubeType, CubeLaunch)]
+struct SeatInput {
+    table: Words,
+    wanted: Words,
+    stocked: Words,
+    plots: u32,
+}
+
+#[cube]
+fn counted(counts: &Words, at: u32) -> u32 {
+    let mut count = 0u32;
+    if at != comptime!(NOBODY) {
+        count = counts.get(at);
+    }
+    count
+}
+
+#[system(threads)]
+fn seat_traders(input: Config<SeatInput>, members: Members) {
+    let mut input = input.value;
+    let plot = members.item;
+    if plot < input.plots {
+        let buyers = plot * comptime!(Plot::End as u32) + comptime!(Plot::Buyers as u32);
+        let sellers = plot * comptime!(Plot::End as u32) + comptime!(Plot::Sellers as u32);
+        let wanting = counted(&input.wanted, input.table.get(buyers));
+        let stocking = counted(&input.stocked, input.table.get(sellers));
+        input.table.set(buyers, wanting);
+        input.table.set(sellers, stocking);
+    }
 }
 
 pub(super) struct Square<'a> {
@@ -260,21 +321,25 @@ impl<'a> Square<'a> {
             (0..levels).for_each(|level| {
                 traders.iter().enumerate().for_each(|(stand, trader)| {
                     let mut plot = [0; Plot::End as usize];
+                    plot[Plot::Buyers as usize] = NOBODY;
+                    plot[Plot::Sellers as usize] = NOBODY;
                     trader.sellers.get(class).iter().for_each(|sellers| {
                         let grounds = &trader.grounds[level];
-                        let selling = Hands::over(sellers.count);
+                        let selling = trader.selling(class);
                         [
                             (Plot::Wants, trader.first),
-                            (Plot::Buyers, trader.buyers),
+                            (Plot::Buyers, trader.counted),
+                            (Plot::WantRows, trader.buyers.room),
                             (Plot::Supplies, sellers.first),
-                            (Plot::Sellers, sellers.count),
+                            (Plot::Sellers, sellers.counted),
+                            (Plot::SupplyRows, sellers.listed.room),
                             (
                                 Plot::Arranged,
                                 sellers.places[level].unwrap_or(sellers.spots),
                             ),
                             (Plot::Board, boards[stand]),
                             (Plot::Shelf, trader.stalls() + 1),
-                            (Plot::Line, trader.buyers + 1),
+                            (Plot::Line, trader.buyers.room + 1),
                             (Plot::State, states[stand]),
                             (Plot::Book, books[stand] + stores[stand].records_start()),
                             (Plot::Room, trader.room(rungs)),
@@ -290,10 +355,7 @@ impl<'a> Square<'a> {
                             (Plot::Tallies, tallies[stand]),
                             (Plot::Selling, selling.count()),
                             (Plot::Buying, trader.buying().count()),
-                            (
-                                Plot::Booking,
-                                Hands::over(trader.buyers + sellers.count).count(),
-                            ),
+                            (Plot::Booking, trader.booking(class).count()),
                         ]
                         .into_iter()
                         .for_each(|(field, value)| plot[field as usize] = value as u32);
@@ -302,6 +364,18 @@ impl<'a> Square<'a> {
                 });
             });
         });
+        let table = device.tensor(&plots);
+        dispatch::<_, SeatInput>(
+            device,
+            seat_traders,
+            Tiling::items(plots.len() / Plot::End as usize),
+            || SeatInputLaunch {
+                table: table.buffer_arg(),
+                wanted: goods.wanted.buffer_arg(),
+                stocked: goods.stocked.buffer_arg(),
+                plots: (plots.len() / Plot::End as usize) as u32,
+            },
+        );
         let lanes = (0..classes)
             .map(|class| Self::lane(device, traders, class))
             .collect();
@@ -324,7 +398,7 @@ impl<'a> Square<'a> {
             book,
             tallies: device.empty(tallies[traders.len()].max(1)),
             unmapped: device.empty(1),
-            table: device.tensor(&plots),
+            table,
             lanes,
             stands: traders.len(),
             levels,
@@ -364,12 +438,11 @@ impl<'a> Square<'a> {
         route: Route,
         search: StallSearch,
     ) -> Program {
-        let sellers = |stand: usize| traders[stand].sellers[class].count;
-        let buyers = |stand: usize| traders[stand].buyers;
-        let everyone = |stand: usize| buyers(stand) + sellers(stand);
-        let selling = |stand: usize| Hands::over(sellers(stand)).count();
+        let buyers = |stand: usize| traders[stand].buyers.rows();
+        let everyone = |stand: usize| traders[stand].everyone(class).rows();
+        let selling = |stand: usize| traders[stand].selling(class).count();
         let buying = |stand: usize| traders[stand].buying().count();
-        let booking = |stand: usize| Hands::over(everyone(stand)).count();
+        let booking = |stand: usize| traders[stand].booking(class).count();
         let program = Program::over(device, traders.len());
         let program = match route.selling {
             Breadth::Narrow => program.crew(raise_stalls),

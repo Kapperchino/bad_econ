@@ -1,6 +1,6 @@
-use super::staging::{LivingRows, StagedRows, Transfer, transfer};
+use super::staging::{LivingRows, Selection, StagedRows, Transfer, transfer};
 use super::{
-    MigrationRegistry, RegistrySource,
+    Lineage, RegistrySource, World, metadata,
     records::PendingRecord,
     request::{Request, RequestKind, RequestWord},
     staged_state,
@@ -26,12 +26,88 @@ enum SettlementValues {
 }
 
 pub(crate) struct SettlementBatch {
-    pub ownership: Option<Vec<Ownership>>,
+    pub issues: Vec<ShareIssue>,
     pub companies: Option<Vec<Company>>,
     pub owners: Vec<OwnerChange>,
-    pub indices: CubeTensor,
+    pub selection: Selection,
     values: SettlementValues,
     moves: moves::IndependentMoves,
+}
+
+pub(crate) struct ShareIssue {
+    position: usize,
+    ownership: Ownership,
+}
+
+struct DeliveryColumns {
+    rows: usize,
+    delivering: Vec<usize>,
+    fields: usize,
+}
+
+impl DeliveryColumns {
+    fn new(scenario: &Scenario, rows: usize, delivering: Vec<usize>) -> Self {
+        Self {
+            fields: match delivering.as_slice() {
+                [] => BASE_FIELDS,
+                _ => scenario.layout().ring_end(),
+            },
+            rows,
+            delivering,
+        }
+    }
+
+    fn start(&self) -> usize {
+        self.rows * BASE_FIELDS
+    }
+
+    fn cells(&self) -> impl Iterator<Item = usize> + '_ {
+        (BASE_FIELDS..self.fields).flat_map(move |field| {
+            self.delivering
+                .iter()
+                .map(move |slot| field * self.rows + slot)
+        })
+    }
+
+    fn spread(&self, values: &mut [u64], staged: usize) {
+        let delivered = values[self.start()..staged].to_vec();
+        values[self.start()..staged].fill(0);
+        self.cells()
+            .zip(delivered)
+            .for_each(|(cell, value)| values[cell] = value);
+    }
+
+    fn staged(&self, mut values: Vec<u64>) -> Vec<u64> {
+        let delivered = self.cells().map(|cell| values[cell]).collect::<Vec<_>>();
+        values.truncate(self.start());
+        values.extend(delivered);
+        values
+    }
+}
+
+struct SelectedRows {
+    rows: Vec<usize>,
+    slots: Vec<u32>,
+}
+
+impl SelectedRows {
+    fn new(actors: usize, rows: Vec<usize>) -> Self {
+        let slots = rows
+            .iter()
+            .zip(0..)
+            .fold(vec![NO_ACTOR; actors], |mut slots, (&row, slot)| {
+                slots[row] = slot;
+                slots
+            });
+        Self { rows, slots }
+    }
+
+    fn slot(&self, row: usize) -> Option<usize> {
+        self.slots
+            .get(row)
+            .filter(|&&slot| slot != NO_ACTOR)
+            .map(|&slot| slot as usize)
+    }
 }
 
 pub(crate) struct OwnerChange {
@@ -53,10 +129,11 @@ impl SettlementBatch {
         source: RegistrySource<'_>,
         requests: &[PendingRecord],
         day: u64,
-        migrations: &MigrationRegistry,
+        lineage: Lineage<'_>,
+        living: &LivingRows,
     ) -> Result<Option<Self>> {
         Self::required(requests)
-            .then(|| Self::prepare(source, requests, day, migrations))
+            .then(|| Self::prepare(source, requests, day, lineage, living))
             .transpose()
     }
 
@@ -64,7 +141,8 @@ impl SettlementBatch {
         source: RegistrySource<'_>,
         requests: &[PendingRecord],
         day: u64,
-        migrations: &MigrationRegistry,
+        lineage: Lineage<'_>,
+        living: &LivingRows,
     ) -> Result<Self> {
         let RegistrySource {
             device,
@@ -74,15 +152,11 @@ impl SettlementBatch {
             shape,
         } = source;
         let requested = |kind: RequestKind| requests.iter().any(|record| record.request.is(kind));
-        let living = requested(RequestKind::Estate)
-            .then(|| LivingRows::read(device, state, shape, metadata.actors.len()))
-            .transpose()?
-            .unwrap_or_default();
         let context = SettlementContext {
             scenario,
             metadata,
-            migrations,
-            living: &living,
+            lineage,
+            living,
             households: OnceCell::new(),
         };
         let selection = SettlementSelection::requested(&context, requests)?
@@ -91,38 +165,59 @@ impl SettlementBatch {
         let owned = metadata
             .ownership
             .iter()
-            .map(|ownership| (ownership.firm, ownership))
+            .enumerate()
+            .map(|(position, ownership)| (ownership.firm, position))
             .collect::<BTreeMap<_, _>>();
         let issued = IssuedShares::new(metadata, &owned, &selection.firms)?;
         let shareholders = shareholder_rows(scenario, metadata, issued.shareholders)?;
-        let mut selected = selection
-            .selected
-            .into_iter()
-            .chain(issued.founders)
-            .chain(shareholders)
-            .collect::<BTreeSet<_>>();
-        let moves = moves::IndependentMoves::new(device, requests, &mut selected);
-        let selected = selected.into_iter().collect::<Vec<_>>();
-        let fields = match requested(RequestKind::Close) || requested(RequestKind::Estate) {
-            true => scenario.layout().ring_end(),
-            false => BASE_FIELDS,
+        let actors = metadata.actors.len();
+        let settling = moves::SettlingRows::connected(
+            actors,
+            requests,
+            selection
+                .selected
+                .into_iter()
+                .chain(issued.founders)
+                .chain(shareholders),
+        );
+        let moves = moves::IndependentMoves::new(device, requests, &settling);
+        let selected = SelectedRows::new(actors, settling.rows());
+        let delivering = match requested(RequestKind::Close) {
+            true => selected.rows.clone(),
+            false => selection.delivering.into_iter().collect(),
         };
-        let staged = StagedRows::new(device, shape, &selected, "settlement staging", fields)?;
+        let staged = StagedRows::new(
+            device,
+            shape,
+            &selected.rows,
+            &delivering,
+            "settlement staging",
+        )?;
+        let deliveries = DeliveryColumns::new(
+            scenario,
+            selected.rows.len(),
+            delivering
+                .iter()
+                .filter_map(|&row| selected.slot(row))
+                .collect(),
+        );
         let tiles = tiles::GatheredTiles::supported(device, staged.elements)
             .then(|| {
                 tiles::GatheredTiles::read(
                     device,
                     state,
-                    &staged.indices,
+                    &staged.selection,
                     staged.shape,
                     staged.elements,
                 )
             })
             .transpose()?;
-        let values = match &tiles {
-            Some(tiles) => tiles.unpack(staged.elements),
-            None => staged.read(device, state)?,
-        };
+        let mut values = vec![0; deliveries.rows * deliveries.fields];
+        match &tiles {
+            Some(tiles) => tiles.unpack(&mut values[..staged.elements]),
+            None => values[..staged.elements].copy_from_slice(&staged.read(device, state)?),
+        }
+        deliveries.spread(&mut values, staged.elements);
         let mut compact = State {
             day,
             ownership: issued.ownership,
@@ -130,11 +225,12 @@ impl SettlementBatch {
             ..staged_state(
                 metadata,
                 selected
+                    .rows
                     .iter()
                     .map(|&index| {
                         let mut actor = metadata.actors.at(index);
                         actor.owner = selected
-                            .binary_search(&actor.owner.0)
+                            .slot(actor.owner.0)
                             .map_or(Row(NO_ACTOR as usize), Row);
                         actor
                     })
@@ -142,17 +238,14 @@ impl SettlementBatch {
                 values,
             )
         };
-        let mut actions = vec![RequestWord::NONE; selected.len()];
+        let mut actions = vec![RequestWord::NONE; selected.rows.len()];
         for record in requests.iter().filter(|record| record.request.is_some()) {
-            if let Ok(actor) = selected.binary_search(&(record.actor as usize)) {
+            if let Some(actor) = selected.slot(record.actor as usize) {
                 actions[actor] = match record.request.decode() {
                     Request::Move(target) | Request::Invest(target) | Request::Purchase(target) => {
-                        record.request.retarget(
-                            selected
-                                .binary_search(&target)
-                                .ok()
-                                .context("missing settlement target")?,
-                        )
+                        record
+                            .request
+                            .retarget(selected.slot(target).context("missing settlement target")?)
                     }
                     _ => record.request,
                 };
@@ -164,7 +257,7 @@ impl SettlementBatch {
             .map(|actor| actor.owner)
             .collect::<Vec<_>>();
         bad_econ_enterprise::transitions_in_rows(&mut compact, scenario, &actions, |row| {
-            selected[row]
+            selected.rows[row]
         })?;
         let companies = (compact.companies != metadata.companies).then_some(compact.companies);
         let owners = compact
@@ -173,34 +266,33 @@ impl SettlementBatch {
             .enumerate()
             .filter(|(index, actor)| actor.owner != previous_owners[*index])
             .map(|(index, actor)| OwnerChange {
-                firm: selected[index],
-                owner: Row(selected[actor.owner.0]),
+                firm: selected.rows[index],
+                owner: Row(selected.rows[actor.owner.0]),
             })
             .collect();
-        let changed = compact
+        let issues = compact
             .ownership
             .into_iter()
-            .filter(|issued| owned.get(&issued.firm).copied() != Some(issued))
-            .map(|issued| (issued.firm, issued))
-            .collect::<BTreeMap<_, _>>();
-        let ownership = (!changed.is_empty()).then(|| {
-            metadata
-                .ownership
-                .iter()
-                .map(|issued| changed.get(&issued.firm).unwrap_or(issued).clone())
-                .collect()
-        });
+            .filter_map(|ownership| {
+                let &position = owned.get(&ownership.firm)?;
+                (metadata.ownership[position] != ownership).then_some(ShareIssue {
+                    position,
+                    ownership,
+                })
+            })
+            .collect();
+        let values = deliveries.staged(compact.values);
         Ok(Self {
             companies,
-            ownership,
+            issues,
             owners,
-            indices: staged.indices,
+            selection: staged.selection,
             moves,
             values: match tiles {
-                Some(tiles) => SettlementValues::Changes(tiles.changes(device, &compact.values)),
-                None => SettlementValues::Rows(
-                    device.tensor(bytemuck::cast_slice(&encode(&compact.values))),
-                ),
+                Some(tiles) => SettlementValues::Changes(tiles.changes(device, &values)),
+                None => {
+                    SettlementValues::Rows(device.tensor(bytemuck::cast_slice(&encode(&values))))
+                }
             },
         })
     }
@@ -213,13 +305,43 @@ impl SettlementBatch {
         }
     }
 
+    pub fn reorganizes(&self) -> bool {
+        !self.owners.is_empty() || self.companies.is_some()
+    }
+
+    pub fn patch_owners(&self, world: &World, buffer: CubeTensor, rows: &ActorRows) -> CubeTensor {
+        match self.owners.as_slice() {
+            [] => buffer,
+            owners => metadata::patch_actors(
+                &world.device,
+                &world.scenario,
+                &buffer,
+                rows,
+                owners.iter().map(|change| change.firm),
+            ),
+        }
+    }
+
     pub fn update_shares(&mut self, metadata: &mut State) {
         if let Some(companies) = self.companies.take() {
             metadata.companies = companies;
         }
-        if let Some(ownership) = self.ownership.take() {
-            metadata.ownership = ownership;
+        for ShareIssue {
+            position,
+            ownership,
+        } in self.issues.drain(..)
+        {
+            metadata.ownership[position] = ownership;
         }
+    }
+
+    pub fn issued<'a>(&'a self, metadata: &'a State) -> Vec<&'a Ownership> {
+        self.issues
+            .iter()
+            .fold(metadata.ownership.iter().collect(), |mut issued, issue| {
+                issued[issue.position] = &issue.ownership;
+                issued
+            })
     }
 
     pub fn apply(
@@ -238,12 +360,12 @@ impl SettlementBatch {
                 device,
                 values,
                 state,
-                &self.indices,
+                &self.selection,
                 shape,
                 Transfer::Scatter,
             ),
             SettlementValues::Changes(changes) => {
-                changes.apply(device, state, &self.indices, shape)
+                changes.apply(device, state, &self.selection, shape)
             }
         }
     }
@@ -252,7 +374,7 @@ impl SettlementBatch {
 struct SettlementContext<'a> {
     scenario: &'a Scenario,
     metadata: &'a State,
-    migrations: &'a MigrationRegistry,
+    lineage: Lineage<'a>,
     living: &'a LivingRows,
     households: OnceCell<LivingHouseholds>,
 }
@@ -260,7 +382,7 @@ struct SettlementContext<'a> {
 impl SettlementContext<'_> {
     fn successor(&self, identity: Identity, estate: usize) -> Result<Option<usize>> {
         match self
-            .migrations
+            .lineage
             .children(identity)
             .find(|&row| self.living.contains(row))
         {
@@ -283,6 +405,7 @@ struct SettlementSelection {
     selected: BTreeSet<usize>,
     firms: BTreeSet<usize>,
     estates: BTreeSet<Identity>,
+    delivering: BTreeSet<usize>,
 }
 
 impl SettlementSelection {
@@ -314,7 +437,9 @@ impl SettlementSelection {
             Request::Estate => {
                 let identity = context.metadata.actors.at(actor).identity;
                 self.estates.insert(identity);
-                self.selected.extend(context.successor(identity, actor)?);
+                let successor = context.successor(identity, actor)?;
+                self.selected.extend(successor);
+                self.delivering.extend(successor.into_iter().chain([actor]));
             }
             _ => (),
         }
@@ -381,7 +506,7 @@ struct IssuedShares {
 impl IssuedShares {
     fn new(
         metadata: &State,
-        owned: &BTreeMap<Identity, &Ownership>,
+        owned: &BTreeMap<Identity, usize>,
         firms: &BTreeSet<usize>,
     ) -> Result<Self> {
         let empty = Self {
@@ -397,17 +522,18 @@ impl IssuedShares {
     fn issue(
         mut self,
         metadata: &State,
-        owned: &BTreeMap<Identity, &Ownership>,
+        owned: &BTreeMap<Identity, usize>,
         firm: usize,
     ) -> Result<Self> {
         let actor = metadata.actors.at(firm);
         let Row(founder) = actor.owner;
         let founder_identity = metadata.actors.at(founder).identity;
         self.founders.insert(founder);
-        let issued = owned
+        let &position = owned
             .get(&actor.identity)
             .context("settlement requires issued shares")?;
-        self.ownership.push((*issued).clone());
+        let issued = &metadata.ownership[position];
+        self.ownership.push(issued.clone());
         self.shareholders.extend(
             issued
                 .shares

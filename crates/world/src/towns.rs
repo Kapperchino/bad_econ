@@ -421,11 +421,16 @@ impl TownIndex {
         self.map.grid
     }
 
-    pub fn after_moves(&self, device: &Device, day: u64, rows: &ActorRows) -> Self {
+    pub fn resurveyed(&self, device: &Device, day: u64, rows: &ActorRows) -> Option<Self> {
         match Survey::on(day) {
-            Survey::Remapped => Self::new(device, TownMap::new(self.map.map_size, rows)),
-            Survey::Kept => self.clone(),
+            Survey::Remapped => Some(Self::new(device, TownMap::new(self.map.map_size, rows))),
+            Survey::Kept => None,
         }
+    }
+
+    pub fn after_moves(&self, device: &Device, day: u64, rows: &ActorRows) -> Self {
+        self.resurveyed(device, day, rows)
+            .unwrap_or_else(|| self.clone())
     }
 
     pub fn ground_after_moves(&self, day: u64, rows: &ActorRows) -> Vec<OccupiedGround> {

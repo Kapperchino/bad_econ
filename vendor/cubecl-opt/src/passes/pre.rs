@@ -105,6 +105,7 @@ type RegionMerge = (Ptr<Operation>, RegionSuccessor);
 #[derive(Default)]
 struct Leaders {
     constant_like: HashMap<u64, Ptr<Operation>>,
+    trivial: HashMap<u64, Ptr<Operation>>,
     leaders: HashMap<ProgramPoint, HashMap<u64, Leader>>,
     materialized: HashMap<(u64, Leader), Value>,
     blocks_to_link: IMap<Ptr<BasicBlock>, Vec<(u64, Value)>>,
@@ -289,6 +290,49 @@ impl Leaders {
         }
     }
 
+    fn recomputed(
+        &self,
+        ctx: &Context,
+        solver: &DataflowSolver,
+        at: &ProgramPoint,
+        expr: u64,
+    ) -> Option<Ptr<Operation>> {
+        let leaders = &self.leaders[at];
+        match leaders[&expr] {
+            Leader::RegionArg(..) | Leader::BlockArg(_) => {
+                self.trivial.get(&expr).copied().filter(|op| {
+                    op.operands(ctx).into_iter().all(|operand| {
+                        number_of_value(solver, operand)
+                            .is_some_and(|operand| leaders.contains_key(&operand))
+                    })
+                })
+            }
+            Leader::Material(_) | Leader::Insertion(_) => None,
+        }
+    }
+
+    fn operand(
+        &mut self,
+        ctx: &mut Context,
+        solver: &DataflowSolver,
+        at: &ProgramPoint,
+        value: Value,
+        rewriter: &mut impl Rewriter,
+    ) -> Option<Value> {
+        let expr = number_of_value(solver, value).unwrap();
+        match self.recomputed(ctx, solver, at, expr) {
+            Some(op) => {
+                let operands = op
+                    .operands(ctx)
+                    .into_iter()
+                    .map(|operand| self.operand(ctx, solver, at, operand, rewriter))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(materialize_copy(ctx, op, operands, rewriter))
+            }
+            None => self.try_materialize(ctx, at, expr, value.get_type(ctx)),
+        }
+    }
+
     fn link_materialized(&mut self, ctx: &mut Context, solver: &DataflowSolver) {
         while let Some((block, to_link)) = self.blocks_to_link.pop() {
             for (expression, arg) in to_link {
@@ -441,6 +485,9 @@ fn compute_op_leaders(
         if op.impls::<dyn ConstantLike>(ctx) {
             leaders.constant_like.insert(value, op);
         }
+        if op.impls::<dyn TrivialOp>(ctx) {
+            leaders.trivial.insert(value, op);
+        }
     }
 
     for new_value in new_values.iter() {
@@ -565,6 +612,20 @@ fn insert_expressions(
     status
 }
 
+fn materialize_copy(
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+    operands: Vec<Value>,
+    rewriter: &mut impl Rewriter,
+) -> Value {
+    let result_ty = op.result_types(ctx);
+    let attributes = op.deref(ctx).attributes.clone();
+    let materializable = op.cast::<dyn MaterializableOp>(ctx).unwrap();
+    let copy = materializable.materialize(ctx, result_ty, operands, attributes);
+    rewriter.append_operation(ctx, copy);
+    copy.result(ctx)
+}
+
 fn try_insert_expression(
     ctx: &mut Context,
     solver: &DataflowSolver,
@@ -576,22 +637,15 @@ fn try_insert_expression(
 ) -> bool {
     let mut operands = Vec::with_capacity(antileader.deref(ctx).get_num_operands());
     for operand in antileader.operands(ctx) {
-        let expression = number_of_value(solver, operand).unwrap();
-        let Some(leader) = leaders.try_materialize(ctx, &point, expression, operand.get_type(ctx))
-        else {
+        let Some(leader) = leaders.operand(ctx, solver, &point, operand, rewriter) else {
             return false;
         };
         operands.push(leader);
     }
-    let result_ty = antileader.result_types(ctx);
-    let attributes = antileader.deref(ctx).attributes.clone();
-    // There's an outstanding upstream PR that makes this unnecessary, but it's needed for now.
-    let materializable = antileader.cast::<dyn MaterializableOp>(ctx).unwrap();
-    let op = materializable.materialize(ctx, result_ty, operands, attributes);
-    rewriter.append_operation(ctx, op);
+    let copy = materialize_copy(ctx, antileader, operands, rewriter);
     leaders
         .materialized
-        .insert((expression, Leader::Insertion(point)), op.result(ctx));
+        .insert((expression, Leader::Insertion(point)), copy);
     true
 }
 

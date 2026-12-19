@@ -1,5 +1,8 @@
-use super::super::views::SelectedWords;
 use super::super::{Device, Ticks, Words, zero};
+use super::super::{
+    staging::Selection,
+    views::{SelectedWords, SelectionShape},
+};
 use anyhow::Result;
 use bad_econ_compute::capabilities::PlaneWidth;
 use bad_econ_compute::parallel::{self, ScanHierarchy, ScanMode};
@@ -10,7 +13,7 @@ use bad_econ_core::{
     system,
     system::{Config, dispatch},
 };
-use bad_econ_economy::shape::{LedgerShape, StoredShape};
+use bad_econ_economy::shape::LedgerShape;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
@@ -33,7 +36,7 @@ impl GatheredTiles {
     pub fn read(
         device: &Device,
         state: &CubeTensor,
-        indices: &CubeTensor,
+        selected: &Selection,
         shape: LedgerShape,
         elements: usize,
     ) -> Result<Self> {
@@ -43,9 +46,9 @@ impl GatheredTiles {
         let halves = tiles * 2;
         let flags = device.empty(ScanHierarchy::new(0, halves, device.workgroup(), 1).end);
         let tiling = || Tiling::over(elements, WIDTH as u32);
+        let indices = &selected.indices;
         let selection = || GatheredRowsLaunch {
-            rows: indices.meta.num_elements() as u32,
-            shape: shape.launch(),
+            selected: selected.launch(shape),
             elements: elements as u32,
             halves: halves as u32,
         };
@@ -86,14 +89,12 @@ impl GatheredTiles {
         Ok(Self { records, slots })
     }
 
-    pub fn unpack(&self, elements: usize) -> Vec<u64> {
-        let mut values = vec![0; elements];
+    pub fn unpack(&self, values: &mut [u64]) {
         for record in self.records.chunks_exact(RECORD) {
             let start = record[0] as usize * WIDTH;
-            let len = WIDTH.min(elements - start);
+            let len = WIDTH.min(values.len() - start);
             values[start..start + len].copy_from_slice(&record[1..1 + len]);
         }
-        values
     }
 
     pub fn changes(&self, device: &Device, values: &[u64]) -> TileChanges {
@@ -132,7 +133,7 @@ impl TileChanges {
         &self,
         device: &Device,
         state: &CubeTensor,
-        indices: &CubeTensor,
+        selection: &Selection,
         shape: LedgerShape,
     ) {
         if let Some(records) = &self.records {
@@ -143,9 +144,8 @@ impl TileChanges {
                 || ScatterInputLaunch {
                     packed: records.buffer_arg(),
                     state: state.buffer_arg(),
-                    indices: indices.buffer_arg(),
-                    rows: indices.meta.num_elements() as u32,
-                    shape: shape.launch(),
+                    indices: selection.indices.buffer_arg(),
+                    selection: selection.launch(shape),
                     elements: self.elements as u32,
                     tiles: self.tiles as u32,
                 },
@@ -156,8 +156,7 @@ impl TileChanges {
 
 #[derive(CubeType, CubeLaunch)]
 struct GatheredRows {
-    rows: u32,
-    shape: StoredShape,
+    selected: SelectionShape,
     elements: u32,
     halves: u32,
 }
@@ -165,8 +164,8 @@ struct GatheredRows {
 #[cube]
 impl GatheredRows {
     fn value(&self, state: &Words, indices: &Words, id: u32) -> Ticks {
-        let selected = SelectedWords::new(indices.clone(), self.rows, self.shape);
-        let value = selected.load(&state.clone(), id);
+        let selected = SelectedWords::new(indices.clone(), self.selected);
+        let value = selected.load(&state.clone(), min(id, self.elements - 1));
         select(id < self.elements, value, zero())
     }
 }
@@ -248,8 +247,7 @@ struct ScatterInput {
     packed: Words,
     state: Words,
     indices: Words,
-    rows: u32,
-    shape: StoredShape,
+    selection: SelectionShape,
     elements: u32,
     tiles: u32,
 }
@@ -259,7 +257,7 @@ fn scatter_tiles(input: Config<ScatterInput>, members: Members) {
     let mut input = input.value;
     let packed = input.packed;
     let mut state = input.state;
-    let selected = SelectedWords::new(input.indices, input.rows, input.shape);
+    let selected = SelectedWords::new(input.indices, input.selection);
     let tick = comptime!(TICK_WORDS as u32);
     let record = members.group;
     let lane = members.unit;
@@ -273,8 +271,10 @@ fn scatter_tiles(input: Config<ScatterInput>, members: Members) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{DeliveryColumns, StagedRows};
     use super::*;
     use bad_econ_compute::storage::layout::decode;
+    use bad_econ_domain::{BASE_FIELDS, Good, StateLayout};
 
     #[test]
     fn sparse_settlement_tiles_preserve_field_boundaries_and_zeroed_rows_on_gpu() -> Result<()> {
@@ -290,7 +290,11 @@ mod tests {
             final_sales: 360,
         };
         let rows = (1..stride).step_by(2).collect::<Vec<_>>();
-        let indices = device.tensor(&rows.iter().map(|&row| row as u32).collect::<Vec<_>>());
+        let selection = Selection::new(
+            &device,
+            &rows.iter().map(|&row| row as u32).collect::<Vec<_>>(),
+            &[],
+        );
         let positions = (0..fields)
             .flat_map(|field| rows.iter().map(move |row| field * stride + row))
             .collect::<Vec<_>>();
@@ -302,8 +306,9 @@ mod tests {
         expected[*positions.last().unwrap()] = 9;
         let state = device.tensor(bytemuck::cast_slice(&encode(&expected)));
         let before = device.readbacks.bytes();
-        let tiles = GatheredTiles::read(&device, &state, &indices, shape, positions.len())?;
-        let mut selected = tiles.unpack(positions.len());
+        let tiles = GatheredTiles::read(&device, &state, &selection, shape, positions.len())?;
+        let mut selected = vec![0; positions.len()];
+        tiles.unpack(&mut selected);
         assert_eq!(
             selected,
             positions.iter().map(|&i| expected[i]).collect::<Vec<_>>()
@@ -313,11 +318,74 @@ mod tests {
         selected[5] = u64::MAX;
         let changes = tiles.changes(&device, &selected);
         assert_eq!(changes.tiles, 2);
-        changes.apply(&device, &state, &indices, shape);
+        changes.apply(&device, &state, &selection, shape);
         for (&position, &value) in positions.iter().zip(&selected) {
             expected[position] = value;
         }
         assert_eq!(decode(&device.read(&state)?), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn delivery_columns_are_staged_only_for_delivering_rows_on_gpu() -> Result<()> {
+        let device = bad_econ_compute::testing::device(64)?;
+        let ring = 2;
+        let columns = StateLayout::ring_end_for(ring);
+        let stride = 7;
+        let shape = LedgerShape {
+            stride,
+            first_firm: 0,
+            ring,
+            fields: columns + 2 * Good::COUNT,
+            firm_tail: columns,
+            final_sales: columns + Good::COUNT,
+        };
+        let rows = [1, 2, 5, 6];
+        let delivering = [2, 6];
+        let mut ledger = (0..(stride * shape.fields) as u64)
+            .map(|word| match word % 5 {
+                0 => 0,
+                _ => word << (word % 40),
+            })
+            .collect::<Vec<_>>();
+        let state = device.tensor(bytemuck::cast_slice(&encode(&ledger)));
+        let cells = (0..BASE_FIELDS)
+            .flat_map(|field| rows.map(|row| field * stride + row))
+            .chain(
+                (BASE_FIELDS..columns).flat_map(|field| delivering.map(|row| field * stride + row)),
+            )
+            .collect::<Vec<_>>();
+        let staged = StagedRows::new(&device, shape, &rows, &delivering, "delivery staging")?;
+        assert_eq!(staged.elements, cells.len());
+        let expected = cells.iter().map(|&cell| ledger[cell]).collect::<Vec<_>>();
+        let tiles =
+            GatheredTiles::read(&device, &state, &staged.selection, shape, staged.elements)?;
+        let deliveries = DeliveryColumns {
+            rows: rows.len(),
+            delivering: vec![1, 3],
+            fields: columns,
+        };
+        let mut values = vec![0; rows.len() * columns];
+        tiles.unpack(&mut values[..staged.elements]);
+        assert_eq!(values[..staged.elements], expected);
+        assert_eq!(staged.read(&device, &state)?, expected);
+        deliveries.spread(&mut values, staged.elements);
+        for (column, field) in (BASE_FIELDS..columns).enumerate() {
+            assert_eq!(
+                values[field * rows.len()..(field + 1) * rows.len()],
+                [0, ledger[field * stride + 2], 0, ledger[field * stride + 6]],
+                "delivery column {column}"
+            );
+        }
+        values[3] = 77;
+        values[(columns - 1) * rows.len() + 3] = 99;
+        let values = deliveries.staged(values);
+        tiles
+            .changes(&device, &values)
+            .apply(&device, &state, &staged.selection, shape);
+        ledger[6] = 77;
+        ledger[(columns - 1) * stride + 6] = 99;
+        assert_eq!(decode(&device.read(&state)?), ledger);
         Ok(())
     }
 }

@@ -24,11 +24,11 @@ pub(super) fn ring_validation<'a>(
 ) -> RingValidation<'a> {
     match (entries, settlement) {
         (None, None) => RingValidation::Unchanged,
-        (None, Some(batch)) => RingValidation::Selected(&batch.indices),
+        (None, Some(batch)) => RingValidation::Selected(&batch.selection.rows),
         (Some(entries), None) => RingValidation::Selected(entries),
         (Some(entries), Some(batch)) => RingValidation::Changed {
             entries,
-            settlements: &batch.indices,
+            settlements: &batch.selection.rows,
         },
     }
 }

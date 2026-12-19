@@ -1,4 +1,4 @@
-use super::layout::{HIGH_WORD, LOW_WORD};
+use super::layout::{HIGH_WORD, LOW_WORD, WORD_BYTES};
 use super::words::{Ticks, native, ticks};
 use crate::system::{FrameArg, FrameContents};
 use cubecl::prelude::*;
@@ -104,7 +104,12 @@ impl LaunchArg for Words {
     type CompilationArg = <Box<[u32]> as LaunchArg>::CompilationArg;
 
     fn register(arg: Self::RuntimeArg, launcher: &mut KernelLauncher) -> Self::CompilationArg {
-        <Box<[u32]> as LaunchArg>::register(arg, launcher)
+        let inplace = match &arg {
+            BufferArg::Handle { .. } => None,
+            BufferArg::Alias { input_pos, .. } => Some(*input_pos),
+        };
+        launcher.register_buffer(arg, WORD_BYTES, 1);
+        BufferCompilationArg { inplace }
     }
 
     fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> WordsExpand {

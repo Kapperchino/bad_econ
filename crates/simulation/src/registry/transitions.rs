@@ -3,15 +3,21 @@ use super::commit::{
     ring_validation,
 };
 use super::{
-    CapacityUpdate, RegistryBuffers, RegistryPlan, RegistrySource, RegistryTransition,
-    records::PendingRecord, request::Request, settlement::SettlementBatch,
+    Lineage, RegistryBuffers, RegistryPlan, RegistrySource, RegistryTransition, growth::joined,
+    records::PendingRecord, request::Request, settlement::SettlementBatch, staging::LivingRows,
 };
 use crate::{Simulation, World};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bad_econ_compute::gpu::tensor;
-use bad_econ_domain::ActorRows;
-use bad_econ_economy::{configuration::PropertyModel, transport::TransportNetworks};
-use bad_econ_enterprise::{management::EnterpriseManagement, ownership::OwnershipRuntime};
+use bad_econ_domain::{ActorRows, ObservationSnapshot, State, landlords::RentalPlan};
+use bad_econ_economy::{
+    configuration::{Configuration, PropertyModel},
+    towns::TownIndex,
+    transport::TransportNetworks,
+};
+use bad_econ_enterprise::{
+    companies::CompanyRoster, management::EnterpriseManagement, ownership::OwnershipRuntime,
+};
 use burn_wgpu::CubeTensor;
 
 struct RegistryBindings {
@@ -80,40 +86,43 @@ struct SettlementRuntimes {
 }
 
 impl SettlementRuntimes {
-    fn prepare(world: &World, plan: &mut RegistryPlan, batch: &SettlementBatch) -> Result<Self> {
-        let device = &world.device;
-        let mut staged = None;
-        let mut metadata = || world.metadata.clone();
-        if let Some(companies) = &batch.companies {
-            staged
-                .get_or_insert_with(&mut metadata)
-                .companies
-                .clone_from(companies);
-        }
-        let management = (!batch.owners.is_empty() || batch.companies.is_some()).then(|| {
-            let actors = plan
-                .actors
-                .get_or_insert_with(|| world.metadata.actors.clone());
-            batch.update_owners(actors);
-            let state = staged.get_or_insert_with(&mut metadata);
-            state.actors.clone_from(actors);
-            EnterpriseManagement::new(device, state)
+    fn prepare(simulation: &Simulation, batch: &SettlementBatch) -> Result<Self> {
+        let World {
+            scenario,
+            device,
+            metadata,
+            economy,
+            ..
+        } = &simulation.world;
+        let actors = &metadata.actors;
+        let companies = batch
+            .companies
+            .as_deref()
+            .map(|companies| CompanyRoster::new(device, actors, companies));
+        let management = batch.reorganizes().then(|| {
+            let companies = companies.unwrap_or_else(|| {
+                simulation
+                    .subsystems
+                    .enterprise
+                    .management
+                    .companies()
+                    .clone()
+            });
+            EnterpriseManagement::new(device, actors, companies)
         });
-        let ownership = batch
-            .ownership
-            .as_ref()
-            .map(|ownership| {
-                let state = staged.get_or_insert_with(&mut metadata);
-                state.ownership.clone_from(ownership);
-                OwnershipRuntime::new(device, state)
-            })
+        let ownership = (!batch.issues.is_empty())
+            .then(|| OwnershipRuntime::new(device, actors.identities(), batch.issued(metadata)))
             .transpose()?;
-        let config = &world.economy.config;
-        let transport = batch.companies.as_ref().map(|_| {
-            let state = staged.get_or_insert_with(&mut metadata);
+        let config = &economy.config;
+        let transport = batch.companies.as_ref().map(|companies| {
+            let state = State {
+                companies: companies.clone(),
+                ownership: batch.issued(metadata).into_iter().cloned().collect(),
+                ..metadata.clone()
+            };
             config
                 .modes()
-                .updated(&config.transport, device, &world.scenario, state)
+                .updated(&config.transport, device, scenario, &state)
         });
         Ok(Self {
             management,
@@ -121,17 +130,140 @@ impl SettlementRuntimes {
             transport,
         })
     }
+}
+
+enum RentalSites {
+    Unaffected,
+    Reassigned,
+}
+
+impl RentalSites {
+    fn new(
+        config: &Configuration,
+        plan: &RegistryPlan,
+        settlement: Option<&SettlementBatch>,
+    ) -> Self {
+        match (
+            settlement.filter(|batch| batch.reorganizes()),
+            plan.transition,
+            config.property,
+            config.rental_businesses,
+        ) {
+            (Some(_), _, _, _)
+            | (_, RegistryTransition::Migration, PropertyModel::Regional, _)
+            | (_, RegistryTransition::Migration, _, 1..) => Self::Reassigned,
+            _ => Self::Unaffected,
+        }
+    }
+}
+
+struct RegistryIndexes {
+    runtimes: SettlementRuntimes,
+    rentals: RentalPlan,
+    towns: Option<TownIndex>,
+}
+
+impl RegistryIndexes {
+    fn prepare(
+        simulation: &Simulation,
+        plan: &RegistryPlan,
+        settlement: Option<&SettlementBatch>,
+    ) -> Result<Self> {
+        let World {
+            scenario,
+            device,
+            clock,
+            metadata,
+            economy,
+            ..
+        } = &simulation.world;
+        let actors = &metadata.actors;
+        let config = &economy.config;
+        let changed = match RentalSites::new(config, plan, settlement) {
+            RentalSites::Unaffected => Vec::new(),
+            RentalSites::Reassigned => plan.changed_rentals(settlement).collect(),
+        };
+        std::thread::scope(|scope| {
+            let rentals = scope.spawn(|| config.plan_rentals(scenario, actors, changed));
+            let runtimes = settlement
+                .map(|batch| SettlementRuntimes::prepare(simulation, batch))
+                .transpose()?
+                .unwrap_or_default();
+            Ok(Self {
+                towns: match plan.transition {
+                    RegistryTransition::Migration => {
+                        config.towns.resurveyed(device, clock.day, actors)
+                    }
+                    _ => None,
+                },
+                rentals: joined(rentals),
+                runtimes,
+            })
+        })
+    }
 
     fn commit(self, simulation: &mut Simulation) {
-        if let Some(ownership) = self.ownership {
+        let World {
+            device,
+            metadata,
+            economy,
+            ..
+        } = &mut simulation.world;
+        let config = &mut economy.config;
+        config.update_rentals(device, self.rentals);
+        if let Some(towns) = self.towns {
+            metadata.ground.clone_from(&towns.map.occupied);
+            config.towns = towns;
+        }
+        if let Some(transport) = self.runtimes.transport {
+            config.transport = transport;
+        }
+        if let Some(ownership) = self.runtimes.ownership {
             simulation.subsystems.enterprise.ownership = ownership;
         }
-        if let Some(management) = self.management {
+        if let Some(management) = self.runtimes.management {
             simulation.subsystems.enterprise.management = management;
         }
-        if let Some(transport) = self.transport {
-            simulation.world.economy.config.transport = transport;
-        }
+    }
+}
+
+struct AuditedRegistry {
+    snapshot: ObservationSnapshot,
+    indexes: RegistryIndexes,
+}
+
+impl AuditedRegistry {
+    fn observe(
+        simulation: &Simulation,
+        plan: &RegistryPlan,
+        records: &[PendingRecord],
+        settlement: Option<&SettlementBatch>,
+    ) -> Result<Self> {
+        let indexes = || RegistryIndexes::prepare(simulation, plan, settlement);
+        let audited = match RegistryObservation::new(records, settlement) {
+            RegistryObservation::Existing => {
+                simulation.world.faults().check()?;
+                Self {
+                    snapshot: simulation.snapshot.clone(),
+                    indexes: indexes()?,
+                }
+            }
+            RegistryObservation::Updated => {
+                let observer = simulation.observer();
+                let launched = observer.launch(ring_validation(None, settlement))?;
+                simulation.world.device.flush()?;
+                let indexes = indexes()?;
+                Self {
+                    snapshot: observer.collect(launched)?,
+                    indexes,
+                }
+            }
+        };
+        simulation
+            .world
+            .device
+            .admit("registry capacity while auditing GPU transitions", 0)?;
+        Ok(audited)
     }
 }
 
@@ -151,44 +283,36 @@ impl<'a> TransitionCommit<'a> {
     ) -> Result<()> {
         let current = &*self.simulation;
         let world = &current.world;
+        let source = RegistrySource::of(world);
+        let living = LivingRows::requested(source, births)?;
+        let mut buffers = plan.buffers(world, &current.enterprise_requests)?;
+        world.device.flush()?;
         let mut settlement = SettlementBatch::new(
-            RegistrySource::of(world),
+            source,
             births,
             world.clock.day,
-            &plan.migrations,
+            Lineage {
+                registry: &current.migrations,
+                changes: &plan.migrations,
+            },
+            &living,
         )?;
-        let runtimes = settlement
-            .as_ref()
-            .map(|batch| SettlementRuntimes::prepare(world, &mut plan, batch))
-            .transpose()?
-            .unwrap_or_default();
+        if let Some(batch) = settlement.as_ref().filter(|batch| !batch.owners.is_empty()) {
+            let rows = plan
+                .actors
+                .get_or_insert_with(|| world.metadata.actors.clone());
+            batch.update_owners(rows);
+            buffers.actors = batch.patch_owners(world, buffers.actors, rows);
+        }
         let newborns = newborn_count(births);
         let next_identity = identity_after_births(current, newborns)?;
         let grown = match newborns {
             0 => None,
             _ => Some(grow_births(current, births)?),
         };
-        let rows = match plan.transition {
-            RegistryTransition::Capacity(CapacityUpdate::Rebuild)
-            | RegistryTransition::Migration => {
-                plan.actors.as_ref().context("missing changed actor rows")?
-            }
-            _ => plan.actors.as_ref().unwrap_or(&world.metadata.actors),
-        };
-        let firms_moved = plan.arrivals().any(|row| rows.is_firm(row));
-        let buffers = RegistryBuffers {
-            spatial: match plan.transition {
-                RegistryTransition::Migration => plan.migrate_spatial(world, rows),
-                _ => world.economy.spatial.clone(),
-            },
-            actors: plan.patch_actors(
-                world,
-                &world.economy.actors,
-                rows,
-                &current.enterprise_requests,
-                settlement.as_ref(),
-            ),
-        };
+        let firms_moved = plan
+            .arrivals()
+            .any(|row| world.metadata.actors.is_firm(row));
         world
             .device
             .admit("registry capacity while preparing GPU transitions", 0)?;
@@ -207,70 +331,27 @@ impl<'a> TransitionCommit<'a> {
             .transpose()?;
         let bindings =
             RegistryBindings::install(&mut self.simulation.world, plan.actors.take(), buffers);
-        let rings = ring_validation(None, settlement.as_ref());
-        let observation = match RegistryObservation::new(births, settlement.as_ref()) {
-            RegistryObservation::Existing => self
-                .simulation
-                .world
-                .faults()
-                .check()
-                .map(|_| self.simulation.snapshot.clone()),
-            RegistryObservation::Updated => self.simulation.observer().observe_with_control(rings),
-        }
-        .and_then(|observation| {
-            self.simulation
-                .world
-                .device
-                .admit("registry capacity while auditing GPU transitions", 0)?;
-            Ok(observation)
-        });
-        match observation {
-            Ok(snapshot) => {
+        match AuditedRegistry::observe(self.simulation, &plan, births, settlement.as_ref()) {
+            Ok(AuditedRegistry { snapshot, indexes }) => {
+                indexes.commit(self.simulation);
                 let World {
-                    scenario,
                     device,
-                    clock,
                     metadata,
                     economy,
                     ..
                 } = &mut self.simulation.world;
-                let config = &mut economy.config;
-                match (
-                    &runtimes.management,
-                    plan.transition,
-                    config.property,
-                    config.rental_businesses,
-                ) {
-                    (Some(_), _, _, _)
-                    | (_, RegistryTransition::Migration, PropertyModel::Regional, _)
-                    | (_, RegistryTransition::Migration, _, 1..) => {
-                        config.update_rentals(
-                            device,
-                            scenario,
-                            metadata,
-                            plan.changed_rentals(settlement.as_ref()),
-                        );
-                    }
-                    _ => (),
-                }
-                if let RegistryTransition::Migration = plan.transition {
-                    config.towns = config
-                        .towns
-                        .after_moves(device, clock.day, &metadata.actors);
-                    metadata.ground.clone_from(&config.towns.map.occupied);
-                }
                 if firms_moved {
-                    config.relocate_brokers(device, metadata);
+                    economy.config.relocate_brokers(device, metadata);
                 }
                 if let Some(batch) = &mut settlement {
                     batch.update_shares(metadata);
                 }
                 metadata.next_identity = next_identity;
-                runtimes.commit(self.simulation);
                 if let Some(grown) = grown {
                     self.simulation.subsystems.demography = grown;
                 }
-                self.simulation.migrations = plan.migrations;
+                let actors = self.simulation.world.metadata.actors.len();
+                self.simulation.migrations.update(actors, plan.migrations);
                 self.simulation.snapshot = snapshot;
                 if let Some(population) = population {
                     self.simulation.snapshot.population = population;

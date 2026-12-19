@@ -13,7 +13,9 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_domain::{
-    Identity, State, Statute, enterprise::EstateStatus, legislation::SETTING_SCALE,
+    Identity, Statute,
+    enterprise::{EstateStatus, Ownership},
+    legislation::SETTING_SCALE,
 };
 use bad_econ_world::{
     host::{Books, InvalidCoordinate, raise},
@@ -70,11 +72,14 @@ pub struct OwnershipRuntime {
 }
 
 impl OwnershipRuntime {
-    pub fn new(device: &Device, state: &State) -> Result<Self> {
-        let actors = IdentityIndex::new(state.actors.identities());
-        let accounts = state
-            .ownership
-            .iter()
+    pub fn new<'a>(
+        device: &Device,
+        identities: &[Identity],
+        ownership: impl IntoIterator<Item = &'a Ownership>,
+    ) -> Result<Self> {
+        let actors = IdentityIndex::new(identities);
+        let accounts = ownership
+            .into_iter()
             .flat_map(|ownership| {
                 ownership
                     .shares

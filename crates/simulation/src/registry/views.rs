@@ -3,7 +3,7 @@ use bad_econ_compute::storage::{
     tiles::Words,
     words::{Ticks, ticks},
 };
-use bad_econ_domain::Field;
+use bad_econ_domain::{BASE_FIELDS, Field};
 use bad_econ_economy::{layout::ActorLayout, shape::StoredShape};
 use cubecl::prelude::*;
 
@@ -87,32 +87,59 @@ impl StateWords {
     }
 }
 
+#[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub(super) struct SelectionShape {
+    pub rows: u32,
+    pub delivering: u32,
+    pub ledger: StoredShape,
+}
+
+#[derive(CubeType)]
+struct SelectedCell {
+    column: u32,
+    actor: u32,
+}
+
 #[derive(CubeType, Clone)]
 pub(super) struct SelectedWords {
     indices: Words,
-    rows: u32,
-    shape: StoredShape,
+    shape: SelectionShape,
 }
 
 #[cube]
 impl SelectedWords {
-    pub fn new(indices: Words, rows: u32, shape: StoredShape) -> SelectedWords {
-        SelectedWords {
-            indices,
-            rows,
-            shape,
+    pub fn new(indices: Words, shape: SelectionShape) -> SelectedWords {
+        SelectedWords { indices, shape }
+    }
+
+    fn cell(&self, id: u32) -> SelectedCell {
+        let columns = comptime!(BASE_FIELDS as u32);
+        let rows = self.shape.rows;
+        let delivery = self.shape.delivering > 0 && id >= rows * columns;
+        let offset = id - select(delivery, rows * columns, 0u32);
+        let width = select(delivery, self.shape.delivering, rows);
+        SelectedCell {
+            column: select(delivery, columns, 0u32) + offset / width,
+            actor: self
+                .indices
+                .get(select(delivery, rows, 0u32) + offset % width),
         }
     }
 
     pub fn load(&self, state: &Words, id: u32) -> Ticks {
+        let cell = self.cell(id);
         self.shape
-            .logical(id / self.rows)
-            .load(state, self.indices.get(id % self.rows))
+            .ledger
+            .logical(cell.column)
+            .load(state, cell.actor)
     }
 
     pub fn store(&self, state: &mut Words, id: u32, value: Ticks) {
+        let cell = self.cell(id);
         self.shape
-            .logical(id / self.rows)
-            .store(state, self.indices.get(id % self.rows), value);
+            .ledger
+            .logical(cell.column)
+            .store(state, cell.actor, value);
     }
 }

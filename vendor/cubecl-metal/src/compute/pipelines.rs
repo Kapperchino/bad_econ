@@ -1,15 +1,19 @@
-//! The half of Metal's compilation that needs the server: the MSL store, and
-//! the pipelines it hands out.
+//! The half of Metal's compilation that needs the server: the kernels the shelf
+//! holds, and the pipelines it hands out.
 
-use crate::compute::artifact::{MetalArtifact, MetalArtifactCompiler, MslCacheEntry};
+use crate::compute::artifact::{MetalArtifact, MetalArtifactCompiler};
+use crate::compute::shelf::Shelf;
+use crate::memory::MetalResource;
+use bad_econ_schedule::{ConstantBuffers, Touch};
 use cubecl_core::prelude::*;
-use cubecl_server::compiler::{
-    ArtifactId, ArtifactRoot, ArtifactStore, CompilationError, CompilationTarget,
-};
+use cubecl_opt::analyses::constant_writes::touch;
+use cubecl_server::compiler::{ArtifactId, CompilationError, CompilationTarget};
+use cubecl_server::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl_server::kernel::BufferIOAttr;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLComputePipelineState, MTLDevice, MTLSize};
+use objc2_metal::{MTLComputePipelineState, MTLSize};
+use std::sync::Arc;
 
 /// A compute pipeline and what launching it needs.
 #[derive(Debug, Clone)]
@@ -21,7 +25,8 @@ pub struct MetalCompiledKernel {
     /// else of the compilation survives. `None` for entries persisted before
     /// the answer existed, which the launch path reads as every buffer both
     /// read and written.
-    pub(crate) io: Option<std::sync::Arc<[BufferIOAttr]>>,
+    pub(crate) io: Option<Arc<[BufferIOAttr]>>,
+    pub(crate) constants: Arc<ConstantBuffers>,
 }
 
 impl MetalCompiledKernel {
@@ -33,29 +38,37 @@ impl MetalCompiledKernel {
             depth: self.cube_dim.z as usize,
         }
     }
+
+    pub(crate) fn touches(&self, buffers: &[MetalResource]) -> Vec<Touch> {
+        buffers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, resource)| {
+                let io = self
+                    .io
+                    .as_ref()
+                    .and_then(|io| io.get(index).copied())
+                    .unwrap_or(BufferIOAttr::ReadWrite);
+                touch(&self.constants, index, io, resource.span())
+            })
+            .collect()
+    }
 }
 
-/// Builds Metal pipelines for one device, from the MSL store when it holds the
+/// Hands out Metal pipelines for one device, from the shelf when it holds the
 /// kernel and from [`MetalArtifactCompiler`] when it does not.
 #[derive(Debug)]
 pub(crate) struct MetalPipelines {
     compiler: MetalArtifactCompiler,
-    /// MSL kept between runs, which saves the compilation to MSL; the
-    /// driver still builds the library from it.
-    msl_store: ArtifactStore<MslCacheEntry>,
+    shelf: Option<Shelf>,
 }
 
 impl MetalPipelines {
     pub fn new(compiler: MetalArtifactCompiler) -> Self {
-        // The MSL is emitted from device-derived compilation options and
-        // validated against the device's shared-memory limit, so the device
-        // name is what keeps a bundle shipped across machines from serving
-        // sources built for another GPU.
-        let device_key = compiler.device().name().to_string();
-
+        let threads = CubeClRuntimeConfig::get().compilation.parallelism();
         Self {
+            shelf: Shelf::open(compiler.pipelines(), threads),
             compiler,
-            msl_store: ArtifactStore::new(ArtifactRoot::Metal, format!("msl_{device_key}")),
         }
     }
 }
@@ -69,27 +82,23 @@ impl CompilationTarget for MetalPipelines {
     }
 
     fn persists(&self) -> bool {
-        self.msl_store.persists()
+        self.shelf.is_some()
     }
 
     fn stored(&mut self, id: &ArtifactId<()>) -> Option<MetalArtifact> {
-        let entry = self.msl_store.take(&id.kernel)?;
-        Some(MetalArtifact {
-            entry,
-            pipeline: None,
-        })
+        let kernel = self.shelf.as_mut()?.take(&id.kernel)?;
+        Some(MetalArtifact::Stored(kernel))
     }
 
-    /// The pipeline finalizing built, or, for MSL read from the store, the
-    /// one the driver builds now.
     fn load(
         &mut self,
         _id: &ArtifactId<()>,
         artifact: &MetalArtifact,
     ) -> Result<MetalCompiledKernel, CompilationError> {
-        match &artifact.pipeline {
-            Some(pipeline) => Ok(pipeline.clone()),
-            None => self.compiler.build(&artifact.entry),
+        match artifact {
+            MetalArtifact::Stored(kernel) | MetalArtifact::Compiled { kernel, .. } => {
+                Ok(kernel.clone())
+            }
         }
     }
 
@@ -99,6 +108,9 @@ impl CompilationTarget for MetalPipelines {
         artifact: MetalArtifact,
         _source: Option<&str>,
     ) -> bool {
-        self.msl_store.keep(&id.kernel, artifact.entry, None)
+        match (self.shelf.as_mut(), artifact) {
+            (Some(shelf), MetalArtifact::Compiled { entry, .. }) => shelf.keep(&id.kernel, entry),
+            (None, _) | (_, MetalArtifact::Stored(_)) => false,
+        }
     }
 }

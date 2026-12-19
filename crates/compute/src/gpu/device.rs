@@ -3,6 +3,7 @@ use super::{
     clear::{ClearScope, fill_words},
     memory::MemoryBudget,
     profiling::LaunchMeter,
+    sightings::Sightings,
 };
 use crate::{
     storage::layout::WORD_BYTES,
@@ -89,6 +90,7 @@ pub struct Device {
     pub capabilities: Capabilities,
     pub readbacks: ReadbackMeter,
     pub meter: LaunchMeter,
+    pub sightings: Sightings,
     pub(crate) launchers: Launchers,
 }
 #[derive(Clone, Copy)]
@@ -257,6 +259,7 @@ impl Device {
             memory_budget,
             readbacks: ReadbackMeter::default(),
             meter: LaunchMeter::default(),
+            sightings: Sightings::default(),
             launchers: Launchers::default(),
         }
     }
@@ -380,7 +383,10 @@ impl Device {
                 },
             )
             .collect::<Result<Vec<_>>>()?;
-        let data = self.client.read(handles)?;
+        let data = match handles.is_empty() {
+            true => Vec::new(),
+            false => self.client.read(handles)?,
+        };
         self.readbacks
             .record(data.iter().map(|bytes| bytes.len()).sum::<usize>());
         Ok(data
@@ -470,6 +476,9 @@ impl Device {
         );
         let bytes = burn::tensor::Bytes::from_elems(words.to_vec());
         self.client.write(&tensor.handle, bytes);
+    }
+    pub fn flush(&self) -> Result<()> {
+        self.client.flush().map_err(Into::into)
     }
     pub fn sync(&self) -> Result<()> {
         pollster::block_on(self.client.sync()).map_err(Into::into)

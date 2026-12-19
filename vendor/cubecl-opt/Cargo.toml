@@ -80,6 +80,9 @@ path = "tests/value_numbering.rs"
 name = "visibility"
 path = "tests/visibility.rs"
 
+[dependencies.bad_econ_schedule]
+path = "../../crates/schedule"
+
 [dependencies.cubecl-common]
 version = "0.12.0-pre.3"
 default-features = false

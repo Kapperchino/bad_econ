@@ -26,7 +26,7 @@ pub use frame::{FrameArg, FrameContents};
 pub use group::{Group, LaneMode, Winner};
 pub use instances::{Chain, Instance};
 pub use linkme;
-pub use program::{Binding, Program, ProgramBuilder, ProgramHost};
+pub use program::{Binding, Program, ProgramBuilder, ProgramHost, Rows};
 pub use registry::{Registered, SYSTEMS, SystemSet};
 pub use resource::{
     Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing, Transient,
