@@ -1,22 +1,22 @@
 use crate::capabilities::PlaneOps;
-use crate::system::{ELEMENT, OUT_WORD, SUM_WORD};
 use crate::{
     Device,
-    parallel::workgroup::{self, Reduction, WorkgroupTree},
+    parallel::{
+        crew::{CREW, Chunk, Tally},
+        workgroup::{self, Reduction, WorkgroupTree},
+    },
     storage::{
         codes::Code,
         flags::{FaultFlags, KernelFaults},
-        layout::TICK_WORDS,
-        tiles::{Row, RowMut},
-        words::native,
+        layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
+        tiles::Words,
+        words::{Ticks, ticks},
     },
     system,
-    system::{AsBufferArg, Config, Members, Partitioning, Tiling, dispatch},
+    system::{AsBufferArg, Binding, Config, Members, Program},
 };
 use anyhow::{Context, Result};
-use burn::tensor::{DType, Shape};
 use burn_wgpu::CubeTensor;
-use cubecl::tile::TileTensor;
 use cubecl::{
     ir::{FloatKind, UIntKind},
     prelude::*,
@@ -103,82 +103,179 @@ pub fn reduce(
                 device.client.empty(count * dtype.size()),
                 dtype,
             );
-            Reduce::new(reduction_strategy(device, elements)).execute(
-                &device.client,
-                input.clone().binding(),
-                output.clone().binding(),
-                axis,
-                operation,
-                elements,
-            )?;
+            let mut outcome = Ok(());
+            device.meter.measure(
+                device,
+                || format!("reduce {operation:?} over {length}"),
+                count,
+                || {
+                    outcome = Reduce::new(reduction_strategy(device, elements)).execute(
+                        &device.client,
+                        input.clone().binding(),
+                        output.clone().binding(),
+                        axis,
+                        operation,
+                        elements,
+                    );
+                },
+            );
+            outcome?;
             output
         }
     };
     Ok(output)
 }
 
-pub fn sum_ticks(
-    device: &Device,
-    input: &TensorHandle,
-    axis: usize,
-    control: &CubeTensor,
-) -> Result<TensorHandle> {
-    let mut shape = input.shape().to_vec();
-    let mut strides = input
-        .strides()
-        .iter()
-        .map(|stride| stride * 2)
-        .collect::<Vec<_>>();
-    shape.push(2);
-    strides.push(1);
-    let words = TensorHandle::new(
-        input.handle.clone(),
-        shape,
-        strides,
-        u32::elem_type_native(),
-    );
-    let sums = reduce(device, &words, axis, ReduceOperation::Sum, Reduced::U64)?;
-    let mut shape = input.shape().to_vec();
-    shape[axis] = 1;
-    let elements = shape.iter().product::<usize>();
-    let output = TensorHandle::new_contiguous(
-        shape,
-        device.client.empty(elements.max(1) * size_of::<u64>()),
-        u64::elem_type_native(),
-    );
-    if elements > 0 {
-        dispatch::<_, SumInput>(
-            device,
-            total_wide_lanes,
-            Tiling::over(ELEMENT, elements, device.workgroup())
-                .axis(SUM_WORD, 4)
-                .axis(OUT_WORD, 2),
-            |binder| SumInputLaunch {
-                sums: binder.bind_handle(&sums.handle, &[ELEMENT, SUM_WORD], &[elements, 4]),
-                output: binder.bind_handle(&output.handle, &[ELEMENT, OUT_WORD], &[elements, 2]),
-                control: control.buffer_arg(),
-                count: elements as u32,
-            },
-        );
-    }
-    Ok(output)
-}
+const ROWS_EACH: u32 = 16;
+const CREW_ROWS: u32 = CREW * ROWS_EACH;
+const PARTIAL_WORDS: usize = 2 * TICK_WORDS;
 
 pub fn sum_tick_columns(
     device: &Device,
-    rows: CubeTensor,
+    rows: &CubeTensor,
     shape: [usize; 2],
     control: &CubeTensor,
-) -> Result<CubeTensor> {
-    let input = TensorHandle::new_contiguous(shape, rows.handle, u64::elem_type_native());
-    let sums = sum_ticks(device, &input, 0, control)?;
-    Ok(CubeTensor::new_contiguous(
-        device.client.clone(),
-        device.cube.clone(),
-        Shape::new([shape[1] * TICK_WORDS]),
-        sums.handle,
-        DType::U32,
-    ))
+) -> CubeTensor {
+    let [count, columns] = shape;
+    let crews = count.div_ceil(CREW_ROWS as usize).max(1);
+    let partials = device.empty(crews * columns * PARTIAL_WORDS);
+    let totals = device.empty(columns * TICK_WORDS);
+    Program::over(device, 1)
+        .crews(add_rows, |_| crews)
+        .crew(total_columns)
+        .build()
+        .run(
+            device,
+            &[Binding::of::<ColumnInput>(|| ColumnInputLaunch {
+                rows: rows.buffer_arg(),
+                partials: partials.buffer_arg(),
+                totals: totals.buffer_arg(),
+                control: control.buffer_arg(),
+                count: count as u32,
+                crews: crews as u32,
+                columns: columns as u32,
+            })],
+        );
+    totals
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct ColumnInput {
+    rows: Words,
+    partials: Words,
+    totals: Words,
+    control: Box<[u32]>,
+    count: u32,
+    crews: u32,
+    #[cube(comptime)]
+    columns: u32,
+}
+
+#[derive(CubeType)]
+struct ColumnHalves {
+    low: Array<u64>,
+    high: Array<u64>,
+}
+
+#[cube]
+impl ColumnHalves {
+    fn none(#[comptime] columns: u32) -> ColumnHalves {
+        let mut halves = ColumnHalves {
+            low: Array::<u64>::new(columns as usize),
+            high: Array::<u64>::new(columns as usize),
+        };
+        #[unroll]
+        for column in 0..columns {
+            halves.low[column as usize] = 0u64;
+            halves.high[column as usize] = 0u64;
+        }
+        halves
+    }
+
+    fn add(&mut self, column: u32, low: u64, high: u64) {
+        self.low[column as usize] += low;
+        self.high[column as usize] += high;
+    }
+}
+
+#[cube]
+fn split(value: u64) -> Ticks {
+    ticks(u32::cast_from(value), u32::cast_from(value >> 32))
+}
+
+#[system(threads)]
+fn add_rows(input: Config<ColumnInput>, members: Members) {
+    let mut input = input.value;
+    let columns = comptime!(input.columns);
+    let mut halves = ColumnHalves::none(columns);
+    for step in 0..ROWS_EACH {
+        let row = members.group * CREW_ROWS + step * members.width + members.unit;
+        if row < input.count {
+            #[unroll]
+            for column in 0..columns {
+                let amount = input
+                    .rows
+                    .amount((row * columns + column) * comptime!(TICK_WORDS as u32));
+                halves.add(
+                    column,
+                    u64::cast_from(amount.extract(LOW_WORD)),
+                    u64::cast_from(amount.extract(HIGH_WORD)),
+                );
+            }
+        }
+    }
+    let mut tally = Tally::<u64>::idle();
+    #[unroll]
+    for column in 0..columns {
+        let low = tally.prefix(halves.low[column as usize], &members).total;
+        let high = tally.prefix(halves.high[column as usize], &members).total;
+        if members.unit == 0 {
+            let at = (members.group * columns + column) * comptime!(PARTIAL_WORDS as u32);
+            input.partials.set_amount(at, split(low));
+            input
+                .partials
+                .set_amount(at + comptime!(TICK_WORDS as u32), split(high));
+        }
+    }
+}
+
+#[system(threads)]
+fn total_columns(input: Config<ColumnInput>, members: Members) {
+    let mut input = input.value;
+    let columns = comptime!(input.columns);
+    let mut halves = ColumnHalves::none(columns);
+    let chunk = Chunk::of(input.crews, &members);
+    for crew in chunk.start..chunk.end {
+        #[unroll]
+        for column in 0..columns {
+            let at = (crew * columns + column) * comptime!(PARTIAL_WORDS as u32);
+            halves.add(
+                column,
+                input.partials.wide(at),
+                input.partials.wide(at + comptime!(TICK_WORDS as u32)),
+            );
+        }
+    }
+    let mut tally = Tally::<u64>::idle();
+    let mut faults = KernelFaults::none();
+    #[unroll]
+    for column in 0..columns {
+        let low = tally.prefix(halves.low[column as usize], &members).total;
+        let high = tally.prefix(halves.high[column as usize], &members).total + (low >> 32);
+        faults.insert(KernelFaults::when(
+            high > 0xffff_ffffu64,
+            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+        ));
+        if members.unit == 0 {
+            input.totals.set_amount(
+                column * comptime!(TICK_WORDS as u32),
+                ticks(u32::cast_from(low), u32::cast_from(high)),
+            );
+        }
+    }
+    if members.unit == 0 {
+        faults.record(&mut input.control);
+    }
 }
 
 #[derive(CubeType)]
@@ -248,38 +345,6 @@ pub fn reduce_metric(
     WorkgroupTree::reduce::<MetricTree>(&mut tree, members);
     tree.faults.record(control);
     tree.values[0usize]
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct SumInput {
-    sums: TileTensor<'static>,
-    output: TileTensor<'static>,
-    control: Box<[u32]>,
-    count: u32,
-}
-
-#[system(raw)]
-fn total_wide_lanes(input: Config<SumInput>, space: &Partitioning) {
-    let mut input = input.value;
-    let sums = input.sums.tile(space);
-    let output = input.output.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ELEMENT) as u32) < input.count {
-                let halves = Row::of(&sums.at(&unit), SUM_WORD);
-                let low = native(halves.amount(0usize));
-                let high = native(halves.amount(2usize)) + (low >> 32);
-                let mut total = RowMut::of(output.at(&unit));
-                total.set_number(0usize, u32::cast_from(low));
-                total.set_number(1usize, u32::cast_from(high));
-                KernelFaults::when(
-                    high > 0xffff_ffffu64,
-                    KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
-                )
-                .record(&mut input.control);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -452,22 +517,48 @@ mod tests {
         Ok(())
     }
 
+    fn split_words(values: &[u64]) -> Vec<u32> {
+        values
+            .iter()
+            .flat_map(|&value| [value as u32, (value >> 32) as u32])
+            .collect()
+    }
+
     #[test]
-    fn tick_sums_report_overflow_on_gpu() -> Result<()> {
+    fn tick_columns_sum_every_row_on_gpu() -> Result<()> {
         use crate::gpu::control::ControlBuffer;
         let device = crate::testing::device(64)?;
         let control = ControlBuffer::new(&device);
-        let values = [u64::from(u32::MAX), u64::MAX, 1, 1];
-        let input = TensorHandle::new_contiguous(
-            [2, 2],
-            device
-                .client
-                .create_from_slice(bytemuck::cast_slice(&values)),
-            u64::elem_type_native(),
-        );
-        let output = sum_ticks(&device, &input, 0, control.tensor())?;
-        let bytes = device.client.read_one(output.handle)?;
-        assert_eq!(bytemuck::cast_slice::<u8, u64>(&bytes), [1 << 32, 0]);
+        [[1, 1], [255, 3], [4096, 8], [4097, 8], [70_000, 5]]
+            .into_iter()
+            .try_for_each(|[rows, columns]| {
+                let values = (0..(rows * columns) as u64)
+                    .map(|at| at.wrapping_mul(2_654_435_761) % (1 << 40))
+                    .collect::<Vec<_>>();
+                let expected = (0..columns)
+                    .map(|column| values.iter().skip(column).step_by(columns).sum())
+                    .collect::<Vec<u64>>();
+                let table = device.tensor(&split_words(&values));
+                let sums = sum_tick_columns(&device, &table, [rows, columns], control.tensor());
+                assert_eq!(
+                    device.read(&sums)?,
+                    split_words(&expected),
+                    "{rows} rows of {columns}"
+                );
+                Ok::<_, anyhow::Error>(())
+            })?;
+        assert!(control.read(&device)?.fault_flags()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn tick_columns_report_overflow_on_gpu() -> Result<()> {
+        use crate::gpu::control::ControlBuffer;
+        let device = crate::testing::device(64)?;
+        let control = ControlBuffer::new(&device);
+        let table = device.tensor(&split_words(&[u64::from(u32::MAX), u64::MAX, 1, 1]));
+        let sums = sum_tick_columns(&device, &table, [2, 2], control.tensor());
+        assert_eq!(device.read(&sums)?, split_words(&[1 << 32, 0]));
         assert_eq!(
             control.read(&device)?.fault_flags()?,
             FaultFlags::ARITHMETIC_OVERFLOW

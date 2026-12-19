@@ -6,7 +6,6 @@ use super::{
 };
 use crate::households::{food, heating};
 use crate::*;
-use anyhow::Result;
 use bad_econ_compute::system::Sharing;
 use bad_econ_core::{
     schedule::{Gating, HostStage, Schedule},
@@ -389,14 +388,14 @@ fn pay_households(
     }
 }
 
-fn settle(host: &EconomyHost<'_>) -> Result<()> {
+fn settle(host: &EconomyHost<'_>) {
     let device = host.device();
     let config = host.config();
     let width = device.workgroup();
     let households = config.first_firm as usize;
     let actors = config.actors as usize;
     let firms = (config.actors - config.first_firm).max(1) as usize;
-    let census = Census::take(host)?;
+    let census = Census::take(host);
     let book = RollBook::new(
         device,
         [households, households, households, actors, firms, actors],
@@ -425,7 +424,6 @@ fn settle(host: &EconomyHost<'_>) -> Result<()> {
     book.accumulate(device, treasury);
     host.dispatch::<_, BudgetInput>(draw_treasury, tiling(actors), |_| input());
     host.dispatch::<_, BudgetInput>(pay_households, tiling(households), |_| input());
-    Ok(())
 }
 
 fn public_finance<C: Hosted>(context: &C) -> Gating {
@@ -441,7 +439,8 @@ pub fn schedule_treasury<C: Hosted>(schedule: &mut Schedule<C>) {
         .stage(
             "settle_treasury",
             HostStage::launching(super::systems(), |context: &mut C| {
-                settle(&context.world().hosted()?)
+                settle(&context.world().hosted()?);
+                Ok(())
             })
             .touching([
                 economy_config(Sharing::Read),

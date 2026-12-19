@@ -4,7 +4,6 @@ use super::{
     treasury::rateable,
 };
 use crate::{households::daily_capacity, *};
-use anyhow::Result;
 use bad_econ_compute::parallel::reduction::sum_tick_columns;
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::codes::word_codes;
@@ -121,7 +120,7 @@ impl Census {
 }
 
 impl Census {
-    pub fn take(host: &EconomyHost<'_>) -> Result<CubeTensor> {
+    pub fn take(host: &EconomyHost<'_>) -> CubeTensor {
         let device = host.device();
         let rows = host.config().actors as usize;
         let entries = device.empty(rows * RETURNS * TICK_WORDS);
@@ -130,7 +129,7 @@ impl Census {
                 entries: entries.buffer_arg(),
             }
         });
-        sum_tick_columns(device, entries, [rows, RETURNS], host.control())
+        sum_tick_columns(device, &entries, [rows, RETURNS], host.control())
     }
 
     pub fn launch(totals: &CubeTensor) -> CensusLaunch {

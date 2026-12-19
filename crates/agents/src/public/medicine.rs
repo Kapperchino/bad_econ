@@ -4,7 +4,6 @@ use super::{
     roll::{Roll, RollBook},
 };
 use crate::*;
-use anyhow::Result;
 use bad_econ_compute::system::Sharing;
 use bad_econ_core::{
     schedule::{Gating, HostStage, Schedule},
@@ -155,10 +154,10 @@ fn appoint_officers(
     }
 }
 
-fn appoint(host: &EconomyHost<'_>) -> Result<()> {
+fn appoint(host: &EconomyHost<'_>) {
     let device = host.device();
     let households = host.config().first_firm as usize;
-    let census = Census::take(host)?;
+    let census = Census::take(host);
     let book = RollBook::new(device, [households; 2]);
     let [applicants, staff] = book.rolls;
     let input = || AppointmentInputLaunch {
@@ -173,7 +172,6 @@ fn appoint(host: &EconomyHost<'_>) -> Result<()> {
         .into_iter()
         .for_each(|roll| book.accumulate(device, roll));
     host.dispatch::<_, AppointmentInput>(appoint_officers, tiling(), |_| input());
-    Ok(())
 }
 
 fn public_medicine<C: Hosted>(context: &C) -> Gating {
@@ -194,7 +192,8 @@ pub fn schedule_appointments<C: Hosted>(schedule: &mut Schedule<C>) {
         .stage(
             "appoint_officers",
             HostStage::launching(super::systems(), |context: &mut C| {
-                appoint(&context.world().hosted()?)
+                appoint(&context.world().hosted()?);
+                Ok(())
             })
             .touching([economy_config(Sharing::Read), control(Sharing::Write)]),
         )
