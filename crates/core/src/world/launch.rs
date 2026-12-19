@@ -12,9 +12,10 @@ use crate::{
     table::{ColumnId, TableLayout},
 };
 use bad_econ_compute::{
+    Device,
     capabilities::SIMDGROUP_WIDTH,
     memo::Memo,
-    system::{AsBufferArg, Binder, BoundArgument, ITEMS, Stage, Tiling},
+    system::{AsBufferArg, Binder, BoundArgument, Cast, ITEMS, ProgramHost, Stage, Tiling},
 };
 use std::{any::TypeId, collections::BTreeSet, sync::Arc};
 
@@ -66,23 +67,23 @@ impl World {
         SystemInstance::new(system, &self.extents, self.lane_mode(lanes), streams)
     }
 
-    fn plan(&self, instances: &[SystemInstance]) -> LaunchPlan {
-        let columns = instances
+    fn plan(&self, casts: &[Cast]) -> LaunchPlan {
+        let columns = casts
             .iter()
-            .flat_map(|instance| instance.spec.reads.iter().chain(&instance.spec.writes))
+            .flat_map(|cast| cast.spec.reads.iter().chain(&cast.spec.writes))
             .map(|touch| touch.column)
             .collect::<BTreeSet<_>>();
-        let tables = instances
+        let tables = casts
             .iter()
-            .filter_map(|instance| match instance.spec.extent {
+            .filter_map(|cast| match cast.spec.extent {
                 Extent::Rows { table, .. } => Some(table),
                 Extent::Records { .. } | Extent::Dispatched => None,
             })
             .chain(columns.iter().map(|column| column.table))
             .chain(
-                instances
+                casts
                     .iter()
-                    .flat_map(|instance| instance.spec.tables.iter().copied()),
+                    .flat_map(|cast| cast.spec.tables.iter().copied()),
             )
             .collect::<BTreeSet<_>>();
         LaunchPlan {
@@ -96,15 +97,12 @@ impl World {
                     (name, layout)
                 })
                 .collect(),
-            written: instances
+            written: casts
                 .iter()
-                .flat_map(|instance| &instance.spec.writes)
+                .flat_map(|cast| &cast.spec.writes)
                 .map(|touch| touch.column)
                 .collect(),
-            form: match instances
-                .iter()
-                .any(|instance| instance.spec.form == Form::Raw)
-            {
+            form: match casts.iter().any(|cast| cast.spec.form == Form::Raw) {
                 true => Form::Raw,
                 false => Form::Threads,
             },
@@ -190,10 +188,10 @@ impl World {
             .collect()
     }
 
-    fn index_arguments(&self, instances: &[SystemInstance]) -> Vec<BoundArgument> {
-        instances
+    fn index_arguments(&self, casts: &[Cast]) -> Vec<BoundArgument> {
+        casts
             .iter()
-            .flat_map(|instance| &instance.spec.indexes)
+            .flat_map(|cast| &cast.spec.indexes)
             .copied()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -214,10 +212,10 @@ impl World {
             .active(filter.name, || ActiveSet::build(filter, self))
     }
 
-    fn active_arguments(&self, instances: &[SystemInstance]) -> Vec<BoundArgument> {
-        instances
+    fn active_arguments(&self, casts: &[Cast]) -> Vec<BoundArgument> {
+        casts
             .iter()
-            .filter_map(|instance| instance.spec.filter.as_ref())
+            .filter_map(|cast| cast.spec.filter.as_ref())
             .map(|filter| self.active(filter).argument(filter))
             .collect()
     }
@@ -253,23 +251,16 @@ impl World {
         }
     }
 
-    pub fn launch_with(
-        &self,
-        instances: &[SystemInstance],
-        streams: &StreamSet,
-        tiling: Tiling,
-        bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
-    ) {
+    fn admitted(&self, casts: &[Cast]) -> Arc<LaunchPlan> {
         if cfg!(debug_assertions) {
-            Admission::check(instances);
+            Admission::check(casts);
         }
-        let lanes = instances
-            .first()
-            .map_or(Lanes::Single, |instance| instance.spec.lanes);
-        let tiling = tiling.fitted(&self.device, lanes);
-        let kinds = instances.iter().map(|instance| instance.kind).collect();
-        let plan = self.plans.get(kinds, || self.plan(instances));
-        let arguments = [
+        let kinds = casts.iter().map(|cast| cast.kind).collect();
+        self.plans.get(kinds, || self.plan(casts))
+    }
+
+    fn standing_arguments(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
+        [
             BoundArgument::new::<Faults>(
                 "",
                 FaultsLaunch::bound(self.faults.buffer_arg(), self.fault_kinds.clone()),
@@ -281,17 +272,52 @@ impl World {
             let table = self.table(name);
             [table.words_argument(), table.argument(layout.clone())]
         }))
-        .chain(self.index_arguments(instances))
-        .chain(self.active_arguments(instances))
-        .chain(self.stream_arguments(instances, streams));
+        .chain(self.index_arguments(casts))
+        .chain(self.active_arguments(casts))
+        .collect()
+    }
+
+    pub fn launch_with(
+        &self,
+        instances: &[SystemInstance],
+        streams: &StreamSet,
+        tiling: Tiling,
+        bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
+    ) {
+        let casts = instances
+            .iter()
+            .map(SystemInstance::cast)
+            .collect::<Vec<_>>();
+        let lanes = instances
+            .first()
+            .map_or(Lanes::Single, |instance| instance.spec.lanes);
+        let tiling = tiling.fitted(&self.device, lanes);
+        let plan = self.admitted(&casts);
+        let arguments = self
+            .standing_arguments(&casts, &plan)
+            .into_iter()
+            .chain(self.stream_arguments(instances, streams));
         let stage = arguments.fold(
             Stage::new(instances.iter().map(|instance| instance.handle.clone())),
             Stage::bind,
         );
-        self.tracked(instances, || match plan.form {
+        self.tracked(&casts, || match plan.form {
             Form::Raw => stage.launch_whole(&self.device, tiling, bind),
             Form::Rows | Form::Threads => stage.launch_threads(&self.device, tiling, bind),
         });
+        self.wrote(&plan.written);
+    }
+}
+
+impl ProgramHost for World {
+    fn device(&self) -> &Device {
+        &self.device
+    }
+
+    fn host(&self, casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
+        let plan = self.admitted(casts);
+        let standing = self.standing_arguments(casts, &plan);
+        self.tracked(casts, || launch(standing));
         self.wrote(&plan.written);
     }
 }

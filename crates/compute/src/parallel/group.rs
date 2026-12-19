@@ -3,6 +3,7 @@ use super::{
     crew::{self, Chunk, RowPass, RowSorter, hand_over, one_crew},
     level_scan, reduce, scan_prefix,
 };
+use crate::storage::strip::Strip;
 use crate::{
     Device,
     gpu::tensor::word_slice,
@@ -19,7 +20,7 @@ const CREW_ITEMS: usize = 1 << 13;
 const CREW_LISTINGS: usize = 1 << 14;
 const LISTED: u32 = 1;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortRoute {
     Crew,
     Groups,
@@ -136,6 +137,7 @@ impl GroupedOrder {
     }
 }
 
+#[derive(Clone)]
 pub struct KeyGroups {
     pub keys: CubeTensor,
     pub buffer: CubeTensor,
@@ -156,6 +158,19 @@ impl KeyGroups {
 
     pub fn new(device: &Device, items: usize) -> Self {
         Self::over(device, device.empty(Self::words(device, items)), items)
+    }
+
+    pub fn strip(device: &Device, items: impl IntoIterator<Item = usize>) -> Vec<Self> {
+        let items = items.into_iter().collect::<Vec<_>>();
+        let strip = Strip::new(
+            device,
+            items.iter().map(|&items| Self::words(device, items)),
+        );
+        items
+            .into_iter()
+            .zip(strip.parts())
+            .map(|(items, buffer)| Self::over(device, buffer, items))
+            .collect()
     }
 
     pub fn over(device: &Device, buffer: CubeTensor, items: usize) -> Self {
@@ -182,11 +197,25 @@ impl KeyGroups {
         key_bits.div_ceil(crew::DIGIT_BITS)
     }
 
-    pub fn crew_order(&self, key_bits: u32) -> GroupedOrder {
+    fn crew_order(&self, key_bits: u32) -> GroupedOrder {
         GroupedOrder {
             items: self.items as u32,
             region: (Self::crew_passes(key_bits) + LISTED) % 2,
         }
+    }
+
+    pub fn order(&self, key_bits: u32) -> GroupedOrder {
+        match self.route(key_bits) {
+            SortRoute::Crew => self.crew_order(key_bits),
+            SortRoute::Groups => GroupedOrder {
+                items: self.items as u32,
+                region: (Self::group_passes(key_bits) - 1) % 2,
+            },
+        }
+    }
+
+    fn group_passes(key_bits: u32) -> u32 {
+        key_bits.div_ceil(DIGIT_BITS).max(1)
     }
 
     pub fn sort(&self, device: &Device, key_bits: u32) -> GroupedOrder {
@@ -207,7 +236,7 @@ impl KeyGroups {
     }
 
     fn sort_by_groups(&self, device: &Device, key_bits: u32) -> GroupedOrder {
-        let passes = key_bits.div_ceil(DIGIT_BITS).max(1);
+        let passes = Self::group_passes(key_bits);
         let mode = ScanMode::new(device);
         let tiling = || Tiling::items(self.groups * device.workgroup() as usize);
         (0..passes).for_each(|pass| {
@@ -236,10 +265,7 @@ impl KeyGroups {
             );
             dispatch::<_, RadixInput>(device, scatter_digits, tiling(), |_| input());
         });
-        GroupedOrder {
-            items: self.items as u32,
-            region: (passes - 1) % 2,
-        }
+        self.order(key_bits)
     }
 }
 

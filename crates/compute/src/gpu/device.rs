@@ -2,6 +2,7 @@ use super::{
     capabilities::{Backend, Capabilities},
     clear::{ClearScope, fill_words},
     memory::MemoryBudget,
+    profiling::LaunchMeter,
 };
 use crate::{
     storage::layout::WORD_BYTES,
@@ -15,7 +16,8 @@ use std::pin::Pin;
 
 pub const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
-const DEDICATED_BUFFER_BYTES: usize = 1024 * 1024;
+const DEDICATED_UPLOAD_BYTES: usize = 1024 * 1024;
+const DEDICATED_SCRATCH_BYTES: usize = 32 * 1024 * 1024;
 const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
@@ -86,6 +88,7 @@ pub struct Device {
     pub memory_budget: MemoryBudget,
     pub capabilities: Capabilities,
     pub readbacks: ReadbackMeter,
+    pub meter: LaunchMeter,
     pub(crate) launchers: Launchers,
 }
 #[derive(Clone, Copy)]
@@ -253,12 +256,13 @@ impl Device {
             workgroup,
             memory_budget,
             readbacks: ReadbackMeter::default(),
+            meter: LaunchMeter::default(),
             launchers: Launchers::default(),
         }
     }
     pub fn tensor(&self, words: &[u32]) -> CubeTensor {
         let allocation = match words.len() * WORD_BYTES {
-            bytes if bytes >= DEDICATED_BUFFER_BYTES => TensorAllocation::Dedicated,
+            bytes if bytes >= DEDICATED_UPLOAD_BYTES => TensorAllocation::Dedicated,
             _ => TensorAllocation::Pooled,
         };
         self.upload(words, allocation)
@@ -300,7 +304,7 @@ impl Device {
 
     pub fn empty(&self, words: usize) -> CubeTensor {
         let handle = match words * WORD_BYTES {
-            bytes if bytes >= DEDICATED_BUFFER_BYTES => self
+            bytes if bytes >= DEDICATED_SCRATCH_BYTES => self
                 .client
                 .memory_dedicated_allocation(bytes, |bytes| self.client.empty(bytes)),
             bytes => self.client.empty(bytes),

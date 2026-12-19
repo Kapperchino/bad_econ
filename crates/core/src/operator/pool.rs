@@ -1,6 +1,7 @@
 use super::{ladder::want, room::Room};
 use crate::{
-    stream::{FieldSpan, StreamStore},
+    record,
+    stream::{FieldSpan, Part, Parts},
     system,
 };
 use bad_econ_compute::{
@@ -10,7 +11,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{equal, native, ticks, zero},
     },
-    system::{AsBufferArg, Config, Members, Tiling, dispatch},
+    system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -34,10 +35,12 @@ pub struct Pool<'a> {
     pub unspent: Unspent,
 }
 
-pub(super) struct Contribution<'a> {
-    pub wants: &'a StreamStore,
-    pub stand: usize,
-    pub service: Service,
+#[record]
+pub struct Contribution {
+    wants: u32,
+    rows: u32,
+    stand: u32,
+    seeks: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,68 +52,66 @@ pub(super) enum Service {
 #[derive(CubeType, CubeLaunch)]
 struct ChangeInput {
     wants: Words,
-    rows: u32,
     change: Words,
     seeking: Words,
     left: Words,
-    first: u32,
-    #[cube(comptime)]
-    service: Service,
+    buyers: u32,
 }
 
 #[cube]
 impl ChangeInput {
-    fn owner(&self, row: u32) -> u32 {
-        self.wants
-            .get(comptime!(FieldSpan::of::<want::owner>().start) * self.rows + row)
+    fn cell(&self, part: &Contribution, row: u32) -> u32 {
+        part.stand * self.buyers
+            + self
+                .wants
+                .get(part.wants + comptime!(FieldSpan::of::<want::owner>().start) * part.rows + row)
     }
 }
 
 #[cube]
-fn field_at(rows: u32, row: u32, #[comptime] field: FieldSpan) -> u32 {
-    comptime!(field.start) * rows + row * comptime!(TICK_WORDS as u32)
+fn field_at(part: &Contribution, row: u32, #[comptime] field: FieldSpan) -> u32 {
+    part.wants + comptime!(field.start) * part.rows + row * comptime!(TICK_WORDS as u32)
 }
 
 #[system(threads)]
-fn return_change(input: Config<ChangeInput>, members: Members) {
+fn return_change(input: Config<ChangeInput>, part: Part<Contribution>, members: Members) {
     let mut input = input.value;
+    let part = part.value;
     let row = members.item;
-    if row < input.rows {
-        let at = input.first + input.owner(row);
-        let budget = input.wants.amount(field_at(
-            input.rows,
-            row,
-            comptime!(FieldSpan::of::<want::budget>()),
-        ));
-        let wanted = input.wants.amount(field_at(
-            input.rows,
-            row,
-            comptime!(FieldSpan::of::<want::amount>()),
-        ));
-        let seeks = comptime!(input.service == Service::Open) && !equal(wanted, zero());
-        input
-            .change
-            .set_amount(at * comptime!(TICK_WORDS as u32), budget);
-        input.seeking.set(at, u32::cast_from(seeks));
-        input.left.set(
-            at,
-            u32::cast_from(min(native(wanted), comptime!(u64::from(u32::MAX)))),
-        );
-    }
+    let at = input.cell(&part, row);
+    let budget = input.wants.amount(field_at(
+        &part,
+        row,
+        comptime!(FieldSpan::of::<want::budget>()),
+    ));
+    let wanted = input.wants.amount(field_at(
+        &part,
+        row,
+        comptime!(FieldSpan::of::<want::amount>()),
+    ));
+    let seeks = part.seeks != 0 && !equal(wanted, zero());
+    input
+        .change
+        .set_amount(at * comptime!(TICK_WORDS as u32), budget);
+    input.seeking.set(at, u32::cast_from(seeks));
+    input.left.set(
+        at,
+        u32::cast_from(min(native(wanted), comptime!(u64::from(u32::MAX)))),
+    );
 }
 
 #[system(threads)]
-fn refill(input: Config<ChangeInput>, members: Members) {
+fn refill(input: Config<ChangeInput>, part: Part<Contribution>, members: Members) {
     let mut input = input.value;
+    let part = part.value;
     let row = members.item;
-    if row < input.rows {
-        let at = input.first + input.owner(row);
-        let budget = input.change.amount(at * comptime!(TICK_WORDS as u32));
-        input.wants.set_amount(
-            field_at(input.rows, row, comptime!(FieldSpan::of::<want::budget>())),
-            budget,
-        );
-    }
+    let budget = input
+        .change
+        .amount(input.cell(&part, row) * comptime!(TICK_WORDS as u32));
+    input.wants.set_amount(
+        field_at(&part, row, comptime!(FieldSpan::of::<want::budget>())),
+        budget,
+    );
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -256,7 +257,8 @@ impl Pool<'_> {
         device: &Device,
         stands: usize,
         opened: usize,
-        contributions: &[Contribution<'_>],
+        wants: &CubeTensor,
+        contributions: &[ContributionHost],
     ) {
         let cells = stands * self.buyers;
         let [change, seeking, left] = [cells * TICK_WORDS, cells, cells].map(|words| {
@@ -264,25 +266,23 @@ impl Pool<'_> {
             device.clear(&cleared);
             cleared
         });
-        let launch = |contribution: &Contribution<'_>| ChangeInputLaunch {
-            wants: contribution.wants.records().buffer_arg(),
-            rows: contribution.wants.capacity as u32,
-            change: change.buffer_arg(),
-            seeking: seeking.buffer_arg(),
-            left: left.buffer_arg(),
-            first: (contribution.stand * self.buyers) as u32,
-            service: contribution.service,
-        };
-        let each = |rows| Tiling::items(rows);
-        contributions.iter().for_each(|contribution| {
-            dispatch::<_, ChangeInput>(
-                device,
-                return_change,
-                each(contribution.wants.capacity),
-                |_| launch(contribution),
-            );
-        });
-        dispatch::<_, SplitInput>(device, split_again, each(self.buyers), |_| {
+        let parts = Parts::<Contribution>::new(device, contributions);
+        let supplies = [
+            parts.binding(),
+            Binding::of::<ChangeInput>(|| ChangeInputLaunch {
+                wants: wants.buffer_arg(),
+                change: change.buffer_arg(),
+                seeking: seeking.buffer_arg(),
+                left: left.buffer_arg(),
+                buyers: self.buyers as u32,
+            }),
+        ];
+        let rows = |part: usize| contributions[part].rows as usize;
+        Program::over(device, contributions.len())
+            .items(return_change, rows)
+            .build()
+            .run(device, &supplies);
+        dispatch::<_, SplitInput>(device, split_again, Tiling::items(self.buyers), |_| {
             SplitInputLaunch {
                 change: change.buffer_arg(),
                 seeking: seeking.buffer_arg(),
@@ -296,10 +296,9 @@ impl Pool<'_> {
                 stands: opened as u32,
             }
         });
-        contributions.iter().for_each(|contribution| {
-            dispatch::<_, ChangeInput>(device, refill, each(contribution.wants.capacity), |_| {
-                launch(contribution)
-            });
-        });
+        Program::over(device, contributions.len())
+            .items(refill, rows)
+            .build()
+            .run(device, &supplies);
     }
 }

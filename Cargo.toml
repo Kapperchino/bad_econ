@@ -106,6 +106,7 @@ path = "tests/integration.rs"
 
 [patch.crates-io]
 cubecl-common = { path = "vendor/cubecl-common" }
+cubecl-core = { path = "vendor/cubecl-core" }
 cubecl-cpp = { path = "vendor/cubecl-cpp" }
 cubecl-opt = { path = "vendor/cubecl-opt" }
 cubecl-metal = { path = "vendor/cubecl-metal" }

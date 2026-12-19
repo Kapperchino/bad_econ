@@ -1,8 +1,11 @@
 use super::{
     Arguments, Binder, BoundArgument, ITEMS, Lanes, Members, MembersExpand, Partitioning,
     PartitioningExpand, SystemHandle, Tiling,
-    argument::CompiledArgument,
-    program::{Pace, RosterLaunch, walk_program},
+    argument::{CompiledArgument, Frame},
+    program::{
+        Fusing, Pace, Roster, RosterExpand, RosterLaunch, part_members, thread_members,
+        walk_instances, walk_program,
+    },
     tiling::Route,
 };
 use crate::Device;
@@ -20,6 +23,15 @@ use std::{cell::RefCell, rc::Rc};
 pub struct Stage {
     arguments: Vec<BoundArgument>,
     systems: Vec<SystemHandle>,
+    seating: Option<Seating>,
+}
+
+pub(super) struct Seating {
+    pub roster: RosterLaunch,
+    pub first: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub fusing: Fusing,
 }
 
 impl Stage {
@@ -27,7 +39,37 @@ impl Stage {
         Self {
             arguments: Vec::new(),
             systems: systems.into_iter().collect(),
+            seating: None,
         }
+    }
+
+    pub(super) fn launch_instances(
+        self,
+        device: &Device,
+        groups: usize,
+        seating: Seating,
+        pace: Pace,
+    ) {
+        let width = seating.width;
+        let label = self.label();
+        let stage = Self {
+            seating: Some(seating),
+            ..self
+        };
+        device.meter.measure(
+            device,
+            || label,
+            groups,
+            || {
+                walk_instances::launch(
+                    &device.client,
+                    group_count(device, groups, width),
+                    CubeDim::new_1d(width),
+                    stage,
+                    pace,
+                )
+            },
+        );
     }
 
     pub fn bind(mut self, argument: BoundArgument) -> Self {
@@ -37,6 +79,14 @@ impl Stage {
             .any(|bound| bound.key() == argument.key());
         self.arguments.extend((!bound).then_some(argument));
         self
+    }
+
+    fn label(&self) -> String {
+        self.systems
+            .iter()
+            .map(SystemHandle::label)
+            .collect::<Vec<_>>()
+            .join(" + ")
     }
 
     pub fn launch(self, device: &Device, tiling: Tiling) {
@@ -69,20 +119,23 @@ impl Stage {
         width: u32,
         pace: Pace,
     ) {
-        let count = match u16::try_from(groups) {
-            Ok(groups) => CubeCount::Static(u32::from(groups), 1, 1),
-            Err(_) => Tiling::whole(ITEMS, groups * width as usize, width)
-                .launcher(device, &Route::Levels)
-                .cube_count(),
-        };
-        walk_program::launch(
-            &device.client,
-            count,
-            CubeDim::new_1d(width),
-            self,
-            roster,
-            width,
-            pace,
+        let count = group_count(device, groups, width);
+        let label = self.label();
+        device.meter.measure(
+            device,
+            || label,
+            groups,
+            || {
+                walk_program::launch(
+                    &device.client,
+                    count,
+                    CubeDim::new_1d(width),
+                    self,
+                    roster,
+                    width,
+                    pace,
+                )
+            },
         );
     }
 
@@ -94,12 +147,14 @@ impl Stage {
         bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
     ) {
         let tiling = tiling.fitted(device, Lanes::Single);
+        let groups = tiling.groups();
         let route = tiling.route(device);
         let launcher = tiling.launcher(device, &route);
         let stage = bind(&Binder::over(&launcher))
             .into_iter()
             .fold(self, Self::bind);
-        match route {
+        let label = stage.label();
+        let launch = || match route {
             Route::Levels | Route::Counted(_) => walk_tiles::launch(
                 &device.client,
                 launcher.cube_count(),
@@ -118,14 +173,40 @@ impl Stage {
                 offset,
                 walking,
             ),
-        }
+        };
+        device.meter.measure(device, || label, groups, launch);
+    }
+}
+
+fn group_count(device: &Device, groups: usize, width: u32) -> CubeCount {
+    match u16::try_from(groups) {
+        Ok(groups) => CubeCount::Static(u32::from(groups), 1, 1),
+        Err(_) => Tiling::whole(ITEMS, groups * width as usize, width)
+            .launcher(device, &Route::Levels)
+            .cube_count(),
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SeatingPlan {
+    roster: <Roster as LaunchArg>::CompilationArg,
+    first: <u32 as LaunchArg>::CompilationArg,
+    stride: u32,
+    width: u32,
+    fusing: Fusing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StagePlan {
+    seating: Option<SeatingPlan>,
     arguments: Vec<CompiledArgument>,
     systems: Vec<SystemHandle>,
+}
+
+struct Seat {
+    roster: RosterExpand,
+    members: MembersExpand,
+    frame: Frame,
 }
 
 pub struct StageInput;
@@ -146,6 +227,18 @@ impl StageInput {
     pub(super) fn release_shared(&self) {
         unexpanded!()
     }
+
+    pub(super) fn seated(&self) -> Members {
+        unexpanded!()
+    }
+
+    pub(super) fn roster(&self) -> &Roster {
+        unexpanded!()
+    }
+
+    pub(super) fn settle(&self) {
+        unexpanded!()
+    }
 }
 
 #[derive(Clone)]
@@ -153,6 +246,7 @@ pub struct StageInputExpand {
     arguments: Rc<Arguments>,
     systems: Rc<[SystemHandle]>,
     released: Rc<RefCell<Vec<Value>>>,
+    seat: Option<Rc<Seat>>,
 }
 
 fn shared_declarations(scope: &Scope) -> Vec<DeclareVariableOp> {
@@ -175,6 +269,22 @@ impl StageInputExpand {
         self.systems
             .iter()
             .for_each(|system| system.expand(scope, &self.arguments, members));
+    }
+
+    fn seat(&self) -> &Seat {
+        self.seat.as_deref().expect("the stage seats its threads")
+    }
+
+    pub(super) fn __expand_seated_method(&self, _scope: &Scope) -> MembersExpand {
+        self.seat().members.clone()
+    }
+
+    pub(super) fn __expand_roster_method(&self, _scope: &Scope) -> &RosterExpand {
+        &self.seat().roster
+    }
+
+    pub(super) fn __expand_settle_method(&self, scope: &Scope) {
+        self.seat().frame.settle(scope);
     }
 
     pub(super) fn __expand_release_shared_method(&self, scope: &Scope) {
@@ -261,6 +371,13 @@ impl LaunchArg for StageInput {
 
     fn register(stage: Stage, launcher: &mut KernelLauncher) -> StagePlan {
         StagePlan {
+            seating: stage.seating.map(|seating| SeatingPlan {
+                roster: Roster::register(seating.roster, launcher),
+                first: <u32 as LaunchArg>::register(seating.first, launcher),
+                stride: seating.stride,
+                width: seating.width,
+                fusing: seating.fusing,
+            }),
             arguments: stage
                 .arguments
                 .into_iter()
@@ -271,10 +388,34 @@ impl LaunchArg for StageInput {
     }
 
     fn expand(plan: &StagePlan, builder: &mut KernelBuilder) -> StageInputExpand {
+        let seat = plan.seating.as_ref().map(|seating| {
+            let roster = Roster::expand(&seating.roster, builder);
+            let first = <u32 as LaunchArg>::expand(&seating.first, builder);
+            let scope = &builder.scope;
+            let members = match seating.fusing {
+                Fusing::Fused => part_members::expand(scope, seating.width),
+                Fusing::Spread => roster
+                    .__expand_seat_method(scope, &thread_members::expand(scope, seating.width)),
+            };
+            let table = roster
+                .tables
+                .__expand_index_method(scope, 0usize.into_expand(scope));
+            let frame = Frame::new(scope, table.clone(), first, members.part, seating.stride);
+            Rc::new(Seat {
+                roster,
+                members,
+                frame,
+            })
+        });
         StageInputExpand {
-            arguments: Rc::new(Arguments::expand(&plan.arguments, builder)),
+            arguments: Rc::new(Arguments::expand(
+                &plan.arguments,
+                builder,
+                seat.as_ref().map(|seat| &seat.frame),
+            )),
             systems: plan.systems.clone().into(),
             released: Rc::default(),
+            seat,
         }
     }
 }

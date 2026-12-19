@@ -52,6 +52,12 @@ impl FeedbackRecord {
         offset_word(self.at, offset) as usize
     }
 
+    pub(super) fn add(&self, feedback: &mut [u32], units: u32) {
+        let reported = plus(self.count(&*feedback), ticks(units, 0)).value;
+        feedback[self.word(LOW_WORD)] = reported.extract(LOW_WORD);
+        feedback[self.word(HIGH_WORD)] = reported.extract(HIGH_WORD);
+    }
+
     pub(super) fn count(&self, feedback: &[u32]) -> Ticks {
         ticks(
             feedback[self.word(LOW_WORD)],

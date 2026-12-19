@@ -5,14 +5,11 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::device::WordRange,
-    parallel::{
-        crew::one_crew,
-        group::{
-            CrewKeys, CrewKeysExpand, Grouped, GroupedOrder, KeyGroups, SortRoute, sort_in_crew,
-        },
+    parallel::group::{
+        CrewKeys, CrewKeysExpand, Grouped, GroupedOrder, KeyGroups, SortRoute, sort_in_crew,
     },
     storage::tiles::Words,
-    system::{AsBufferArg, Config, Members, Program, Supply, Tiling, dispatch},
+    system::{AsBufferArg, Chain, Config, Instance, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -45,25 +42,6 @@ struct KeySource {
     limit: u32,
     #[cube(comptime)]
     key: OrderKey,
-}
-
-impl KeySourceLaunch {
-    fn of(
-        counts: &Counts,
-        stream: &StreamStore,
-        areas: &CubeTensor,
-        key: OrderKey,
-        key_bits: u32,
-    ) -> Self {
-        Self {
-            flags: stream.flags().buffer_arg(),
-            rows: RecordsLaunch::of(stream),
-            count: RowCountLaunch::of(counts, stream),
-            areas: areas.buffer_arg(),
-            limit: key_limit(key_bits),
-            key,
-        }
-    }
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -172,6 +150,68 @@ fn key_limit(bits: u32) -> u32 {
     (1u32.checked_shl(bits).unwrap_or(u32::MAX) - 1).min(u32::MAX - 1)
 }
 
+pub(super) struct Keying {
+    pub counts: Counts,
+    pub stream: StreamStore,
+    pub areas: CubeTensor,
+    pub key: OrderKey,
+    pub key_bits: u32,
+    pub groups: KeyGroups,
+}
+
+impl Keying {
+    pub fn order(&self) -> GroupedOrder {
+        self.groups.order(self.key_bits)
+    }
+
+    pub fn sort_all(device: &Device, keyings: &[Self]) {
+        let (crewed, grouped) = keyings.iter().partition::<Vec<_>, _>(|keying| {
+            keying.groups.route(keying.key_bits) == SortRoute::Crew
+        });
+        Chain::on(device).crews(fill_and_sort_keys).launch(
+            crewed
+                .into_iter()
+                .map(|keying| Instance::counting([1]).with::<KeyedSortInput>(keying.sorting())),
+        );
+        grouped
+            .into_iter()
+            .for_each(|keying| keying.sort_groups(device));
+    }
+
+    fn sort_groups(&self, device: &Device) {
+        dispatch::<_, KeyInput>(
+            device,
+            fill_keys,
+            Tiling::items(self.groups.items()),
+            |_| KeyInputLaunch {
+                source: self.source(),
+                keys: self.groups.keys.buffer_arg(),
+            },
+        );
+        self.groups.sort(device, self.key_bits);
+    }
+
+    fn source(&self) -> KeySourceLaunch {
+        KeySourceLaunch {
+            flags: self.stream.flags().buffer_arg(),
+            rows: RecordsLaunch::of(&self.stream),
+            count: RowCountLaunch::of(&self.counts, &self.stream),
+            areas: self.areas.buffer_arg(),
+            limit: key_limit(self.key_bits),
+            key: self.key,
+        }
+    }
+
+    fn sorting(&self) -> KeyedSortInputLaunch {
+        KeyedSortInputLaunch {
+            source: self.source(),
+            buffer: self.groups.buffer.buffer_arg(),
+            items: self.groups.items() as u32,
+            passes: KeyGroups::crew_passes(self.key_bits),
+        }
+    }
+}
+
 pub struct Ordering {
     pub groups: KeyGroups,
     pub order: GroupedOrder,
@@ -187,60 +227,37 @@ impl Ordering {
         Ok(counts.iter().map(|count| count[0] as usize).collect())
     }
 
-    pub fn new(
+    pub(super) fn emitted<'a>(
         device: &Device,
-        counts: &Counts,
-        stream: &StreamStore,
-        key: OrderKey,
-        key_bits: u32,
-    ) -> Self {
-        Self::within(
-            device,
-            counts,
-            stream,
-            (key, key_bits),
-            &device.empty(1),
-            KeyGroups::new(device, stream.capacity),
-        )
-    }
-
-    pub(super) fn within(
-        device: &Device,
-        counts: &Counts,
-        stream: &StreamStore,
-        key: (OrderKey, u32),
-        areas: &CubeTensor,
-        groups: KeyGroups,
-    ) -> Self {
-        let (key, key_bits) = key;
-        let source = || KeySourceLaunch::of(counts, stream, areas, key, key_bits);
-        let order = match groups.route(key_bits) {
-            SortRoute::Crew => {
-                dispatch::<_, KeyedSortInput>(device, fill_and_sort_keys, one_crew(), |_| {
-                    KeyedSortInputLaunch {
-                        source: source(),
-                        buffer: groups.buffer.buffer_arg(),
-                        items: groups.items() as u32,
-                        passes: KeyGroups::crew_passes(key_bits),
-                    }
-                });
-                groups.crew_order(key_bits)
-            }
-            SortRoute::Groups => {
-                dispatch::<_, KeyInput>(device, fill_keys, Tiling::items(stream.capacity), |_| {
-                    KeyInputLaunch {
-                        source: source(),
-                        keys: groups.keys.buffer_arg(),
-                    }
-                });
-                groups.sort(device, key_bits)
-            }
-        };
-        Self { groups, order }
-    }
-
-    pub(super) fn emitted(device: &Device, counts: &Counts, stream: &StreamStore) -> Self {
-        Self::new(device, counts, stream, OrderKey::Emitted, 0)
+        listed: impl IntoIterator<Item = &'a StreamStore>,
+    ) -> Vec<Self> {
+        let areas = device.empty(1);
+        let counts = Counts::unset(device, 1);
+        let streams = listed.into_iter().collect::<Vec<_>>();
+        let groups = KeyGroups::strip(device, streams.iter().map(|stream| stream.capacity));
+        let keyings = streams
+            .into_iter()
+            .zip(groups)
+            .map(|(stream, groups)| Keying {
+                counts: counts.clone(),
+                stream: StreamStore {
+                    slot: 0,
+                    ..stream.clone()
+                },
+                areas: areas.clone(),
+                key: OrderKey::Emitted,
+                key_bits: 0,
+                groups,
+            })
+            .collect::<Vec<_>>();
+        Keying::sort_all(device, &keyings);
+        keyings
+            .into_iter()
+            .map(|keying| Self {
+                order: keying.order(),
+                groups: keying.groups,
+            })
+            .collect()
     }
 }
 
@@ -265,78 +282,149 @@ impl GatherInputLaunch {
     }
 }
 
-pub(super) fn reorder<R: Record>(
-    device: &Device,
-    counts: &Counts,
-    ordering: &Ordering,
-    source: &StreamStore,
-    target: &StreamStore,
-) {
-    dispatch::<_, GatherInput>(device, gather_rows, Tiling::items(target.capacity), |_| {
-        GatherInputLaunch::of::<R>(device, counts, ordering, source, target)
-    });
+pub(super) struct Reordering<'a> {
+    pub counts: &'a Counts,
+    pub ordering: &'a Ordering,
+    pub source: &'a StreamStore,
+    pub target: &'a StreamStore,
 }
 
-struct Arranging<'a> {
-    counts: &'a Counts,
-    read: &'a Counts,
-    source: &'a StreamStore,
-    target: &'a StreamStore,
-    key: OrderKey,
-    key_bits: u32,
+impl Reordering<'_> {
+    pub fn all<R: Record>(device: &Device, reorderings: &[Self]) {
+        Chain::on(device)
+            .items(gather_rows)
+            .launch(reorderings.iter().map(|reordering| {
+                Instance::of::<GatherInput>(
+                    reordering.target.capacity,
+                    GatherInputLaunch::of::<R>(
+                        device,
+                        reordering.counts,
+                        reordering.ordering,
+                        reordering.source,
+                        reordering.target,
+                    ),
+                )
+            }));
+    }
+}
+
+pub(super) struct Arranging<'a> {
+    pub counts: &'a Counts,
+    pub read: &'a Counts,
+    pub source: &'a StreamStore,
+    pub target: &'a StreamStore,
+    pub key: OrderKey,
+    pub key_bits: u32,
+    pub items: usize,
 }
 
 impl Arranging<'_> {
-    fn run<R: Record>(&self, device: &Device) {
-        let groups = KeyGroups::new(device, self.source.capacity);
-        match groups.route(self.key_bits) {
-            SortRoute::Crew => self.together::<R>(device, groups),
-            SortRoute::Groups => {
-                let areas = device.empty(1);
-                let key = (self.key, self.key_bits);
-                let ordering =
-                    Ordering::within(device, self.read, self.source, key, &areas, groups);
-                reorder::<R>(device, self.counts, &ordering, self.source, self.target);
-            }
-        }
+    pub fn run<R: Record>(self, device: &Device) {
+        Self::all::<R>(device, &[self]);
     }
 
-    fn together<R: Record>(&self, device: &Device, groups: KeyGroups) {
+    pub fn all<R: Record>(device: &Device, arrangings: &[Self]) {
         let areas = device.empty(1);
-        let ordering = Ordering {
-            order: groups.crew_order(self.key_bits),
-            groups,
-        };
-        Program::over(device, 1)
-            .crew(fill_and_sort_keys)
-            .items(gather_rows, |_| self.target.capacity)
-            .build()
-            .run(
-                device,
-                &[
-                    Supply::of::<KeyedSortInput>(|| KeyedSortInputLaunch {
-                        source: KeySourceLaunch::of(
-                            self.read,
-                            self.source,
-                            &areas,
-                            self.key,
-                            self.key_bits,
-                        ),
-                        buffer: ordering.groups.buffer.buffer_arg(),
-                        items: ordering.groups.items() as u32,
-                        passes: KeyGroups::crew_passes(self.key_bits),
-                    }),
-                    Supply::of::<GatherInput>(|| {
-                        GatherInputLaunch::of::<R>(
-                            device,
-                            self.counts,
-                            &ordering,
-                            self.source,
-                            self.target,
-                        )
-                    }),
-                ],
+        let groups = KeyGroups::strip(device, arrangings.iter().map(|arranging| arranging.items));
+        let (crewed, grouped) = arrangings
+            .iter()
+            .zip(groups)
+            .map(|(arranging, groups)| Arranged {
+                arranging,
+                keying: arranging.keying(&areas, groups),
+            })
+            .partition::<Vec<_>, _>(|arranged| arranged.route() == SortRoute::Crew);
+        Chain::on(device)
+            .crews(fill_and_sort_keys)
+            .items(gather_rows)
+            .launch(
+                crewed
+                    .into_iter()
+                    .map(|arranged| arranged.together::<R>(device)),
             );
+        grouped
+            .into_iter()
+            .for_each(|arranged| arranged.in_turn::<R>(device));
+    }
+
+    fn keying(&self, areas: &CubeTensor, groups: KeyGroups) -> Keying {
+        Keying {
+            counts: self.read.clone(),
+            stream: self.source.clone(),
+            areas: areas.clone(),
+            key: self.key,
+            key_bits: self.key_bits,
+            groups,
+        }
+    }
+}
+
+struct Arranged<'a> {
+    arranging: &'a Arranging<'a>,
+    keying: Keying,
+}
+
+impl Arranged<'_> {
+    fn route(&self) -> SortRoute {
+        self.keying.groups.route(self.keying.key_bits)
+    }
+
+    fn in_turn<R: Record>(self, device: &Device) {
+        self.keying.sort_groups(device);
+        let input = self.gathering::<R>(device);
+        Chain::on(device)
+            .items(gather_rows)
+            .launch([Instance::of::<GatherInput>(
+                self.arranging.target.capacity,
+                input,
+            )]);
+    }
+
+    fn together<R: Record>(self, device: &Device) -> Instance {
+        Instance::counting([1, self.arranging.target.capacity])
+            .with::<KeyedSortInput>(self.keying.sorting())
+            .with::<GatherInput>(self.gathering::<R>(device))
+    }
+
+    fn gathering<R: Record>(&self, device: &Device) -> GatherInputLaunch {
+        GatherInputLaunch::of::<R>(
+            device,
+            self.arranging.counts,
+            &Ordering {
+                order: self.keying.order(),
+                groups: self.keying.groups.clone(),
+            },
+            self.arranging.source,
+            self.arranging.target,
+        )
+    }
+}
+
+pub struct Compaction<'a> {
+    pub counts: &'a Counts,
+    pub source: &'a StreamStore,
+    pub target: &'a StreamStore,
+}
+
+impl<'a> Compaction<'a> {
+    pub fn all<R: Record>(device: &Device, compactions: impl IntoIterator<Item = Self>) {
+        let arrangings = compactions
+            .into_iter()
+            .map(Self::arranging)
+            .collect::<Vec<_>>();
+        Arranging::all::<R>(device, &arrangings);
+    }
+
+    fn arranging(self) -> Arranging<'a> {
+        Arranging {
+            counts: self.counts,
+            read: self.counts,
+            source: self.source,
+            target: self.target,
+            key: OrderKey::Emitted,
+            key_bits: 0,
+            items: self.source.capacity,
+        }
     }
 }
 
@@ -346,14 +434,12 @@ pub fn compact<R: Record>(
     source: &StreamStore,
     target: &StreamStore,
 ) {
-    Arranging {
+    Compaction {
         counts,
-        read: counts,
         source,
         target,
-        key: OrderKey::Emitted,
-        key_bits: 0,
     }
+    .arranging()
     .run::<R>(device);
 }
 
@@ -371,6 +457,7 @@ pub fn sort_whole<R: Record>(
         target: &sorted,
         key: OrderKey::Field(field),
         key_bits,
+        items: source.capacity,
     }
     .run::<R>(device);
     sorted
@@ -391,6 +478,7 @@ pub fn sort<R: Record>(
         target,
         key: OrderKey::Field(field),
         key_bits,
+        items: source.capacity,
     }
     .run::<R>(device);
 }

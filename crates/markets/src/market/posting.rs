@@ -1,4 +1,4 @@
-use super::{assignment::SellerRows, exchange};
+use super::{assignment::SellerRows, distribution, exchange};
 use crate::settlement::InputGoods;
 use crate::*;
 use bad_econ_compute::{
@@ -33,7 +33,12 @@ pub struct Postings<'a> {
 }
 
 impl Postings<'_> {
-    pub fn post(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) {
+    pub fn post(
+        &self,
+        host: &EconomyHost<'_>,
+        parameters: &EconomyParameters,
+        feedback: &CubeTensor,
+    ) {
         let device = host.device();
         let config = host.config();
         let trades = self.book.trades.capacity;
@@ -64,7 +69,7 @@ impl Postings<'_> {
         {
             self.remember_suppliers(host, parameters);
         }
-        self.record_sales(host, parameters, &sold);
+        self.record_sales(host, parameters, &sold, feedback);
     }
 
     fn remember_suppliers(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) {
@@ -85,7 +90,12 @@ impl Postings<'_> {
         ScatterGroups::new(device, self.book.trades.capacity, self.sellers.count)
     }
 
-    pub fn post_purchases(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) {
+    pub fn post_purchases(
+        &self,
+        host: &EconomyHost<'_>,
+        parameters: &EconomyParameters,
+        feedback: &CubeTensor,
+    ) {
         let device = host.device();
         let trades = self.book.trades.capacity;
         let records = self.book.trades.records();
@@ -108,7 +118,7 @@ impl Postings<'_> {
                 parameters: parameters.launch(),
             }
         });
-        self.record_sales(host, parameters, &sold);
+        self.record_sales(host, parameters, &sold, feedback);
     }
 
     fn record_sales(
@@ -116,6 +126,7 @@ impl Postings<'_> {
         host: &EconomyHost<'_>,
         parameters: &EconomyParameters,
         sold: &CubeTensor,
+        feedback: &CubeTensor,
     ) {
         host.dispatch::<_, SaleInput>(record_sales, Tiling::items(self.sellers.count), |_| {
             SaleInputLaunch {
@@ -123,6 +134,7 @@ impl Postings<'_> {
                 first_seller: self.sellers.first as u32,
                 sellers: self.sellers.count as u32,
                 parameters: parameters.launch(),
+                feedback: feedback.buffer_arg(),
             }
         });
     }
@@ -309,16 +321,30 @@ struct SaleInput {
     first_seller: u32,
     sellers: u32,
     parameters: EconomyParameters,
+    feedback: Box<[u32]>,
 }
 
 #[system(threads)]
 #[access(
-    reads(Actor::grain_quote, Actor::price, Firm::retail_quote),
+    reads(
+        Actor::enterprise_model,
+        Actor::grain_quote,
+        Actor::price,
+        Actor::replacement_cost,
+        Firm::retail_cost,
+        Firm::retail_quote
+    ),
     writes(
+        Actor::business_revenue,
         Actor::cash,
         Actor::grain_sales,
         Actor::inventory,
         Actor::pipeline,
+        Actor::primary_retail_unfilled,
+        Firm::prior_sales,
+        Firm::prior_unfilled,
+        Firm::retail_orders,
+        Firm::retail_sold,
         Actor::retail_sold_final,
         Actor::sales
     )
@@ -334,14 +360,24 @@ fn record_sales(
     if row < input.value.sellers {
         let sold = input.value.sold.get(2 * row);
         let used = input.value.sold.get(2 * row + 1);
+        let seller = input.value.first_seller + row;
+        let mut economy = EconomyView::of(&books);
         if sold > 0 {
             sell(
-                &mut EconomyView::of(&books),
+                &mut economy,
                 &mut control.words,
                 &input.value.parameters,
-                input.value.first_seller + row,
+                seller,
                 sold,
                 used,
+            );
+        }
+        if seller >= books.config.first_firm {
+            distribution::record(
+                &mut economy,
+                &mut input.value.feedback,
+                input.value.parameters.traded_good(),
+                seller,
             );
         }
     }

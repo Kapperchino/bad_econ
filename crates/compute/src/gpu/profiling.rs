@@ -4,7 +4,11 @@ use cubecl::{
     client::ProfileWindow,
     profile::{Duration, ProfileDuration, TimingMethod},
 };
-use std::{num::NonZeroU64, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU64,
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+};
 
 pub enum DeviceTimer {
     Running { started: ProfileWindow },
@@ -32,6 +36,84 @@ impl DeviceTimer {
             })),
             Self::Silent => Ok(None),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Metering {
+    #[default]
+    Off,
+    Launches,
+    Durations,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchCost {
+    pub launches: u64,
+    pub groups: u64,
+    pub elapsed: Duration,
+}
+
+#[derive(Default)]
+struct Metered {
+    metering: Metering,
+    costs: BTreeMap<String, LaunchCost>,
+}
+
+#[derive(Clone, Default)]
+pub struct LaunchMeter {
+    metered: Arc<Mutex<Metered>>,
+}
+
+impl LaunchMeter {
+    fn metered(&self) -> MutexGuard<'_, Metered> {
+        self.metered.lock().expect("launch meter")
+    }
+
+    pub fn start(&self, metering: Metering) {
+        *self.metered() = Metered {
+            metering,
+            costs: BTreeMap::new(),
+        };
+    }
+
+    pub fn costs(&self) -> BTreeMap<String, LaunchCost> {
+        self.metered().costs.clone()
+    }
+
+    pub(crate) fn measure(
+        &self,
+        device: &Device,
+        label: impl FnOnce() -> String,
+        groups: usize,
+        launch: impl FnOnce(),
+    ) {
+        let metering = self.metered().metering;
+        match metering {
+            Metering::Off => launch(),
+            Metering::Launches => {
+                launch();
+                self.charge(label(), groups, Duration::ZERO);
+            }
+            Metering::Durations => {
+                let timer = DeviceTimer::device(device);
+                launch();
+                let elapsed = timer
+                    .and_then(|timer| timer.stop(device))
+                    .ok()
+                    .flatten()
+                    .and_then(DeviceSpan::elapsed);
+                self.charge(label(), groups, elapsed.unwrap_or_default());
+            }
+        }
+    }
+
+    fn charge(&self, label: String, groups: usize, elapsed: Duration) {
+        let mut metered = self.metered();
+        let cost = metered.costs.entry(label).or_default();
+        cost.launches += 1;
+        cost.groups += groups as u64;
+        cost.elapsed += elapsed;
     }
 }
 

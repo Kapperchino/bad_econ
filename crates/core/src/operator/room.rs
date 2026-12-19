@@ -1,7 +1,7 @@
 use super::ladder::supply;
 use crate::{
-    Ticks,
-    stream::{FieldSpan, StreamStore},
+    Ticks, record,
+    stream::{FieldSpan, Part, Parts},
     system,
 };
 use bad_econ_compute::{
@@ -12,7 +12,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{native, ticks},
     },
-    system::{AsBufferArg, Config, Members, Tiling, dispatch},
+    system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -132,53 +132,64 @@ impl RoomView {
     }
 }
 
+#[record]
+pub struct Stocking {
+    supplies: u32,
+    rows: u32,
+    stand: u32,
+    skipped: u32,
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct ShelfInput {
     room: RoomView,
     supplies: Words,
-    rows: u32,
 }
 
 #[cube]
 impl ShelfInput {
-    fn owner(&self, row: u32) -> u32 {
-        self.supplies
-            .get(comptime!(FieldSpan::of::<supply::owner>().start) * self.rows + row)
-    }
-
-    fn amount_at(&self, row: u32) -> u32 {
-        comptime!(FieldSpan::of::<supply::amount>().start) * self.rows
-            + row * comptime!(TICK_WORDS as u32)
+    fn owner(&self, part: &Stocking, row: u32) -> u32 {
+        self.supplies.get(
+            part.supplies + comptime!(FieldSpan::of::<supply::owner>().start) * part.rows + row,
+        )
     }
 }
 
+#[cube]
+fn amount_at(part: &Stocking, row: u32) -> u32 {
+    part.supplies
+        + comptime!(FieldSpan::of::<supply::amount>().start) * part.rows
+        + row * comptime!(TICK_WORDS as u32)
+}
+
 #[system(threads)]
-fn count_left(input: Config<ShelfInput>, members: Members) {
+fn count_left(input: Config<ShelfInput>, part: Part<Stocking>, members: Members) {
     let mut input = input.value;
+    let part = part.value;
     let row = members.item;
-    if row < input.rows && input.owner(row) >= input.room.skipped {
-        let seller = input.owner(row) - input.room.skipped;
-        let left = input.supplies.amount(input.amount_at(row));
+    let owner = input.owner(&part, row);
+    if owner >= part.skipped {
+        let left = input.supplies.amount(amount_at(&part, row));
         let cell = input
             .room
-            .cell(input.room.stand, seller, comptime!(Cell::Left));
+            .cell(part.stand, owner - part.skipped, comptime!(Cell::Left));
         input.room.table.set_amount(cell, left);
     }
 }
 
 #[system(threads)]
-fn reshelve(input: Config<ShelfInput>, members: Members) {
+fn reshelve(input: Config<ShelfInput>, part: Part<Stocking>, members: Members) {
     let mut input = input.value;
+    let part = part.value;
     let row = members.item;
-    if row < input.rows && input.owner(row) >= input.room.skipped {
-        let seller = input.owner(row) - input.room.skipped;
+    let owner = input.owner(&part, row);
+    if owner >= part.skipped {
         let left = input.room.table.amount(input.room.cell(
-            input.room.stand,
-            seller,
+            part.stand,
+            owner - part.skipped,
             comptime!(Cell::Left),
         ));
-        let at = input.amount_at(row);
-        input.supplies.set_amount(at, left);
+        input.supplies.set_amount(amount_at(&part, row), left);
     }
 }
 
@@ -310,34 +321,45 @@ impl Room {
         }
     }
 
+    pub(super) fn stocking(&self, stand: usize, supplies: usize, rows: usize) -> StockingHost {
+        StockingHost {
+            supplies: supplies as u32,
+            rows: rows as u32,
+            stand: stand as u32,
+            skipped: self.skipped[stand] as u32,
+        }
+    }
+
     pub(super) fn share_again(
         &self,
         device: &Device,
         opened: usize,
-        shelves: &[(usize, &StreamStore)],
+        supplies: &CubeTensor,
+        stocked: &[StockingHost],
     ) {
-        let each = |rows| Tiling::items(rows);
-        let launch = |stand: usize, supplies: &StreamStore| ShelfInputLaunch {
-            room: self.view(stand),
-            supplies: supplies.records().buffer_arg(),
-            rows: supplies.capacity as u32,
-        };
-        shelves.iter().for_each(|&(stand, supplies)| {
-            dispatch::<_, ShelfInput>(device, count_left, each(supplies.capacity), |_| {
-                launch(stand, supplies)
-            });
-        });
-        dispatch::<_, SplitInput>(device, share_room, each(self.sellers), |_| {
+        let parts = Parts::<Stocking>::new(device, stocked);
+        let shelves = [
+            parts.binding(),
+            Binding::of::<ShelfInput>(|| ShelfInputLaunch {
+                room: self.whole(),
+                supplies: supplies.buffer_arg(),
+            }),
+        ];
+        let rows = |part: usize| stocked[part].rows as usize;
+        Program::over(device, stocked.len())
+            .items(count_left, rows)
+            .build()
+            .run(device, &shelves);
+        dispatch::<_, SplitInput>(device, share_room, Tiling::items(self.sellers), |_| {
             SplitInputLaunch {
                 room: self.whole(),
                 tiers: self.tiers.buffer_arg(),
                 opened: opened as u32,
             }
         });
-        shelves.iter().for_each(|&(stand, supplies)| {
-            dispatch::<_, ShelfInput>(device, reshelve, each(supplies.capacity), |_| {
-                launch(stand, supplies)
-            });
-        });
+        Program::over(device, stocked.len())
+            .items(reshelve, rows)
+            .build()
+            .run(device, &shelves);
     }
 }

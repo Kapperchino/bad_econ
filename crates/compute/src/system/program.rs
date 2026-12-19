@@ -1,6 +1,6 @@
 use super::{
-    BoundArgument, ConfigId, LaneMode, Lanes, Members, Stage, StageInput, System, SystemHandle,
-    SystemSpec,
+    BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Stage, StageInput, System,
+    SystemHandle,
 };
 use crate::{
     Device,
@@ -21,7 +21,7 @@ const FUSED_WIDTH: u32 = MAX_WORKGROUP_SIZE;
 const FUSED_THREADS: usize = 2 * FUSED_WIDTH as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Work {
+pub(super) enum Work {
     Items,
     Teams,
     Crews,
@@ -39,19 +39,28 @@ pub(super) enum Pace {
     Spread(Step),
 }
 
+impl Pace {
+    pub fn fusing(&self) -> Fusing {
+        match self {
+            Self::Fused(_) => Fusing::Fused,
+            Self::Spread(_) => Fusing::Spread,
+        }
+    }
+}
+
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct Roster {
-    counts: Sequence<u32>,
-    tables: Sequence<Words>,
-    first: u32,
-    parts: u32,
-    past_groups: u32,
+    pub counts: Sequence<u32>,
+    pub tables: Sequence<Words>,
+    pub first: u32,
+    pub parts: u32,
+    pub past_groups: u32,
     #[cube(comptime)]
-    gathering: Gathering,
+    pub gathering: Gathering,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Gathering {
+pub(super) enum Gathering {
     Alone,
     Many,
 }
@@ -91,7 +100,7 @@ impl Roster {
         }
     }
 
-    fn seat(&self, members: &Members) -> Members {
+    pub(super) fn seat(&self, members: &Members) -> Members {
         match comptime!(self.gathering) {
             Gathering::Alone => members.clone(),
             Gathering::Many => self.seated(members),
@@ -216,21 +225,45 @@ fn walk_steps(
     members: &Members,
     #[comptime] steps: Arc<[Step]>,
 ) {
-    let seated = Members {
-        unit: members.unit,
-        width: members.width,
-        item: members.unit,
-        group: 0u32,
-        part: members.group,
-    };
     #[unroll]
     for at in 0..comptime!(steps.len()) {
         if comptime!(at > 0) {
             input.release_shared();
             hand_over();
         }
-        walk_alone(input, roster, &seated, comptime!(steps[at]), comptime!(at));
+        walk_alone(input, roster, members, comptime!(steps[at]), comptime!(at));
     }
+}
+
+#[cube]
+pub(super) fn thread_members(#[comptime] width: u32) -> Members {
+    Members {
+        unit: UNIT_POS,
+        width,
+        item: CUBE_POS as u32 * width + UNIT_POS,
+        group: CUBE_POS as u32,
+        part: 0u32,
+    }
+}
+
+#[cube]
+pub(super) fn part_members(#[comptime] width: u32) -> Members {
+    Members {
+        unit: UNIT_POS,
+        width,
+        item: UNIT_POS,
+        group: 0u32,
+        part: CUBE_POS as u32,
+    }
+}
+
+#[cube(launch)]
+pub(super) fn walk_instances(input: StageInput, #[comptime] pace: Pace) {
+    match comptime!(pace.clone()) {
+        Pace::Fused(steps) => walk_steps(&input, input.roster(), &input.seated(), steps),
+        Pace::Spread(step) => walk_spread(&input, input.roster(), &input.seated(), step),
+    }
+    input.settle();
 }
 
 #[cube(launch)]
@@ -240,33 +273,51 @@ pub(super) fn walk_program(
     #[comptime] width: u32,
     #[comptime] pace: Pace,
 ) {
-    let members = Members {
-        unit: UNIT_POS,
-        width,
-        item: CUBE_POS as u32 * width + UNIT_POS,
-        group: CUBE_POS as u32,
-        part: 0u32,
-    };
     match comptime!(pace.clone()) {
-        Pace::Fused(steps) => walk_steps(&input, &roster, &members, steps),
-        Pace::Spread(step) => walk_spread(&input, &roster, &roster.seat(&members), step),
+        Pace::Fused(steps) => walk_steps(&input, &roster, &part_members(width), steps),
+        Pace::Spread(step) => {
+            walk_spread(&input, &roster, &roster.seat(&thread_members(width)), step)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Linked {
+    cast: Cast,
+    system: SystemHandle,
+    work: Work,
+}
+
+impl Linked {
+    pub fn new<S: System>(device: &Device, system: S, work: Work) -> Self {
+        let cast = Cast::of(&system);
+        let lanes = cast.spec.lanes;
+        let (lane_mode, work) = match (lanes, lanes.mode(device), work) {
+            (Lanes::Search, LaneMode::Plane, Work::Items) => (LaneMode::Plane, Work::Teams),
+            (Lanes::Search, mode, work) => (mode, work),
+            (_, _, Work::Teams) => (LaneMode::of(device), work),
+            (_, _, work) => (LaneMode::Shared, work),
+        };
+        Self {
+            cast,
+            system: SystemHandle::teamed(system, lane_mode),
+            work,
+        }
     }
 }
 
 struct Link {
-    spec: Arc<SystemSpec>,
-    system: SystemHandle,
-    work: Work,
+    linked: Linked,
     counts: Vec<usize>,
 }
 
 impl Link {
     fn lone(&self) -> bool {
-        self.work == Work::Crews && self.counts.iter().all(|&count| count <= 1)
+        self.linked.work == Work::Crews && self.counts.iter().all(|&count| count <= 1)
     }
 
     fn light(&self, part: usize, lanes: u32) -> bool {
-        match self.work {
+        match self.linked.work {
             Work::Items => self.counts[part] <= FUSED_THREADS,
             Work::Teams => self.counts[part] * lanes as usize <= FUSED_THREADS,
             Work::Crews => self.counts[part] <= 1,
@@ -279,8 +330,8 @@ struct Segment {
     fusing: Fusing,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fusing {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Fusing {
     Fused,
     Spread,
 }
@@ -291,20 +342,25 @@ pub struct ProgramBuilder<'a> {
     links: Vec<Link>,
 }
 
-impl ProgramBuilder<'_> {
+impl<'a> ProgramBuilder<'a> {
+    pub(super) fn counted(device: &'a Device, linked: &[Linked], counts: &[&[usize]]) -> Self {
+        Self {
+            device,
+            parts: counts.len(),
+            links: linked
+                .iter()
+                .enumerate()
+                .map(|(at, linked)| Link {
+                    linked: linked.clone(),
+                    counts: counts.iter().map(|counts| counts[at]).collect(),
+                })
+                .collect(),
+        }
+    }
+
     fn link<S: System>(mut self, system: S, work: Work, count: impl Fn(usize) -> usize) -> Self {
-        let spec = SystemSpec::shared(&system);
-        let lanes = spec.lanes;
-        let (lane_mode, work) = match (lanes, lanes.mode(self.device), work) {
-            (Lanes::Search, LaneMode::Plane, Work::Items) => (LaneMode::Plane, Work::Teams),
-            (Lanes::Search, mode, work) => (mode, work),
-            (_, _, Work::Teams) => (LaneMode::of(self.device), work),
-            (_, _, work) => (LaneMode::Shared, work),
-        };
         self.links.push(Link {
-            spec,
-            system: SystemHandle::teamed(system, lane_mode),
-            work,
+            linked: Linked::new(self.device, system, work),
             counts: (0..self.parts).map(count).collect(),
         });
         self
@@ -366,7 +422,7 @@ impl ProgramBuilder<'_> {
 
     fn step(&self, at: usize, width: u32) -> Step {
         Step {
-            work: self.links[at].work,
+            work: self.links[at].linked.work,
             lanes: self.lanes(width),
         }
     }
@@ -383,7 +439,7 @@ impl ProgramBuilder<'_> {
 
     fn launch(&self, segment: &Segment, table: &mut Vec<u32>) -> Launch {
         let first = segment.links[0];
-        let width = match (segment.fusing, self.links[first].work) {
+        let width = match (segment.fusing, self.links[first].linked.work) {
             (Fusing::Fused, _) | (_, Work::Crews) => FUSED_WIDTH,
             (Fusing::Spread, _) => self.device.workgroup(),
         };
@@ -408,12 +464,12 @@ impl ProgramBuilder<'_> {
             systems: segment
                 .links
                 .iter()
-                .map(|&link| self.links[link].system.clone())
+                .map(|&link| self.links[link].linked.system.clone())
                 .collect(),
-            specs: segment
+            casts: segment
                 .links
                 .iter()
-                .map(|&link| self.links[link].spec.clone())
+                .map(|&link| self.links[link].linked.cast.clone())
                 .collect(),
             pace,
             width,
@@ -422,7 +478,7 @@ impl ProgramBuilder<'_> {
         }
     }
 
-    pub fn build(self) -> Program {
+    pub(super) fn planned(&self) -> Planned {
         let mut table = self
             .links
             .iter()
@@ -434,6 +490,11 @@ impl ProgramBuilder<'_> {
             .map(|segment| self.launch(segment, &mut table))
             .filter(|launch| launch.groups > 0)
             .collect();
+        Planned { launches, table }
+    }
+
+    pub fn build(self) -> Program {
+        let Planned { launches, table } = self.planned();
         Program {
             launches,
             table: match Gathering::of(self.parts) {
@@ -446,31 +507,59 @@ impl ProgramBuilder<'_> {
     }
 }
 
-struct Launch {
-    links: Vec<usize>,
-    systems: Vec<SystemHandle>,
-    specs: Vec<Arc<SystemSpec>>,
-    pace: Pace,
-    width: u32,
-    groups: usize,
-    past_groups: u32,
+pub(super) struct Planned {
+    pub launches: Vec<Launch>,
+    pub table: Vec<u32>,
+}
+
+pub trait ProgramHost {
+    fn device(&self) -> &Device;
+
+    fn host(&self, casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>));
+}
+
+impl ProgramHost for Device {
+    fn device(&self) -> &Device {
+        self
+    }
+
+    fn host(&self, _casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
+        launch(Vec::new());
+    }
+}
+
+pub(super) struct Launch {
+    pub links: Vec<usize>,
+    pub systems: Vec<SystemHandle>,
+    pub casts: Vec<Cast>,
+    pub pace: Pace,
+    pub width: u32,
+    pub groups: usize,
+    pub past_groups: u32,
 }
 
 impl Launch {
-    fn takes(&self, config: ConfigId) -> bool {
-        self.specs
+    pub fn takes(&self, config: ConfigId) -> bool {
+        self.casts
             .iter()
-            .flat_map(|spec| spec.sources())
+            .flat_map(|cast| cast.spec.sources())
             .any(|source| source == config)
     }
 }
 
-pub struct Supply<'a> {
+pub struct Binding<'a> {
     config: ConfigId,
     argument: Box<dyn Fn() -> BoundArgument + 'a>,
 }
 
-impl<'a> Supply<'a> {
+impl<'a> Binding<'a> {
+    pub fn bound(config: ConfigId, argument: impl Fn() -> BoundArgument + 'a) -> Self {
+        Self {
+            config,
+            argument: Box::new(argument),
+        }
+    }
+
     pub fn of<C: LaunchArg>(argument: impl Fn() -> C::RuntimeArg + 'a) -> Self
     where
         C::RuntimeArg: 'static,
@@ -526,20 +615,23 @@ impl Program {
         }
     }
 
-    pub fn run(&self, device: &Device, supplies: &[Supply<'_>]) {
+    pub fn run(&self, host: &impl ProgramHost, bindings: &[Binding<'_>]) {
         self.launches.iter().for_each(|launch| {
-            let stage = supplies
-                .iter()
-                .filter(|supply| launch.takes(supply.config))
-                .map(|supply| (supply.argument)())
-                .fold(Stage::new(launch.systems.iter().cloned()), Stage::bind);
-            stage.launch_program(
-                device,
-                launch.groups,
-                self.roster(launch),
-                launch.width,
-                launch.pace.clone(),
-            );
+            host.host(&launch.casts, |standing| {
+                bindings
+                    .iter()
+                    .filter(|binding| launch.takes(binding.config))
+                    .map(|binding| (binding.argument)())
+                    .chain(standing)
+                    .fold(Stage::new(launch.systems.iter().cloned()), Stage::bind)
+                    .launch_program(
+                        host.device(),
+                        launch.groups,
+                        self.roster(launch),
+                        launch.width,
+                        launch.pace.clone(),
+                    );
+            });
         });
     }
 }
@@ -727,7 +819,7 @@ mod tests {
                     .teams(choose_together, searched)
                     .build();
                 assert_eq!(program.launches(), launches, "{counts:?}");
-                program.run(&device, &[Supply::of::<LedgerInput>(|| ledger.launch())]);
+                program.run(&device, &[Binding::of::<LedgerInput>(|| ledger.launch())]);
                 let rows = device.read(&ledger.rows)?;
                 let chosen = device.read(&ledger.nearest)?;
                 counts.iter().enumerate().for_each(|(part, &count)| {
@@ -766,7 +858,7 @@ mod tests {
                 .crew(total_rows)
                 .items(choose_fitted, |part| counts[part])
                 .build()
-                .run(&device, &[Supply::of::<LedgerInput>(|| linked.launch())]);
+                .run(&device, &[Binding::of::<LedgerInput>(|| linked.launch())]);
             assert_eq!(
                 device.read(&linked.nearest)?[..counts[0]],
                 expected[..counts[0]]

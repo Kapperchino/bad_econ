@@ -10,7 +10,8 @@ use crate::{
 use bad_econ_compute::{
     storage::tiles::Words,
     system::{
-        Arguments, MembersExpand, PartitioningExpand, SystemBody, SystemHandle, discovery_session,
+        Arguments, Cast, MembersExpand, PartitioningExpand, SystemBody, SystemHandle,
+        discovery_session,
     },
 };
 use cubecl::{frontend::branch::if_expand, prelude::*};
@@ -108,6 +109,10 @@ impl<S: System> SystemBody for Scheduled<S> {
         }
     }
 
+    fn label(&self) -> &'static str {
+        self.name
+    }
+
     fn expand_whole(&self, scope: &Scope, arguments: &Arguments, space: &PartitioningExpand) {
         self.expand_at(scope, arguments, Spread::Whole(space));
     }
@@ -123,6 +128,13 @@ pub struct SystemInstance {
 }
 
 impl SystemInstance {
+    pub fn cast(&self) -> Cast {
+        Cast {
+            kind: self.kind,
+            spec: self.spec.clone(),
+        }
+    }
+
     pub fn new<S: System>(
         system: S,
         extents: &Extents,

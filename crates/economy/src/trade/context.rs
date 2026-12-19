@@ -154,6 +154,7 @@ impl<'a> MarketContext<'a> {
                 &parameters,
                 sellers,
                 self.markets.runtime.modes.network_activity,
+                &self.markets.runtime.market.work.feedback,
             )
         })
     }

@@ -9,13 +9,13 @@ use super::crews::{
     shelve_stalls, stock_stalls, total_offers,
 };
 use super::terms::{Fare, PriceOrder, Sharing, Trade};
-use crate::stream::{Record, StreamStore};
+use crate::stream::{Record, StreamStore, starts};
 use bad_econ_compute::{
     Device,
     gpu::{device::WordRange, tensor::word_slice},
     parallel::crew::DIGIT_BITS,
     storage::tiles::Words,
-    system::{AsBufferArg, Program, Supply},
+    system::{AsBufferArg, Binding, Program},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -183,39 +183,6 @@ impl Lane {
             .iter()
             .find(|program| program.search == self.searches[level])
             .expect("every level has a program")
-    }
-}
-
-fn starts(words: impl Iterator<Item = usize>) -> Vec<usize> {
-    std::iter::once(0)
-        .chain(words.scan(0, |past, words| {
-            *past += words;
-            Some(*past)
-        }))
-        .collect()
-}
-
-pub(super) struct Strip {
-    pub words: CubeTensor,
-    starts: Vec<usize>,
-}
-
-impl Strip {
-    pub fn new(device: &Device, parts: impl Iterator<Item = usize>) -> Self {
-        let starts = starts(parts);
-        Self {
-            words: device.empty(starts.last().copied().unwrap_or(0).max(1)),
-            starts,
-        }
-    }
-
-    pub fn start(&self, part: usize) -> usize {
-        self.starts[part]
-    }
-
-    pub fn part(&self, part: usize) -> CubeTensor {
-        let first = self.starts[part];
-        word_slice(&self.words, first, self.starts[part + 1] - first)
     }
 }
 
@@ -495,16 +462,16 @@ impl<'a> Square<'a> {
         program.run(
             self.device,
             &[
-                Supply::of::<SquareInput>(|| SquareInputLaunch {
+                Binding::of::<SquareInput>(|| SquareInputLaunch {
                     square: self.view(grounds, standing),
                     tallies: self.tallies.buffer_arg(),
                 }),
-                Supply::of::<ShelfRules>(|| ShelfRulesLaunch { place, prices }),
-                Supply::of::<SearchRules>(|| SearchRulesLaunch {
+                Binding::of::<ShelfRules>(|| ShelfRulesLaunch { place, prices }),
+                Binding::of::<SearchRules>(|| SearchRulesLaunch {
                     place,
                     search: *search,
                 }),
-                Supply::of::<SharingRules>(|| SharingRulesLaunch { wants, supplies }),
+                Binding::of::<SharingRules>(|| SharingRulesLaunch { wants, supplies }),
             ],
         );
     }

@@ -71,6 +71,7 @@ mod tests {
             &parameters,
             SellerDirectory::Firms,
             bad_econ_economy::transport::NetworkActivity::Dormant,
+            &simulation.subsystems.economy.market.work.feedback,
         )?;
         simulation.world.faults().check()?;
         let closing = simulation.download()?;

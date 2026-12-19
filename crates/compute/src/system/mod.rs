@@ -5,6 +5,7 @@ mod config;
 mod declared;
 mod dispatch;
 mod group;
+mod instances;
 mod program;
 mod registry;
 mod resource;
@@ -20,8 +21,9 @@ pub use config::{Config, ConfigId};
 pub use declared::{Access, discovered, discovery_session, touch, touch_read, touch_write};
 pub use dispatch::dispatch;
 pub use group::{Group, LaneMode, Winner};
+pub use instances::{Chain, Instance};
 pub use linkme;
-pub use program::{Program, ProgramBuilder, Supply};
+pub use program::{Binding, Program, ProgramBuilder, ProgramHost};
 pub use registry::{Registered, SYSTEMS, SystemSet};
 pub use resource::{
     Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing, Transient,
@@ -122,6 +124,21 @@ impl SystemSpec {
                     .flat_map(|filter| filter.reads.iter().copied()),
             )
             .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Cast {
+    pub kind: TypeId,
+    pub spec: Arc<SystemSpec>,
+}
+
+impl Cast {
+    pub fn of<S: System>(system: &S) -> Self {
+        Self {
+            kind: TypeId::of::<S>(),
+            spec: SystemSpec::shared(system),
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 use super::World;
-use crate::{system::SystemInstance, table::ColumnId};
-use bad_econ_compute::system::discovered;
+use crate::table::ColumnId;
+use bad_econ_compute::system::{Cast, discovered};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::OnceLock,
@@ -51,33 +51,29 @@ impl World {
             .collect()
     }
 
-    pub(super) fn tracked(&self, instances: &[SystemInstance], launch: impl FnOnce()) {
+    pub(super) fn tracked(&self, casts: &[Cast], launch: impl FnOnce()) {
         match Tracking::current() {
             Tracking::Off => launch(),
             Tracking::Writes => {
                 let before = self.contents();
                 launch();
                 let changed = self.changed_columns(&before, &self.contents());
-                let declared = instances
+                let declared = casts
                     .iter()
-                    .flat_map(|instance| &instance.spec.writes)
+                    .flat_map(|cast| &cast.spec.writes)
                     .map(|touch| touch.column)
                     .collect::<BTreeSet<_>>();
                 let undeclared = changed
                     .difference(&declared)
                     .copied()
-                    .filter(|&column| {
-                        instances
-                            .iter()
-                            .all(|instance| !discovered(&instance.spec, column))
-                    })
+                    .filter(|&column| casts.iter().all(|cast| !discovered(&cast.spec, column)))
                     .collect::<Vec<_>>();
                 assert!(
                     undeclared.is_empty(),
                     "{} changed undeclared columns: {undeclared:?}",
-                    instances
+                    casts
                         .iter()
-                        .map(|instance| instance.spec.name)
+                        .map(|cast| cast.spec.name)
                         .collect::<Vec<_>>()
                         .join(" + ")
                 );

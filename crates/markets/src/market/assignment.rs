@@ -1,8 +1,9 @@
 use super::{
     alarms::Alarms,
+    distribution,
     eligibility::{Stock, discoverable},
     exchange::brokerage::{IntroductionStand, Introductions},
-    feedback::{StapleRequests, unfilled_offset},
+    feedback::{FeedbackRecord, StapleRequests, unfilled_offset},
     handling::{self, Counter, Start},
     manifest::Carried,
     posting::{Postings, SupplierMemory},
@@ -10,15 +11,18 @@ use super::{
 };
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
+use bad_econ_compute::Device;
+use bad_econ_compute::system::{Chain, Instance};
 use bad_econ_compute::{
     gpu::random::mix,
-    parallel::scatter::{ScatterGroups, ScatterSlots},
+    parallel::scatter::{ScatterGroups, ScatterSize, ScatterSlots},
     system::Tiling,
 };
+use bad_econ_core::stream::{Part, PartInput, Parts, Strip};
 use bad_econ_core::{
     operator::{
-        Bazaar, Cleared, Fare, LOT_BITS, Ladder, Level, Places, PriceOrder, Room, RoomView,
-        Sharing, Stand, Supply, TradeBook, TradeRows, Want, Welcome, compact, supply,
+        Bazaar, Cleared, Compaction, Fare, LOT_BITS, Ladder, Level, Places, PriceOrder, Room,
+        RoomView, Sharing, Stand, Supply, TradeBook, TradeRows, Want, Welcome, supply,
     },
     stream::{Counts, FieldSpan, RecordLoad, StreamStore},
 };
@@ -334,41 +338,84 @@ struct Stalls<'a> {
     stand: usize,
 }
 
-impl Shops {
-    fn list(
-        host: &EconomyHost<'_>,
+impl ShopInputLaunch {
+    fn listing(
+        config: &Configuration,
         parameters: &EconomyParameters,
-        sellers: SellerRows,
-        stalls: Stalls<'_>,
+        shops: &Shops,
+        stalls: &Stalls<'_>,
     ) -> Self {
-        let device = host.device();
-        let config = host.config();
-        let [stock, shelves] = ["stock", "shelves"]
-            .map(|label| StreamStore::new::<Supply>(device, label, sellers.count, 0));
-        host.dispatch::<_, ShopInput>(list_shops, Tiling::items(sellers.count), |_| {
-            ShopInputLaunch {
-                side: stalls.side,
-                towns: config.towns.towns.buffer_arg(),
-                grid: config.towns.grid().launch(),
-                homes: stalls.homes,
-                tables: config.commercial_tables(),
-                first_seller: sellers.first as u32,
-                stock_flags: stock.flags().buffer_arg(),
-                stock: stock.records().buffer_arg(),
-                shelf_flags: shelves.flags().buffer_arg(),
-                shelves: shelves.records().buffer_arg(),
-                capacity: sellers.count as u32,
-                parameters: parameters.launch(),
-                goods: stalls.goods,
-                counter: stalls.side.counter(),
-                start: stalls.start,
-                room: stalls.room.view(stalls.stand),
-            }
-        });
-        Self {
+        let Shops {
             stock,
             shelves,
             sellers,
+        } = shops;
+        Self {
+            side: stalls.side,
+            towns: config.towns.towns.buffer_arg(),
+            grid: config.towns.grid().launch(),
+            homes: stalls.homes,
+            tables: config.commercial_tables(),
+            first_seller: sellers.first as u32,
+            stock_flags: stock.flags().buffer_arg(),
+            stock: stock.records().buffer_arg(),
+            shelf_flags: shelves.flags().buffer_arg(),
+            shelves: shelves.records().buffer_arg(),
+            capacity: sellers.count as u32,
+            parameters: parameters.launch(),
+            goods: stalls.goods,
+            counter: stalls.side.counter(),
+            start: stalls.start,
+            room: stalls.room.view(stalls.stand),
+        }
+    }
+}
+
+struct MarketPlace<'a> {
+    joint: &'a JointMarkets<'a>,
+    index: usize,
+}
+
+impl MarketPlace<'_> {
+    fn buyers(&self, config: &Configuration, listing: &Listing) -> JointInputLaunch {
+        let joint = self.joint;
+        let parameters = &joint.markets[self.index];
+        JointInputLaunch {
+            side: joint.side,
+            homes: Homes::of(config, parameters.market),
+            first_buyer: joint.buyers.first as u32,
+            towns: config.towns.towns.buffer_arg(),
+            grid: config.towns.grid().launch(),
+            alarm: joint.alarms.of(self.index).buffer_arg(),
+            purse: joint.purses.purse(self.index),
+            estimates: joint.purses.estimates(self.index),
+            buyers: listing.buyers.buffer_arg(),
+            flags: listing.wants.flags().buffer_arg(),
+            records: listing.wants.records().buffer_arg(),
+            capacity: joint.buyers.count as u32,
+            parameters: parameters.launch(),
+        }
+    }
+
+    fn stalls(&self, config: &Configuration) -> Stalls<'_> {
+        let joint = self.joint;
+        let tiers = joint.purses.tiers();
+        let tier = tiers[self.index];
+        Stalls {
+            side: joint.side,
+            homes: Homes::of(config, joint.markets[self.index].market),
+            goods: joint
+                .markets
+                .iter()
+                .zip(tiers)
+                .filter(|&(_, &other)| other == tier)
+                .fold(0, |goods, (market, _)| goods | 1 << market.good),
+            start: match tier {
+                0 => Start::Now,
+                _ => Start::Later,
+            },
+            room: joint.room,
+            stand: self.index,
         }
     }
 }
@@ -423,55 +470,60 @@ impl Rules {
 }
 
 impl Listing {
-    fn joint(host: &EconomyHost<'_>, joint: &JointMarkets<'_>, index: usize) -> Self {
+    fn all(host: &EconomyHost<'_>, joints: &[JointMarkets<'_>]) -> Vec<Vec<Self>> {
         let device = host.device();
         let config = host.config();
-        let parameters = &joint.markets[index];
-        let rows = joint.buyers.count;
-        let tiers = joint.purses.tiers();
-        let tier = tiers[index];
-        let start = match tier {
-            0 => Start::Now,
-            _ => Start::Later,
+        let joined = || {
+            joints.iter().flat_map(|joint| {
+                (0..joint.markets.len()).map(move |index| MarketPlace { joint, index })
+            })
         };
-        let homes = Homes::of(config, parameters.market);
-        let buyers = device.empty(rows);
-        let wants = StreamStore::new::<Want>(device, "wants", rows, 0);
-        host.dispatch::<_, JointInput>(list_joint_buyers, Tiling::items(rows), |_| {
-            JointInputLaunch {
-                side: joint.side,
-                homes,
-                first_buyer: joint.buyers.first as u32,
-                towns: config.towns.towns.buffer_arg(),
-                grid: config.towns.grid().launch(),
-                alarm: joint.alarms.of(index).buffer_arg(),
-                purse: joint.purses.purse(index),
-                estimates: joint.purses.estimates(index),
-                buyers: buyers.buffer_arg(),
-                flags: wants.flags().buffer_arg(),
-                records: wants.records().buffer_arg(),
-                capacity: rows as u32,
-                parameters: parameters.launch(),
-            }
-        });
-        let stalls = Stalls {
-            side: joint.side,
-            homes,
-            goods: joint
-                .markets
-                .iter()
-                .zip(tiers)
-                .filter(|&(_, &other)| other == tier)
-                .fold(0, |goods, (market, _)| goods | 1 << market.good),
-            start,
-            room: joint.room,
-            stand: index,
-        };
-        Self {
-            buyers,
-            wants,
-            shops: Shops::list(host, parameters, joint.sellers[index], stalls),
-        }
+        let rows = || joined().map(|place| place.joint.buyers.count);
+        let sellers = || joined().map(|place| place.joint.sellers[place.index].count);
+        let mut listings = Strip::new(device, rows())
+            .parts()
+            .into_iter()
+            .zip(StreamStore::strip::<Want>(device, "wants", rows(), 0))
+            .zip(StreamStore::strip::<Supply>(device, "stock", sellers(), 0))
+            .zip(StreamStore::strip::<Supply>(
+                device,
+                "shelves",
+                sellers(),
+                0,
+            ))
+            .zip(joined())
+            .map(|((((buyers, wants), stock), shelves), place)| Self {
+                buyers,
+                wants,
+                shops: Shops {
+                    stock,
+                    shelves,
+                    sellers: place.joint.sellers[place.index],
+                },
+            })
+            .collect::<Vec<_>>();
+        Chain::on(host)
+            .items(list_joint_buyers)
+            .launch(joined().zip(&listings).map(|(place, listing)| {
+                Instance::of::<JointInput>(place.joint.buyers.count, place.buyers(config, listing))
+            }));
+        Chain::on(host)
+            .items(list_shops)
+            .launch(joined().zip(&listings).map(|(place, listing)| {
+                Instance::of::<ShopInput>(
+                    listing.shops.sellers.count,
+                    ShopInputLaunch::listing(
+                        config,
+                        &place.joint.markets[place.index],
+                        &listing.shops,
+                        &place.stalls(config),
+                    ),
+                )
+            }));
+        joints
+            .iter()
+            .map(|joint| listings.drain(..joint.markets.len()).collect())
+            .collect()
     }
 
     fn stand(&self) -> Stand<'_> {
@@ -481,17 +533,36 @@ impl Listing {
         }
     }
 
-    fn assign(self, host: &EconomyHost<'_>, side: Buyers, cleared: Cleared) -> Assignment {
-        let jobs = self.wants.capacity;
+    fn assign(self, side: Buyers, cleared: Cleared, filed: Filed) -> Assignment {
         Assignment {
-            book: cleared.by_claim(host.device(), jobs),
+            jobs: self.wants.capacity,
             wants: self.wants,
-            cleared,
-            shelves: Shelves::new(host, &self.shops.shelves, self.shops.sellers),
             buyers: self.buyers,
-            jobs,
+            book: filed.book,
+            shelves: filed.shelves,
+            cleared,
             side,
         }
+    }
+}
+
+struct Filed {
+    book: Option<TradeBook>,
+    shelves: Shelves,
+}
+
+impl Filed {
+    fn all(device: &Device, listings: &[Listing], cleared: &[Cleared]) -> Vec<Self> {
+        let claimed = cleared
+            .iter()
+            .zip(listings)
+            .map(|(cleared, listing)| cleared.claimed(listing.wants.capacity))
+            .collect::<Vec<_>>();
+        TradeBook::by_claims(device, &claimed)
+            .into_iter()
+            .zip(Shelves::all(device, listings))
+            .map(|(book, shelves)| Self { book, shelves })
+            .collect()
     }
 }
 
@@ -536,14 +607,7 @@ impl Assignment {
         joints: &[JointMarkets<'_>],
     ) -> Result<Vec<Vec<Self>>> {
         let config = host.config();
-        let listings = joints
-            .iter()
-            .map(|joint| {
-                (0..joint.markets.len())
-                    .map(|index| Listing::joint(host, joint, index))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
+        let listings = Listing::all(host, joints);
         let rules = joints
             .iter()
             .map(|joint| Rules::of(config, joint.side, joint.homes(config)))
@@ -571,15 +635,19 @@ impl Assignment {
             })
             .collect::<Vec<_>>();
         let cleared = Bazaar::clear_all(host.device(), &bazaars)?;
-        Ok(listings
-            .into_iter()
-            .zip(cleared)
-            .zip(joints)
-            .map(|((listings, cleared), joint)| {
-                listings
-                    .into_iter()
-                    .zip(cleared)
-                    .map(|(listing, cleared)| listing.assign(host, joint.side, cleared))
+        drop(bazaars);
+        drop(stands);
+        let listings = listings.into_iter().flatten().collect::<Vec<_>>();
+        let cleared = cleared.into_iter().flatten().collect::<Vec<_>>();
+        let filed = Filed::all(host.device(), &listings, &cleared);
+        let mut assigned = listings.into_iter().zip(cleared).zip(filed);
+        Ok(joints
+            .iter()
+            .map(|joint| {
+                assigned
+                    .by_ref()
+                    .take(joint.markets.len())
+                    .map(|((listing, cleared), filed)| listing.assign(joint.side, cleared, filed))
                     .collect()
             })
             .collect())
@@ -660,7 +728,13 @@ impl Assignment {
         })
     }
 
-    pub fn post(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters, book: &TradeBook) {
+    pub fn post(
+        &self,
+        host: &EconomyHost<'_>,
+        parameters: &EconomyParameters,
+        book: &TradeBook,
+        feedback: &CubeTensor,
+    ) {
         let postings = Postings {
             buyers: &self.buyers,
             claims: self.jobs,
@@ -670,112 +744,24 @@ impl Assignment {
         };
         match (self.side, parameters.market) {
             (Buyers::Shoppers, _) | (_, MarketFlag::Input(InputMarket::Construction)) => {
-                postings.post_purchases(host, parameters)
+                postings.post_purchases(host, parameters, feedback)
             }
-            (Buyers::Firms, _) => postings.post(host, parameters),
+            (Buyers::Firms, _) => postings.post(host, parameters, feedback),
         }
     }
 
-    pub fn purses_left(host: &EconomyHost<'_>, assignments: &[Self]) -> CubeTensor {
-        let device = host.device();
-        let buyers = assignments
-            .iter()
-            .map(Self::orders)
-            .max()
-            .unwrap_or(0)
-            .max(1);
-        let purses = device.empty(buyers * TICK_WORDS);
-        device.clear(&purses);
-        assignments.iter().for_each(|assignment| {
-            let budgets = assignment.cleared.budgets_left(device);
-            host.dispatch::<_, PurseInput>(gather_purses, Tiling::items(buyers), |_| {
-                PurseInputLaunch {
-                    budgets: budgets.buffer_arg(),
-                    purses: purses.buffer_arg(),
-                    buyers: assignment.orders() as u32,
-                }
-            });
-        });
-        purses
-    }
-
-    pub fn unmet(
-        &self,
-        host: &EconomyHost<'_>,
-        parameters: &EconomyParameters,
-        purses: &CubeTensor,
-        alarm: &CubeTensor,
-    ) -> Unmet {
-        let device = host.device();
-        let buyers = self.jobs;
-        let sellers = self.shelves.sellers;
-        let staples = match self.side {
-            Buyers::Shoppers => StapleRequests::of(host.config().store_network, parameters.market),
+    fn staples(&self, config: &Configuration, parameters: &EconomyParameters) -> StapleRequests {
+        match self.side {
+            Buyers::Shoppers => StapleRequests::of(config.store_network, parameters.market),
             Buyers::Firms => StapleRequests::Unobserved,
-        };
-        let missed = ScatterGroups::new(device, buyers, sellers.count);
-        let wanted = self.cleared.wants_left(device);
-        let displays = self.shelves.display(host, parameters);
-        let access = device.empty(buyers);
-        let (trades, trade_count) = self.book.as_ref().map_or_else(
-            || (device.empty(1), 0),
-            |book| (book.trades.records(), book.trades.capacity),
-        );
-        host.dispatch::<_, UnmetInput>(name_unmet, Tiling::items(buyers), |_| UnmetInputLaunch {
-            window: self.shelves.window(&displays, parameters, self.side),
-            alarm: alarm.buffer_arg(),
-            buyers: self.buyers.buffer_arg(),
-            wanted: wanted.buffer_arg(),
-            purses: purses.buffer_arg(),
-            rows: buyers as u32,
-            missed: missed.buffer.buffer_arg(),
-            access: access.buffer_arg(),
-            trades: trades.buffer_arg(),
-            trade_count: trade_count as u32,
-            staples,
-        });
-        Unmet {
-            units: missed.sums(device),
-            turned_away: match staples {
-                StapleRequests::Observed => self.turned_away(host, parameters),
-                StapleRequests::Unobserved => None,
-            },
-            sellers,
-            access,
         }
     }
 
-    fn turned_away(
-        &self,
-        host: &EconomyHost<'_>,
-        parameters: &EconomyParameters,
-    ) -> Option<CubeTensor> {
-        let device = host.device();
-        let sellers = self.shelves.sellers;
-        self.book.as_ref().map(|book| {
-            let trades = book.trades.capacity;
-            let missed = ScatterGroups::new(device, trades, sellers.count);
-            host.dispatch::<_, TurnedAwayInput>(count_turned_away, Tiling::items(trades), |_| {
-                TurnedAwayInputLaunch {
-                    wants: self.wants.records().buffer_arg(),
-                    claims: self.jobs as u32,
-                    trades: book.trades.records().buffer_arg(),
-                    trade_count: trades as u32,
-                    tables: host.config().commercial_tables(),
-                    first_seller: sellers.first as u32,
-                    missed: missed.buffer.buffer_arg(),
-                    parameters: parameters.launch(),
-                }
-            });
-            missed.sums(device)
-        })
-    }
-
-    pub fn note_food_access(&self, host: &EconomyHost<'_>, unmet: &Unmet) {
+    fn note_food_access(&self, host: &EconomyHost<'_>, access: &CubeTensor) {
         host.dispatch::<_, AccessInput>(note_food_access, Tiling::items(self.jobs), |_| {
             AccessInputLaunch {
                 buyers: self.buyers.buffer_arg(),
-                access: unmet.access.buffer_arg(),
+                access: access.buffer_arg(),
                 rows: self.jobs as u32,
             }
         });
@@ -819,36 +805,80 @@ impl Assignment {
 }
 
 impl Shelves {
-    fn new(host: &EconomyHost<'_>, listed: &StreamStore, sellers: SellerRows) -> Self {
-        let device = host.device();
-        let counts = Counts::new(device, 1);
-        let rows = StreamStore::new::<Supply>(device, "dense shelves", listed.capacity, 0);
-        compact::<Supply>(device, &counts, listed, &rows);
-        Self {
-            counts,
-            rows,
-            sellers,
-        }
+    fn all(device: &Device, listings: &[Listing]) -> Vec<Self> {
+        let listed = || listings.iter().map(|listing| &listing.shops.shelves);
+        let capacities = || listed().map(|listed| listed.capacity);
+        let shelves = Counts::strip(device, 1, listed().map(|_| 0))
+            .into_iter()
+            .zip(StreamStore::strip::<Supply>(
+                device,
+                "dense shelves",
+                capacities(),
+                0,
+            ))
+            .zip(listings)
+            .map(|((counts, rows), listing)| Self {
+                counts,
+                rows,
+                sellers: listing.shops.sellers,
+            })
+            .collect::<Vec<_>>();
+        Compaction::all::<Supply>(
+            device,
+            shelves
+                .iter()
+                .zip(listed())
+                .map(|(shelves, source)| Compaction {
+                    counts: &shelves.counts,
+                    source,
+                    target: &shelves.rows,
+                }),
+        );
+        shelves
     }
 
-    fn display(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) -> StreamStore {
-        let device = host.device();
-        let displays = StreamStore::new::<Display>(device, "displays", self.rows.capacity, 0);
-        host.dispatch::<_, DisplayInput>(
-            arrange_displays,
-            Tiling::items(self.rows.capacity),
-            |_| DisplayInputLaunch {
-                tables: host.config().commercial_tables(),
-                first_seller: self.sellers.first as u32,
-                shelves: self.rows.records().buffer_arg(),
-                shelf_counts: self.counts.words.buffer_arg(),
-                shelf_count: Counts::count_word(self.rows.slot) as u32,
-                capacity: self.rows.capacity as u32,
-                displays: displays.records().buffer_arg(),
-                parameters: parameters.launch(),
-            },
+    fn displays(host: &EconomyHost<'_>, shortfalls: &[Shortfall<'_>]) -> Vec<StreamStore> {
+        let shelves = || {
+            shortfalls
+                .iter()
+                .map(|shortfall| &shortfall.assignment.shelves)
+        };
+        let displays = StreamStore::strip::<Display>(
+            host.device(),
+            "displays",
+            shelves().map(|shelves| shelves.rows.capacity),
+            0,
+        );
+        Chain::on(host).items(arrange_displays).launch(
+            shelves()
+                .zip(shortfalls)
+                .zip(&displays)
+                .map(|((shelves, shortfall), displays)| {
+                    Instance::of::<DisplayInput>(
+                        shelves.rows.capacity,
+                        shelves.arranging(host.config(), shortfall.parameters, displays),
+                    )
+                }),
         );
         displays
+    }
+
+    fn arranging(
+        &self,
+        config: &Configuration,
+        parameters: &EconomyParameters,
+        displays: &StreamStore,
+    ) -> DisplayInputLaunch {
+        DisplayInputLaunch {
+            tables: config.commercial_tables(),
+            first_seller: self.sellers.first as u32,
+            shelves: self.rows.records().buffer_arg(),
+            shelf_counts: self.counts.words.buffer_arg(),
+            shelf_count: Counts::count_word(self.rows.slot) as u32,
+            capacity: self.rows.capacity as u32,
+            displays: displays.records().buffer_arg(),
+            parameters: parameters.launch(),
+        }
     }
 
     fn window(
@@ -1301,26 +1331,6 @@ impl UnmetInput {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct PurseInput {
-    budgets: Words,
-    purses: Words,
-    buyers: u32,
-}
-
-#[system(threads)]
-fn gather_purses(mut input: Config<PurseInput>, members: Members) {
-    if members.item < input.value.buyers {
-        let at = members.item * comptime!(TICK_WORDS as u32);
-        let gathered = plus(
-            input.value.purses.amount(at),
-            input.value.budgets.amount(at),
-        )
-        .value;
-        input.value.purses.set_amount(at, gathered);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
 struct AccessInput {
     buyers: Words,
     access: Words,
@@ -1413,49 +1423,277 @@ fn count_turned_away(mut books: Books, mut input: Config<TurnedAwayInput>, membe
     }
 }
 
-pub struct Unmet {
-    units: CubeTensor,
-    turned_away: Option<CubeTensor>,
-    sellers: SellerRows,
-    access: CubeTensor,
+#[record]
+pub struct Shortage {
+    first_seller: u32,
+    sellers: u32,
+    good: u32,
+    unmet: u32,
+    turned_away: u32,
 }
 
-impl Unmet {
-    pub fn report(&self, host: &EconomyHost<'_>, feedback: &CubeTensor) {
-        std::iter::once(&self.units)
-            .chain(&self.turned_away)
-            .for_each(|units| {
-                host.dispatch::<_, ReportInput>(
-                    report_unmet,
-                    Tiling::items(self.sellers.count),
-                    |_| ReportInputLaunch {
-                        units: units.buffer_arg(),
-                        first_seller: self.sellers.first as u32,
-                        sellers: self.sellers.count as u32,
-                        feedback: feedback.buffer_arg(),
-                    },
-                );
-            });
+pub struct Unmet {
+    unmet: Strip,
+    turned_away: Strip,
+    shortages: Vec<ShortageHost>,
+}
+
+pub struct Shortfall<'a> {
+    pub assignment: &'a Assignment,
+    pub parameters: &'a EconomyParameters,
+    pub alarm: CubeTensor,
+}
+
+impl Shortfall<'_> {
+    fn naming(
+        &self,
+        host: &EconomyHost<'_>,
+        displays: &StreamStore,
+        missed: &ScatterGroups,
+        access: &CubeTensor,
+        untraded: &CubeTensor,
+    ) -> Instance {
+        let device = host.device();
+        let Assignment {
+            buyers,
+            jobs,
+            book,
+            cleared,
+            shelves,
+            side,
+            ..
+        } = self.assignment;
+        let (trades, trade_count) = match book {
+            Some(book) => (book.trades.records(), book.trades.capacity),
+            None => (untraded.clone(), 0),
+        };
+        Instance::of::<UnmetInput>(
+            *jobs,
+            UnmetInputLaunch {
+                window: shelves.window(displays, self.parameters, *side),
+                alarm: self.alarm.buffer_arg(),
+                buyers: buyers.buffer_arg(),
+                wanted: cleared.wants_left(device).buffer_arg(),
+                purses: cleared.budgets_left(device).buffer_arg(),
+                rows: *jobs as u32,
+                missed: missed.buffer.buffer_arg(),
+                access: access.buffer_arg(),
+                trades: trades.buffer_arg(),
+                trade_count: trade_count as u32,
+                staples: self.assignment.staples(host.config(), self.parameters),
+            },
+        )
+    }
+
+    fn observed(&self, config: &Configuration) -> Option<Observed<'_>> {
+        let assignment = self.assignment;
+        match assignment.staples(config, self.parameters) {
+            StapleRequests::Observed => assignment.book.as_ref().map(|book| Observed {
+                assignment,
+                parameters: self.parameters,
+                book,
+            }),
+            StapleRequests::Unobserved => None,
+        }
     }
 }
 
+struct Observed<'a> {
+    assignment: &'a Assignment,
+    parameters: &'a EconomyParameters,
+    book: &'a TradeBook,
+}
+
+impl Observed<'_> {
+    fn turned_away(host: &EconomyHost<'_>, observed: &[Self]) -> Strip {
+        let device = host.device();
+        let missed = ScatterGroups::strip(
+            device,
+            observed.iter().map(|observed| ScatterSize {
+                items: observed.book.trades.capacity,
+                keys: observed.assignment.shelves.sellers.count,
+            }),
+        );
+        Chain::on(host).items(count_turned_away).launch(
+            observed
+                .iter()
+                .zip(&missed)
+                .map(|(observed, missed)| observed.counting(host.config(), missed)),
+        );
+        ScatterGroups::summed(device, &missed)
+    }
+
+    fn counting(&self, config: &Configuration, missed: &ScatterGroups) -> Instance {
+        let trades = &self.book.trades;
+        Instance::of::<TurnedAwayInput>(
+            trades.capacity,
+            TurnedAwayInputLaunch {
+                wants: self.assignment.wants.records().buffer_arg(),
+                claims: self.assignment.jobs as u32,
+                trades: trades.records().buffer_arg(),
+                trade_count: trades.capacity as u32,
+                tables: config.commercial_tables(),
+                first_seller: self.assignment.shelves.sellers.first as u32,
+                missed: missed.buffer.buffer_arg(),
+                parameters: self.parameters.launch(),
+            },
+        )
+    }
+}
+
+impl Unmet {
+    pub fn of(host: &EconomyHost<'_>, shortfalls: &[Shortfall<'_>]) -> Self {
+        let device = host.device();
+        let assignments = || shortfalls.iter().map(|shortfall| shortfall.assignment);
+        let displays = Shelves::displays(host, shortfalls);
+        let missed = ScatterGroups::strip(
+            device,
+            assignments().map(|assignment| ScatterSize {
+                items: assignment.jobs,
+                keys: assignment.shelves.sellers.count,
+            }),
+        );
+        let access = Strip::new(device, assignments().map(|assignment| assignment.jobs)).parts();
+        let untraded = device.empty(1);
+        Chain::on(host).items(name_unmet).launch(
+            shortfalls
+                .iter()
+                .zip(&displays)
+                .zip(missed.iter().zip(&access))
+                .map(|((shortfall, displays), (missed, access))| {
+                    shortfall.naming(host, displays, missed, access, &untraded)
+                }),
+        );
+        let unmet = ScatterGroups::summed(device, &missed);
+        let observed = || {
+            shortfalls
+                .iter()
+                .map(|shortfall| shortfall.observed(host.config()))
+        };
+        let turned_away = Observed::turned_away(host, &observed().flatten().collect::<Vec<_>>());
+        shortfalls
+            .iter()
+            .zip(&access)
+            .filter(|(shortfall, _)| shortfall.parameters.market == MarketFlag::Household)
+            .for_each(|(shortfall, access)| shortfall.assignment.note_food_access(host, access));
+        let shortages = shortfalls
+            .iter()
+            .zip(observed())
+            .enumerate()
+            .scan(0, |turned, (at, (shortfall, observed))| {
+                let sellers = shortfall.assignment.shelves.sellers;
+                let place = observed.map(|_| turned_away.start(*turned) as u32);
+                *turned += usize::from(place.is_some());
+                Some(ShortageHost {
+                    first_seller: sellers.first as u32,
+                    sellers: sellers.count as u32,
+                    good: shortfall.parameters.good,
+                    unmet: unmet.start(at) as u32,
+                    turned_away: place.unwrap_or(UNOBSERVED),
+                })
+            })
+            .collect();
+        Self {
+            unmet,
+            turned_away,
+            shortages,
+        }
+    }
+
+    pub fn report(&self, host: &EconomyHost<'_>, feedback: &CubeTensor) {
+        let sellers = || {
+            self.shortages.iter().map(|shortage| {
+                (
+                    shortage.first_seller,
+                    shortage.first_seller + shortage.sellers,
+                )
+            })
+        };
+        let first = sellers().map(|(first, _)| first).min().unwrap_or(0);
+        let end = sellers().map(|(_, end)| end).max().unwrap_or(0);
+        let shortages = Parts::<Shortage>::new(host.device(), &self.shortages);
+        host.dispatch::<_, ReportInput>(
+            report_unmet,
+            Tiling::items((end - first) as usize),
+            |_| ReportInputLaunch {
+                shortages: shortages.input(),
+                markets: self.shortages.len() as u32,
+                unmet: self.unmet.words.buffer_arg(),
+                turned_away: self.turned_away.words.buffer_arg(),
+                first_seller: first,
+                feedback: feedback.buffer_arg(),
+            },
+        );
+    }
+}
+
+const UNOBSERVED: u32 = u32::MAX;
+
 #[derive(CubeType, CubeLaunch)]
 struct ReportInput {
-    units: Words,
+    shortages: PartInput,
+    markets: u32,
+    unmet: Words,
+    turned_away: Words,
     first_seller: u32,
-    sellers: u32,
-    feedback: Words,
+    feedback: Box<[u32]>,
+}
+
+#[cube]
+impl ReportInput {
+    fn report(&mut self, shortage: &Shortage, seller: u32) {
+        let row = seller - shortage.first_seller;
+        let feedback = FeedbackRecord::at(unfilled_offset(seller));
+        if seller >= shortage.first_seller && row < shortage.sellers {
+            feedback.add(&mut self.feedback, self.unmet.get(shortage.unmet + 2 * row));
+            if shortage.turned_away != UNOBSERVED {
+                feedback.add(
+                    &mut self.feedback,
+                    self.turned_away.get(shortage.turned_away + 2 * row),
+                );
+            }
+        }
+    }
 }
 
 #[system(threads)]
-fn report_unmet(mut input: Config<ReportInput>, members: Members) {
-    let row = members.item;
-    if row < input.value.sellers {
-        let units = input.value.units.get(2 * row);
-        if units > 0 {
-            let at = unfilled_offset(input.value.first_seller + row);
-            let reported = plus(input.value.feedback.amount(at), ticks(units, 0)).value;
-            input.value.feedback.set_amount(at, reported);
+#[access(
+    reads(
+        Actor::enterprise_model,
+        Actor::grain_quote,
+        Actor::grain_sales,
+        Actor::inventory,
+        Actor::pipeline,
+        Actor::price,
+        Actor::replacement_cost,
+        Firm::retail_cost,
+        Firm::retail_quote,
+        Actor::sales
+    ),
+    writes(
+        Actor::business_revenue,
+        Actor::primary_retail_unfilled,
+        Firm::prior_sales,
+        Firm::prior_unfilled,
+        Firm::retail_orders,
+        Firm::retail_sold
+    )
+)]
+fn report_unmet(books: Books, mut input: Config<ReportInput>, members: Members) {
+    let seller = input.value.first_seller + members.item;
+    if seller < books.config.actors {
+        let mut economy = EconomyView::of(&books);
+        for market in 0..input.value.markets {
+            let shortage = Part::<Shortage>::of(&input.value.shortages, market).value;
+            input.value.report(&shortage, seller);
+            if seller >= books.config.first_firm {
+                distribution::record(
+                    &mut economy,
+                    &mut input.value.feedback,
+                    shortage.good,
+                    seller,
+                );
+            }
         }
     }
 }

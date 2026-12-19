@@ -1,4 +1,4 @@
-use super::{Record, StreamInput, StreamInputLaunch};
+use super::{Record, StreamInput, StreamInputLaunch, Strip};
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
@@ -23,6 +23,38 @@ impl Counts {
     pub fn new(device: &Device, streams: usize) -> Self {
         Self {
             words: device.tensor(&vec![0; streams.max(1) * COUNT_WORDS]),
+        }
+    }
+
+    pub fn unset_strip(device: &Device, streams: usize, count: usize) -> Vec<Self> {
+        let width = streams.max(1) * COUNT_WORDS;
+        Strip::new(device, std::iter::repeat_n(width, count))
+            .parts()
+            .into_iter()
+            .map(|words| Self { words })
+            .collect()
+    }
+
+    pub fn strip(
+        device: &Device,
+        streams: usize,
+        holdings: impl IntoIterator<Item = usize>,
+    ) -> Vec<Self> {
+        let width = streams.max(1) * COUNT_WORDS;
+        let words = holdings
+            .into_iter()
+            .flat_map(|count| std::iter::repeat_n(count as u32, width))
+            .collect::<Vec<_>>();
+        Strip::holding(device, &words, width)
+            .parts()
+            .into_iter()
+            .map(|words| Self { words })
+            .collect()
+    }
+
+    pub fn holding(device: &Device, stream: &StreamStore, count: usize) -> Self {
+        Self {
+            words: device.tensor(&vec![count as u32; (stream.slot + 1) * COUNT_WORDS]),
         }
     }
 
@@ -102,6 +134,26 @@ impl StreamStore {
             capacity,
             slot,
         )
+    }
+
+    pub fn strip<R: Record>(
+        device: &Device,
+        label: &str,
+        capacities: impl IntoIterator<Item = usize>,
+        slot: usize,
+    ) -> Vec<Self> {
+        let capacities = capacities.into_iter().collect::<Vec<_>>();
+        let strip = Strip::new(
+            device,
+            capacities
+                .iter()
+                .map(|&capacity| Self::raw_words(R::WORDS, capacity)),
+        );
+        capacities
+            .iter()
+            .zip(strip.parts())
+            .map(|(&capacity, words)| Self::over(words, label, R::WORDS, capacity, slot))
+            .collect()
     }
 
     pub fn over(

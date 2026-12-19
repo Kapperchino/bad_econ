@@ -1,5 +1,4 @@
-use crate::system::SystemInstance;
-use bad_econ_compute::system::SystemSet;
+use bad_econ_compute::system::{Cast, SystemSet};
 use std::{cell::RefCell, sync::Arc};
 
 #[derive(Clone, Default)]
@@ -30,14 +29,14 @@ impl Admission {
         run()
     }
 
-    pub fn check(instances: &[SystemInstance]) {
+    pub fn check(casts: &[Cast]) {
         ADMITTED.with_borrow(|admission| match admission {
             Self::Open => {}
-            Self::Listed { stage, systems } => instances.iter().for_each(|instance| {
+            Self::Listed { stage, systems } => casts.iter().for_each(|cast| {
                 assert!(
-                    systems.contains(instance.kind),
+                    systems.contains(cast.kind),
                     "the stage {stage} launches {} without declaring it",
-                    instance.spec.name
+                    cast.spec.name
                 );
             }),
         });

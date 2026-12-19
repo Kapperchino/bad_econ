@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use bad_econ_analytics::AnalysisRequest;
+use bad_econ_compute::gpu::profiling::{LaunchCost, Metering};
 use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_domain::{arithmetic, labor::LaborRelations, property::PropertySnapshot, *};
 use bad_econ_simulation::{
@@ -9,6 +10,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use cubecl::MemoryUsage;
 use mimalloc::MiMalloc;
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -160,8 +162,62 @@ struct BenchmarkArgs {
     workgroup: u32,
     #[arg(long, value_enum, default_value_t = Determinism::Assumed)]
     determinism: Determinism,
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = Meter::Off,
+        help = "Report each system's launches, or also its GPU time, which slows the run"
+    )]
+    meter: Meter,
     #[arg(long)]
     output: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Meter {
+    Off,
+    Launches,
+    Durations,
+}
+
+impl From<Meter> for Metering {
+    fn from(meter: Meter) -> Self {
+        match meter {
+            Meter::Off => Self::Off,
+            Meter::Launches => Self::Launches,
+            Meter::Durations => Self::Durations,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SystemCost {
+    system: String,
+    launches_per_day: f64,
+    groups_per_launch: f64,
+    microseconds_per_day: f64,
+}
+
+impl SystemCost {
+    fn all(costs: BTreeMap<String, LaunchCost>, days: NonZeroU32) -> Vec<Self> {
+        let days = f64::from(days.get());
+        let mut costs = costs
+            .into_iter()
+            .map(|(system, cost)| Self {
+                system,
+                launches_per_day: cost.launches as f64 / days,
+                groups_per_launch: cost.groups as f64 / cost.launches as f64,
+                microseconds_per_day: cost.elapsed.as_secs_f64() * 1e6 / days,
+            })
+            .collect::<Vec<_>>();
+        costs.sort_by(|left, right| {
+            right
+                .microseconds_per_day
+                .total_cmp(&left.microseconds_per_day)
+                .then(right.launches_per_day.total_cmp(&left.launches_per_day))
+        });
+        costs
+    }
 }
 
 #[cfg(feature = "viewer")]
@@ -294,6 +350,7 @@ struct BenchmarkReport<'a> {
     estimated_bytes: u64,
     memory_budget_bytes: u64,
     memory_budget: &'a MemoryBudget,
+    systems: Vec<SystemCost>,
     daily: Vec<DayRecord>,
     snapshot: &'a ObservationSnapshot,
 }
@@ -525,6 +582,7 @@ impl BenchmarkArgs {
         let warmup_seconds = warm_up(&mut simulation, self.warmup)?;
         let starting_day = simulation.snapshot.day;
         let readback_before = simulation.readback_bytes();
+        simulation.device().meter.start(self.meter.into());
         let start = Instant::now();
         let daily = (0..self.days.get())
             .map(|_| {
@@ -565,6 +623,7 @@ impl BenchmarkArgs {
             estimated_bytes,
             memory_budget_bytes: simulation.device().memory_budget.bytes(),
             memory_budget: &simulation.device().memory_budget,
+            systems: SystemCost::all(simulation.device().meter.costs(), self.days),
             daily,
             snapshot: &simulation.snapshot,
         })?;

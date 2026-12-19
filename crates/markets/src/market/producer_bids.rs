@@ -70,6 +70,7 @@ pub fn collect(
     parameters: &EconomyParameters,
     sellers: SellerDirectory,
     network: NetworkActivity,
+    feedback: &CubeTensor,
 ) -> Result<Option<StreamStore>> {
     empty_mailboxes(host);
     Ok(collect_together(
@@ -82,6 +83,7 @@ pub fn collect(
             sellers,
         }],
         network,
+        feedback,
         |_| Ok(()),
     )?
     .into_iter()
@@ -104,11 +106,12 @@ pub fn collect_together(
     purses: &Purses,
     markets: &[BidMarket<'_>],
     network: NetworkActivity,
-    posted: impl Fn(&BidMarket<'_>) -> Result<()>,
+    feedback: &CubeTensor,
+    unsold: impl Fn(&BidMarket<'_>) -> Result<()>,
 ) -> Result<Vec<Option<StreamStore>>> {
     match host.config().producer_bids.count.min(markets.len()) {
         0 => Ok(Vec::new()),
-        _ => clear(host, spatial, purses, markets, network, posted),
+        _ => clear(host, spatial, purses, markets, network, feedback, unsold),
     }
 }
 
@@ -218,6 +221,7 @@ impl BidMarket<'_> {
         bids: &Bids,
         book: &TradeBook,
         network: NetworkActivity,
+        feedback: &CubeTensor,
     ) -> Result<Option<StreamStore>> {
         let carried = self.carried(host, bids, book, network)?;
         let buyers = &host.config().producer_bids;
@@ -231,7 +235,7 @@ impl BidMarket<'_> {
                 _ => SupplierMemory::Kept,
             },
         }
-        .post(host, self.parameters);
+        .post(host, self.parameters, feedback);
         if let Mailbox::Kept = Mailbox::of(self.parameters.market) {
             host.dispatch::<_, CollectionInput>(
                 mark_collected,
@@ -280,7 +284,8 @@ fn clear(
     purses: &Purses,
     markets: &[BidMarket<'_>],
     network: NetworkActivity,
-    posted: impl Fn(&BidMarket<'_>) -> Result<()>,
+    feedback: &CubeTensor,
+    unsold: impl Fn(&BidMarket<'_>) -> Result<()>,
 ) -> Result<Vec<Option<StreamStore>>> {
     let device = host.device();
     let config = host.config();
@@ -302,16 +307,20 @@ fn clear(
         .collect::<Vec<_>>();
     markets
         .iter()
+        .zip(&books)
+        .take(1)
+        .filter(|(_, book)| book.is_none())
+        .try_for_each(|(market, _)| unsold(market))?;
+    markets
+        .iter()
         .zip(&bids)
         .zip(&books)
         .map(|((market, bids), book)| {
-            let manifest = book
+            Ok(book
                 .as_ref()
-                .map(|book| market.post(host, bids, book, network))
+                .map(|book| market.post(host, bids, book, network, feedback))
                 .transpose()?
-                .flatten();
-            posted(market)?;
-            Ok(manifest)
+                .flatten())
         })
         .collect()
 }

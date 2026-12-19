@@ -332,6 +332,10 @@ impl Tiling {
         }
     }
 
+    pub(super) fn groups(&self) -> usize {
+        self.shape.extent.div_ceil(self.shape.width as usize)
+    }
+
     fn order(&self) -> PlaneOrder {
         match (self.shape.launch, self.shape.lanes) {
             (Launch::Capped(cubes), LaneAxis::Absent) => {

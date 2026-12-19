@@ -6,6 +6,7 @@ use super::{
 };
 use crate::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::{configuration::Configuration, *};
+use bad_econ_compute::system::{Chain, Instance};
 use bad_econ_compute::{gpu::tensor::word_slice, system::Tiling};
 use bad_econ_core::{
     operator::{Pool, Room, Unspent},
@@ -218,28 +219,37 @@ impl Purses {
         let gates = device.empty(markets.len() * buyers.count);
         let first_needs = device.empty(buyers.count);
         let tiers = markets.iter().map(|market| market.tier).collect::<Vec<_>>();
-        markets.iter().enumerate().for_each(|(stand, market)| {
-            let parameters = &market.parameters;
-            let quotes = price_source(host.config(), parameters.market);
-            match quotes {
-                QuoteSource::FromLedger => {}
-                QuoteSource::Indexed => index_prices(host, spatial, parameters),
-                QuoteSource::Masked => {
-                    index_prices(host, spatial, parameters);
-                    mask_prices(host, spatial, parameters);
-                }
-            }
-            host.dispatch::<_, CostInput>(estimate_costs, Tiling::items(buyers.count), |_| {
+        let estimating = |stand: usize, quotes: QuoteSource| {
+            Instance::of::<CostInput>(
+                buyers.count,
                 CostInputLaunch {
                     tables: host.config().tables(),
                     spatial: spatial.buffer_arg(),
                     estimates: estimates_of(&estimates, buyers, stand),
                     alarm: alarms.of(stand).buffer_arg(),
                     first_buyer: buyers.first as u32,
-                    parameters: parameters.launch(),
+                    parameters: markets[stand].parameters.launch(),
                     quotes,
-                }
-            });
+                },
+            )
+        };
+        let source = |stand: usize| price_source(host.config(), markets[stand].parameters.market);
+        let (posted, indexed) = (0..markets.len())
+            .partition::<Vec<_>, _>(|&stand| source(stand) == QuoteSource::FromLedger);
+        let estimated = Chain::on(host).items(estimate_costs);
+        estimated.launch(
+            posted
+                .into_iter()
+                .map(|stand| estimating(stand, QuoteSource::FromLedger)),
+        );
+        indexed.into_iter().for_each(|stand| {
+            let parameters = &markets[stand].parameters;
+            let quotes = source(stand);
+            index_prices(host, spatial, parameters);
+            if quotes == QuoteSource::Masked {
+                mask_prices(host, spatial, parameters);
+            }
+            estimated.launch([estimating(stand, quotes)]);
         });
         host.dispatch::<_, ShareInput>(share_purses, Tiling::items(buyers.count), |_| {
             ShareInputLaunch {

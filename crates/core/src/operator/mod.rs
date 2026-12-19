@@ -23,13 +23,13 @@ pub use ladder::{
     Bazaar, Cleared, LOT_BITS, Ladder, Level, Places, Rung, Stand, Supply, SupplyHost, Turn, Want,
     WantHost, supply, want,
 };
-pub use order::{OrderKey, Ordering, compact, sort, sort_whole};
+pub use order::{Compaction, OrderKey, Ordering, compact, sort, sort_whole};
 pub use pool::{Pool, Unspent};
 pub use prefix::{prefix_words, tick_prefix, tick_prefix_at};
 pub use room::{Opening, OpeningExpand, Room, RoomView, RoomViewExpand, RoomViewLaunch};
 pub use scatter::{Posted, Posting, Scatter};
 pub use terms::{Fare, PriceOrder, Sharing, Trade, TradeHost, Welcome, trade};
-pub use trades::{Booked, TradeBook, TradeRows};
+pub use trades::{Booked, Claimed, TradeBook, TradeRows};
 
 #[cfg(test)]
 mod testing {

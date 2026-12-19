@@ -13,6 +13,10 @@ pub trait SystemBody: fmt::Debug + Eq + Hash + Send + Sync + 'static {
     fn expand_whole(&self, _scope: &Scope, _arguments: &Arguments, _space: &PartitioningExpand) {
         panic!("{self:?} runs one thread at a time");
     }
+
+    fn label(&self) -> &'static str {
+        type_name::<Self>()
+    }
 }
 
 trait ErasedSystem: fmt::Debug + Send + Sync {
@@ -22,6 +26,7 @@ trait ErasedSystem: fmt::Debug + Send + Sync {
     fn digest(&self, state: &mut dyn Hasher);
     fn value(&self) -> &dyn Any;
     fn name(&self) -> &'static str;
+    fn label(&self) -> &'static str;
 }
 
 impl<S: SystemBody> ErasedSystem for S {
@@ -48,6 +53,10 @@ impl<S: SystemBody> ErasedSystem for S {
     fn name(&self) -> &'static str {
         type_name::<S>()
     }
+
+    fn label(&self) -> &'static str {
+        SystemBody::label(self)
+    }
 }
 
 #[derive(Clone)]
@@ -64,6 +73,10 @@ impl SystemHandle {
 
     pub fn name(&self) -> &'static str {
         self.body.name()
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.body.label()
     }
 
     pub(super) fn expand(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) {

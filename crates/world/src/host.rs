@@ -12,7 +12,7 @@ use bad_econ_compute::storage::{
     tiles::Words,
 };
 use bad_econ_compute::system::{
-    AsBufferArg, Binder, BoundArgument, ResourceTouch, Sharing, Tiling,
+    AsBufferArg, Binder, BoundArgument, Cast, ProgramHost, ResourceTouch, Sharing, Tiling,
 };
 use bad_econ_core::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, Fault, FaultId, FaultKinds, Faults},
@@ -272,6 +272,18 @@ impl<'a> DeviceEconomy<'a> {
                 faults: control.clone(),
             }),
         }
+    }
+}
+
+impl ProgramHost for EconomyHost<'_> {
+    fn device(&self) -> &Device {
+        self.economy.device
+    }
+
+    fn host(&self, casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
+        self.core.host(casts, |standing| {
+            launch(standing.into_iter().chain(self.shared()).collect());
+        });
     }
 }
 

@@ -1,5 +1,5 @@
 use super::{
-    order::{Ordering, reorder, sort},
+    order::{Arranging, OrderKey, Ordering, Reordering},
     rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
     terms::{Trade, TradeHost, trade},
 };
@@ -123,6 +123,24 @@ impl Booked {
     }
 }
 
+pub struct Claimed<'a> {
+    pub parts: Vec<&'a Booked>,
+    pub claims: usize,
+}
+
+impl Claimed<'_> {
+    fn trades(&self) -> usize {
+        self.parts.iter().map(|part| part.count).sum()
+    }
+
+    fn source(&self, device: &Device, counts: &Counts) -> StreamStore {
+        match self.parts.as_slice() {
+            [part] => part.rows.clone(),
+            parts => TradeBook::gathered(device, counts, parts, self.trades()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct TradeBook {
     pub counts: Counts,
@@ -131,10 +149,7 @@ pub struct TradeBook {
 
 impl TradeBook {
     pub fn flagged(device: &Device, books: &[&Self]) -> Result<Vec<Option<Self>>> {
-        let orderings = books
-            .iter()
-            .map(|book| Ordering::emitted(device, &book.counts, &book.trades))
-            .collect::<Vec<_>>();
+        let orderings = Ordering::emitted(device, books.iter().map(|book| &book.trades));
         let flagged = Ordering::counts(device, &orderings)?;
         Ok(books
             .iter()
@@ -143,11 +158,35 @@ impl TradeBook {
                 (count > 0).then(|| {
                     let counts = Counts::new(device, SLOTS);
                     let trades = StreamStore::new::<Trade>(device, "flagged", count, SORTED);
-                    reorder::<Trade>(device, &counts, ordering, &book.trades, &trades);
+                    let reordering = Reordering {
+                        counts: &counts,
+                        ordering,
+                        source: &book.trades,
+                        target: &trades,
+                    };
+                    Reordering::all::<Trade>(device, &[reordering]);
                     Self { counts, trades }
                 })
             })
             .collect())
+    }
+
+    fn gathered(device: &Device, counts: &Counts, parts: &[&Booked], all: usize) -> StreamStore {
+        let gathered = StreamStore::new::<Trade>(device, "gathered", all, GATHERED);
+        parts.iter().fold(0, |first, part| {
+            dispatch::<_, GatherInput>(device, gather_trades, Tiling::items(part.count), |_| {
+                GatherInputLaunch {
+                    source: RecordsLaunch::of(&part.rows),
+                    target: RecordsLaunch::of(&gathered),
+                    count: RowCountLaunch::of(counts, &gathered),
+                    first: first as u32,
+                    trades: part.count as u32,
+                    fields: Trade::fields().into(),
+                }
+            });
+            first + part.count
+        });
+        gathered
     }
 
     pub fn by_claim<'b>(
@@ -155,37 +194,47 @@ impl TradeBook {
         parts: impl IntoIterator<Item = &'b Booked>,
         claims: usize,
     ) -> Option<Self> {
-        let parts = parts.into_iter().collect::<Vec<_>>();
-        let all = parts.iter().map(|part| part.count).sum::<usize>();
-        (all > 0).then(|| {
-            let counts = Counts::new(device, SLOTS);
-            let gathered = StreamStore::new::<Trade>(device, "gathered", all, GATHERED);
-            parts.iter().fold(0, |first, part| {
-                dispatch::<_, GatherInput>(
-                    device,
-                    gather_trades,
-                    Tiling::items(part.count),
-                    |_| GatherInputLaunch {
-                        source: RecordsLaunch::of(&part.rows),
-                        target: RecordsLaunch::of(&gathered),
-                        count: RowCountLaunch::of(&counts, &gathered),
-                        first: first as u32,
-                        trades: part.count as u32,
-                        fields: Trade::fields().into(),
-                    },
-                );
-                first + part.count
-            });
-            let trades = StreamStore::new::<Trade>(device, "book", all, SORTED);
-            sort::<Trade>(
-                device,
-                &counts,
-                &gathered,
-                &trades,
-                FieldSpan::of::<trade::claim>(),
-                key_bits(claims),
-            );
-            Self { counts, trades }
-        })
+        let claimed = Claimed {
+            parts: parts.into_iter().collect(),
+            claims,
+        };
+        Self::by_claims(device, &[claimed]).remove(0)
+    }
+
+    pub fn by_claims(device: &Device, claimed: &[Claimed<'_>]) -> Vec<Option<Self>> {
+        let booked = || claimed.iter().filter(|claimed| claimed.trades() > 0);
+        let all = || booked().map(Claimed::trades);
+        let books = Counts::strip(device, SLOTS, all().map(|_| 0))
+            .into_iter()
+            .zip(StreamStore::strip::<Trade>(device, "book", all(), SORTED))
+            .map(|(counts, trades)| Self { counts, trades })
+            .collect::<Vec<_>>();
+        let held = Counts::strip(device, SLOTS, all());
+        let sources = booked()
+            .zip(&books)
+            .map(|(claimed, book)| claimed.source(device, &book.counts))
+            .collect::<Vec<_>>();
+        let arrangings = booked()
+            .zip(&books)
+            .zip(held.iter().zip(&sources))
+            .map(|((claimed, book), (held, source))| Arranging {
+                counts: &book.counts,
+                read: held,
+                source,
+                target: &book.trades,
+                key: OrderKey::Field(FieldSpan::of::<trade::claim>()),
+                key_bits: key_bits(claimed.claims),
+                items: claimed.trades(),
+            })
+            .collect::<Vec<_>>();
+        Arranging::all::<Trade>(device, &arrangings);
+        let mut books = books.into_iter();
+        claimed
+            .iter()
+            .map(|claimed| match claimed.trades() {
+                0 => None,
+                _ => books.next(),
+            })
+            .collect()
     }
 }

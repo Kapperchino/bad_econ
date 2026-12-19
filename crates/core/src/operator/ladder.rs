@@ -1,13 +1,13 @@
 use super::climb::{Choosing, Grounds, PlaceRule};
 use super::crews::Hands;
-use super::order::{OrderKey, Ordering, reorder, sort};
-use super::pool::{Contribution, Pool, Service, Unspent};
-use super::square::{Goods, Route, Sellers, Square, Standing, Strip, Terms, Trader};
+use super::order::{Arranging, Keying, OrderKey, Ordering, Reordering};
+use super::pool::{ContributionHost, Pool, Service, Unspent};
+use super::square::{Goods, Route, Sellers, Square, Standing, Terms, Trader};
 use super::terms::{Fare, PriceOrder, Sharing};
-use super::trades::{Booked, TradeBook};
+use super::trades::{Booked, Claimed, TradeBook};
 use crate::{
     Ticks, record,
-    stream::{Counts, FieldSpan, Record, StreamStore},
+    stream::{Counts, FieldSpan, Part, Parts, Record, StreamStore, Strip},
     system,
 };
 use anyhow::{Context, Result};
@@ -16,11 +16,15 @@ use bad_econ_compute::{
     gpu::tensor::word_slice,
     parallel::group::KeyGroups,
     storage::{layout::TICK_WORDS, tiles::Words},
-    system::{AsBufferArg, Config, Members, Tiling, dispatch},
+    system::{AsBufferArg, Binding, Config, Members, Program},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use std::ops::Range;
+use std::{
+    cell::{OnceCell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 const PACKED: usize = 0;
 const RANKED: usize = 1;
@@ -225,30 +229,78 @@ pub struct Turn {
     pub class: usize,
 }
 
+#[record]
+pub struct Leaving {
+    owners: u32,
+    amounts: u32,
+    rows: u32,
+    target: u32,
+}
+
+impl LeavingHost {
+    fn of(first: usize, rows: usize, owner: FieldSpan, amount: FieldSpan, target: usize) -> Self {
+        Self {
+            owners: first as u32 + owner.start * rows as u32,
+            amounts: first as u32 + amount.start * rows as u32,
+            rows: rows as u32,
+            target: target as u32,
+        }
+    }
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct LeftInput {
     records: Words,
     by_owner: Words,
-    rows: u32,
-    #[cube(comptime)]
-    owner: FieldSpan,
-    #[cube(comptime)]
-    amount: FieldSpan,
 }
 
 #[system(threads)]
-fn list_left(input: Config<LeftInput>, members: Members) {
+fn list_left(input: Config<LeftInput>, part: Part<Leaving>, members: Members) {
     let mut input = input.value;
+    let part = part.value;
     let words = comptime!(TICK_WORDS as u32);
     let row = members.item;
-    if row < input.rows {
-        let owner = input
-            .records
-            .get(comptime!(input.owner.start) * input.rows + row);
-        let left = input
-            .records
-            .amount(comptime!(input.amount.start) * input.rows + row * words);
-        input.by_owner.set_amount(owner * words, left);
+    let owner = input.records.get(part.owners + row);
+    let left = input.records.amount(part.amounts + row * words);
+    input.by_owner.set_amount(part.target + owner * words, left);
+}
+
+fn list_leaving(
+    device: &Device,
+    records: &CubeTensor,
+    by_owner: &CubeTensor,
+    leaving: &[LeavingHost],
+) {
+    let parts = Parts::<Leaving>::new(device, leaving);
+    Program::over(device, leaving.len())
+        .items(list_left, |part| leaving[part].rows as usize)
+        .build()
+        .run(
+            device,
+            &[
+                parts.binding(),
+                Binding::of::<LeftInput>(|| LeftInputLaunch {
+                    records: records.buffer_arg(),
+                    by_owner: by_owner.buffer_arg(),
+                }),
+            ],
+        );
+}
+
+struct Leftovers {
+    records: CubeTensor,
+    leaving: Vec<LeavingHost>,
+    targets: Strip,
+    listed: OnceCell<()>,
+}
+
+impl Leftovers {
+    fn list(&self, device: &Device, target: usize) -> CubeTensor {
+        self.listed.get_or_init(|| {
+            device.clear(&self.targets.words);
+            list_leaving(device, &self.records, &self.targets.words, &self.leaving);
+        });
+        self.targets.part(target)
     }
 }
 
@@ -257,37 +309,86 @@ struct Placed {
     first: usize,
 }
 
+impl Placed {
+    fn of<R: Record>(strip: &Strip, place: usize, count: usize) -> Self {
+        let store = StreamStore::over(strip.part(place), "ranked", R::WORDS, count, RANKED);
+        Self {
+            first: strip.start(place) + store.records_start(),
+            store,
+        }
+    }
+}
+
 struct Queue {
     rows: Option<Placed>,
     owners: usize,
     owner: FieldSpan,
 }
 
-impl Queue {
-    fn new<R: Record>(
+struct Emitted<'a> {
+    stream: &'a StreamStore,
+    ordering: &'a Ordering,
+    count: usize,
+}
+
+impl Emitted<'_> {
+    fn rank_all<R: Record>(
         device: &Device,
-        emitted: &StreamStore,
-        listed: (&Ordering, usize),
-        strip: (&Strip, usize),
+        emitted: impl Iterator<Item = Self>,
+        strip: &Strip,
         rank: FieldSpan,
         rank_bits: u32,
+    ) {
+        let listed = emitted
+            .enumerate()
+            .filter(|(_, emitted)| emitted.count > 0)
+            .collect::<Vec<_>>();
+        let sizes = || listed.iter().map(|(_, emitted)| emitted.count);
+        let counts = Counts::unset_strip(device, SLOTS, listed.len());
+        let packed = StreamStore::strip::<R>(device, "packed", sizes(), PACKED);
+        let ranked = listed
+            .iter()
+            .map(|(place, emitted)| Placed::of::<R>(strip, *place, emitted.count).store)
+            .collect::<Vec<_>>();
+        let reorderings = listed
+            .iter()
+            .zip(&counts)
+            .zip(&packed)
+            .map(|(((_, emitted), counts), packed)| Reordering {
+                counts,
+                ordering: emitted.ordering,
+                source: emitted.stream,
+                target: packed,
+            })
+            .collect::<Vec<_>>();
+        Reordering::all::<R>(device, &reorderings);
+        let arrangings = counts
+            .iter()
+            .zip(packed.iter().zip(&ranked))
+            .map(|(counts, (packed, ranked))| Arranging {
+                counts,
+                read: counts,
+                source: packed,
+                target: ranked,
+                key: OrderKey::Field(rank),
+                key_bits: rank_bits,
+                items: packed.capacity,
+            })
+            .collect::<Vec<_>>();
+        Arranging::all::<R>(device, &arrangings);
+    }
+}
+
+impl Queue {
+    fn new<R: Record>(
+        emitted: &StreamStore,
+        count: usize,
+        strip: (&Strip, usize),
         owner: FieldSpan,
     ) -> Self {
-        let (ordering, count) = listed;
         let (strip, place) = strip;
         Self {
-            rows: (count > 0).then(|| {
-                let counts = Counts::unset(device, SLOTS);
-                let packed = StreamStore::new::<R>(device, "packed", count, PACKED);
-                let ranked =
-                    StreamStore::over(strip.part(place), "ranked", R::WORDS, count, RANKED);
-                reorder::<R>(device, &counts, ordering, emitted, &packed);
-                sort::<R>(device, &counts, &packed, &ranked, rank, rank_bits);
-                Placed {
-                    first: strip.start(place) + ranked.records_start(),
-                    store: ranked,
-                }
-            }),
+            rows: (count > 0).then(|| Placed::of::<R>(strip, place, count)),
             owners: emitted.capacity,
             owner,
         }
@@ -297,18 +398,8 @@ impl Queue {
         let by_owner = device.empty(self.owners * TICK_WORDS);
         device.clear(&by_owner);
         self.rows.iter().for_each(|rows| {
-            dispatch::<_, LeftInput>(
-                device,
-                list_left,
-                Tiling::items(rows.store.capacity),
-                |_| LeftInputLaunch {
-                    records: rows.store.records().buffer_arg(),
-                    by_owner: by_owner.buffer_arg(),
-                    rows: rows.store.capacity as u32,
-                    owner: self.owner,
-                    amount,
-                },
-            );
+            let leaving = LeavingHost::of(0, rows.store.capacity, self.owner, amount, 0);
+            list_leaving(device, &rows.store.records(), &by_owner, &[leaving]);
         });
         by_owner
     }
@@ -322,17 +413,18 @@ pub struct Rung {
 pub struct Cleared {
     pub trades: Option<Booked>,
     pub rungs: Vec<Rung>,
-    wants: Queue,
     supplies: Vec<Queue>,
+    place: usize,
+    leftovers: Rc<Leftovers>,
 }
 
 impl Cleared {
     pub fn wants_left(&self, device: &Device) -> CubeTensor {
-        self.wants.left(device, FieldSpan::of::<want::amount>())
+        self.leftovers.list(device, 2 * self.place)
     }
 
     pub fn budgets_left(&self, device: &Device) -> CubeTensor {
-        self.wants.left(device, FieldSpan::of::<want::budget>())
+        self.leftovers.list(device, 2 * self.place + 1)
     }
 
     pub fn supplies_left(&self, device: &Device, class: usize) -> CubeTensor {
@@ -341,6 +433,13 @@ impl Cleared {
 
     pub fn by_claim(&self, device: &Device, claims: usize) -> Option<TradeBook> {
         TradeBook::by_claim(device, &self.trades, claims)
+    }
+
+    pub fn claimed(&self, claims: usize) -> Claimed<'_> {
+        Claimed {
+            parts: self.trades.iter().collect(),
+            claims,
+        }
     }
 }
 
@@ -376,18 +475,53 @@ impl Fair {
             })
     }
 
-    fn contribution(&self, stand: usize, running: Service) -> Option<Contribution<'_>> {
-        self.wants.rows.as_ref().map(|wants| Contribution {
-            wants: &wants.store,
-            stand,
-            service: match (self.trader(), running) {
-                (Some(_), Service::Open) => Service::Open,
-                _ => Service::Closed,
+    fn contribution(
+        &self,
+        stand: usize,
+        base: usize,
+        running: Service,
+    ) -> Option<ContributionHost> {
+        self.wants.rows.as_ref().map(|wants| ContributionHost {
+            wants: (base + wants.first) as u32,
+            rows: wants.store.capacity as u32,
+            stand: stand as u32,
+            seeks: match (self.trader(), running) {
+                (Some(_), Service::Open) => 1,
+                _ => 0,
             },
         })
     }
 
-    fn close(self, tours: &[Tour], marks: &[usize], book: Option<StreamStore>) -> Cleared {
+    fn leaving(&self, base: usize, targets: &Strip, place: usize) -> Vec<LeavingHost> {
+        let fields = [
+            FieldSpan::of::<want::amount>(),
+            FieldSpan::of::<want::budget>(),
+        ];
+        self.wants
+            .rows
+            .iter()
+            .flat_map(|rows| {
+                fields.iter().enumerate().map(|(at, &field)| {
+                    LeavingHost::of(
+                        base + rows.first,
+                        rows.store.capacity,
+                        self.wants.owner,
+                        field,
+                        targets.start(2 * place + at),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn close(
+        self,
+        tours: &[Tour],
+        marks: &[usize],
+        book: Option<StreamStore>,
+        place: usize,
+        leftovers: Rc<Leftovers>,
+    ) -> Cleared {
         let count = marks.last().copied().unwrap_or(0);
         let classes = self
             .sellers
@@ -414,8 +548,9 @@ impl Fair {
                 .filter(|_| count > 0)
                 .map(|rows| Booked { rows, count }),
             rungs,
-            wants: self.wants,
             supplies: self.supplies,
+            place,
+            leftovers,
         }
     }
 }
@@ -438,10 +573,34 @@ struct Opened<'a> {
     stands: usize,
     tours: Vec<Tour>,
     rows: Vec<Row<'a>>,
+    goods: Shelving,
+}
+
+struct Shelving {
+    wanted: Strip,
+    stocked: Strip,
+    arranged: Strip,
+}
+
+impl Shelving {
+    fn span(&self, stands: Range<usize>, stocks: Range<usize>) -> Self {
+        Self {
+            wanted: self.wanted.span(stands),
+            stocked: self.stocked.span(stocks.clone()),
+            arranged: self.arranged.span(stocks),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct RowBase {
+    wants: usize,
+    supplies: usize,
 }
 
 struct Row<'a> {
     start: usize,
+    base: RowBase,
     places: Vec<usize>,
     fairs: Vec<Fair>,
     classes: usize,
@@ -450,13 +609,15 @@ struct Row<'a> {
 
 impl<'a> Bazaar<'a> {
     pub fn clear_all(device: &Device, bazaars: &[Self]) -> Result<Vec<Vec<Cleared>>> {
-        let unread = Counts::unset(device, 1);
-        let listed = bazaars
-            .iter()
-            .flat_map(|bazaar| bazaar.stands)
-            .flat_map(|stand| std::iter::once(&stand.wants).chain(&stand.supplies))
-            .map(|emitted| Ordering::new(device, &unread, emitted, OrderKey::Emitted, 0))
-            .collect::<Vec<_>>();
+        let listed = Ordering::emitted(
+            device,
+            bazaars
+                .iter()
+                .flat_map(|bazaar| bazaar.stands)
+                .flat_map(|stand| {
+                    std::iter::once(stand.wants).chain(stand.supplies.iter().copied())
+                }),
+        );
         let counts = Ordering::counts(device, &listed)?;
         let opened = bazaars
             .iter()
@@ -484,7 +645,7 @@ impl<'a> Bazaar<'a> {
             .into_iter()
             .zip(marks)
             .zip(outlooks)
-            .map(|((opened, marks), outlook)| opened.close(&marks, outlook))
+            .map(|((opened, marks), outlook)| opened.close(device, &marks, outlook))
             .collect())
     }
 
@@ -509,34 +670,78 @@ impl<'a> Bazaar<'a> {
                 Some(first..*next)
             })
             .collect::<Vec<_>>();
-        let rows = places
-            .iter()
-            .enumerate()
-            .fold(
-                Vec::<((u32, Vec<Route>), Vec<usize>)>::new(),
-                |mut rows, (place, lists)| {
-                    let tier = self.pool.map_or(0, |pool| pool.tiers[place]);
-                    let routes =
-                        Route::all(counts[lists.start], &counts[lists.start + 1..lists.end]);
-                    let kind = (tier, routes);
-                    match rows.iter_mut().find(|(known, _)| *known == kind) {
-                        Some((_, stands)) => stands.push(place),
-                        None => rows.push((kind, vec![place])),
-                    }
-                    rows
-                },
-            )
+        let kinds = places.iter().enumerate().fold(
+            Vec::<((u32, Vec<Route>), Vec<usize>)>::new(),
+            |mut rows, (place, lists)| {
+                let tier = self.pool.map_or(0, |pool| pool.tiers[place]);
+                let routes = Route::all(counts[lists.start], &counts[lists.start + 1..lists.end]);
+                let kind = (tier, routes);
+                match rows.iter_mut().find(|(known, _)| *known == kind) {
+                    Some((_, stands)) => stands.push(place),
+                    None => rows.push((kind, vec![place])),
+                }
+                rows
+            },
+        );
+        let seated = || kinds.iter().flat_map(|(_, stands)| stands);
+        let stocks = || seated().flat_map(|&place| places[place].clone().skip(1));
+        let levels = tours.last().map_or(0, |tour| tour.level + 1);
+        let goods = Shelving {
+            wanted: Strip::new(
+                device,
+                seated().map(|&place| stored::<Want>(counts[places[place].start])),
+            ),
+            stocked: Strip::new(device, stocks().map(|list| stored::<Supply>(counts[list]))),
+            arranged: Strip::new(
+                device,
+                stocks().map(|list| arranged(device, counts[list], levels)),
+            ),
+        };
+        let emitted = |stream: &'a StreamStore, list: usize| Emitted {
+            stream,
+            ordering: &listed[list],
+            count: counts[list],
+        };
+        Emitted::rank_all::<Want>(
+            device,
+            seated().map(|&place| emitted(self.stands[place].wants, places[place].start)),
+            &goods.wanted,
+            FieldSpan::of::<want::rank>(),
+            self.ladder.want_bits,
+        );
+        Emitted::rank_all::<Supply>(
+            device,
+            seated().flat_map(|&place| {
+                self.stands[place]
+                    .supplies
+                    .iter()
+                    .zip(places[place].clone().skip(1))
+                    .map(|(stream, list)| emitted(stream, list))
+            }),
+            &goods.stocked,
+            FieldSpan::of::<supply::rank>(),
+            self.ladder.supply_bits,
+        );
+        let rows = kinds
             .into_iter()
-            .map(|((tier, routes), stands)| {
+            .scan((0, 0), |(stand, stock), ((tier, routes), stands)| {
                 let lists = stands
                     .iter()
                     .flat_map(|&place| places[place].clone())
-                    .map(|list| (&listed[list], counts[list]))
+                    .map(|list| counts[list])
                     .collect::<Vec<_>>();
-                Row {
+                let first = (*stand, *stock);
+                *stand += stands.len();
+                *stock += lists.len() - stands.len();
+                let shelves = goods.span(first.0..*stand, first.1..*stock);
+                Some(Row {
                     start: tier as usize * self.ladder.patience(),
-                    ..self.row(device, stands, &lists, routes.len(), tours.len())
-                }
+                    base: RowBase {
+                        wants: goods.wanted.start(first.0),
+                        supplies: goods.stocked.start(first.1),
+                    },
+                    ..self.row(device, stands, &lists, shelves, routes.len(), tours.len())
+                })
             })
             .collect();
         Opened {
@@ -545,6 +750,7 @@ impl<'a> Bazaar<'a> {
             stands: self.stands.len(),
             tours,
             rows,
+            goods,
         }
     }
 
@@ -552,7 +758,8 @@ impl<'a> Bazaar<'a> {
         &self,
         device: &'d Device,
         places: Vec<usize>,
-        lists: &[(&Ordering, usize)],
+        lists: &[usize],
+        shelves: Shelving,
         classes: usize,
         tours: usize,
     ) -> Row<'d> {
@@ -561,7 +768,7 @@ impl<'a> Bazaar<'a> {
             .iter()
             .map(|&place| &self.stands[place])
             .collect::<Vec<_>>();
-        let (fairs, goods) = ladder.open(device, &stands, lists);
+        let (fairs, goods) = ladder.open(device, &stands, lists, shelves);
         let traders = fairs.iter().filter_map(Fair::trader).collect::<Vec<_>>();
         let square = (!traders.is_empty()).then(|| {
             Square::new(
@@ -579,6 +786,7 @@ impl<'a> Bazaar<'a> {
         });
         Row {
             start: 0,
+            base: RowBase::default(),
             places,
             fairs,
             classes,
@@ -663,20 +871,40 @@ impl Opened<'_> {
                 row.places
                     .iter()
                     .zip(&row.fairs)
-                    .filter_map(move |(&stand, fair)| fair.contribution(stand, running))
+                    .filter_map(move |(&stand, fair)| {
+                        fair.contribution(stand, row.base.wants, running)
+                    })
             })
             .collect::<Vec<_>>();
-        pool.share_again(device, self.stands, opened, &contributions);
+        pool.share_again(
+            device,
+            self.stands,
+            opened,
+            &self.goods.wanted.words,
+            &contributions,
+        );
     }
 
     fn share_room(&self, device: &Device, pool: &Pool<'_>, opened: usize) {
         let shelves = self
             .rows
             .iter()
-            .flat_map(|row| row.places.iter().copied().zip(&row.fairs))
-            .filter_map(|(stand, fair)| Some((stand, &fair.supplies[0].rows.as_ref()?.store)))
+            .flat_map(|row| {
+                row.places
+                    .iter()
+                    .zip(&row.fairs)
+                    .map(move |(&stand, fair)| (row.base.supplies, stand, fair))
+            })
+            .filter_map(|(base, stand, fair)| {
+                let rows = fair.supplies[0].rows.as_ref()?;
+                Some(
+                    pool.room
+                        .stocking(stand, base + rows.first, rows.store.capacity),
+                )
+            })
             .collect::<Vec<_>>();
-        pool.room.share_again(device, opened, &shelves);
+        pool.room
+            .share_again(device, opened, &self.goods.stocked.words, &shelves);
     }
 
     fn marks(device: &Device, opened: &[Self]) -> Result<Vec<Vec<Vec<Vec<usize>>>>> {
@@ -720,20 +948,52 @@ impl Opened<'_> {
         }
     }
 
-    fn close(self, marks: &[Vec<Vec<usize>>], outlook: Outlook) -> Vec<Cleared> {
+    fn leftovers(&self, device: &Device) -> Leftovers {
+        let mut owners = self
+            .rows
+            .iter()
+            .flat_map(|row| row.places.iter().zip(&row.fairs))
+            .map(|(&place, fair)| (place, fair.wants.owners))
+            .collect::<Vec<_>>();
+        owners.sort_unstable();
+        let targets = Strip::new(
+            device,
+            owners
+                .iter()
+                .flat_map(|&(_, owners)| [owners * TICK_WORDS; 2]),
+        );
+        Leftovers {
+            records: self.goods.wanted.words.clone(),
+            leaving: self
+                .rows
+                .iter()
+                .flat_map(|row| {
+                    row.places
+                        .iter()
+                        .zip(&row.fairs)
+                        .flat_map(|(&place, fair)| fair.leaving(row.base.wants, &targets, place))
+                })
+                .collect(),
+            targets,
+            listed: OnceCell::new(),
+        }
+    }
+
+    fn close(self, device: &Device, marks: &[Vec<Vec<usize>>], outlook: Outlook) -> Vec<Cleared> {
         let toured = match outlook {
             Outlook::Trading => self.tours.len(),
             Outlook::Settled => self.tried(),
         };
+        let leftovers = Rc::new(self.leftovers(device));
         let tours = &self.tours;
         let mut cleared = self
             .rows
             .into_iter()
             .zip(marks)
-            .flat_map(|(row, marks)| row.close(tours, marks, toured))
+            .flat_map(|(row, marks)| row.close(tours, marks, toured, &leftovers))
             .collect::<Vec<_>>();
-        cleared.sort_by_key(|&(place, _)| place);
-        cleared.into_iter().map(|(_, cleared)| cleared).collect()
+        cleared.sort_by_key(|cleared| cleared.place);
+        cleared
     }
 }
 
@@ -762,18 +1022,27 @@ impl Row<'_> {
         });
     }
 
-    fn close(self, tours: &[Tour], marks: &[Vec<usize>], toured: usize) -> Vec<(usize, Cleared)> {
+    fn close(
+        self,
+        tours: &[Tour],
+        marks: &[Vec<usize>],
+        toured: usize,
+        leftovers: &Rc<Leftovers>,
+    ) -> Vec<Cleared> {
         let mut marks = marks.iter().map(|marks| &marks[..toured * self.classes]);
         let mut books = self.square.map_or_else(Vec::new, Square::books).into_iter();
         self.places
             .into_iter()
             .zip(self.fairs)
-            .map(|(place, fair)| {
-                let cleared = match fair.trader() {
-                    Some(_) => fair.close(tours, marks.next().unwrap_or_default(), books.next()),
-                    None => fair.close(&[], &[], None),
-                };
-                (place, cleared)
+            .map(|(place, fair)| match fair.trader() {
+                Some(_) => fair.close(
+                    tours,
+                    marks.next().unwrap_or_default(),
+                    books.next(),
+                    place,
+                    leftovers.clone(),
+                ),
+                None => fair.close(&[], &[], None, place, leftovers.clone()),
             })
             .collect()
     }
@@ -815,7 +1084,8 @@ impl<'a> Ladder<'a> {
         &self,
         device: &Device,
         stands: &[&Stand<'_>],
-        lists: &[(&Ordering, usize)],
+        lists: &[usize],
+        shelves: Shelving,
     ) -> (Vec<Fair>, Goods) {
         let rows = stands
             .iter()
@@ -825,39 +1095,25 @@ impl<'a> Ladder<'a> {
                 Some(first..*next)
             })
             .collect::<Vec<_>>();
-        let buying = rows.iter().map(|rows| rows.start).collect::<Vec<_>>();
-        let selling = rows
-            .iter()
-            .flat_map(|rows| rows.start + 1..rows.end)
-            .collect::<Vec<_>>();
-        let levels = self.tours().last().map_or(0, |tour| tour.level + 1);
-        let wanted = Strip::new(
-            device,
-            buying.iter().map(|&row| stored::<Want>(lists[row].1)),
-        );
-        let stocked = Strip::new(
-            device,
-            selling.iter().map(|&row| stored::<Supply>(lists[row].1)),
-        );
-        let orders = Strip::new(
-            device,
-            selling
-                .iter()
-                .map(|&row| arranged(device, lists[row].1, levels)),
-        );
-        let mut stalls = 0..selling.len();
+        let Shelving {
+            wanted,
+            stocked,
+            arranged: orders,
+        } = shelves;
+        let selling = rows.iter().map(|rows| rows.len() - 1).sum::<usize>();
+        let mut stalls = 0..selling;
+        let areas = device.empty(1);
+        let held = Counts::strip(device, SLOTS, lists.iter().copied());
+        let laid = RefCell::new(Vec::new());
         let fairs = stands
             .iter()
             .enumerate()
             .map(|(place, stand)| {
                 let row = rows[place].start;
                 let wants = Queue::new::<Want>(
-                    device,
                     stand.wants,
                     lists[row],
                     (&wanted, place),
-                    FieldSpan::of::<want::rank>(),
-                    self.want_bits,
                     FieldSpan::of::<want::owner>(),
                 );
                 let places = stalls
@@ -871,18 +1127,14 @@ impl<'a> Ladder<'a> {
                     .zip(&places)
                     .map(|((emitted, row), &place)| {
                         Queue::new::<Supply>(
-                            device,
                             emitted,
                             lists[row],
                             (&stocked, place),
-                            FieldSpan::of::<supply::rank>(),
-                            self.supply_bits,
                             FieldSpan::of::<supply::owner>(),
                         )
                     })
                     .collect::<Vec<_>>();
-                let levels =
-                    self.resolved(rows[place].clone().skip(1).map(|row| lists[row].1).sum());
+                let levels = self.resolved(rows[place].clone().skip(1).map(|row| lists[row]).sum());
                 let sellers = supplies
                     .iter()
                     .zip(&places)
@@ -891,7 +1143,19 @@ impl<'a> Ladder<'a> {
                         let rows = queue.rows.as_ref()?;
                         Some((
                             class,
-                            Self::sellers(device, rows, &levels, (&orders, place)),
+                            Self::sellers(rows, &levels, |slot, order| {
+                                let laying = Laying {
+                                    rows: &rows.store,
+                                    held: &held[row + 1 + class],
+                                    strip: &orders,
+                                    place,
+                                    slot,
+                                };
+                                let keying = laying.keying(device, &areas, order);
+                                let start = laying.start(device) + keying.order().start();
+                                laid.borrow_mut().push(keying);
+                                start
+                            }),
                         ))
                     })
                     .collect();
@@ -906,6 +1170,7 @@ impl<'a> Ladder<'a> {
                 }
             })
             .collect();
+        Keying::sort_all(device, &laid.into_inner());
         (
             fairs,
             Goods {
@@ -965,20 +1230,11 @@ impl<'a> Ladder<'a> {
     }
 
     fn sellers(
-        device: &Device,
         rows: &Placed,
         levels: &[Level],
-        strip: (&Strip, usize),
+        arrange: impl Fn(usize, PlaceOrder) -> usize,
     ) -> Sellers {
-        let (strip, place) = strip;
         let count = rows.store.capacity;
-        let words = KeyGroups::words(device, count);
-        let arrange = |slot: usize, order: PlaceOrder| {
-            let first = slot * words;
-            let groups =
-                KeyGroups::over(device, word_slice(&strip.part(place), first, words), count);
-            strip.start(place) + first + order.sort(device, &rows.store, groups)
-        };
         Sellers {
             first: rows.first,
             count,
@@ -998,18 +1254,35 @@ impl<'a> Ladder<'a> {
     }
 }
 
-impl PlaceOrder {
-    fn sort(self, device: &Device, rows: &StreamStore, groups: KeyGroups) -> usize {
-        Ordering::within(
-            device,
-            &Counts::full(device, rows),
-            rows,
-            (self.key, self.bits),
-            &self.areas.unwrap_or_else(|| device.empty(1)),
-            groups,
-        )
-        .order
-        .start()
+struct Laying<'a> {
+    rows: &'a StreamStore,
+    held: &'a Counts,
+    strip: &'a Strip,
+    place: usize,
+    slot: usize,
+}
+
+impl Laying<'_> {
+    fn first(&self, device: &Device) -> usize {
+        self.slot * KeyGroups::words(device, self.rows.capacity)
+    }
+
+    fn start(&self, device: &Device) -> usize {
+        self.strip.start(self.place) + self.first(device)
+    }
+
+    fn keying(&self, device: &Device, areas: &CubeTensor, order: PlaceOrder) -> Keying {
+        let count = self.rows.capacity;
+        let words = KeyGroups::words(device, count);
+        let part = self.strip.part(self.place);
+        Keying {
+            counts: self.held.clone(),
+            stream: self.rows.clone(),
+            areas: order.areas.unwrap_or_else(|| areas.clone()),
+            key: order.key,
+            key_bits: order.bits,
+            groups: KeyGroups::over(device, word_slice(&part, self.first(device), words), count),
+        }
     }
 }
 

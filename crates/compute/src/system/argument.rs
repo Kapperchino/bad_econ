@@ -1,7 +1,20 @@
-use cubecl::prelude::*;
+use crate::storage::tiles::{Words, WordsExpand};
+use cubecl::{
+    ir::{
+        AddressSpace,
+        dialect::{
+            general::{BufferLenOp, ReadScalarOp},
+            vector::CompositeConstructOp,
+        },
+        prelude::{OneResultInterface, Op, Operation, Typed, Value, visit_all_ops_of_type},
+        types::PointerType,
+    },
+    prelude::*,
+};
 use std::{
     any::{Any, type_name},
     cell::{Ref, RefCell, RefMut},
+    collections::HashSet,
     fmt,
     hash::{Hash, Hasher},
     sync::Arc,
@@ -22,8 +35,85 @@ impl ArgumentKey {
     }
 }
 
+struct Redirected {
+    read: Value,
+    word: Value,
+}
+
+pub(super) struct Frame {
+    table: WordsExpand,
+    row: NativeExpand<u32>,
+    redirected: RefCell<Vec<Redirected>>,
+}
+
+#[cube]
+fn frame_row(first: u32, part: u32, #[comptime] stride: u32) -> u32 {
+    first + part * stride
+}
+
+#[cube]
+fn frame_word(table: &Words, row: u32, #[comptime] word: u32) -> u32 {
+    table.get(row + word)
+}
+
+impl Frame {
+    pub fn new(
+        scope: &Scope,
+        table: WordsExpand,
+        first: NativeExpand<u32>,
+        part: NativeExpand<u32>,
+        stride: u32,
+    ) -> Self {
+        Self {
+            row: frame_row::expand(scope, first, part, stride),
+            table,
+            redirected: RefCell::default(),
+        }
+    }
+
+    pub fn settle(&self, scope: &Scope) {
+        self.redirected
+            .borrow_mut()
+            .drain(..)
+            .for_each(|Redirected { read, word }| read.replace_all_uses_with(scope.ctx(), &word));
+    }
+
+    fn word(&self, scope: &Scope, word: usize) -> NativeExpand<u32> {
+        frame_word::expand(scope, &self.table, self.row, word as u32)
+    }
+
+    fn index(&self, scope: &Scope, word: usize) -> Value {
+        usize::__expand_cast_from(scope, self.word(scope, word)).read_value(scope)
+    }
+
+    fn laid_out(&self, scope: &Scope, shape: FrameShape) -> FrameRow {
+        FrameRow {
+            scalars: (0..shape.scalars)
+                .map(|scalar| self.word(scope, shape.start + scalar).read_value(scope))
+                .collect(),
+            windows: (0..shape.buffers)
+                .map(|buffer| shape.start + shape.scalars + 2 * buffer)
+                .map(|word| Window {
+                    offset: self.index(scope, word),
+                    length: self.index(scope, word + 1),
+                })
+                .collect(),
+        }
+    }
+}
+
+struct Window {
+    offset: Value,
+    length: Value,
+}
+
+struct FrameRow {
+    scalars: Vec<Value>,
+    windows: Vec<Window>,
+}
+
 trait ErasedArgument: fmt::Debug + Send + Sync {
-    fn expand(&self, builder: &mut KernelBuilder) -> Box<dyn Any>;
+    fn expand(&self, builder: &mut KernelBuilder, frame: Option<&Frame>) -> Box<dyn Any>;
     fn matches(&self, other: &dyn ErasedArgument) -> bool;
     fn digest(&self, state: &mut dyn Hasher);
     fn value(&self) -> &dyn Any;
@@ -40,7 +130,7 @@ impl<P: LaunchArg> fmt::Debug for Registered<P> {
 }
 
 impl<P: LaunchArg> ErasedArgument for Registered<P> {
-    fn expand(&self, builder: &mut KernelBuilder) -> Box<dyn Any> {
+    fn expand(&self, builder: &mut KernelBuilder, _frame: Option<&Frame>) -> Box<dyn Any> {
         Box::new(RefCell::new(P::expand(&self.argument, builder)))
     }
 
@@ -57,6 +147,157 @@ impl<P: LaunchArg> ErasedArgument for Registered<P> {
 
     fn value(&self) -> &dyn Any {
         &self.argument
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct FrameShape {
+    pub start: usize,
+    pub scalars: usize,
+    pub buffers: usize,
+}
+
+impl FrameShape {
+    pub fn end(self) -> usize {
+        self.start + self.scalars + 2 * self.buffers
+    }
+}
+
+#[derive(Debug)]
+struct Framed {
+    argument: Arc<dyn ErasedArgument>,
+    shape: FrameShape,
+}
+
+fn operations<T: Op>(scope: &Scope) -> Vec<T> {
+    let mut found = Vec::new();
+    visit_all_ops_of_type::<T, Vec<T>>(
+        scope.ctx(),
+        &mut found,
+        scope.state().entry_func.get_operation(),
+        |_, found, operation| found.push(operation),
+    );
+    found
+}
+
+struct Reads {
+    scalars: Vec<ReadScalarOp>,
+    lengths: Vec<BufferLenOp>,
+    slices: Vec<CompositeConstructOp>,
+}
+
+fn fresh<T: Op>(all: Vec<T>, known: &[T]) -> Vec<T> {
+    let known = known.iter().map(Op::get_operation).collect::<HashSet<_>>();
+    all.into_iter()
+        .filter(|operation| !known.contains(&operation.get_operation()))
+        .collect()
+}
+
+impl Reads {
+    fn of(scope: &Scope) -> Self {
+        Self {
+            scalars: operations(scope),
+            lengths: operations(scope),
+            slices: operations(scope),
+        }
+    }
+
+    fn since(self, known: &Self) -> Self {
+        Self {
+            scalars: fresh(self.scalars, &known.scalars),
+            lengths: fresh(self.lengths, &known.lengths),
+            slices: fresh(self.slices, &known.slices),
+        }
+    }
+}
+
+fn buffer_position(scope: &Scope, value: Value) -> Option<usize> {
+    match value
+        .get_type(scope.ctx())
+        .deref(scope.ctx())
+        .downcast_ref::<PointerType>()
+    {
+        Some(PointerType {
+            address_space: AddressSpace::Global(position),
+            ..
+        }) => Some(*position),
+        _ => None,
+    }
+}
+
+impl Framed {
+    fn redirect(&self, scope: &Scope, reads: Reads, row: &FrameRow, frame: &Frame) {
+        let ctx = scope.ctx();
+        let native = u32::__expand_as_type(scope);
+        let Reads {
+            mut scalars,
+            mut lengths,
+            slices,
+        } = reads;
+        assert_eq!(
+            [scalars.len(), lengths.len()],
+            [self.shape.scalars, self.shape.buffers],
+            "an instanced launch reads only u32 scalars and plain buffers"
+        );
+        scalars.sort_by_key(|scalar| scalar.id(ctx).0);
+        scalars.iter().zip(&row.scalars).for_each(|(scalar, word)| {
+            let read = scalar.get_result(ctx);
+            assert!(
+                read.get_type(ctx) == native,
+                "an instanced launch reads only u32 scalars"
+            );
+            frame
+                .redirected
+                .borrow_mut()
+                .push(Redirected { read, word: *word });
+        });
+        lengths.sort_by_key(|length| length.buffer_idx(ctx).0);
+        let first = lengths.first().map_or(0, |length| length.buffer_idx(ctx).0);
+        lengths
+            .iter()
+            .zip(&row.windows)
+            .for_each(|(length, window)| {
+                length
+                    .get_result(ctx)
+                    .replace_all_uses_with(ctx, &window.length);
+            });
+        slices.iter().for_each(|slice| {
+            let operation = slice.get_operation();
+            let pointer = operation.deref(ctx).get_operand(0);
+            let window = buffer_position(scope, pointer)
+                .and_then(|position| position.checked_sub(first))
+                .and_then(|buffer| row.windows.get(buffer));
+            window.iter().for_each(|window| {
+                Operation::replace_operand(operation, ctx, 1, window.offset);
+            });
+        });
+    }
+}
+
+impl ErasedArgument for Framed {
+    fn expand(&self, builder: &mut KernelBuilder, frame: Option<&Frame>) -> Box<dyn Any> {
+        let frame = frame.expect("an instanced argument needs a frame");
+        let row = frame.laid_out(&builder.scope, self.shape);
+        let known = Reads::of(&builder.scope);
+        let expanded = self.argument.expand(builder, None);
+        let reads = Reads::of(&builder.scope).since(&known);
+        self.redirect(&builder.scope, reads, &row, frame);
+        expanded
+    }
+
+    fn matches(&self, other: &dyn ErasedArgument) -> bool {
+        other.value().downcast_ref::<Self>().is_some_and(|other| {
+            self.shape == other.shape && self.argument.matches(other.argument.as_ref())
+        })
+    }
+
+    fn digest(&self, mut state: &mut dyn Hasher) {
+        self.shape.hash(&mut state);
+        self.argument.digest(state);
+    }
+
+    fn value(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -100,6 +341,41 @@ pub(super) struct CompiledArgument {
     argument: Arc<dyn ErasedArgument>,
 }
 
+impl CompiledArgument {
+    pub fn bound(
+        &self,
+        register: impl FnOnce(&mut KernelLauncher) + Send + Sync + 'static,
+    ) -> BoundArgument {
+        BoundArgument {
+            key: self.key.clone(),
+            register: {
+                let argument = self.argument.clone();
+                Box::new(move |launcher| {
+                    register(launcher);
+                    argument
+                })
+            },
+        }
+    }
+
+    pub fn framed(
+        &self,
+        shape: FrameShape,
+        register: impl FnOnce(&mut KernelLauncher) + Send + Sync + 'static,
+    ) -> BoundArgument {
+        BoundArgument {
+            key: self.key.clone(),
+            register: {
+                let argument = self.argument.clone();
+                Box::new(move |launcher| {
+                    register(launcher);
+                    Arc::new(Framed { argument, shape })
+                })
+            },
+        }
+    }
+}
+
 impl PartialEq for CompiledArgument {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key && self.argument.matches(other.argument.as_ref())
@@ -125,13 +401,17 @@ pub struct Arguments {
 }
 
 impl Arguments {
-    pub(super) fn expand(compiled: &[CompiledArgument], builder: &mut KernelBuilder) -> Self {
+    pub(super) fn expand(
+        compiled: &[CompiledArgument],
+        builder: &mut KernelBuilder,
+        frame: Option<&Frame>,
+    ) -> Self {
         Self {
             values: compiled
                 .iter()
                 .map(|compiled| ExpandedArgument {
                     key: compiled.key.clone(),
-                    value: compiled.argument.expand(builder),
+                    value: compiled.argument.expand(builder, frame),
                 })
                 .collect(),
         }

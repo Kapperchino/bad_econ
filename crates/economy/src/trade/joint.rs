@@ -3,7 +3,9 @@ use crate::{
     configuration::{Configuration, HomeProduction},
     market::{
         alarms::Alarms,
-        assignment::{Assignment, Buyers, Homes, Introduced, JointMarkets, SellerRows},
+        assignment::{
+            Assignment, Buyers, Homes, Introduced, JointMarkets, SellerRows, Shortfall, Unmet,
+        },
         manifest::Carried,
         producer_bids::{self, BidMarket, SellerDirectory},
         purses::{Budgeted, Budgeting, BuyerRows, Purses},
@@ -263,26 +265,22 @@ impl Party {
         assignments: &[Assignment],
     ) -> Result<()> {
         let host = markets.world.hosted()?;
-        let unmet = self
+        let shortfalls = self
             .markets
             .iter()
             .zip(assignments.iter().zip(&stalls.closing))
             .enumerate()
             .filter(|(_, (market, _))| !self.returns(**market))
-            .map(|(stand, (&market, (assignment, parameters)))| {
-                let alarm = stalls.alarms.of(stand);
-                let purses = Assignment::purses_left(&host, std::slice::from_ref(assignment));
-                let unmet = assignment.unmet(&host, parameters, &purses, &alarm);
-                if let Market::Household = market {
-                    assignment.note_food_access(&host, &unmet);
-                }
-                (market, unmet)
+            .map(|(stand, (_, (assignment, parameters)))| Shortfall {
+                assignment,
+                parameters,
+                alarm: stalls.alarms.of(stand),
             })
             .collect::<Vec<_>>();
-        unmet.iter().try_for_each(|(market, unmet)| {
-            unmet.report(&host, &markets.runtime.market.work.feedback);
-            record_orders(markets, *market)
-        })
+        if !shortfalls.is_empty() {
+            Unmet::of(&host, &shortfalls).report(&host, &markets.runtime.market.work.feedback);
+        }
+        Ok(())
     }
 
     fn settle(
@@ -303,15 +301,21 @@ impl Party {
                 (Buyers::Firms, NetworkActivity::Active) => Assignment::carried(&host, &assigned)?,
                 _ => Vec::new(),
             };
-            assigned.iter().zip(&self.markets).try_for_each(
-                |((assignment, parameters), &market)| {
-                    assignment
-                        .book()
-                        .iter()
-                        .for_each(|book| assignment.post(&host, parameters, book));
-                    record_orders(markets.shared(), market)
-                },
-            )?;
+            assigned
+                .iter()
+                .zip(&self.markets)
+                .take(1)
+                .filter(|((assignment, _), _)| assignment.book().is_none())
+                .try_for_each(|(_, &market)| record_orders(markets.shared(), market))?;
+            let feedback = &markets.runtime.market.work.feedback;
+            assigned
+                .iter()
+                .filter_map(|(assignment, parameters)| {
+                    Some((assignment, parameters, assignment.book()?))
+                })
+                .for_each(|(assignment, parameters, book)| {
+                    assignment.post(&host, parameters, book, feedback);
+                });
             (strangers, carried)
         };
         let parts = assignments
@@ -384,6 +388,7 @@ impl Party {
             &stalls.purses,
             &bids,
             markets.runtime.modes.network_activity,
+            &markets.runtime.market.work.feedback,
             |bid| record_orders(markets.shared(), self.markets[bid.market]),
         )?;
         bids.iter()

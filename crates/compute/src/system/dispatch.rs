@@ -43,6 +43,10 @@ impl<S: System> SystemBody for Dispatched<S> {
         self.expand_at(scope, arguments, Spread::Thread(place));
     }
 
+    fn label(&self) -> &'static str {
+        SystemSpec::shared(&self.system).name
+    }
+
     fn expand_whole(&self, scope: &Scope, arguments: &Arguments, space: &PartitioningExpand) {
         self.expand_at(scope, arguments, Spread::Whole(space));
     }

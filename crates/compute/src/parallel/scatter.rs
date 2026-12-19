@@ -8,9 +8,9 @@ use super::{
 };
 use crate::{
     Device,
-    storage::tiles::Words,
+    storage::{strip::Strip, tiles::Words},
     system,
-    system::{AsBufferArg, Config, Members, Program, Supply},
+    system::{AsBufferArg, Chain, Config, Instance, Members},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -85,6 +85,12 @@ impl ScatterLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScatterSize {
+    pub items: usize,
+    pub keys: usize,
+}
+
 pub struct ScatterGroups {
     pub buffer: CubeTensor,
     items: usize,
@@ -106,10 +112,30 @@ impl ScatterGroups {
     }
 
     pub fn new(device: &Device, items: usize, keys: usize) -> Self {
+        Self::over(
+            device.empty(Self::words(items, keys)),
+            ScatterSize { items, keys },
+        )
+    }
+
+    pub fn strip(device: &Device, sizes: impl IntoIterator<Item = ScatterSize>) -> Vec<Self> {
+        let sizes = sizes.into_iter().collect::<Vec<_>>();
+        let strip = Strip::new(
+            device,
+            sizes.iter().map(|size| Self::words(size.items, size.keys)),
+        );
+        sizes
+            .into_iter()
+            .zip(strip.parts())
+            .map(|(size, buffer)| Self::over(buffer, size))
+            .collect()
+    }
+
+    fn over(buffer: CubeTensor, size: ScatterSize) -> Self {
         Self {
-            buffer: device.empty(Self::words(items, keys)),
-            items: items.max(1),
-            keys: keys.max(1),
+            buffer,
+            items: size.items.max(1),
+            keys: size.keys.max(1),
         }
     }
 
@@ -120,34 +146,46 @@ impl ScatterGroups {
     }
 
     pub fn sums(&self, device: &Device) -> CubeTensor {
-        let sums = device.empty(2 * self.keys);
-        let tiles = Self::tiles(self.items);
-        let buckets = Self::buckets(self.keys);
-        Program::over(device, 1)
-            .crews(sort_scatter_tiles, |_| tiles)
-            .crews(combine_scatter_buckets, |_| buckets)
-            .build()
-            .run(
-                device,
-                &[
-                    Supply::of::<ScatterInput>(|| ScatterInputLaunch {
-                        words: self.buffer.buffer_arg(),
-                        items: self.items as u32,
-                        tiles: tiles as u32,
-                        buckets: buckets as u32,
-                        mode: ScanMode::new(device),
-                    }),
-                    Supply::of::<CombineInput>(|| CombineInputLaunch {
-                        words: self.buffer.buffer_arg(),
-                        sums: sums.buffer_arg(),
-                        items: self.items as u32,
-                        tiles: tiles as u32,
-                        keys: self.keys as u32,
-                        mode: ScanMode::new(device),
-                    }),
-                ],
+        Self::sums_of(device, std::slice::from_ref(self)).remove(0)
+    }
+
+    pub fn sums_of(device: &Device, groups: &[Self]) -> Vec<CubeTensor> {
+        Self::summed(device, groups).parts()
+    }
+
+    pub fn summed(device: &Device, groups: &[Self]) -> Strip {
+        let sums = Strip::new(device, groups.iter().map(|groups| 2 * groups.keys));
+        Chain::on(device)
+            .crews(sort_scatter_tiles)
+            .crews(combine_scatter_buckets)
+            .launch(
+                groups
+                    .iter()
+                    .zip(sums.parts())
+                    .map(|(groups, sums)| groups.summing(device, &sums)),
             );
         sums
+    }
+
+    fn summing(&self, device: &Device, sums: &CubeTensor) -> Instance {
+        let tiles = Self::tiles(self.items);
+        let buckets = Self::buckets(self.keys);
+        Instance::counting([tiles, buckets])
+            .with::<ScatterInput>(ScatterInputLaunch {
+                words: self.buffer.buffer_arg(),
+                items: self.items as u32,
+                tiles: tiles as u32,
+                buckets: buckets as u32,
+                mode: ScanMode::new(device),
+            })
+            .with::<CombineInput>(CombineInputLaunch {
+                words: self.buffer.buffer_arg(),
+                sums: sums.buffer_arg(),
+                items: self.items as u32,
+                tiles: tiles as u32,
+                keys: self.keys as u32,
+                mode: ScanMode::new(device),
+            })
     }
 }
 
@@ -518,47 +556,84 @@ mod tests {
     use super::*;
     use anyhow::Result;
 
+    const SIZES: [ScatterSize; 6] = [
+        ScatterSize { items: 1, keys: 1 },
+        ScatterSize { items: 33, keys: 5 },
+        ScatterSize {
+            items: 1500,
+            keys: 40,
+        },
+        ScatterSize {
+            items: 5000,
+            keys: 3,
+        },
+        ScatterSize {
+            items: 70_000,
+            keys: 900,
+        },
+        ScatterSize {
+            items: 9000,
+            keys: 5000,
+        },
+    ];
+
+    struct Tallied {
+        words: Vec<u32>,
+        sums: Vec<u32>,
+    }
+
+    impl Tallied {
+        fn of(size: ScatterSize) -> Self {
+            let ScatterSize { items, keys } = size;
+            let start = Self {
+                words: vec![0; ScatterGroups::words(items, keys)],
+                sums: vec![0; 2 * keys],
+            };
+            (0..items).fold(start, |mut tallied, item| {
+                let key = (item as u64 * 2_654_435_761 % keys as u64) as usize;
+                let first = (item as u64 * 40_503 % 1_000 + 1) as u32;
+                let second = (item as u64 * 69_069 % 977) as u32;
+                let present = item * 7919 % 5 != 0;
+                let counted = u32::from(present);
+                tallied.words[item] = counted * (key as u32 + 1);
+                tallied.words[items + item] = first;
+                tallied.words[2 * items + item] = second;
+                tallied.sums[2 * key] += counted * first;
+                tallied.sums[2 * key + 1] += counted * second;
+                tallied
+            })
+        }
+    }
+
     #[test]
     fn scatter_groups_sum_each_key_on_gpu() -> Result<()> {
         let device = crate::testing::device(64)?;
-        for (items, keys) in [
-            (1usize, 1usize),
-            (33, 5),
-            (1500, 40),
-            (5000, 3),
-            (70_000, 900),
-            (9000, 5000),
-        ] {
-            let rows = (0..items)
-                .map(|item| {
-                    let key = (item as u64 * 2_654_435_761) % keys as u64;
-                    let first = (item as u64 * 40_503) % 1_000 + 1;
-                    let second = (item as u64 * 69_069) % 977;
-                    (
-                        (item * 7919 % 5 != 0).then_some(key as usize),
-                        [first as u32, second as u32],
-                    )
-                })
-                .collect::<Vec<_>>();
-            let mut words = vec![0u32; ScatterGroups::words(items, keys)];
-            let mut expected = vec![0u32; 2 * keys];
-            for (item, (key, [first, second])) in rows.into_iter().enumerate() {
-                words[item] = key.map_or(0, |key| key as u32 + 1);
-                words[items + item] = first;
-                words[2 * items + item] = second;
-                if let Some(key) = key {
-                    expected[2 * key] += first;
-                    expected[2 * key + 1] += second;
-                }
-            }
-            let groups = ScatterGroups::new(&device, items, keys);
-            device.write(&groups.buffer, &words);
+        SIZES.iter().try_for_each(|&size| {
+            let tallied = Tallied::of(size);
+            let groups = ScatterGroups::new(&device, size.items, size.keys);
+            device.write(&groups.buffer, &tallied.words);
             assert_eq!(
                 device.read(&groups.sums(&device))?,
-                expected,
-                "items {items}, keys {keys}"
+                tallied.sums,
+                "{size:?}"
             );
-        }
-        Ok(())
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn scatter_strips_sum_together_what_each_sums_alone_on_gpu() -> Result<()> {
+        let device = crate::testing::device(64)?;
+        let groups = ScatterGroups::strip(&device, SIZES);
+        let tallied = SIZES.map(Tallied::of);
+        groups
+            .iter()
+            .zip(&tallied)
+            .for_each(|(groups, tallied)| device.write(&groups.buffer, &tallied.words));
+        let sums = ScatterGroups::sums_of(&device, &groups);
+        sums.iter().zip(&tallied).try_for_each(|(sums, tallied)| {
+            assert_eq!(device.read(sums)?, tallied.sums);
+            Ok(())
+        })
     }
 }
