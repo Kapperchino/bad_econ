@@ -8,12 +8,12 @@ use crate::{
     pipeline::{Allocating, KeyWidth, Pipeline},
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
     record, relation,
-    schedule::{Cadence, ConflictRule, HostStage, StageAccess, tiled},
+    schedule::{Cadence, ConflictRule, HostStage, Schedule, StageAccess, tiled},
     stream::{Emit, FieldSpan, Granted, Records},
     system,
-    system::{Clock, Config, Constant, Draw, Purpose, Res, ResMut, Resource, Transient},
+    system::{Clock, Config, Constant, Draw, Purpose, Res, ResMut, Resource, System, Transient},
     table,
-    table::{Link, Ref, Unique},
+    table::{ColumnMarker, Link, Ref, TableName, Unique},
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -21,7 +21,10 @@ use bad_econ_compute::{
         tiles::Words,
         words::{lt, ticks, times, zero},
     },
-    system::{AsBufferArg, Members, SystemSet, Tiling},
+    system::{
+        AccessScope, AsBufferArg, Members, RowId, SystemParam, Tiling, Unit, View, touch_read,
+        touch_write,
+    },
     testing::device,
 };
 use cubecl::prelude::*;
@@ -1462,52 +1465,100 @@ fn records_post_the_exact_lowest_and_highest_amount_to_their_row_on_gpu() -> Res
     Ok(())
 }
 
-#[test]
-fn systems_register_themselves_under_their_module() {
-    let names = |module: &str| {
-        SystemSet::within(module)
-            .specs()
-            .map(|spec| spec.name)
-            .collect::<std::collections::BTreeSet<_>>()
-    };
-    let here = names(module_path!());
-    assert!(here.contains("bake") && here.contains("call_out"));
-    assert!(names("bad_econ_core").is_superset(&here));
-    assert!(names("bad_econ_core::world::test").is_empty());
+#[derive(CubeType)]
+struct Shelves {
+    words: Words,
+}
+
+impl SystemParam for Shelves {
+    const TABLES: &'static [&'static str] = &[Firm::NAME];
+    const VIEW: View = View::Raw;
+
+    fn fetch(unit: &Unit<'_>) -> ShelvesExpand {
+        ShelvesExpand {
+            words: unit.arguments.read::<Words>(Firm::NAME).clone_unchecked(),
+        }
+    }
+}
+
+#[system(over = Firm)]
+fn glance(shelves: Shelves, id: RowId) {
+    comptime!(touch_read(firm::stock::ID));
+    shelves.words.get(id.row);
+}
+
+#[system(over = Firm)]
+fn peer(shelves: Shelves, id: RowId) {
+    shelves.words.get(id.row);
+}
+
+#[system(over = Firm)]
+fn restock(mut shelves: Shelves, id: RowId) {
+    comptime!(touch_write(firm::stock::ID));
+    shelves.words.set(id.row, 7u32);
+}
+
+#[system(over = Firm)]
+fn pilfer(shelves: Shelves, id: RowId) {
+    comptime!(touch_write(firm::stock::ID));
+    shelves.words.get(id.row);
 }
 
 #[test]
-fn a_host_stage_takes_its_access_from_the_systems_it_launches_on_gpu() {
-    let beside_bake = |launches: SystemSet| {
+fn raw_views_set_the_access_of_systems_that_list_none() -> Result<()> {
+    assert_eq!(glance.spec().scope, AccessScope::Reads);
+    assert_eq!(restock.spec().scope, AccessScope::Everything);
+    assert_eq!(bake.spec().scope, AccessScope::Listed);
+    let ordered = |build: fn(&mut Schedule)| {
         scheduled(|world| {
-            world.schedule().stage("bake", bake).stage(
-                "host",
-                HostStage::launching(launches.clone(), |_: &mut World| Ok(())),
+            build(
+                world
+                    .schedule()
+                    .resolve_conflicts(ConflictRule::Registration),
             );
         })
+        .map(|world| groups(&world))
     };
-    let refused = refusal(beside_bake(SystemSet::of(bake)));
-    assert!(
-        refused.starts_with("bake and host both write Firm::"),
-        "{refused}"
+    assert_eq!(
+        ordered(|schedule| {
+            schedule.stage("glance", glance).stage("peer", peer);
+        })?,
+        [vec!["glance", "peer"]]
     );
-    assert!(beside_bake(SystemSet::default()).is_ok());
+    assert_eq!(
+        ordered(|schedule| {
+            schedule.stage("glance", glance).stage("restock", restock);
+        })?,
+        [["glance"], ["restock"]]
+    );
+    assert_eq!(
+        ordered(|schedule| {
+            schedule.stage("restock", restock).stage("eat", eat);
+        })?,
+        [["restock"], ["eat"]]
+    );
+    Ok(())
 }
 
 #[test]
-#[cfg(debug_assertions)]
-#[should_panic(expected = "the stage sneak launches bake without declaring it")]
-fn a_host_stage_may_not_launch_what_it_never_declared_on_gpu() {
-    let mut world = scheduled(|world| {
-        world.schedule().stage(
-            "sneak",
-            HostStage::launching(SystemSet::of(eat), |world: &mut World| {
-                world.launch(&[world.instance(bake)]);
-                Ok(())
-            }),
-        );
-    })
-    .expect("world");
-    world.open().expect("open");
-    world.advance().expect("day");
+fn only_a_mutable_raw_view_writes_on_gpu() -> Result<()> {
+    let day = |build: fn(&mut Schedule)| -> Result<u64> {
+        let mut world = scheduled(|world| build(world.schedule()))?;
+        world.open()?;
+        world.advance()?;
+        Ok(world.download::<Firm, FirmMirror>()?.stock(0))
+    };
+    assert!(
+        day(|schedule| {
+            schedule.stage("glance", glance);
+        })
+        .is_ok()
+    );
+    assert!(
+        day(|schedule| {
+            schedule.stage("pilfer", pilfer);
+        })
+        .is_err()
+    );
+    Ok(())
 }

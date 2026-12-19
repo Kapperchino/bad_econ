@@ -357,7 +357,7 @@ mod tests {
         let output = device.empty(stride * ProbeRecord::WORDS);
         let index_buffer = device.tensor(&indices);
         let record_buffer = device.tensor(&records);
-        dispatch::<_, ViewInput>(&device, view_probe, Tiling::over(stride, 64), || {
+        dispatch(&device, view_probe, Tiling::over(stride, 64), {
             ViewInputLaunch {
                 columns: column_buffer.buffer_arg(),
                 indices: index_buffer.buffer_arg(),

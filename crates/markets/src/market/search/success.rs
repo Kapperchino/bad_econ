@@ -8,13 +8,13 @@ pub fn assemble_successes(
     count: usize,
     actors: u32,
 ) {
-    host.dispatch::<_, AssemblyInput>(
+    host.dispatch(
         pack_successes,
         Tiling::whole(
             orders::search_blocks(count) * orders::COMPACTION_BLOCK as usize,
             orders::COMPACTION_BLOCK,
         ),
-        || AssemblyInputLaunch {
+        AssemblyInputLaunch {
             successes: successes.buffer_arg(),
             count: count as u32,
             actors,

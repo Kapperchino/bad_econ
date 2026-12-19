@@ -27,7 +27,6 @@ use bad_econ_world::{
     field::LedgerField,
     host::{Books, EconomyHost},
     state::*,
-    tables::actor,
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -319,31 +318,6 @@ struct CohortPartials {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::background_deaths,
-    Actor::cartage_minutes,
-    Actor::children,
-    Actor::cohort_births,
-    Actor::cohort_cold_exposure,
-    Actor::cohort_famine_exposure,
-    Actor::cold_deaths,
-    Actor::employed,
-    Actor::enterprise_status,
-    Actor::famine_deaths,
-    Actor::home_minutes,
-    Actor::hours,
-    Actor::household_budget,
-    Actor::inventory,
-    Actor::investment_firm,
-    Actor::land_plots,
-    Actor::living_members,
-    Actor::medical_minutes,
-    Actor::medical_officers,
-    Actor::occupational_deaths,
-    Actor::older_adults,
-    Actor::violent_deaths,
-    Actor::young_adults
-))]
 fn count_cohorts(books: Books, mut input: Config<CohortPartials>, members: Members) {
     let row = members.item;
     let actors = books.config.actors;
@@ -435,21 +409,25 @@ pub(super) fn totals(
     let lanes = PartialLanes::new(device);
     let partials = lanes.partials(device, rows);
     let totals = device.empty(partials * CohortTotals::WORDS);
-    host.dispatch::<_, CohortPartials>(
+    host.dispatch(
         count_cohorts,
         Tiling::whole(rows, device.workgroup()),
-        || CohortPartialsLaunch {
+        CohortPartialsLaunch {
             partials: totals.buffer_arg(),
             parameters: parameters.launch(),
             lanes,
         },
     );
     let sums = device.empty(CohortTotals::WORDS);
-    host.dispatch::<_, CohortSumInput>(sum_cohorts, one_crew(), || CohortSumInputLaunch {
-        partials: totals.buffer_arg(),
-        rows: partials as u32,
-        totals: sums.buffer_arg(),
-    });
+    host.dispatch(
+        sum_cohorts,
+        one_crew(),
+        CohortSumInputLaunch {
+            partials: totals.buffer_arg(),
+            rows: partials as u32,
+            totals: sums.buffer_arg(),
+        },
+    );
     Ok(sums)
 }
 

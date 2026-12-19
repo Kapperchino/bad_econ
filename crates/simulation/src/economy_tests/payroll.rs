@@ -2,10 +2,7 @@ use bad_econ_compute::{system, system::Config};
 use bad_econ_economy::prelude::*;
 use bad_econ_economy::settlement::batch::payroll::*;
 use bad_econ_economy::settlement::batch::*;
-use bad_econ_world::{
-    host::{Books, Control},
-    tables::actor,
-};
+use bad_econ_world::host::{Books, Control};
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -18,16 +15,6 @@ pub(crate) mod tests {
     use bad_econ_domain::{Experiment, Market, Scenario};
 
     #[system(threads)]
-    #[access(writes(
-        Actor::cash,
-        Actor::charge_treasury,
-        Actor::due,
-        Actor::employer,
-        Actor::escrow,
-        Actor::gross_income,
-        Actor::payroll_reserve,
-        Actor::tax_treasury
-    ))]
     fn pay_in_turn(
         mut books: Books,
         mut control: Control,
@@ -35,7 +22,7 @@ pub(crate) mod tests {
         members: Members,
     ) {
         let mut input = input.value;
-        input.parameters.refresh(&mut books.config);
+        let books = books.timed_by(&mut input.parameters);
         if members.item == 0 {
             let mut economy = EconomyView::of(&books);
             let count = input.parameters.count;
@@ -174,20 +161,19 @@ pub(crate) mod tests {
                     Market::Payroll,
                     count,
                 )?;
-                expected.world.hosted()?.dispatch::<_, SettlementInput>(
-                    pay_in_turn,
-                    Tiling::whole(1, workgroup),
-                    || {
+                expected
+                    .world
+                    .hosted()?
+                    .dispatch(pay_in_turn, Tiling::whole(1, workgroup), {
                         SettlementInputLaunch::for_market(
                             &expected.subsystems.economy.market,
                             &parameters,
                         )
-                    },
-                );
-                actual.world.hosted()?.dispatch::<_, SettlementInput>(
+                    });
+                actual.world.hosted()?.dispatch(
                     settle_payroll_orders,
                     Tiling::whole(workgroup as usize, workgroup),
-                    || {
+                    {
                         SettlementInputLaunch::for_market(
                             &actual.subsystems.economy.market,
                             &parameters,

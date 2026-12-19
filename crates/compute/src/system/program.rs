@@ -1,6 +1,6 @@
 use super::{
-    BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Sharing, Stage, StageInput, System,
-    SystemHandle,
+    AccessScope, BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Sharing, Stage,
+    StageInput, System, SystemHandle,
 };
 use crate::{
     Device,
@@ -301,7 +301,8 @@ impl Linked {
             .resources
             .iter()
             .any(|resource| resource.source.is_none() && resource.sharing == Sharing::Write);
-        match holds || !spec.writes.is_empty() || !spec.emits.is_empty() {
+        let writes = spec.scope == AccessScope::Everything || !spec.writes.is_empty();
+        match holds || writes || !spec.emits.is_empty() {
             true => Footing::World,
             false => Footing::OwnBuffers,
         }
@@ -888,7 +889,7 @@ mod tests {
         let count = 333usize;
         let expected = (0..count as u32).map(nearest).collect::<Vec<_>>();
         let alone = Ledger::new(&device, &[count]);
-        dispatch::<_, LedgerInput>(&device, choose_alone, Tiling::items(count), || {
+        dispatch(&device, choose_alone, Tiling::items(count), {
             alone.launch()
         });
         for counts in [vec![12], vec![count]] {
@@ -904,7 +905,7 @@ mod tests {
             );
         }
         let fitted = Ledger::new(&device, &[count]);
-        dispatch::<_, LedgerInput>(&device, choose_fitted, Tiling::items(count), || {
+        dispatch(&device, choose_fitted, Tiling::items(count), {
             fitted.launch()
         });
         assert_eq!(device.read(&alone.nearest)?[..count], expected);

@@ -3,7 +3,6 @@ use crate::{
     fault::{Faults, FaultsLaunch},
     filter::ActiveSet,
     index::IndexStore,
-    schedule::Admission,
     stream::{Counts, StreamStore, Words},
     system::{
         ClockInput, ClockInputLaunch, ConfigId, Extent, FilterTouch, LaneMode, Lanes,
@@ -15,7 +14,7 @@ use bad_econ_compute::{
     Device,
     capabilities::SIMDGROUP_WIDTH,
     memo::Memo,
-    system::{AsBufferArg, BoundArgument, Cast, ProgramHost, Stage, Tiling},
+    system::{AccessScope, AsBufferArg, BoundArgument, Cast, ProgramHost, Stage, Tiling},
 };
 use std::{any::TypeId, collections::BTreeSet, sync::Arc};
 
@@ -66,6 +65,22 @@ impl World {
         SystemInstance::new(system, &self.extents, self.lane_mode(lanes), streams)
     }
 
+    pub(super) fn written(&self, casts: &[Cast]) -> BTreeSet<ColumnId> {
+        casts
+            .iter()
+            .flat_map(|cast| match cast.spec.scope {
+                AccessScope::Everything => self.stored_with(&cast.spec.tables),
+                AccessScope::Listed | AccessScope::Reads => BTreeSet::new(),
+            })
+            .chain(
+                casts
+                    .iter()
+                    .flat_map(|cast| &cast.spec.writes)
+                    .map(|touch| touch.column),
+            )
+            .collect()
+    }
+
     fn plan(&self, casts: &[Cast]) -> LaunchPlan {
         let columns = casts
             .iter()
@@ -96,11 +111,7 @@ impl World {
                     (name, layout)
                 })
                 .collect(),
-            written: casts
-                .iter()
-                .flat_map(|cast| &cast.spec.writes)
-                .map(|touch| touch.column)
-                .collect(),
+            written: self.written(casts),
         }
     }
 
@@ -246,9 +257,6 @@ impl World {
     }
 
     fn admitted(&self, casts: &[Cast]) -> Arc<LaunchPlan> {
-        if cfg!(debug_assertions) {
-            Admission::check(casts);
-        }
         let kinds = casts.iter().map(|cast| cast.kind).collect();
         self.plans.get(kinds, || self.plan(casts))
     }

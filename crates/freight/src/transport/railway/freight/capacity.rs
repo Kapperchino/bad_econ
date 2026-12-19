@@ -6,13 +6,9 @@ use super::owners::ShareTotal;
 use super::*;
 use crate::railway::freight::owners::accrue_demand;
 use bad_econ_core::{system, system::Config};
-use bad_econ_world::{
-    host::{Books, Control},
-    tables::actor,
-};
+use bad_econ_world::host::{Books, Control};
 
 #[system(threads)]
-#[access(reads(Actor::cash))]
 pub(super) fn snapshot_freight_budgets(
     books: Books,
     control: Control,
@@ -26,7 +22,6 @@ pub(super) fn snapshot_freight_budgets(
 }
 
 #[system(threads)]
-#[access(reads(Actor::cash, Actor::inventory, Actor::rail_ledger))]
 pub(super) fn open_freight_bookings(
     books: Books,
     control: Control,
@@ -40,9 +35,8 @@ pub(super) fn open_freight_bookings(
 }
 
 #[system(threads)]
-#[access(reads(Actor::inventory), writes(Actor::rail_ledger))]
 pub(super) fn release_freight_capacity(
-    books: Books,
+    mut books: Books,
     control: Control,
     market: Config<FreightMarket>,
     members: Members,
@@ -67,17 +61,8 @@ pub(super) fn release_freight_capacity(
 }
 
 #[system(threads)]
-#[access(writes(
-    Actor::cash,
-    Actor::goods_used,
-    Actor::inventory,
-    Actor::outbound_freight,
-    Actor::rail_revenue,
-    Actor::sales,
-    Actor::used
-))]
 pub(super) fn settle_freight_accounts(
-    books: Books,
+    mut books: Books,
     control: Control,
     market: Config<FreightMarket>,
     members: Members,

@@ -5,7 +5,7 @@ use crate::{
         layout::WORD_BYTES,
         tiles::{Row, Words},
     },
-    system::{System, Tiling, dispatch},
+    system::{Launched, Tiling, dispatch},
 };
 use anyhow::Result;
 use bytemuck::Pod;
@@ -31,7 +31,7 @@ impl RecordInput {
     }
 }
 
-pub fn records<S: System, R: Pod, I: Pod>(
+pub fn records<S: Launched<Input = RecordInput>, R: Pod, I: Pod>(
     device: &Device,
     system: S,
     records: &[I],
@@ -41,11 +41,11 @@ pub fn records<S: System, R: Pod, I: Pod>(
     let result_words = size_of::<R>() / WORD_BYTES;
     let input = device.record_tensor(records);
     let output = device.empty(count.max(1) * result_words);
-    dispatch::<_, RecordInput>(
+    dispatch(
         device,
         system,
         Tiling::over(count, device.workgroup()),
-        || RecordInputLaunch {
+        RecordInputLaunch {
             records: input.buffer_arg(),
             output: output.buffer_arg(),
             count: count as u32,

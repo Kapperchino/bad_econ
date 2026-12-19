@@ -227,11 +227,16 @@ impl KeyGroups {
 
     fn sort_by_crew(&self, device: &Device, key_bits: u32) -> GroupedOrder {
         let passes = Self::crew_passes(key_bits);
-        dispatch::<_, CrewSortInput>(device, sort_by_crew, one_crew(), || CrewSortInputLaunch {
-            buffer: self.buffer.buffer_arg(),
-            items: self.items as u32,
-            passes,
-        });
+        dispatch(
+            device,
+            sort_by_crew,
+            one_crew(),
+            CrewSortInputLaunch {
+                buffer: self.buffer.buffer_arg(),
+                items: self.items as u32,
+                passes,
+            },
+        );
         self.crew_order(key_bits)
     }
 
@@ -256,14 +261,14 @@ impl KeyGroups {
                 target: pass % 2,
                 mode,
             };
-            dispatch::<_, RadixInput>(device, rank_digits, tiling(), &input);
+            dispatch(device, rank_digits, tiling(), input());
             level_scan(
                 device,
                 &self.buffer,
                 4 * self.items + 1,
                 bins as usize * self.groups,
             );
-            dispatch::<_, RadixInput>(device, scatter_digits, tiling(), input);
+            dispatch(device, scatter_digits, tiling(), input());
         });
         self.order(key_bits)
     }

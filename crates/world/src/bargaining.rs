@@ -535,7 +535,7 @@ mod tests {
         let output = device.empty(cases.len() * 2);
         let config = fixture.configuration(&device)?;
         let control = ControlBuffer::new(&device);
-        dispatch::<_, IncomeProbeInput>(&device, income_probe, Tiling::items(cases.len()), || {
+        dispatch(&device, income_probe, Tiling::items(cases.len()), {
             IncomeProbeInputLaunch {
                 input: input.buffer_arg(),
                 output: output.buffer_arg(),
@@ -621,7 +621,7 @@ mod tests {
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * 2 * TICK_WORDS);
         let control = ControlBuffer::new(&device);
-        dispatch::<_, WageProbeInput>(&device, wage_probe, Tiling::items(cases.len()), || {
+        dispatch(&device, wage_probe, Tiling::items(cases.len()), {
             WageProbeInputLaunch {
                 input: input.buffer_arg(),
                 output: output.buffer_arg(),

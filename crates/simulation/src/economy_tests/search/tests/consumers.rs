@@ -80,11 +80,11 @@ fn fuel_sample_rotation_preserves_non_power_supplier_counts_and_wrapping_on_gpu(
         let count = cases.len() / 3;
         let cases_buffer = device.tensor(&cases);
         let members = device.tensor(&vec![u32::MAX; count * 2 * FUEL_ROTATION_WIDTH]);
-        dispatch::<_, FuelRotationInput>(
+        dispatch(
             &device,
             fuel_rotation_check,
             Tiling::items(count),
-            || FuelRotationInputLaunch {
+            FuelRotationInputLaunch {
                 cases: cases_buffer.buffer_arg(),
                 members: members.buffer_arg(),
             },
@@ -202,11 +202,11 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                 &simulation.world.economy.spatial,
                 &parameters,
             );
-            dispatch::<_, FirmOffersInput>(
+            dispatch(
                 &device,
                 firm_offers,
                 Tiling::items(firms.len()),
-                || FirmOffersInputLaunch {
+                FirmOffersInputLaunch {
                     state: simulation.world.economy.state.buffer_arg(),
                     actors: simulation.world.economy.actors.buffer_arg(),
                     config: simulation.world.economy.config.launch(),
@@ -321,11 +321,11 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
                     (QuoteSource::Masked, &masked),
                     (QuoteSource::Indexed, &scanned),
                 ] {
-                    dispatch::<_, SampledOffersInput>(
+                    dispatch(
                         &device,
                         sampled_offers,
                         Tiling::items(width),
-                        || SampledOffersInputLaunch {
+                        SampledOffersInputLaunch {
                             spatial: spatial.buffer_arg(),
                             results: output.buffer_arg(),
                             firms: firms as u32,

@@ -23,7 +23,7 @@ use bad_econ_compute::{
     Device,
     gpu::tensor,
     storage::{layout::WORD_BITS, tiles::Words},
-    system::{AsBufferArg, Resource, ResourceTouch, Sharing},
+    system::{AsBufferArg, Resource},
 };
 use bad_econ_domain::{
     ActorKind, ActorRows, Economy, Good, Legislation, MillModel, RetailAccount, Scenario, State,
@@ -254,13 +254,6 @@ pub struct PlanningTables {
 
 impl EconomyConfig {
     pub const BUFFERS: usize = RAIL_BUFFERS + 4;
-}
-
-pub fn market_tables(sharing: Sharing) -> ResourceTouch {
-    ResourceTouch {
-        bindings: PlanningTables::BINDINGS,
-        ..ResourceTouch::hosted(MARKET_TABLES, sharing)
-    }
 }
 
 const MARKET_TABLES: &str = "market_tables";

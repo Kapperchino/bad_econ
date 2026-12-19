@@ -1,11 +1,10 @@
-mod admission;
 mod compile;
 mod graph;
 mod scratch;
 
-pub(crate) use admission::Admission;
+pub use bad_econ_compute::system::AccessScope;
 pub use compile::{CompiledSchedule, CompiledStep};
-pub use graph::{AccessScope, ConflictRule, Edge, EdgeReason, Shared, StageAccess};
+pub use graph::{ConflictRule, Edge, EdgeReason, Shared, StageAccess};
 
 use crate::{
     pipeline::{CompiledPipeline, Pipeline},
@@ -16,13 +15,11 @@ use crate::{
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
-    system::{
-        BoundArgument, Constant, Resource, ResourceId, ResourceTouch, SystemSet, Tiling, Transient,
-    },
+    system::{BoundArgument, Constant, Resource, ResourceId, ResourceTouch, Tiling, Transient},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::LaunchArg;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cadence {
@@ -117,7 +114,6 @@ pub enum Node<C> {
     },
     Host {
         access: StageAccess,
-        launches: Arc<SystemSet>,
         run: HostRun<C>,
     },
 }
@@ -206,7 +202,6 @@ impl<C, R: Record> IntoNode<C> for Pipeline<R> {
 
 pub struct HostStage<C> {
     pub access: StageAccess,
-    pub launches: Arc<SystemSet>,
     pub run: HostRun<C>,
 }
 
@@ -217,20 +212,12 @@ impl<C> HostStage<C> {
     ) -> Self {
         Self {
             access,
-            launches: Arc::default(),
             run: Box::new(run),
         }
     }
 
-    pub fn launching(
-        systems: SystemSet,
-        run: impl Fn(&mut C) -> Result<()> + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            access: StageAccess::of(systems.specs()),
-            launches: Arc::new(systems),
-            run: Box::new(run),
-        }
+    pub fn open(run: impl Fn(&mut C) -> Result<()> + Send + Sync + 'static) -> Self {
+        Self::new(StageAccess::everything(), run)
     }
 
     pub fn touching(mut self, resources: impl IntoIterator<Item = ResourceTouch>) -> Self {
@@ -243,7 +230,6 @@ impl<C> IntoNode<C> for HostStage<C> {
     fn into_node(self) -> Node<C> {
         Node::Host {
             access: self.access,
-            launches: self.launches,
             run: self.run,
         }
     }

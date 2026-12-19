@@ -1,6 +1,7 @@
 use crate::{
     buffers::DeviceEconomy,
     configuration::{Configuration, EconomyConfig},
+    parameters::EconomyParameters,
     state::ActorTable,
     tables::{self, Actor, Firm},
 };
@@ -12,7 +13,8 @@ use bad_econ_compute::storage::{
     tiles::Words,
 };
 use bad_econ_compute::system::{
-    AsBufferArg, BoundArgument, Cast, ProgramHost, ResourceTouch, Sharing, Tiling,
+    AsBufferArg, BoundArgument, Cast, Input, Launched, ProgramHost, ResourceTouch, Sharing, Tiling,
+    View,
 };
 use bad_econ_core::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, Fault, FaultId, FaultKinds, Faults},
@@ -86,6 +88,12 @@ pub struct Books {
 
 #[cube]
 impl Books {
+    pub fn timed_by(self, parameters: &mut EconomyParameters) -> Books {
+        let mut books = self;
+        parameters.refresh(&mut books.config);
+        books
+    }
+
     pub fn firm(&self, row: u32) -> u32 {
         self.config.shape().first_firm + row
     }
@@ -93,6 +101,7 @@ impl Books {
 
 impl SystemParam for Books {
     const TABLES: &'static [&'static str] = &[Actor::NAME];
+    const VIEW: View = View::Raw;
 
     fn resources() -> Vec<ResourceTouch> {
         vec![
@@ -210,21 +219,14 @@ impl<'a> ControlHost<'a> {
         }
     }
 
-    pub fn dispatch<S: System, C: LaunchArg>(
-        &self,
-        system: S,
-        tiling: Tiling,
-        input: impl FnOnce() -> C::RuntimeArg,
-    ) where
-        C::RuntimeArg: 'static,
-    {
+    pub fn dispatch<S: Launched>(&self, system: S, tiling: Tiling, input: Input<S>) {
         self.core.launch_with(
             &[self.core.instance(system)],
             &StreamSet::none(&self.core),
             tiling,
             vec![
                 BoundArgument::new::<Box<[u32]>>(CONTROL, self.control.buffer_arg()),
-                ConfigId::argument::<C>(input()),
+                ConfigId::argument::<S::Input>(input),
             ],
         );
     }
@@ -315,22 +317,8 @@ impl EconomyHost<'_> {
         self.launch_tiled(system, tiling, None);
     }
 
-    pub fn supply<S: System, C: LaunchArg>(&self, system: S, tiling: Tiling, input: C::RuntimeArg)
-    where
-        C::RuntimeArg: 'static,
-    {
-        self.dispatch::<S, C>(system, tiling, || input);
-    }
-
-    pub fn dispatch<S: System, C: LaunchArg>(
-        &self,
-        system: S,
-        tiling: Tiling,
-        input: impl FnOnce() -> C::RuntimeArg,
-    ) where
-        C::RuntimeArg: 'static,
-    {
-        self.launch_tiled(system, tiling, Some(ConfigId::argument::<C>(input())));
+    pub fn dispatch<S: Launched>(&self, system: S, tiling: Tiling, input: Input<S>) {
+        self.launch_tiled(system, tiling, Some(ConfigId::argument::<S::Input>(input)));
     }
 
     fn launch_tiled<S: System>(&self, system: S, tiling: Tiling, config: Option<BoundArgument>) {

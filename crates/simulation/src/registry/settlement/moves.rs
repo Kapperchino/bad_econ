@@ -175,11 +175,11 @@ impl IndependentMoves {
     ) {
         if let Some(accounts) = &self.accounts {
             let count = accounts.meta.num_elements() / MoveAccount::WORDS;
-            dispatch::<_, MoveInput>(
+            dispatch(
                 gpu.device,
                 post_moves,
                 Tiling::over(count, gpu.device.workgroup()),
-                || MoveInputLaunch {
+                MoveInputLaunch {
                     state: gpu.state.buffer_arg(),
                     actors: gpu.actors.buffer_arg(),
                     requests: requests.buffer_arg(),

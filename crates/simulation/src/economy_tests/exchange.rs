@@ -173,11 +173,11 @@ pub(crate) mod tests {
         for reading in [Reading::Alone, Reading::Together] {
             let simulation =
                 Simulation::from_state(scenario.clone(), opening.clone(), device.clone())?;
-            dispatch::<_, SettlePortfolioInput>(
+            dispatch(
                 &device,
                 settle_portfolio,
                 Tiling::items(1),
-                || SettlePortfolioInputLaunch {
+                SettlePortfolioInputLaunch {
                     config: simulation.world.economy.config.launch(),
                     tables: simulation.world.economy.config.commercial_tables(),
                     parameters: EconomyParameters {
@@ -390,7 +390,7 @@ pub(crate) mod tests {
     fn desk_units(simulation: &Simulation, broker: usize) -> anyhow::Result<u32> {
         let device = &simulation.world.device;
         let units = device.empty(1);
-        dispatch::<_, DeskUnitsInput>(device, measure_desk_units, Tiling::whole(1, 1), || {
+        dispatch(device, measure_desk_units, Tiling::whole(1, 1), {
             DeskUnitsInputLaunch {
                 config: simulation.world.economy.config.launch(),
                 tables: simulation.world.economy.config.commercial_tables(),
@@ -463,7 +463,7 @@ pub(crate) mod tests {
     {
         let device = bad_econ_compute::testing::device(64)?;
         let minutes = device.empty(3);
-        dispatch::<_, DeskWorkloadsInput>(&device, desk_workloads, Tiling::whole(1, 1), || {
+        dispatch(&device, desk_workloads, Tiling::whole(1, 1), {
             DeskWorkloadsInputLaunch {
                 minutes: minutes.buffer_arg(),
             }

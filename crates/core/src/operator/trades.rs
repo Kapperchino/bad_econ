@@ -175,7 +175,7 @@ impl TradeBook {
     fn gathered(device: &Device, counts: &Counts, parts: &[&Booked], all: usize) -> StreamStore {
         let gathered = StreamStore::new::<Trade>(device, "gathered", all, GATHERED);
         parts.iter().fold(0, |first, part| {
-            dispatch::<_, GatherInput>(device, gather_trades, Tiling::items(part.count), || {
+            dispatch(device, gather_trades, Tiling::items(part.count), {
                 GatherInputLaunch {
                     source: RecordsLaunch::of(&part.rows),
                     target: RecordsLaunch::of(&gathered),

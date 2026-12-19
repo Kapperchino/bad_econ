@@ -180,11 +180,11 @@ impl Keying {
     }
 
     fn sort_groups(&self, device: &Device) {
-        dispatch::<_, KeyInput>(
+        dispatch(
             device,
             fill_keys,
             Tiling::items(self.groups.items()),
-            || KeyInputLaunch {
+            KeyInputLaunch {
                 source: self.source(),
                 keys: self.groups.keys.buffer_arg(),
             },

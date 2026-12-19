@@ -11,7 +11,6 @@ use bad_econ_world::{
     host::{Books, Control, EconomyHost},
     legislation::wage_floor,
     policy::MAXIMUM_WAGE,
-    tables::actor,
 };
 use burn_wgpu::CubeTensor;
 
@@ -48,18 +47,6 @@ impl ReturnSheet {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::cash,
-    Actor::fatigue,
-    Actor::gross_income,
-    Actor::hours,
-    Actor::living_members,
-    Actor::medical_officers,
-    Actor::opening_gross_income,
-    Actor::operating_reserve,
-    Actor::public_claims,
-    Actor::public_funds
-))]
 fn survey_parish(
     books: Books,
     mut control: Control,
@@ -124,9 +111,13 @@ impl Census {
         let device = host.device();
         let rows = host.config().actors as usize;
         let entries = device.empty(rows * RETURNS * TICK_WORDS);
-        host.dispatch::<_, ReturnSheet>(survey_parish, Tiling::items(rows), || ReturnSheetLaunch {
-            entries: entries.buffer_arg(),
-        });
+        host.dispatch(
+            survey_parish,
+            Tiling::items(rows),
+            ReturnSheetLaunch {
+                entries: entries.buffer_arg(),
+            },
+        );
         sum_tick_columns(device, &entries, [rows, RETURNS], host.control())
     }
 

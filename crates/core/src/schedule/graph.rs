@@ -1,15 +1,14 @@
-use super::{StageDeclaration, admission::Admission};
+use super::StageDeclaration;
 use crate::{
     policy::PolicyPlan,
     system::{SystemSpec, Touch},
     table::{ColumnId, TableSchema},
 };
 use anyhow::{Result, anyhow};
-use bad_econ_compute::system::{Overlap, Reach, ResourceId, ResourceTouch, Sharing, SystemSet};
+use bad_econ_compute::system::{AccessScope, Overlap, Reach, ResourceId, ResourceTouch, Sharing};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    sync::Arc,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,13 +24,6 @@ impl fmt::Display for Shared {
             Self::Resource(resource) => resource.fmt(formatter),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AccessScope {
-    #[default]
-    Listed,
-    Everything,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -92,7 +84,9 @@ impl StageAccess {
         let mut reads = BTreeMap::new();
         let mut writes = BTreeMap::new();
         let mut resources = Vec::new();
+        let mut scope = AccessScope::default();
         systems.into_iter().for_each(|spec| {
+            scope = scope.max(spec.scope);
             spec.observed()
                 .iter()
                 .for_each(|touch| widen(&mut reads, touch));
@@ -110,6 +104,7 @@ impl StageAccess {
         Self {
             reads: listed(reads),
             writes: listed(writes),
+            scope,
             ..Self::default()
         }
         .touching(resources)
@@ -123,16 +118,6 @@ impl StageAccess {
             }
         });
         self
-    }
-
-    pub(super) fn admission(&self, stage: &'static str, systems: &Arc<SystemSet>) -> Admission {
-        match self.scope {
-            AccessScope::Everything => Admission::Open,
-            AccessScope::Listed => Admission::Listed {
-                stage,
-                systems: systems.clone(),
-            },
-        }
     }
 
     pub fn reads(&self, column: ColumnId) -> impl Iterator<Item = Touch> {
@@ -177,6 +162,21 @@ impl StageAccess {
     fn commuted(&self) -> BTreeSet<Shared> {
         self.sharing(|sharing| sharing == Sharing::Commute)
             .collect()
+    }
+
+    fn alters_unlisted(&self, other: &Self) -> bool {
+        match (self.scope, other.scope) {
+            (AccessScope::Everything, _) => true,
+            (_, AccessScope::Reads) => !self.writes.is_empty(),
+            (_, AccessScope::Listed | AccessScope::Everything) => false,
+        }
+    }
+
+    pub fn overlaps_unlisted(&self, other: &Self) -> Overlap {
+        match self.alters_unlisted(other) || other.alters_unlisted(self) {
+            true => Overlap::Exclusive,
+            false => Overlap::Compatible,
+        }
     }
 
     pub fn contends(&self, other: &Self) -> Overlap {
@@ -373,9 +373,10 @@ impl<'a, C> Graph<'a, C> {
             .next()
             .copied();
         let edge = |from, to, reason| Edge { from, to, reason };
-        let barrier = [first.scope, second.scope].contains(&AccessScope::Everything);
         match (rule, both, forward, backward) {
-            _ if barrier => Ok(vec![edge(left, right, EdgeReason::Barrier)]),
+            _ if first.overlaps_unlisted(second) == Overlap::Exclusive => {
+                Ok(vec![edge(left, right, EdgeReason::Barrier)])
+            }
             (ConflictRule::Registration, both, forward, backward) => Ok(both
                 .or(forward)
                 .or(backward)

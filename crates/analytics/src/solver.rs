@@ -48,7 +48,7 @@ impl IterationBuffers {
         floats::matmul(device, &operator.data, &self.current, &self.next)?;
         let count = self.next.meta.num_elements() / BOUNDS;
         if count > 0 {
-            dispatch::<_, IterationInput>(device, update_iteration, items(device, count), || {
+            dispatch(device, update_iteration, items(device, count), {
                 IterationInputLaunch {
                     values: IntervalsLaunch::of(&self.next, count),
                     rhs: IntervalsLaunch::of(&rhs.data, count),

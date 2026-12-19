@@ -504,7 +504,7 @@ mod tests {
         parallel::crew::{Chunk, Tally, one_crew},
         storage::tiles::Words,
         system,
-        system::{Config, Group, Members, RowId, Tiling, dispatch},
+        system::{Config, Group, Launched, Members, RowId, Tiling, dispatch},
         testing::device,
     };
     use anyhow::Result;
@@ -681,13 +681,20 @@ mod tests {
         }
     }
 
-    fn compare<S: System>(system: S, holding: Holding, launches: u64) -> Result<()> {
+    fn compare<S: Launched<Input = LotInput>>(
+        system: S,
+        holding: Holding,
+        launches: u64,
+    ) -> Result<()> {
         let device = device(64)?;
         let looped = Market::new(&device, &LOTS, holding);
         (0..LOTS.len()).for_each(|lot| {
-            dispatch::<_, LotInput>(&device, system.clone(), Tiling::items(LOTS[lot]), || {
-                looped.instance(lot)
-            });
+            dispatch(
+                &device,
+                system.clone(),
+                Tiling::items(LOTS[lot]),
+                looped.instance(lot),
+            );
         });
         let instanced = Market::new(&device, &LOTS, holding);
         device.meter.start(Metering::Launches);
@@ -707,10 +714,10 @@ mod tests {
         let device = device(64)?;
         let looped = Market::new(&device, lots, Holding::Shared);
         (0..lots.len()).for_each(|lot| {
-            dispatch::<_, LotInput>(&device, price_lot, Tiling::items(lots[lot]), || {
+            dispatch(&device, price_lot, Tiling::items(lots[lot]), {
                 looped.instance(lot)
             });
-            dispatch::<_, TotalInput>(&device, total_lot, one_crew(), || looped.total(lot));
+            dispatch(&device, total_lot, one_crew(), looped.total(lot));
         });
         let chained = Market::new(&device, lots, Holding::Shared);
         device.meter.start(Metering::Launches);

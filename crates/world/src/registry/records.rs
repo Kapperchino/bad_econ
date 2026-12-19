@@ -94,11 +94,11 @@ impl RecordBuffers<'_> {
             actors.div_ceil(device.workgroup() as usize),
         );
         let _birth_words = births.meta.num_elements();
-        dispatch::<_, RecordCompactionInput>(
+        dispatch(
             device,
             compact_records,
             Tiling::over(actors, device.workgroup()),
-            || RecordCompactionInputLaunch {
+            RecordCompactionInputLaunch {
                 requests: requests.buffer_arg(),
                 births: births.buffer_arg(),
                 scratch: scratch.buffer_arg(),
@@ -134,11 +134,11 @@ pub fn upload_requests(device: &Device, records: &[PendingRecord], actors: usize
     let input = device.tensor(bytemuck::cast_slice(records));
     let requests = device.empty(actors);
     device.clear(&requests);
-    dispatch::<_, RequestInput>(
+    dispatch(
         device,
         expand_requests,
         Tiling::over(records.len(), device.workgroup()),
-        || RequestInputLaunch {
+        RequestInputLaunch {
             records: input.buffer_arg(),
             requests: requests.buffer_arg(),
             count: records.len() as u32,
@@ -302,11 +302,11 @@ mod tests {
                 let births = device.tensor(&births);
                 let scratch = device.tensor(&vec![u32::MAX; count * 2 + 256]);
                 let output = device.tensor(&vec![u32::MAX; RecordBuffers::record_words(count)]);
-                dispatch::<_, RequestsInput>(
+                dispatch(
                     &device,
                     pending_counting,
                     Tiling::over(count, workgroup),
-                    || RequestsInputLaunch {
+                    RequestsInputLaunch {
                         requests: requests.buffer_arg(),
                         records: RecordCountBuffersLaunch {
                             births: births.buffer_arg(),

@@ -9,7 +9,3 @@ pub use modes::{
 };
 pub use shipment::Shipment;
 pub use transports::Transports;
-
-pub fn systems() -> bad_econ_compute::system::SystemSet {
-    bad_econ_freight::systems().joined(bad_econ_cartage::systems())
-}

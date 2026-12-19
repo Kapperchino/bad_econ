@@ -131,11 +131,11 @@ impl Scatter {
                 quantity: self.value,
             },
         );
-        dispatch::<_, ScatterInput>(
+        dispatch(
             device,
             scatter_amounts,
             Tiling::items(posted.stream.capacity),
-            || ScatterInputLaunch {
+            ScatterInputLaunch {
                 segments: segments.launch(),
                 table: table.buffer.buffer_arg(),
                 faults: FaultsLaunch::bound(posted.faults.buffer_arg(), posted.kinds.clone()),

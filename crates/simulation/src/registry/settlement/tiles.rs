@@ -52,22 +52,32 @@ impl GatheredTiles {
             elements: elements as u32,
             halves: halves as u32,
         };
-        dispatch::<_, FlagInput>(device, flag_tiles, tiling(), || FlagInputLaunch {
-            state: state.buffer_arg(),
-            indices: indices.buffer_arg(),
-            flags: flags.buffer_arg(),
-            selection: selection(),
-            scan: ScanMode::new(device),
-        });
+        dispatch(
+            device,
+            flag_tiles,
+            tiling(),
+            FlagInputLaunch {
+                state: state.buffer_arg(),
+                indices: indices.buffer_arg(),
+                flags: flags.buffer_arg(),
+                selection: selection(),
+                scan: ScanMode::new(device),
+            },
+        );
         parallel::scan(device, &flags, 0, halves);
-        dispatch::<_, GatherInput>(device, gather_tiles, tiling(), || GatherInputLaunch {
-            state: state.buffer_arg(),
-            indices: indices.buffer_arg(),
-            flags: flags.buffer_arg(),
-            packed: packed.buffer_arg(),
-            written: written.buffer_arg(),
-            selection: selection(),
-        });
+        dispatch(
+            device,
+            gather_tiles,
+            tiling(),
+            GatherInputLaunch {
+                state: state.buffer_arg(),
+                indices: indices.buffer_arg(),
+                flags: flags.buffer_arg(),
+                packed: packed.buffer_arg(),
+                written: written.buffer_arg(),
+                selection: selection(),
+            },
+        );
         let count = device.read(&written)?[0] as usize;
         let words = device.read_range(&packed, 0, count * RECORD)?;
         let mut records = Vec::new();
@@ -137,11 +147,11 @@ impl TileChanges {
         shape: LedgerShape,
     ) {
         if let Some(records) = &self.records {
-            dispatch::<_, ScatterInput>(
+            dispatch(
                 device,
                 scatter_tiles,
                 Tiling::over(self.tiles * WIDTH, WIDTH as u32),
-                || ScatterInputLaunch {
+                ScatterInputLaunch {
                     packed: records.buffer_arg(),
                     state: state.buffer_arg(),
                     indices: selection.indices.buffer_arg(),

@@ -134,30 +134,40 @@ impl Operator<SupportRequest> for ProRata {
         let count_word = Counts::count_word(requests.slot) as u32;
         let needs = device.empty(prefix_words(device, capacity));
         let tiling = || Tiling::items(capacity);
-        dispatch::<_, NeedInput>(device, list_needs, tiling(), || NeedInputLaunch {
-            requests: requests.records().buffer_arg(),
-            counts: launch.counts.words.buffer_arg(),
-            needs: needs.buffer_arg(),
-            count_word,
-            capacity: capacity as u32,
-        });
+        dispatch(
+            device,
+            list_needs,
+            tiling(),
+            NeedInputLaunch {
+                requests: requests.records().buffer_arg(),
+                counts: launch.counts.words.buffer_arg(),
+                needs: needs.buffer_arg(),
+                count_word,
+                capacity: capacity as u32,
+            },
+        );
         tick_prefix(device, &needs, capacity);
         let held = launch.world.table(Treasury::NAME);
-        dispatch::<_, ShareInput>(device, share_treasury, tiling(), || ShareInputLaunch {
-            requests: requests.records().buffer_arg(),
-            counts: launch.counts.words.buffer_arg(),
-            needs: needs.buffer_arg(),
-            treasury: held.buffer.buffer_arg(),
-            flags: launch.output.flags().buffer_arg(),
-            grants: launch.output.records().buffer_arg(),
-            faults: FaultsLaunch::bound(
-                launch.world.faults.buffer_arg(),
-                launch.world.fault_kinds.clone(),
-            ),
-            count_word,
-            capacity: capacity as u32,
-            balance: held.base as u32,
-        });
+        dispatch(
+            device,
+            share_treasury,
+            tiling(),
+            ShareInputLaunch {
+                requests: requests.records().buffer_arg(),
+                counts: launch.counts.words.buffer_arg(),
+                needs: needs.buffer_arg(),
+                treasury: held.buffer.buffer_arg(),
+                flags: launch.output.flags().buffer_arg(),
+                grants: launch.output.records().buffer_arg(),
+                faults: FaultsLaunch::bound(
+                    launch.world.faults.buffer_arg(),
+                    launch.world.fault_kinds.clone(),
+                ),
+                count_word,
+                capacity: capacity as u32,
+                balance: held.base as u32,
+            },
+        );
         Ok(())
     }
 }

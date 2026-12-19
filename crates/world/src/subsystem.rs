@@ -1,17 +1,11 @@
-use super::{
-    configuration::market_tables,
-    host::{control, economy_config},
-    recovery::CopyDirection,
-    world::World,
-};
+use super::{recovery::CopyDirection, world::World};
 use anyhow::Result;
-use bad_econ_compute::system::{ResourceTouch, Sharing, SystemSet};
+
 use bad_econ_core::{
     schedule::{Context, HostStage, StageHandle},
     world::TableStore,
 };
 use bad_econ_domain::{Phase, PhaseEvidence, State};
-use std::any::type_name;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Trace {
@@ -77,36 +71,19 @@ pub trait Hosts<R>: Hosted {
     fn turn(&mut self) -> Turn<'_, R>;
 }
 
-pub fn evidence() -> ResourceTouch {
-    ResourceTouch::hosted("evidence", Sharing::Write)
-}
-
-fn runtime<R>() -> ResourceTouch {
-    ResourceTouch::hosted(type_name::<R>(), Sharing::Write)
-}
-
 pub fn hosted_stage<C: Hosts<R>, R: 'static>(
-    launches: SystemSet,
     run: impl Fn(&World, &mut R) -> Result<()> + Send + Sync + 'static,
 ) -> HostStage<C> {
-    HostStage::launching(launches, move |context: &mut C| {
+    HostStage::open(move |context: &mut C| {
         let turn = context.turn();
         run(turn.world, turn.runtime)
     })
-    .touching([runtime::<R>()])
 }
 
 pub fn recorded_stage<C: Hosts<R>, R: 'static>(
-    launches: SystemSet,
     run: impl Fn(Turn<'_, R>) -> Result<()> + Send + Sync + 'static,
 ) -> HostStage<C> {
-    HostStage::launching(launches, move |context: &mut C| run(context.turn())).touching([
-        runtime::<R>(),
-        evidence(),
-        economy_config(Sharing::Write),
-        market_tables(Sharing::Write),
-        control(Sharing::Write),
-    ])
+    HostStage::open(move |context: &mut C| run(context.turn()))
 }
 
 pub trait Subsystem {

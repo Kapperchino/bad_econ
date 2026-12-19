@@ -7,8 +7,7 @@ use crate::{
     },
     parameters::{EconomyParameters, MarketClock},
     settlement::batch::{
-        SettlementInput, SettlementInputLaunch, labor::settle_labor_orders,
-        payroll::settle_payroll_orders,
+        SettlementInputLaunch, labor::settle_labor_orders, payroll::settle_payroll_orders,
     },
 };
 use bad_econ_compute::system::Tiling;
@@ -92,12 +91,8 @@ impl OrderSettlement {
             || SettlementInputLaunch::for_market(&markets.runtime.market, &self.round.parameters);
         match batch {
             MarketBatch::Bargained => self.launch_stage(markets, EconomyStage::GroupExecute),
-            MarketBatch::Payroll => {
-                host.dispatch::<_, SettlementInput>(settle_payroll_orders, shape, &input)
-            }
-            MarketBatch::Labor => {
-                host.dispatch::<_, SettlementInput>(settle_labor_orders, shape, input)
-            }
+            MarketBatch::Payroll => host.dispatch(settle_payroll_orders, shape, input()),
+            MarketBatch::Labor => host.dispatch(settle_labor_orders, shape, input()),
         }
     }
 

@@ -14,10 +14,7 @@ use bad_econ_core::{
     system,
     system::Config,
 };
-use bad_econ_world::{
-    host::{Books, EconomyHost},
-    tables::{actor, firm},
-};
+use bad_econ_world::host::{Books, EconomyHost};
 use burn_wgpu::CubeTensor;
 
 const WHOLE: u32 = 1_000_000;
@@ -252,7 +249,7 @@ impl Purses {
             }
             estimated.launch([estimating(stand, quotes)]);
         });
-        host.dispatch::<_, ShareInput>(share_purses, Tiling::items(buyers.count), || {
+        host.dispatch(share_purses, Tiling::items(buyers.count), {
             ShareInputLaunch {
                 estimates: EstimatesLaunch {
                     words: estimates.buffer_arg(),
@@ -345,10 +342,10 @@ fn price_source(config: &Configuration, market: MarketFlag) -> QuoteSource {
 pub fn index_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &EconomyParameters) {
     let device = host.device();
     let firms = BuyerRows::firms(host.config()).count;
-    host.dispatch::<_, PriceInput>(
+    host.dispatch(
         index_luxury_prices,
         Tiling::items(firms.div_ceil(QUOTE_BLOCK as usize) * device.workgroup() as usize),
-        || PriceInputLaunch {
+        PriceInputLaunch {
             tables: host.config().tables(),
             spatial: spatial.buffer_arg(),
             parameters: parameters.launch(),
@@ -357,10 +354,10 @@ pub fn index_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &E
 }
 
 pub fn mask_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &EconomyParameters) {
-    host.dispatch::<_, PriceInput>(
+    host.dispatch(
         mask_shop_prices,
         Tiling::items(BuyerRows::firms(host.config()).count),
-        || PriceInputLaunch {
+        PriceInputLaunch {
             tables: host.config().tables(),
             spatial: spatial.buffer_arg(),
             parameters: parameters.launch(),
@@ -376,32 +373,8 @@ struct PriceInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::food_need,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
-fn index_luxury_prices(mut books: Books, mut input: Config<PriceInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn index_luxury_prices(books: Books, mut input: Config<PriceInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.parameters);
     quotes::index_offer_prices(
         &input.value.tables,
         &EconomyView::of(&books),
@@ -435,82 +408,8 @@ struct CostInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::opening_minutes,
-    Actor::premises_rent,
-    Actor::storage_space,
-    Actor::installed_tools,
-    Actor::plant_method,
-    Actor::pending_capacity,
-    Actor::reserved_plots,
-    Actor::active_method,
-    Actor::baking_remainder,
-    Actor::basic_labor_minutes,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::cartage_payable,
-    Actor::cash,
-    Actor::construction_remaining,
-    Actor::requested_work,
-    Actor::crop_work,
-    Actor::demand,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::farm_hectares,
-    Actor::first_input,
-    Actor::first_input_cost,
-    Actor::food_need,
-    Actor::food_price,
-    Actor::goods_transit,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::grain_sales,
-    Actor::heating_need,
-    Actor::hours,
-    Actor::household_budget,
-    Actor::housing_available,
-    Actor::income_forecast,
-    Actor::first_input_ticks,
-    Actor::second_input_ticks,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::land_plots,
-    Actor::landlord,
-    Actor::living_members,
-    Actor::maintenance_days,
-    Actor::maintenance_work,
-    Actor::mill_steam_access,
-    Actor::nutrition_need,
-    Actor::occupied_plots,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::plan,
-    Actor::price,
-    Actor::project_status,
-    Actor::purchased,
-    Actor::rail_built,
-    Actor::rail_ledger,
-    Actor::rent_arrears,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Firm::retail_earmarked,
-    Actor::retail_margin,
-    Actor::retail_open,
-    Firm::retail_position,
-    Firm::retail_quote,
-    Firm::retail_rival,
-    Actor::sales,
-    Actor::second_input,
-    Actor::second_input_cost,
-    Actor::slots,
-    Actor::stock_coverage,
-    Actor::wage,
-    Actor::workers_per_plot
-))]
-fn estimate_costs(mut books: Books, mut input: Config<CostInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn estimate_costs(books: Books, mut input: Config<CostInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.parameters);
     let row = members.item;
     if row < input.value.estimates.buyers {
         let buyer = input.value.first_buyer + row;

@@ -126,11 +126,11 @@ impl ColumnTotals {
         })
         .collect::<Vec<_>>();
         let words = device.empty(levels.iter().sum::<usize>() * channels * TICK_WORDS);
-        dispatch::<_, ColumnSumInput>(
+        dispatch(
             device,
             sum_column,
             Tiling::whole(channels * blocks * width, width as u32),
-            || ColumnSumInputLaunch {
+            ColumnSumInputLaunch {
                 table: table.buffer.buffer_arg(),
                 partial: words.buffer_arg(),
                 faults: faults(),
@@ -144,11 +144,11 @@ impl ColumnTotals {
         );
         let start = levels.iter().skip(1).fold(0, |source, &groups| {
             let target = source + blocks * channels * TICK_WORDS;
-            dispatch::<_, PartialSumInput>(
+            dispatch(
                 device,
                 sum_partials,
                 Tiling::whole(channels * groups * width, width as u32),
-                || PartialSumInputLaunch {
+                PartialSumInputLaunch {
                     partial: words.buffer_arg(),
                     faults: faults(),
                     source: source as u32,

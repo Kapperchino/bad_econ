@@ -195,7 +195,7 @@ mod tests {
         let device = crate::testing::device(64)?;
         let padded = device.tensor(&[GUARD; 4 * EXTENT]);
         let target = word_slice(&padded, EXTENT, EXTENT);
-        dispatch::<_, OverhangInput>(&device, overhanging_writes, Tiling::items(EXTENT), || {
+        dispatch(&device, overhanging_writes, Tiling::items(EXTENT), {
             OverhangInputLaunch {
                 target: target.buffer_arg(),
             }

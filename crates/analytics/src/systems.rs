@@ -32,7 +32,7 @@ pub(super) fn launch_rescaling(
 ) {
     let count = values.meta.num_elements() / BOUNDS;
     if count > 0 {
-        dispatch::<_, RescaleInput>(device, rescale_vector, items(device, count), || {
+        dispatch(device, rescale_vector, items(device, count), {
             RescaleInputLaunch {
                 values: IntervalsLaunch::of(values, count),
                 overflow: control.overflow(count),
@@ -81,7 +81,7 @@ pub(super) fn launch_addition(
 ) {
     let count = output.meta.num_elements() / BOUNDS;
     if count > 0 {
-        dispatch::<_, AdditionInput>(device, add_vectors, items(device, count), || {
+        dispatch(device, add_vectors, items(device, count), {
             AdditionInputLaunch {
                 left: IntervalsLaunch::of(left, count),
                 right: IntervalsLaunch::of(right, count),

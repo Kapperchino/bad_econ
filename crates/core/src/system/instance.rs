@@ -8,7 +8,7 @@ use crate::{
 };
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{Arguments, Cast, MembersExpand, SystemBody, SystemHandle, discovery_session},
+    system::{Arguments, Cast, MembersExpand, SystemBody, SystemHandle},
 };
 use cubecl::{frontend::branch::if_expand, prelude::*};
 use std::{any::TypeId, sync::Arc};
@@ -24,7 +24,6 @@ struct Scheduled<S> {
     lanes: Lanes,
     lane_mode: LaneMode,
     streams: StreamBindings,
-    discovery: Option<u32>,
 }
 
 #[cube]
@@ -148,7 +147,6 @@ impl SystemInstance {
             lanes: spec.lanes,
             lane_mode,
             streams: streams.clone(),
-            discovery: discovery_session(),
         });
         Self {
             kind: TypeId::of::<S>(),

@@ -204,11 +204,11 @@ impl SnapshotCopy {
                 }
                 let _blocks = masks.nonzero.meta.num_elements();
                 let units = groups.next_multiple_of(RING_WIDTH as usize);
-                dispatch::<_, RingBlockInput>(
+                dispatch(
                     device,
                     save_ring_blocks,
                     Tiling::over(units, RING_WIDTH),
-                    || RingBlockInputLaunch {
+                    RingBlockInputLaunch {
                         source: word_slice(source, first, words).buffer_arg(),
                         target: word_slice(target, first, words).buffer_arg(),
                         previous: masks.nonzero.buffer_arg(),
@@ -256,11 +256,11 @@ impl SparseSave<'_> {
     fn launch(&self, device: &Device, workgroup: u32, units: usize, groups: usize) {
         let words = self.source.meta.num_elements();
         let _blocks = self.nonzero.meta.num_elements();
-        dispatch::<_, SnapshotInput>(
+        dispatch(
             device,
             save_changed_blocks,
             Tiling::over(units.next_multiple_of(workgroup as usize), workgroup),
-            || SnapshotInputLaunch {
+            SnapshotInputLaunch {
                 source: self.source.buffer_arg(),
                 target: self.target.buffer_arg(),
                 nonzero: self.nonzero.buffer_arg(),

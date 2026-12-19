@@ -12,10 +12,7 @@ use bad_econ_core::{
 };
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::labor::UnionStanding;
-use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::{actor, firm},
-};
+use bad_econ_world::host::{Books, Control, EconomyHost};
 
 const PAY_BITS: u32 = 20;
 const HIGHEST_PAY: u32 = (1 << PAY_BITS) - 1;
@@ -80,16 +77,20 @@ pub fn offer_jobs(
     let firms = config.actors as usize - workers;
     let each_worker = || Tiling::items(workers);
     let seekers = StreamStore::new::<Want>(device, "seekers", workers, 0);
-    host.dispatch::<_, SeekerInput>(list_seekers, each_worker(), || SeekerInputLaunch {
-        towns: config.towns.towns.buffer_arg(),
-        grid: config.towns.grid().launch(),
-        flags: seekers.flags().buffer_arg(),
-        records: seekers.records().buffer_arg(),
-        workers: workers as u32,
-        parameters: parameters.launch(),
-    });
+    host.dispatch(
+        list_seekers,
+        each_worker(),
+        SeekerInputLaunch {
+            towns: config.towns.towns.buffer_arg(),
+            grid: config.towns.grid().launch(),
+            flags: seekers.flags().buffer_arg(),
+            records: seekers.records().buffer_arg(),
+            workers: workers as u32,
+            parameters: parameters.launch(),
+        },
+    );
     let vacancies = StreamStore::new::<Supply>(device, "vacancies", firms, 0);
-    host.dispatch::<_, VacancyInput>(list_vacancies, Tiling::items(firms), || {
+    host.dispatch(list_vacancies, Tiling::items(firms), {
         VacancyInputLaunch {
             towns: config.towns.towns.buffer_arg(),
             grid: config.towns.grid().launch(),
@@ -120,14 +121,18 @@ pub fn offer_jobs(
         config.actors as usize,
     ));
     hired.iter().for_each(|book| {
-        host.dispatch::<_, JobInput>(apply_for_jobs, each_worker(), || JobInputLaunch {
-            workers: workers as u32,
-            trades: book.trades.records().buffer_arg(),
-            trade_count: book.trades.capacity as u32,
-            proposals: market.work.proposals.buffer_arg(),
-            successes: market.searches.successes.buffer_arg(),
-            parameters: parameters.launch(),
-        });
+        host.dispatch(
+            apply_for_jobs,
+            each_worker(),
+            JobInputLaunch {
+                workers: workers as u32,
+                trades: book.trades.records().buffer_arg(),
+                trade_count: book.trades.capacity as u32,
+                proposals: market.work.proposals.buffer_arg(),
+                successes: market.searches.successes.buffer_arg(),
+                parameters: parameters.launch(),
+            },
+        );
     });
     Ok(())
 }
@@ -143,56 +148,13 @@ struct SeekerInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::opening_minutes,
-    Actor::premises_rent,
-    Actor::baking_remainder,
-    Actor::basic_output_ticks,
-    Actor::business_opening_cash,
-    Actor::cash,
-    Actor::eligible_workers,
-    Actor::employed,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::equipment_condition,
-    Actor::food_need,
-    Actor::food_price,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::gross_income,
-    Actor::home_time,
-    Actor::inventory,
-    Actor::job,
-    Actor::job_days_remaining,
-    Actor::labor_minutes,
-    Actor::land_plots,
-    Actor::living_members,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::plan,
-    Actor::price,
-    Actor::rent_arrears,
-    Actor::replacement_cost,
-    Actor::retail_open,
-    Actor::safety_provision,
-    Actor::sales,
-    Actor::slots,
-    Actor::stock_coverage,
-    Actor::time,
-    Actor::union_standing,
-    Actor::wage,
-    Firm::brokerage,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Firm::retail_quote
-))]
 fn list_seekers(
-    mut books: Books,
+    books: Books,
     mut control: Control,
     mut input: Config<SeekerInput>,
     members: Members,
 ) {
-    input.value.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.value.parameters);
     let worker = members.item;
     if worker < input.value.workers {
         let economy = EconomyView::of(&books);
@@ -245,16 +207,8 @@ struct VacancyInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::dispute,
-    Actor::employer_tactic,
-    Actor::equipment_condition,
-    Actor::safety_provision,
-    Actor::slots,
-    Actor::wage
-))]
-fn list_vacancies(mut books: Books, mut input: Config<VacancyInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn list_vacancies(books: Books, mut input: Config<VacancyInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.parameters);
     let row = members.item;
     if row < input.value.firms {
         let config = &books.config;
@@ -307,49 +261,13 @@ struct JobInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::baking_remainder,
-    Actor::basic_output_ticks,
-    Actor::cash,
-    Actor::eligible_workers,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::equipment_condition,
-    Actor::food_need,
-    Actor::food_price,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::gross_income,
-    Actor::home_time,
-    Actor::inventory,
-    Actor::job,
-    Actor::labor_minutes,
-    Actor::land_plots,
-    Actor::living_members,
-    Actor::opening_minutes,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Actor::retail_open,
-    Actor::safety_provision,
-    Actor::sales,
-    Actor::slots,
-    Actor::stock_coverage,
-    Actor::time,
-    Actor::wage,
-    Firm::brokerage,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Firm::retail_quote
-))]
 fn apply_for_jobs(
-    mut books: Books,
+    books: Books,
     mut control: Control,
     mut input: Config<JobInput>,
     members: Members,
 ) {
-    input.value.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.value.parameters);
     let worker = members.item;
     if worker == 0 {
         control.words[flags::SEARCHES_WORD] = input.value.workers;

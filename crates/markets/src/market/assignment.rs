@@ -33,10 +33,7 @@ use bad_econ_domain::{
     codes::word_codes,
     enterprise::{EnterpriseModel, FoodAccess},
 };
-use bad_econ_world::{
-    host::{Books, EconomyHost},
-    tables::{actor, firm},
-};
+use bad_econ_world::host::{Books, EconomyHost};
 use burn_wgpu::CubeTensor;
 
 const LIMITLESS: u32 = u32::MAX / 2;
@@ -759,7 +756,7 @@ impl Assignment {
     }
 
     fn note_food_access(&self, host: &EconomyHost<'_>, access: &CubeTensor) {
-        host.dispatch::<_, AccessInput>(note_food_access, Tiling::items(self.jobs), || {
+        host.dispatch(note_food_access, Tiling::items(self.jobs), {
             AccessInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 access: access.buffer_arg(),
@@ -977,26 +974,8 @@ struct JointInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_labor_minutes,
-    Actor::basic_output_ticks,
-    Actor::bread_shop,
-    Actor::enterprise_model,
-    Actor::first_input,
-    Actor::goods_transit,
-    Actor::grain_quote,
-    Actor::first_input_ticks,
-    Actor::second_input_ticks,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::output_ticks,
-    Actor::price,
-    Firm::retail_quote,
-    Actor::wage
-))]
-fn list_joint_buyers(mut books: Books, mut input: Config<JointInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn list_joint_buyers(books: Books, mut input: Config<JointInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.parameters);
     let row = members.item;
     if row < input.value.capacity {
         let buyer = input.value.first_buyer + row;
@@ -1067,35 +1046,8 @@ struct ShopInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::demand,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::farm_hectares,
-    Actor::food_need,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::occupied_plots,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
-fn list_shops(mut books: Books, mut input: Config<ShopInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn list_shops(books: Books, mut input: Config<ShopInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.parameters);
     let row = members.item;
     let seller = input.value.first_seller + row;
     if row < input.value.capacity {
@@ -1175,10 +1127,10 @@ pub struct Carriage<'a> {
 
 impl Carriage<'_> {
     pub fn flag(&self, host: &EconomyHost<'_>) {
-        host.dispatch::<_, CarriageInput>(
+        host.dispatch(
             flag_carriage,
             Tiling::items(self.book.trades.capacity),
-            || CarriageInputLaunch {
+            CarriageInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 first_seller: self.first_seller as u32,
                 trades: self.book.trades.records().buffer_arg(),
@@ -1201,8 +1153,8 @@ struct CarriageInput {
 }
 
 #[system(threads)]
-fn flag_carriage(mut books: Books, mut input: Config<CarriageInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn flag_carriage(books: Books, mut input: Config<CarriageInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.parameters);
     let row = members.item;
     if row < input.value.trade_count {
         let trade = TradeRows::new(&input.value.trades, input.value.trade_count).trade(row);
@@ -1238,35 +1190,8 @@ struct DisplayInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::demand,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::farm_hectares,
-    Actor::food_need,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::occupied_plots,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
-fn arrange_displays(mut books: Books, mut input: Config<DisplayInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn arrange_displays(books: Books, mut input: Config<DisplayInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.parameters);
     let shelf = members.item;
     if shelf < input.value.shelf_counts.get(input.value.shelf_count) {
         let listing = Supply::load(&input.value.shelves, input.value.capacity, shelf);
@@ -1339,8 +1264,7 @@ struct AccessInput {
 }
 
 #[system(threads)]
-#[access(writes(Actor::food_access))]
-fn note_food_access(books: Books, input: Config<AccessInput>, members: Members) {
+fn note_food_access(mut books: Books, input: Config<AccessInput>, members: Members) {
     let row = members.item;
     if row < input.value.rows && input.value.access.get(row) > 0 {
         EconomyView::of(&books).ledger.set_number(
@@ -1364,35 +1288,8 @@ struct TurnedAwayInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::demand,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::farm_hectares,
-    Actor::food_need,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::occupied_plots,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
-fn count_turned_away(mut books: Books, mut input: Config<TurnedAwayInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn count_turned_away(books: Books, mut input: Config<TurnedAwayInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.parameters);
     let row = members.item;
     if row < input.value.trade_count {
         let slots = ScatterSlots::new(input.value.trade_count);
@@ -1613,10 +1510,10 @@ impl Unmet {
         let first = sellers().map(|(first, _)| first).min().unwrap_or(0);
         let end = sellers().map(|(_, end)| end).max().unwrap_or(0);
         let shortages = Parts::<Shortage>::new(host.device(), &self.shortages);
-        host.dispatch::<_, ReportInput>(
+        host.dispatch(
             report_unmet,
             Tiling::items((end - first) as usize),
-            || ReportInputLaunch {
+            ReportInputLaunch {
                 shortages: shortages.input(),
                 markets: self.shortages.len() as u32,
                 unmet: self.unmet.words.buffer_arg(),
@@ -1658,29 +1555,7 @@ impl ReportInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::enterprise_model,
-        Actor::grain_quote,
-        Actor::grain_sales,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::price,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Firm::retail_quote,
-        Actor::sales
-    ),
-    writes(
-        Actor::business_revenue,
-        Actor::primary_retail_unfilled,
-        Firm::prior_sales,
-        Firm::prior_unfilled,
-        Firm::retail_orders,
-        Firm::retail_sold
-    )
-)]
-fn report_unmet(books: Books, mut input: Config<ReportInput>, members: Members) {
+fn report_unmet(mut books: Books, mut input: Config<ReportInput>, members: Members) {
     let seller = input.value.first_seller + members.item;
     if seller < books.config.actors {
         let mut economy = EconomyView::of(&books);
@@ -1825,37 +1700,8 @@ impl ShelfWindow {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_labor_minutes,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::first_input,
-    Actor::food_need,
-    Actor::goods_transit,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::first_input_ticks,
-    Actor::second_input_ticks,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
-fn name_unmet(mut books: Books, mut input: Config<UnmetInput>, members: Members) {
-    input.value.window.parameters.refresh(&mut books.config);
+fn name_unmet(books: Books, mut input: Config<UnmetInput>, members: Members) {
+    let books = books.timed_by(&mut input.value.window.parameters);
     let row = members.item;
     if row < input.value.rows {
         let at = row * comptime!(TICK_WORDS as u32);

@@ -2,10 +2,7 @@ use crate::flags::SEARCHES_WORD;
 use crate::*;
 use bad_econ_compute::storage::flags::LATCH_WORD;
 use bad_econ_core::{system, system::Config};
-use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::{actor, firm},
-};
+use bad_econ_world::host::{Books, Control, EconomyHost};
 
 pub mod quotes;
 mod success;
@@ -29,12 +26,8 @@ pub struct SearchInput {
 impl SearchInputLaunch {
     pub fn launch(self, host: &EconomyHost<'_>, tiling: Tiling, stage: SearchStage) {
         match stage {
-            SearchStage::Propose => {
-                host.dispatch::<_, SearchInput>(propose_orders, tiling, || self)
-            }
-            SearchStage::Compact => {
-                host.dispatch::<_, SearchInput>(compact_matched_orders, tiling, || self)
-            }
+            SearchStage::Propose => host.dispatch(propose_orders, tiling, self),
+            SearchStage::Compact => host.dispatch(compact_matched_orders, tiling, self),
         }
     }
 }
@@ -75,53 +68,6 @@ impl MarketSearch {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::baking_remainder,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::business_opening_cash,
-    Actor::cartage_payable,
-    Actor::cash,
-    Actor::delivery_escrow,
-    Actor::due,
-    Actor::eligible_workers,
-    Actor::employed,
-    Actor::employer,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::equipment_condition,
-    Actor::food_need,
-    Actor::food_price,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::grain_sales,
-    Actor::gross_income,
-    Actor::home_time,
-    Actor::inventory,
-    Actor::job,
-    Actor::job_days_remaining,
-    Actor::labor_minutes,
-    Actor::land_plots,
-    Actor::living_members,
-    Actor::opening_minutes,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::plan,
-    Actor::price,
-    Actor::rent_arrears,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::safety_provision,
-    Actor::sales,
-    Actor::slots,
-    Actor::stock_coverage,
-    Actor::time,
-    Actor::union_standing,
-    Actor::wage
-))]
 fn propose_orders(books: Books, control: Control, input: Config<SearchInput>, members: Members) {
     let mut search = MarketSearch::open(books, control, input.value);
     let actor = members.item;

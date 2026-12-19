@@ -4,7 +4,6 @@ use super::{
     roll::{Roll, RollBook},
 };
 use crate::*;
-use bad_econ_compute::system::Sharing;
 use bad_econ_core::{
     schedule::{Gating, HostStage, Schedule},
     system,
@@ -15,10 +14,9 @@ use bad_econ_domain::{
     shifts::Trade,
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost, control, economy_config},
+    host::{Books, Control, EconomyHost},
     legislation::workday_limit,
     subsystem::{Hosted, Placed, Slot},
-    tables::actor,
 };
 
 #[cube]
@@ -90,19 +88,6 @@ struct AppointmentInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::eligible_workers,
-    Actor::employed,
-    Actor::enterprise_status,
-    Actor::gross_income,
-    Actor::hours,
-    Actor::investment_firm,
-    Actor::land_plots,
-    Actor::medical_officers,
-    Actor::move_due,
-    Actor::opening_gross_income,
-    Actor::worker
-))]
 fn call_applicants(books: Books, input: Config<AppointmentInput>, members: Members) {
     let config = &books.config;
     let household = members.item;
@@ -122,9 +107,8 @@ fn call_applicants(books: Books, input: Config<AppointmentInput>, members: Membe
 }
 
 #[system(threads)]
-#[access(writes(Actor::medical_officers))]
 fn appoint_officers(
-    books: Books,
+    mut books: Books,
     mut control: Control,
     input: Config<AppointmentInput>,
     members: Members,
@@ -167,11 +151,11 @@ fn appoint(host: &EconomyHost<'_>) {
         staff: staff.launch(),
     };
     let tiling = || Tiling::items(households);
-    host.dispatch::<_, AppointmentInput>(call_applicants, tiling(), &input);
+    host.dispatch(call_applicants, tiling(), input());
     book.rolls
         .into_iter()
         .for_each(|roll| book.accumulate(device, roll));
-    host.dispatch::<_, AppointmentInput>(appoint_officers, tiling(), input);
+    host.dispatch(appoint_officers, tiling(), input());
 }
 
 fn public_medicine<C: Hosted>(context: &C) -> Gating {
@@ -191,11 +175,10 @@ pub fn schedule_appointments<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "appoint_officers",
-            HostStage::launching(super::systems(), |context: &mut C| {
+            HostStage::open(|context: &mut C| {
                 appoint(&context.world().hosted()?);
                 Ok(())
-            })
-            .touching([economy_config(Sharing::Read), control(Sharing::Write)]),
+            }),
         )
         .within(Phase::Opening, Slot::Prepare)
         .when(public_medicine);

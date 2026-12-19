@@ -365,11 +365,11 @@ impl<'a> Square<'a> {
             });
         });
         let table = device.tensor(&plots);
-        dispatch::<_, SeatInput>(
+        dispatch(
             device,
             seat_traders,
             Tiling::items(plots.len() / Plot::End as usize),
-            || SeatInputLaunch {
+            SeatInputLaunch {
                 table: table.buffer_arg(),
                 wanted: goods.wanted.buffer_arg(),
                 stocked: goods.stocked.buffer_arg(),

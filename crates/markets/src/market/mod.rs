@@ -47,7 +47,7 @@ impl MarketStart {
             Self::ResetOrders => parameters.count as usize,
             Self::Standard => width as usize,
         };
-        host.dispatch::<_, MarketStartInput>(start_market, Tiling::whole(items, width), || {
+        host.dispatch(start_market, Tiling::whole(items, width), {
             MarketStartInputLaunch {
                 outcomes: outcomes.buffer_arg(),
                 parameters: parameters.launch(),
@@ -95,8 +95,4 @@ fn start_market(
 #[cube]
 pub fn is_open(control: &[u32]) -> bool {
     control[LATCH_WORD] == 0
-}
-
-pub fn systems() -> bad_econ_compute::system::SystemSet {
-    bad_econ_compute::system::SystemSet::within(module_path!())
 }

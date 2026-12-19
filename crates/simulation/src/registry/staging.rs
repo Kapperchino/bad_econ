@@ -49,11 +49,11 @@ impl LivingRows {
     ) -> Result<Self> {
         let words = actors.div_ceil(u32::BITS as usize);
         let packed = device.empty(words);
-        dispatch::<_, LivingRowsInput>(
+        dispatch(
             device,
             pack_living_rows,
             Tiling::over(words, device.workgroup()),
-            || LivingRowsInputLaunch {
+            LivingRowsInputLaunch {
                 state: state.buffer_arg(),
                 packed: packed.buffer_arg(),
                 offset: (Field::LivingMembers as usize * shape.stride) as u32,
@@ -179,7 +179,7 @@ impl StagedRows {
             elements: self.elements as u32,
             pairs: pairs as u32,
         };
-        dispatch::<_, EntryPairCountInput>(device, count_wide_entries, tiling(), || {
+        dispatch(device, count_wide_entries, tiling(), {
             EntryPairCountInputLaunch {
                 state: state.buffer_arg(),
                 indices: self.selection.indices.buffer_arg(),
@@ -189,7 +189,7 @@ impl StagedRows {
             }
         });
         parallel::scan(device, &slots, pairs, blocks);
-        dispatch::<_, EntryPairInput>(device, gather_entry_pairs, tiling(), || {
+        dispatch(device, gather_entry_pairs, tiling(), {
             EntryPairInputLaunch {
                 state: state.buffer_arg(),
                 indices: self.selection.indices.buffer_arg(),
@@ -409,11 +409,11 @@ pub(super) fn transfer(
         Transfer::Scatter => source.meta.shape()[0],
         _ => target.meta.shape()[0],
     } / TICK_WORDS;
-    dispatch::<_, TransferInput>(
+    dispatch(
         device,
         transfer_registry_rows,
         Tiling::over(count, device.workgroup()),
-        || TransferInputLaunch {
+        TransferInputLaunch {
             source: source.buffer_arg(),
             target: target.buffer_arg(),
             indices: selection.indices.buffer_arg(),

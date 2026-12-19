@@ -1,15 +1,13 @@
 use crate::*;
 use bad_econ_compute::parallel::scatter::{ScatterGroups, ScatterSlots};
-use bad_econ_compute::system::Sharing;
 use bad_econ_core::{
     schedule::{Gating, HostStage, Schedule},
     system,
     system::Config,
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost, control, economy_config},
+    host::{Books, Control, EconomyHost},
     subsystem::{Hosted, Placed, Slot},
-    tables::actor,
 };
 
 const GRAIN_PER_FLOUR: u32 = 5;
@@ -106,25 +104,6 @@ struct RequestInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::baking_remainder,
-    Actor::batch_crew,
-    Actor::cartage_payable,
-    Actor::cash,
-    Actor::crop_work,
-    Actor::enterprise_status,
-    Actor::food_need,
-    Actor::goods_transit,
-    Actor::hours,
-    Actor::household_budget,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::land_plots,
-    Actor::living_members,
-    Actor::miller,
-    Actor::output_ticks,
-    Actor::wage
-))]
 fn request_grist(
     books: Books,
     mut control: Control,
@@ -159,28 +138,8 @@ struct ServeInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::baking_remainder,
-        Actor::batch_crew,
-        Actor::cartage_payable,
-        Actor::crop_work,
-        Actor::enterprise_status,
-        Actor::food_need,
-        Actor::goods_transit,
-        Actor::hours,
-        Actor::household_budget,
-        Actor::labor_minutes,
-        Actor::land_plots,
-        Actor::living_members,
-        Actor::miller,
-        Actor::output_ticks,
-        Actor::wage
-    ),
-    writes(Actor::cash, Actor::inventory, Actor::purchased)
-)]
 fn serve_grist(
-    books: Books,
+    mut books: Books,
     mut control: Control,
     mut input: Config<ServeInput>,
     members: Members,
@@ -232,8 +191,12 @@ struct SettleInput {
 }
 
 #[system(threads)]
-#[access(writes(Actor::cash, Actor::inventory, Actor::sales, Actor::unfilled))]
-fn settle_grist(books: Books, mut control: Control, input: Config<SettleInput>, members: Members) {
+fn settle_grist(
+    mut books: Books,
+    mut control: Control,
+    input: Config<SettleInput>,
+    members: Members,
+) {
     let config = &books.config;
     let mill = config.first_firm + members.item;
     if mill < config.actors {
@@ -274,22 +237,34 @@ pub fn exchange_grist(host: &EconomyHost<'_>) {
     let mills = (config.actors - config.first_firm).max(1) as usize;
     let per_actor = || Tiling::items(actors);
     let requests = ScatterGroups::new(device, actors, mills);
-    host.dispatch::<_, RequestInput>(request_grist, per_actor(), || RequestInputLaunch {
-        requests: requests.buffer.buffer_arg(),
-    });
+    host.dispatch(
+        request_grist,
+        per_actor(),
+        RequestInputLaunch {
+            requests: requests.buffer.buffer_arg(),
+        },
+    );
     let requested = requests.sums(device);
     let exchanged = ScatterGroups::new(device, actors, mills);
     let tolls = ScatterGroups::new(device, actors, mills);
-    host.dispatch::<_, ServeInput>(serve_grist, per_actor(), || ServeInputLaunch {
-        requests: requested.buffer_arg(),
-        exchanged: exchanged.buffer.buffer_arg(),
-        tolls: tolls.buffer.buffer_arg(),
-    });
+    host.dispatch(
+        serve_grist,
+        per_actor(),
+        ServeInputLaunch {
+            requests: requested.buffer_arg(),
+            exchanged: exchanged.buffer.buffer_arg(),
+            tolls: tolls.buffer.buffer_arg(),
+        },
+    );
     let [exchanged, tolls] = [exchanged, tolls].map(|groups| groups.sums(device));
-    host.dispatch::<_, SettleInput>(settle_grist, Tiling::items(mills), || SettleInputLaunch {
-        exchanged: exchanged.buffer_arg(),
-        tolls: tolls.buffer_arg(),
-    });
+    host.dispatch(
+        settle_grist,
+        Tiling::items(mills),
+        SettleInputLaunch {
+            exchanged: exchanged.buffer_arg(),
+            tolls: tolls.buffer_arg(),
+        },
+    );
 }
 
 fn farming<C: Hosted>(context: &C) -> Gating {
@@ -303,16 +278,11 @@ pub fn schedule_grist<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "exchange_grist",
-            HostStage::launching(systems(), |context: &mut C| {
+            HostStage::open(|context: &mut C| {
                 exchange_grist(&context.world().hosted()?);
                 Ok(())
-            })
-            .touching([economy_config(Sharing::Read), control(Sharing::Write)]),
+            }),
         )
         .within(Phase::WorkPayment, Slot::Main)
         .when(farming);
-}
-
-pub fn systems() -> bad_econ_compute::system::SystemSet {
-    bad_econ_compute::system::SystemSet::within(module_path!())
 }

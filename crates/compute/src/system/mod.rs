@@ -8,26 +8,26 @@ mod frame;
 mod group;
 mod instances;
 mod program;
-mod registry;
 mod resource;
 mod stage;
 mod streams;
 mod tiling;
 mod unit;
 
-pub use access::{ColumnId, Domain, Fault, FaultId, FilterTouch, IndexId, KeyCount, Reach, Touch};
+pub use access::{
+    AccessScope, ColumnId, Domain, Fault, FaultId, FilterTouch, Grasp, IndexId, KeyCount, Reach,
+    Touch, View,
+};
 pub use argument::{ArgumentKey, Arguments, BoundArgument};
 pub use bad_econ_macros::FrameArg;
 pub use body::{SystemBody, SystemHandle};
 pub use config::{Config, ConfigId};
-pub use declared::{Access, discovered, discovery_session, touch, touch_read, touch_write};
+pub use declared::{Access, touch, touch_read, touch_write};
 pub use dispatch::dispatch;
 pub use frame::{FrameArg, FrameContents};
 pub use group::{Group, LaneMode, Winner};
 pub use instances::{Chain, Instance};
-pub use linkme;
 pub use program::{Binding, Program, ProgramBuilder, ProgramHost, Rows};
-pub use registry::{Registered, SYSTEMS, SystemSet};
 pub use resource::{
     Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing, Transient,
 };
@@ -37,6 +37,7 @@ pub use tiling::*;
 pub use unit::{Place, PlaceExpand, RowId, SystemParam, Unit};
 
 use crate::{Device, memo::Memo};
+use cubecl::prelude::LaunchArg;
 use std::{any::TypeId, fmt::Debug, hash::Hash, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +88,7 @@ pub struct SystemSpec {
     pub extent: Extent,
     pub filter: Option<FilterTouch>,
     pub lanes: Lanes,
+    pub scope: AccessScope,
     pub reads: Vec<Touch>,
     pub writes: Vec<Touch>,
     pub faults: Vec<FaultId>,
@@ -150,3 +152,9 @@ pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
     fn spec(&self) -> SystemSpec;
     fn expand(&self, unit: &Unit<'_>);
 }
+
+pub trait Launched: System {
+    type Input: LaunchArg<RuntimeArg: 'static>;
+}
+
+pub type Input<S> = <<S as Launched>::Input as LaunchArg>::RuntimeArg;

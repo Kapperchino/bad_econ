@@ -24,10 +24,10 @@ pub(crate) fn summary(
 ) -> Result<()> {
     use crate::layout::SummaryLayout as S;
     let _rows = input.meta.num_elements() / (S::METRICS * 2);
-    ControlHost::new(device, control).dispatch::<_, SummaryInput>(
+    ControlHost::new(device, control).dispatch(
         reduce_metric_rows,
         Tiling::over(S::METRICS * device.workgroup() as usize, device.workgroup()),
-        || SummaryInputLaunch {
+        SummaryInputLaunch {
             values: input.buffer_arg(),
             output: output.buffer_arg(),
             groups: groups.buffer_arg(),

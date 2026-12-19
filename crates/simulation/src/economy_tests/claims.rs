@@ -139,11 +139,11 @@ pub(crate) mod tests {
             let claims = device.tensor(&records);
             let resources = device.tensor(&initial);
             let count = records.len() / FREIGHT_CLAIM_WORDS;
-            dispatch::<_, TotalsInput>(
+            dispatch(
                 &device,
                 total_requests,
                 Tiling::whole(count, workgroup),
-                || TotalsInputLaunch {
+                TotalsInputLaunch {
                     records: claims.buffer_arg(),
                     resources: resources.buffer_arg(),
                     count: count as u32,
@@ -443,11 +443,11 @@ pub(crate) mod tests {
                 &vec![0; buffers.accounts.meta.num_elements()],
             );
             device.write(&buffers.counters, &[0, 0, records.len() as u32, 0, 0]);
-            dispatch::<_, TotalsInput>(
+            dispatch(
                 &device,
                 total_requests,
                 Tiling::whole(records.len().max(budgets.len()), workgroup),
-                || TotalsInputLaunch {
+                TotalsInputLaunch {
                     records: buffers.claims.buffer_arg(),
                     resources: buffers.resources.buffer_arg(),
                     count: records.len() as u32,

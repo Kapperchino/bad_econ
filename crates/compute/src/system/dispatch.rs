@@ -1,6 +1,6 @@
 use super::{
-    Arguments, ConfigId, LaneMode, MembersExpand, Place, PlaceExpand, Stage, StreamBindings,
-    System, SystemBody, SystemHandle, SystemSpec, Tiling, Unit, declared,
+    Arguments, ConfigId, Input, LaneMode, Launched, MembersExpand, Place, PlaceExpand, Stage,
+    StreamBindings, System, SystemBody, SystemHandle, SystemSpec, Tiling, Unit,
 };
 use crate::Device;
 use cubecl::prelude::*;
@@ -9,16 +9,11 @@ use cubecl::prelude::*;
 struct Dispatched<S> {
     system: S,
     lane_mode: LaneMode,
-    discovery: Option<u32>,
 }
 
 impl SystemHandle {
     pub(super) fn teamed<S: System>(system: S, lane_mode: LaneMode) -> Self {
-        Self::new(Dispatched {
-            system,
-            lane_mode,
-            discovery: declared::discovery_session(),
-        })
+        Self::new(Dispatched { system, lane_mode })
     }
 }
 
@@ -48,17 +43,10 @@ impl<S: System> SystemBody for Dispatched<S> {
     }
 }
 
-pub fn dispatch<S: System, C: LaunchArg>(
-    device: &Device,
-    system: S,
-    tiling: Tiling,
-    input: impl FnOnce() -> C::RuntimeArg,
-) where
-    C::RuntimeArg: 'static,
-{
+pub fn dispatch<S: Launched>(device: &Device, system: S, tiling: Tiling, input: Input<S>) {
     let lanes = SystemSpec::shared(&system).lanes;
     let tiling = tiling.fitted(device, lanes);
     Stage::new([SystemHandle::teamed(system, lanes.mode(device))])
-        .bind(ConfigId::argument::<C>(input()))
+        .bind(ConfigId::argument::<S::Input>(input))
         .launch(device, tiling);
 }

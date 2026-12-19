@@ -835,11 +835,11 @@ pub(crate) mod tests {
                 simulation.world.faults().check()?;
                 let mismatches = device.tensor(&[0]);
                 let count = simulation.world.metadata.actors.len();
-                dispatch::<_, QuoteCheckInput>(
+                dispatch(
                     &device,
                     quote_check,
                     Tiling::items(count * count),
-                    || QuoteCheckInputLaunch {
+                    QuoteCheckInputLaunch {
                         actors: simulation.world.economy.actors.buffer_arg(),
                         config: simulation.world.economy.config.launch(),
                         mismatches: mismatches.buffer_arg(),

@@ -12,11 +12,11 @@ use cubecl::prelude::*;
 
 pub(super) fn fill_words(device: &Device, tensor: &CubeTensor, scope: ClearScope, value: u32) {
     let words = tensor.meta.num_elements();
-    dispatch::<_, ClearInput>(
+    dispatch(
         device,
         overwrite_words,
         Tiling::over(words, device.workgroup()),
-        || ClearInputLaunch {
+        ClearInputLaunch {
             words: tensor.buffer_arg(),
             count: words as u32,
             value,

@@ -47,11 +47,11 @@ impl World {
         spans: Arc<[ColumnSpan]>,
         rows: Range<usize>,
     ) {
-        dispatch::<_, ResetInput>(
+        dispatch(
             &self.device,
             reset_columns,
             Tiling::items(rows.len()),
-            || ResetInputLaunch {
+            ResetInputLaunch {
                 words: table.buffer.buffer_arg(),
                 base: table.base as u32,
                 stride: table.stride as u32,

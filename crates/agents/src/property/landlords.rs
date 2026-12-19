@@ -1,6 +1,5 @@
 use super::lettings;
 use crate::*;
-use bad_econ_compute::system::Sharing;
 use bad_econ_compute::{
     Device,
     storage::rows::{RecordView, word_layout},
@@ -12,11 +11,10 @@ use bad_econ_core::{
 };
 use bad_econ_domain::property::{CONSTRUCTION_WORK_PER_PLOT, REPAIR_CYCLE_DAYS};
 use bad_econ_world::{
-    configuration::{Configuration, market_tables},
-    host::{Books, Control, EconomyHost, control, economy_config},
+    configuration::Configuration,
+    host::{Books, Control, EconomyHost},
     service::ServiceBook,
     subsystem::{Hosted, Placed, Slot},
-    tables::actor,
 };
 
 word_layout!(RentalAccountRecord {
@@ -26,8 +24,7 @@ word_layout!(RentalAccountRecord {
 });
 
 #[system(threads)]
-#[access(writes(Actor::housing_available, Actor::landlord))]
-fn reset_rentals(books: Books, members: Members) {
+fn reset_rentals(mut books: Books, members: Members) {
     let row = members.item;
     let config = &books.config;
     if row < config.actors && !books.actors.kind(row).is_household() {
@@ -38,18 +35,7 @@ fn reset_rentals(books: Books, members: Members) {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::enterprise_status, Actor::occupied_plots, Actor::output_ticks),
-    writes(
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::maintenance_days,
-        Actor::produced,
-        Actor::unscaled_produced,
-        Actor::used
-    )
-)]
-fn open_rentals(books: Books, mut control: Control, members: Members) {
+fn open_rentals(mut books: Books, mut control: Control, members: Members) {
     if members.item < books.config.rental_businesses {
         let mut economy = EconomyView::of(&books);
         RentalGroup::new(&books.config, members.item).open(&mut control.words, &mut economy.ledger);
@@ -57,8 +43,7 @@ fn open_rentals(books: Books, mut control: Control, members: Members) {
 }
 
 #[system(threads)]
-#[access(writes(Actor::landlord))]
-fn register_premises(books: Books, members: Members) {
+fn register_premises(mut books: Books, members: Members) {
     if members.group < books.config.rental_businesses {
         let mut economy = EconomyView::of(&books);
         RentalGroup::new(&books.config, members.group).register(&mut economy, &members);
@@ -66,44 +51,8 @@ fn register_premises(books: Books, members: Members) {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::business_opening_rent,
-        Actor::enterprise_model,
-        Actor::enterprise_status,
-        Actor::first_input_cost,
-        Actor::first_input_ticks,
-        Actor::second_input_ticks,
-        Actor::land_plots,
-        Actor::living_members,
-        Actor::maintenance_days,
-        Actor::maintenance_work,
-        Actor::occupied_plots,
-        Actor::output_ticks,
-        Actor::property_region,
-        Actor::demand,
-        Actor::sales
-    ),
-    writes(
-        Actor::business_closing_cash,
-        Actor::business_revenue,
-        Actor::cash,
-        Actor::construction_days_remaining,
-        Actor::construction_remaining,
-        Actor::housing_available,
-        Actor::operating_reserve,
-        Actor::project_status,
-        Actor::rent_pending,
-        Actor::rental_income,
-        Actor::requested_plots,
-        Actor::requested_work,
-        Actor::price,
-        Actor::price_quote,
-        Actor::reserved_plots
-    )
-)]
 fn settle_rentals(
-    books: Books,
+    mut books: Books,
     mut control: Control,
     input: Config<SettleInput>,
     members: Members,
@@ -128,10 +77,10 @@ struct SettleInput {
 pub fn settle_rents(host: &EconomyHost<'_>) {
     let rents = lettings::collect_rents(host);
     let config = host.config();
-    host.dispatch::<_, SettleInput>(
+    host.dispatch(
         settle_rentals,
         group_per_business(host.device(), config),
-        || SettleInputLaunch {
+        SettleInputLaunch {
             tables: config.tables(),
             rents: rents.buffer_arg(),
         },
@@ -186,15 +135,10 @@ pub fn schedule_rentals<C: Hosted>(schedule: &mut Schedule<C>) {
         .when(letting)
         .stage(
             "let_homes",
-            HostStage::launching(lettings::systems(), |context: &mut C| {
+            HostStage::open(|context: &mut C| {
                 let world = context.world();
                 lettings::let_homes(&world.hosted()?, world.scenario.config().seed as u32)
-            })
-            .touching([
-                economy_config(Sharing::Write),
-                market_tables(Sharing::Read),
-                control(Sharing::Write),
-            ]),
+            }),
         )
         .within(Phase::Observation, Slot::Main)
         .when(letting);
@@ -204,18 +148,10 @@ pub fn schedule_settlement<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "settle_rentals",
-            HostStage::launching(
-                lettings::systems().and(settle_rentals),
-                |context: &mut C| {
-                    settle_rents(&context.world().hosted()?);
-                    Ok(())
-                },
-            )
-            .touching([
-                economy_config(Sharing::Write),
-                market_tables(Sharing::Read),
-                control(Sharing::Write),
-            ]),
+            HostStage::open(|context: &mut C| {
+                settle_rents(&context.world().hosted()?);
+                Ok(())
+            }),
         )
         .within(Phase::AccountsDecisions, Slot::Main)
         .when(letting);

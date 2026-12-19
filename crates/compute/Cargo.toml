@@ -20,7 +20,6 @@ burn-wgpu.workspace = true
 bytemuck.workspace = true
 cubecl.workspace = true
 cubek.workspace = true
-linkme.workspace = true
 pollster.workspace = true
 serde.workspace = true
 sha2.workspace = true

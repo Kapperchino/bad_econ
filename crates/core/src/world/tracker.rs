@@ -1,6 +1,6 @@
 use super::World;
 use crate::table::ColumnId;
-use bad_econ_compute::system::{Cast, discovered};
+use bad_econ_compute::system::Cast;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::OnceLock,
@@ -58,16 +58,8 @@ impl World {
                 let before = self.contents();
                 launch();
                 let changed = self.changed_columns(&before, &self.contents());
-                let declared = casts
-                    .iter()
-                    .flat_map(|cast| &cast.spec.writes)
-                    .map(|touch| touch.column)
-                    .collect::<BTreeSet<_>>();
-                let undeclared = changed
-                    .difference(&declared)
-                    .copied()
-                    .filter(|&column| casts.iter().all(|cast| !discovered(&cast.spec, column)))
-                    .collect::<Vec<_>>();
+                let admitted = self.written(casts);
+                let undeclared = changed.difference(&admitted).copied().collect::<Vec<_>>();
                 assert!(
                     undeclared.is_empty(),
                     "{} changed undeclared columns: {undeclared:?}",

@@ -259,7 +259,7 @@ impl Clearing {
             offers: device.empty(offers.rows.capacity * TICK_WORDS),
         };
         let launch = |pass, rows| {
-            dispatch::<_, ClearingInput>(device, clear_orders, Tiling::items(rows), || {
+            dispatch(device, clear_orders, Tiling::items(rows), {
                 ClearingInputLaunch {
                     claims: demand.launch(),
                     offers: supply.launch(),

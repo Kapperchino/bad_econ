@@ -35,7 +35,7 @@ pub(super) fn list(
     let orders = lot.len();
     let lottery = KeyGroups::new(device, orders);
     let each_order = || Tiling::items(orders);
-    host.dispatch::<_, ConsigningInput>(list_consignments, each_order(), || {
+    host.dispatch(list_consignments, each_order(), {
         ConsigningInputLaunch {
             consignments: consignments.records().buffer_arg(),
             consigned: consignments.capacity as u32,
@@ -49,15 +49,19 @@ pub(super) fn list(
         }
     });
     let drawn = lottery.sort(device, PRIORITY_BITS);
-    host.dispatch::<_, QueueInput>(queue_consignments, each_order(), || QueueInputLaunch {
-        order: lottery.buffer.buffer_arg(),
-        items: drawn.items,
-        region: drawn.region,
-        orders: orders as u32,
-        proposals: trade.proposals.buffer_arg(),
-        scratch: trade.scratch.buffer_arg(),
-        parameters: trade.parameters.launch(),
-    });
+    host.dispatch(
+        queue_consignments,
+        each_order(),
+        QueueInputLaunch {
+            order: lottery.buffer.buffer_arg(),
+            items: drawn.items,
+            region: drawn.region,
+            orders: orders as u32,
+            proposals: trade.proposals.buffer_arg(),
+            scratch: trade.scratch.buffer_arg(),
+            parameters: trade.parameters.launch(),
+        },
+    );
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -87,8 +91,8 @@ impl ConsigningInput {
 }
 
 #[system(threads)]
-fn list_consignments(mut books: Books, mut input: Config<ConsigningInput>, members: Members) {
-    input.value.parameters.refresh(&mut books.config);
+fn list_consignments(books: Books, mut input: Config<ConsigningInput>, members: Members) {
+    books.timed_by(&mut input.value.parameters);
     let order = members.item;
     if order < input.value.orders {
         let consignment = Consignment::load(

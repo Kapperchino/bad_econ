@@ -61,22 +61,22 @@ impl CapabilityGraph {
         let sources = device.tensor(non_empty(&segmented.entries));
         let mut current = device.empty(self.nodes.max(1));
         let mut next = device.empty(self.nodes.max(1));
-        dispatch::<_, ClosureInitializationInput>(
+        dispatch(
             device,
             initialize_closure,
             Tiling::over(self.nodes, device.workgroup()),
-            || ClosureInitializationInputLaunch {
+            ClosureInitializationInputLaunch {
                 seed: seed.buffer_arg(),
                 output: current.buffer_arg(),
                 nodes: self.nodes as u32,
             },
         );
         propagate_until_stable(device, self.nodes, |changes| {
-            dispatch::<_, ClosurePropagationInput>(
+            dispatch(
                 device,
                 propagate_closure,
                 Tiling::over(self.nodes, device.workgroup()),
-                || ClosurePropagationInputLaunch {
+                ClosurePropagationInputLaunch {
                     seed: seed.buffer_arg(),
                     offsets: offsets.buffer_arg(),
                     sources: sources.buffer_arg(),

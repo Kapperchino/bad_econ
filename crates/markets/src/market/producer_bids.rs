@@ -22,7 +22,6 @@ use bad_econ_world::columns::by_product;
 pub use bad_econ_world::commerce::bids::*;
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
-    tables::{actor, firm},
     transport::NetworkActivity,
 };
 use burn_wgpu::CubeTensor;
@@ -150,7 +149,7 @@ impl BidMarket<'_> {
         let [urgent, spare] =
             ["urgent", "spare"].map(|label| StreamStore::new::<Supply>(device, label, sellers, 0));
         let orders = StreamStore::new::<Want>(device, "orders", buyers.count, 0);
-        host.dispatch::<_, OrderInput>(list_orders, Tiling::items(buyers.count), || {
+        host.dispatch(list_orders, Tiling::items(buyers.count), {
             OrderInputLaunch {
                 tables: config.tables(),
                 spatial: spatial.buffer_arg(),
@@ -165,7 +164,7 @@ impl BidMarket<'_> {
                 parameters: self.parameters.launch(),
             }
         });
-        host.dispatch::<_, SurplusInput>(list_surplus, Tiling::items(sellers), || {
+        host.dispatch(list_surplus, Tiling::items(sellers), {
             SurplusInputLaunch {
                 tables: config.tables(),
                 towns: config.towns.towns.buffer_arg(),
@@ -237,10 +236,10 @@ impl BidMarket<'_> {
         }
         .post(host, self.parameters, feedback);
         if let Mailbox::Kept = Mailbox::of(self.parameters.market) {
-            host.dispatch::<_, CollectionInput>(
+            host.dispatch(
                 mark_collected,
                 Tiling::items(buyers.count),
-                || CollectionInputLaunch {
+                CollectionInputLaunch {
                     firms: buyers.firms.buffer_arg(),
                     trades: book.trades.records().buffer_arg(),
                     trade_count: book.trades.capacity as u32,
@@ -356,44 +355,13 @@ struct SurplusInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::baking_remainder,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::cash,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::food_need,
-    Actor::food_price,
-    Actor::goods_transit,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::grain_sales,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::land_plots,
-    Actor::living_members,
-    Actor::nutrition_need,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
 fn list_surplus(
-    mut books: Books,
+    books: Books,
     mut control: Control,
     mut input: Config<SurplusInput>,
     members: Members,
 ) {
-    input.value.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.value.parameters);
     let tables = &input.value.tables;
     let parameters = &input.value.parameters;
     let seller = input.value.first_seller + members.item;
@@ -480,76 +448,13 @@ struct OrderInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::opening_minutes,
-    Actor::premises_rent,
-    Actor::storage_space,
-    Actor::maintenance_work,
-    Actor::maintenance_days,
-    Actor::installed_tools,
-    Actor::plant_method,
-    Actor::pending_capacity,
-    Actor::reserved_plots,
-    Actor::active_method,
-    Actor::baking_remainder,
-    Actor::basic_labor_minutes,
-    Actor::basic_output_ticks,
-    Actor::cartage_payable,
-    Actor::cash,
-    Actor::construction_remaining,
-    Actor::requested_work,
-    Actor::crop_work,
-    Actor::demand,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::first_input,
-    Actor::first_input_cost,
-    Actor::food_need,
-    Actor::goods_transit,
-    Actor::grain_quote,
-    Actor::grain_sales,
-    Actor::hours,
-    Actor::household_budget,
-    Actor::first_input_ticks,
-    Actor::second_input_ticks,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::land_plots,
-    Actor::living_members,
-    Actor::mill_steam_access,
-    Actor::nutrition_need,
-    Actor::occupied_plots,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::plan,
-    Actor::price,
-    Actor::purchased,
-    Actor::rail_built,
-    Actor::rail_ledger,
-    Actor::rent_arrears,
-    Actor::replacement_cost,
-    Firm::retail_demand,
-    Firm::retail_earmarked,
-    Actor::retail_margin,
-    Firm::retail_position,
-    Firm::retail_quote,
-    Firm::retail_rival,
-    Actor::sales,
-    Actor::second_input,
-    Actor::second_input_cost,
-    Actor::slots,
-    Actor::stock_coverage,
-    Actor::wage,
-    Actor::workers_per_plot
-))]
 fn list_orders(
-    mut books: Books,
+    books: Books,
     mut control: Control,
     mut input: Config<OrderInput>,
     members: Members,
 ) {
-    input.value.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.value.parameters);
     let parameters = &input.value.parameters;
     let slot = members.item;
     if slot < input.value.firms.len() {

@@ -18,7 +18,6 @@ use bad_econ_world::{
     host::{Books, Control, EconomyHost},
     policy::COMMUTE_LEGS,
     service::{Service, going_price},
-    tables::{actor, firm},
     *,
 };
 use burn_wgpu::CubeTensor;
@@ -38,18 +37,22 @@ pub fn haul(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
         _ => {
             let clients = config.actors as usize;
             let loads = StreamStore::new::<Want>(device, "loads", clients, 0);
-            host.dispatch::<_, LoadInput>(list_loads, Tiling::items(clients), || LoadInputLaunch {
-                tables: config.tables(),
-                towns: config.towns.towns.buffer_arg(),
-                grid: config.towns.grid().launch(),
-                flags: loads.flags().buffer_arg(),
-                records: loads.records().buffer_arg(),
-                seed,
-            });
+            host.dispatch(
+                list_loads,
+                Tiling::items(clients),
+                LoadInputLaunch {
+                    tables: config.tables(),
+                    towns: config.towns.towns.buffer_arg(),
+                    grid: config.towns.grid().launch(),
+                    flags: loads.flags().buffer_arg(),
+                    records: loads.records().buffer_arg(),
+                    seed,
+                },
+            );
             let needed = needed(host, &loads);
             let firms = Fleet::Firms.assign(host, seed, &loads)?;
             let left = firms.wants_left(device);
-            host.dispatch::<_, RemainderInput>(keep_remainders, Tiling::items(clients), || {
+            host.dispatch(keep_remainders, Tiling::items(clients), {
                 RemainderInputLaunch {
                     left: left.buffer_arg(),
                     flags: loads.flags().buffer_arg(),
@@ -81,16 +84,20 @@ impl Fleet {
         let config = host.config();
         let carters = config.cartage_accounts.meta.num_elements();
         let carts = StreamStore::new::<Supply>(device, "carts", carters, 0);
-        host.dispatch::<_, CartInput>(list_carts, Tiling::items(carters), || CartInputLaunch {
-            drivers: config.cartage_accounts.buffer_arg(),
-            firms: config.cartage_firms,
-            fleet: self,
-            towns: config.towns.towns.buffer_arg(),
-            grid: config.towns.grid().launch(),
-            flags: carts.flags().buffer_arg(),
-            records: carts.records().buffer_arg(),
-            seed,
-        });
+        host.dispatch(
+            list_carts,
+            Tiling::items(carters),
+            CartInputLaunch {
+                drivers: config.cartage_accounts.buffer_arg(),
+                firms: config.cartage_firms,
+                fleet: self,
+                towns: config.towns.towns.buffer_arg(),
+                grid: config.towns.grid().launch(),
+                flags: carts.flags().buffer_arg(),
+                records: carts.records().buffer_arg(),
+                seed,
+            },
+        );
         Ladder {
             levels: &config.towns.nationwide(),
             want_bits: u32::BITS,
@@ -126,24 +133,32 @@ impl Shifts {
         let carters = config.cartage_accounts.meta.num_elements();
         let trades = book.trades.records();
         let hauled = device.empty(rows * HAUL_WORDS as usize);
-        host.dispatch::<_, HaulInput>(load_carts, Tiling::items(clients), || HaulInputLaunch {
-            tables: config.tables(),
-            drivers: config.cartage_accounts.buffer_arg(),
-            firms: config.cartage_firms,
-            trades: trades.buffer_arg(),
-            trade_count: rows as u32,
-            hauled: hauled.buffer_arg(),
-        });
+        host.dispatch(
+            load_carts,
+            Tiling::items(clients),
+            HaulInputLaunch {
+                tables: config.tables(),
+                drivers: config.cartage_accounts.buffer_arg(),
+                firms: config.cartage_firms,
+                trades: trades.buffer_arg(),
+                trade_count: rows as u32,
+                hauled: hauled.buffer_arg(),
+            },
+        );
         let [shifts, fleet] = [carters, 1].map(|keys| ScatterGroups::new(device, rows, keys));
-        host.dispatch::<_, ShareInput>(share_fares, Tiling::items(rows), || ShareInputLaunch {
-            drivers: config.cartage_accounts.buffer_arg(),
-            firms: config.cartage_firms,
-            trades: trades.buffer_arg(),
-            trade_count: rows as u32,
-            hauled: hauled.buffer_arg(),
-            shifts: shifts.buffer.buffer_arg(),
-            fleet: fleet.buffer.buffer_arg(),
-        });
+        host.dispatch(
+            share_fares,
+            Tiling::items(rows),
+            ShareInputLaunch {
+                drivers: config.cartage_accounts.buffer_arg(),
+                firms: config.cartage_firms,
+                trades: trades.buffer_arg(),
+                trade_count: rows as u32,
+                hauled: hauled.buffer_arg(),
+                shifts: shifts.buffer.buffer_arg(),
+                fleet: fleet.buffer.buffer_arg(),
+            },
+        );
         Self {
             carters: shifts.sums(device),
             fleet: fleet.sums(device),
@@ -153,13 +168,17 @@ impl Shifts {
     fn pay(&self, host: &EconomyHost<'_>, needed: &CubeTensor) {
         let config = host.config();
         let carters = config.cartage_accounts.meta.num_elements();
-        host.dispatch::<_, WageInput>(pay_carters, Tiling::items(carters), || WageInputLaunch {
-            drivers: config.cartage_accounts.buffer_arg(),
-            firms: config.cartage_firms,
-            shifts: self.carters.buffer_arg(),
-            fleet: self.fleet.buffer_arg(),
-            needed: needed.buffer_arg(),
-        });
+        host.dispatch(
+            pay_carters,
+            Tiling::items(carters),
+            WageInputLaunch {
+                drivers: config.cartage_accounts.buffer_arg(),
+                firms: config.cartage_firms,
+                shifts: self.carters.buffer_arg(),
+                fleet: self.fleet.buffer_arg(),
+                needed: needed.buffer_arg(),
+            },
+        );
     }
 }
 
@@ -167,12 +186,16 @@ fn needed(host: &EconomyHost<'_>, loads: &StreamStore) -> CubeTensor {
     let device = host.device();
     let clients = loads.capacity;
     let totals = ScatterGroups::new(device, clients, 1);
-    host.dispatch::<_, NeedInput>(total_needs, Tiling::items(clients), || NeedInputLaunch {
-        flags: loads.flags().buffer_arg(),
-        records: loads.records().buffer_arg(),
-        clients: clients as u32,
-        totals: totals.buffer.buffer_arg(),
-    });
+    host.dispatch(
+        total_needs,
+        Tiling::items(clients),
+        NeedInputLaunch {
+            flags: loads.flags().buffer_arg(),
+            records: loads.records().buffer_arg(),
+            clients: clients as u32,
+            totals: totals.buffer.buffer_arg(),
+        },
+    );
     totals.sums(device)
 }
 
@@ -192,21 +215,6 @@ struct LoadInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::awaiting_cartage,
-    Actor::cash,
-    Actor::delivery_escrow,
-    Actor::enterprise_model,
-    Actor::first_input,
-    Actor::first_input_ticks,
-    Actor::grain_quote,
-    Actor::output_ticks,
-    Actor::price,
-    Actor::road_freight,
-    Actor::second_input,
-    Actor::second_input_ticks,
-    Firm::retail_quote
-))]
 fn list_loads(
     books: Books,
     mut control: Control,
@@ -341,13 +349,6 @@ fn carter_price(ledger: &Ledger<'_>, driver: u32, crewed: bool) -> u32 {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::crew_minutes,
-    Actor::inventory,
-    Actor::price,
-    Actor::time,
-    Actor::worker
-))]
 fn list_carts(books: Books, mut input: Config<CartInput>, clock: Clock, members: Members) {
     let row = members.item;
     let carters = input.value.drivers.len();
@@ -421,19 +422,8 @@ struct HaulInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::price),
-    writes(
-        Actor::awaiting_cartage,
-        Actor::cartage_payable,
-        Actor::cash,
-        Actor::delivery_escrow,
-        Actor::road_freight,
-        Actor::shipments
-    )
-)]
 fn load_carts(
-    books: Books,
+    mut books: Books,
     mut control: Control,
     mut input: Config<HaulInput>,
     clock: Clock,
@@ -672,21 +662,7 @@ struct WageInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::worker),
-    writes(
-        Actor::cartage_income,
-        Actor::cartage_minutes,
-        Actor::cash,
-        Actor::crew_minutes,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::time,
-        Actor::unfilled,
-        Actor::used
-    )
-)]
-fn pay_carters(books: Books, mut control: Control, input: Config<WageInput>, members: Members) {
+fn pay_carters(mut books: Books, mut control: Control, input: Config<WageInput>, members: Members) {
     let row = members.item;
     if row < input.value.drivers.len() {
         let driver = input.value.drivers.get(row);

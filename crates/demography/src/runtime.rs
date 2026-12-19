@@ -1,4 +1,4 @@
-use super::households::{FormationInput, FormationInputLaunch, FormationRecord, split_households};
+use super::households::{FormationInputLaunch, FormationRecord, split_households};
 use super::kernels::{HouseholdRegistry, HouseholdRegistryLaunch};
 use super::*;
 use bad_econ_core::schedule::Schedule;
@@ -185,10 +185,10 @@ impl DemographyRuntime {
         let partials = lanes.partials(device, self.count);
         let buffer = device.empty(partials * PersonTotals::WORDS);
         let output = device.empty(PersonTotals::WORDS);
-        host.dispatch::<_, PopulationInput>(
+        host.dispatch(
             count_people,
             Tiling::whole(self.count, device.workgroup()),
-            || PopulationInputLaunch {
+            PopulationInputLaunch {
                 people: People::launch(&self.people),
                 partials: buffer.buffer_arg(),
                 parameters: self
@@ -201,10 +201,10 @@ impl DemographyRuntime {
             },
         );
         let sums = column_sums::<u32>(device, buffer, [partials, PersonTotals::WORDS])?;
-        host.dispatch::<_, PopulationTotalsInput>(
+        host.dispatch(
             fold_population_totals,
             Tiling::over(PersonTotals::WORDS, device.workgroup()),
-            || PopulationTotalsInputLaunch {
+            PopulationTotalsInputLaunch {
                 sums: sums.buffer_arg(),
                 output: output.buffer_arg(),
             },
@@ -248,10 +248,10 @@ impl DemographyRuntime {
                 true => WorkerRemapping::Formations,
                 false => WorkerRemapping::Births,
             };
-            host.dispatch::<_, WorkerRegistry>(
+            host.dispatch(
                 remap_workers,
                 self.households(host.device()),
-                || WorkerRegistryLaunch {
+                WorkerRegistryLaunch {
                     people: People::launch(&self.people),
                     ranges: RangeTable::launch(&self.ranges),
                     previous_people: People::launch(&previous.people),
@@ -292,17 +292,17 @@ impl DemographyRuntime {
         );
         let groups = actors.div_ceil(device.workgroup() as usize);
         let words = self.count * PersonLayout::WORDS;
-        host.dispatch::<_, BirthCountInput>(
+        host.dispatch(
             count_births,
             Tiling::whole(actors, device.workgroup()),
-            || BirthCountInputLaunch {
+            BirthCountInputLaunch {
                 births: self.births.buffer_arg(),
                 scratch: scratch.buffer_arg(),
                 count: actors as u32,
             },
         );
         bad_econ_compute::parallel::scan(device, scratch, actors, groups);
-        host.dispatch::<_, BirthRangeInput>(extend_member_ranges, self.households(device), || {
+        host.dispatch(extend_member_ranges, self.households(device), {
             BirthRangeInputLaunch {
                 old: RangeTable::launch(&self.ranges),
                 births: self.births.buffer_arg(),
@@ -311,10 +311,10 @@ impl DemographyRuntime {
                 count: actors as u32,
             }
         });
-        host.dispatch::<_, PopulationGrowthInput>(
+        host.dispatch(
             shift_people,
             Tiling::over(words, device.workgroup()),
-            || PopulationGrowthInputLaunch {
+            PopulationGrowthInputLaunch {
                 source: self.people.buffer_arg(),
                 target: grown.people.buffer_arg(),
                 audited: grown.audited.buffer_arg(),
@@ -323,7 +323,7 @@ impl DemographyRuntime {
                 words: words as u32,
             },
         );
-        host.dispatch::<_, NewbornInput>(register_newborns, self.households(device), || {
+        host.dispatch(register_newborns, self.households(device), {
             NewbornInputLaunch {
                 target: People::launch(&grown.people),
                 audited: People::launch(&grown.audited),
@@ -342,10 +342,10 @@ impl DemographyRuntime {
         let device = host.device();
         let ranges = device.empty(count * HouseholdRange::WORDS);
         let births = device.empty(count);
-        host.dispatch::<_, FirmExtensionInput>(
+        host.dispatch(
             extend_firm_registry,
             Tiling::over(count, device.workgroup()),
-            || FirmExtensionInputLaunch {
+            FirmExtensionInputLaunch {
                 previous: RangeTable::launch(&self.ranges),
                 ranges: RangeTable::launch(&ranges),
                 births: births.buffer_arg(),
@@ -418,10 +418,10 @@ impl DemographyRuntime {
             device.tensor(&vec![0; actors]),
             PersonSnapshot::Dirty,
         );
-        host.dispatch::<_, FormationInput>(
+        host.dispatch(
             split_households,
             Tiling::over(actors.max(households), device.workgroup()),
-            || FormationInputLaunch {
+            FormationInputLaunch {
                 source: People::launch(&self.people),
                 target: People::launch(&next.people),
                 previous: RangeTable::launch(&self.ranges),

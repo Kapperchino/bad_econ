@@ -71,11 +71,11 @@ pub(crate) mod tests {
                 }]),
             );
             prepare_dispatch(&device, &control, &dispatches, 129);
-            dispatch::<_, DispatchProbeInput>(
+            dispatch(
                 &device,
                 dispatch_probe,
                 Tiling::whole(129, device.workgroup()).indirect(&dispatches, SORT_DISPATCH),
-                || DispatchProbeInputLaunch {
+                DispatchProbeInputLaunch {
                     executed: executed.buffer_arg(),
                 },
             );
@@ -276,7 +276,7 @@ pub(crate) mod tests {
                 .indirect(&dispatches, SEARCH_COMPACT_DISPATCH)
             };
             prepare_dispatch(device, &control, &dispatches, count);
-            dispatch::<_, ProposalInput>(device, record_proposals, queued(), || {
+            dispatch(device, record_proposals, queued(), {
                 ProposalInputLaunch {
                     proposals: proposals.buffer_arg(),
                     successes: successes.buffer_arg(),
@@ -399,11 +399,11 @@ pub(crate) mod tests {
         let actors = [1u32, 31, 32, 255, 256, 257, 8191, 8192, 8193, 100_000];
         let counts = device.tensor(&actors);
         let offsets = device.empty(actors.len());
-        dispatch::<_, SuccessOffsetsInput>(
+        dispatch(
             &device,
             success_offsets,
             Tiling::items(actors.len()),
-            || SuccessOffsetsInputLaunch {
+            SuccessOffsetsInputLaunch {
                 actors: counts.buffer_arg(),
                 offsets: offsets.buffer_arg(),
             },

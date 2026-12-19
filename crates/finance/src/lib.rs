@@ -13,14 +13,14 @@ pub use tables::{
 use anyhow::{Context, Result};
 use bad_econ_compute::{Device, storage::layout::TICK_WORDS};
 use bad_econ_core::{
-    schedule::{HostStage, Schedule, StageAccess},
-    table::{ColumnId, ColumnMarker, Extents, Storage, Table, TableName},
+    schedule::{HostStage, Schedule},
+    table::{ColumnMarker, Extents, Storage, Table, TableName},
     world::{TableShape, TableStore},
 };
 use bad_econ_domain::{Identity, Phase, finance::*, ledger::Decision};
 use bad_econ_world::{
     host::EconomyHost,
-    subsystem::{Hosts, Placed, Slot, Subsystem, Trace, Turn, evidence},
+    subsystem::{Hosts, Placed, Slot, Subsystem, Trace, Turn},
     tables::Actor,
     world::World,
 };
@@ -278,23 +278,19 @@ impl Subsystem for FinanceRuntime {
 type FinanceTurn<'a> = Turn<'a, Option<FinanceRuntime>>;
 
 fn reporting<C: Hosts<Option<FinanceRuntime>>>(
-    column: ColumnId,
     decisions: fn(&FinanceRuntime, &Device) -> Result<Vec<Decision>>,
 ) -> HostStage<C> {
-    HostStage::new(
-        StageAccess::reading([column]).touching([evidence()]),
-        move |context: &mut C| {
-            let turn: FinanceTurn<'_> = context.turn();
-            turn.runtime.iter().try_for_each(|finance| {
-                let made = decisions(finance, &turn.world.device)?;
-                turn.evidence.events += made.len();
-                if let Trace::Record = turn.trace {
-                    turn.evidence.decisions.extend(made);
-                }
-                Ok(())
-            })
-        },
-    )
+    HostStage::open(move |context: &mut C| {
+        let turn: FinanceTurn<'_> = context.turn();
+        turn.runtime.iter().try_for_each(|finance| {
+            let made = decisions(finance, &turn.world.device)?;
+            turn.evidence.events += made.len();
+            if let Trace::Record = turn.trace {
+                turn.evidence.decisions.extend(made);
+            }
+            Ok(())
+        })
+    })
 }
 
 fn granted(finance: &FinanceRuntime, device: &Device) -> Result<Vec<Decision>> {
@@ -306,23 +302,17 @@ impl FinanceRuntime {
         schedule
             .stage("collect_loans", collect_loans)
             .within(Phase::Opening, Slot::Open)
-            .stage(
-                "report_collections",
-                reporting(loan_term::decision::ID, Self::decisions),
-            )
+            .stage("report_collections", reporting(Self::decisions))
             .within(Phase::Opening, Slot::Open)
             .stage("issue_loans", issue_loans)
             .within(Phase::Proposal, Slot::Open)
-            .stage(
-                "report_lending",
-                reporting(loan_term::decision::ID, Self::decisions),
-            )
+            .stage("report_lending", reporting(Self::decisions))
             .within(Phase::Proposal, Slot::Open);
         config.support.iter().for_each(|_| {
             schedule
                 .stage("support_households", support_households())
                 .within(Phase::ProvisionPurchase, Slot::Open)
-                .stage("report_support", reporting(claimant::granted::ID, granted))
+                .stage("report_support", reporting(granted))
                 .within(Phase::ProvisionPurchase, Slot::Open);
         });
     }

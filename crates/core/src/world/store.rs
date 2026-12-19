@@ -398,6 +398,27 @@ impl World {
         self.opened.contains(&column) || self.adopted.contains(&column.table)
     }
 
+    pub(crate) fn columns(&self) -> BTreeSet<ColumnId> {
+        self.tables
+            .values()
+            .flat_map(|table| table.layout.spans())
+            .map(|span| span.column)
+            .collect()
+    }
+
+    pub(super) fn stored_with(&self, names: &[&'static str]) -> BTreeSet<ColumnId> {
+        let owners = names
+            .iter()
+            .map(|name| self.table(name).storage.owner)
+            .collect::<BTreeSet<_>>();
+        self.tables
+            .values()
+            .filter(|table| owners.contains(table.storage.owner))
+            .flat_map(|table| table.layout.spans())
+            .map(|span| span.column)
+            .collect()
+    }
+
     pub fn wrote(&self, columns: &BTreeSet<ColumnId>) {
         self.tables
             .values()

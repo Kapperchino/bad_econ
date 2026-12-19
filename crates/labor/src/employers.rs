@@ -8,7 +8,7 @@ use bad_econ_domain::{
     codes::word_codes,
     labor::{Dispute, EmployerTactic},
 };
-use bad_econ_world::{firms::shift_minutes, host::Books, tables::actor, *};
+use bad_econ_world::{firms::shift_minutes, host::Books, *};
 use burn_wgpu::CubeTensor;
 
 const COOLING_DAYS: u32 = 30;
@@ -280,26 +280,7 @@ pub(crate) struct DisputeInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::cash,
-        Actor::labor_minutes,
-        Actor::notoriety,
-        Actor::opening_minutes,
-        Actor::plan,
-        Actor::slots,
-        Actor::wage
-    ),
-    writes(
-        Actor::agreed_wage,
-        Actor::dispute,
-        Actor::dispute_days,
-        Actor::employer_tactic,
-        Actor::union_members,
-        Actor::workforce
-    )
-)]
-pub(crate) fn settle_disputes(books: Books, input: Config<DisputeInput>, members: Members) {
+pub(crate) fn settle_disputes(mut books: Books, input: Config<DisputeInput>, members: Members) {
     let config = &books.config;
     let firm = config.first_firm + members.item;
     if firm < config.actors {
@@ -360,26 +341,7 @@ pub(crate) struct InquestInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::labor_minutes,
-        Actor::opening_minutes,
-        Actor::union_members,
-        Actor::wage,
-        Actor::workforce
-    ),
-    writes(
-        Actor::agreed_wage,
-        Actor::cash,
-        Actor::dispute,
-        Actor::dispute_days,
-        Actor::employer_tactic,
-        Actor::intimidation,
-        Actor::notoriety,
-        Actor::strike_fund
-    )
-)]
-pub(crate) fn hold_inquests(books: Books, mut input: Config<InquestInput>, members: Members) {
+pub(crate) fn hold_inquests(mut books: Books, mut input: Config<InquestInput>, members: Members) {
     let config = &books.config;
     let row = members.item;
     let firm = config.first_firm + row;

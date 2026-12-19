@@ -608,12 +608,14 @@ fn gather(steps: &[PipelineStep], access: &mut StageAccess) {
                 .writes
                 .extend(writes.iter().map(|touch| anywhere(touch.column)));
             access.resources.extend(&system.spec.resources);
+            access.scope = access.scope.max(system.spec.scope);
         }
         PipelineStep::Operate {
             access: operated, ..
         } => {
             access.reads.extend(&operated.reads);
             access.resources.extend(&operated.resources);
+            access.scope = access.scope.max(operated.scope);
         }
         PipelineStep::Repeat { body, .. } => gather(body, access),
         PipelineStep::Sort { .. }

@@ -87,12 +87,17 @@ pub(crate) mod tests {
         let mut simulation = Simulation::from_state(scenario, initial, device(64)?)?;
         let before = simulation.download()?;
         let device = &simulation.world.device;
-        dispatch::<_, CloseInput>(device, close_probe, Tiling::items(1), || CloseInputLaunch {
-            state: simulation.world.economy.state.buffer_arg(),
-            actors: simulation.world.economy.actors.buffer_arg(),
-            config: simulation.world.economy.config.launch(),
-            control: simulation.world.economy.control.buffer_arg(),
-        });
+        dispatch(
+            device,
+            close_probe,
+            Tiling::items(1),
+            CloseInputLaunch {
+                state: simulation.world.economy.state.buffer_arg(),
+                actors: simulation.world.economy.actors.buffer_arg(),
+                config: simulation.world.economy.config.launch(),
+                control: simulation.world.economy.control.buffer_arg(),
+            },
+        );
         let closed = simulation.download()?;
         let consumed = closed.get(Field::Consumed, 0) - before.get(Field::Consumed, 0);
         assert_eq!(closed.get(Field::Shortage, 0), need - consumed);

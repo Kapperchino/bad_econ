@@ -173,11 +173,11 @@ mod tests {
         let gross = device.tensor(&[8000, 0, 10_000, 0, 11_080, 0]);
         let output = device.empty(4 * TICK_WORDS);
         let control = device.tensor(&[0; CONTROL_WORDS]);
-        dispatch::<_, TeachingInput>(
+        dispatch(
             &device,
             check_teaching_cases,
             Tiling::items(device.workgroup() as usize),
-            || TeachingInputLaunch {
+            TeachingInputLaunch {
                 gross: gross.buffer_arg(),
                 output: output.buffer_arg(),
                 config: config.launch(),

@@ -39,11 +39,11 @@ pub(crate) fn patch_actors(
     let output = device.empty(words);
     tensor::copy(device, source, &output);
     let records = device.tensor(bytemuck::cast_slice(&patches));
-    dispatch::<_, PatchInput>(
+    dispatch(
         device,
         patch_metadata,
         Tiling::over(patches.len(), device.workgroup()),
-        || PatchInputLaunch {
+        PatchInputLaunch {
             patches: records.buffer_arg(),
             actors: output.buffer_arg(),
             count: patches.len() as u32,

@@ -125,10 +125,10 @@ pub fn prepare_dispatch(
     dispatches: &CubeTensor,
     capacity: usize,
 ) {
-    ControlHost::new(device, control).dispatch::<_, DispatchInput>(
+    ControlHost::new(device, control).dispatch(
         publish_dispatches,
         Tiling::whole(1, 1),
-        || DispatchInputLaunch {
+        DispatchInputLaunch {
             dispatches: dispatches.buffer_arg(),
             shape: DispatchShape::new(device, capacity),
         },
@@ -205,10 +205,10 @@ pub fn prepare_folded_dispatch(
     scratch: &CubeTensor,
     count: u32,
 ) {
-    host.dispatch::<_, FoldedDispatchInput>(
+    host.dispatch(
         fold_dispatch_evidence,
         Tiling::whole(MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
-        || FoldedDispatchInputLaunch {
+        FoldedDispatchInputLaunch {
             dispatches: dispatches.buffer_arg(),
             scratch: scratch.buffer_arg(),
             count,

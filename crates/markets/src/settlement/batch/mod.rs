@@ -1,10 +1,7 @@
 use crate::market::work::MarketWork;
 use crate::*;
 use bad_econ_core::{system, system::Config};
-use bad_econ_world::{
-    host::{Books, Control},
-    tables::actor,
-};
+use bad_econ_world::host::{Books, Control};
 
 pub mod labor;
 pub mod payroll;

@@ -7,7 +7,7 @@ use bad_econ_compute::system::Tiling;
 use bad_econ_core::{system, system::Config};
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
-    tables::{Actor, Cash, actor},
+    tables::{Actor, Cash},
 };
 use burn_wgpu::CubeTensor;
 pub mod metrics;
@@ -95,10 +95,10 @@ impl AuditInput<'_> {
             | RingValidation::Selected(_)
             | RingValidation::Changed { .. } => (1, RingSeeding::Skipped),
         };
-        host.dispatch::<_, ValidationInput>(
+        host.dispatch(
             audit_actor_ledgers,
             dispatch(validation_workgroup, groups, tasks),
-            || ValidationInputLaunch {
+            ValidationInputLaunch {
                 tables: config.tables(),
                 ring_mask: ring_mask.buffer_arg(),
                 histograms: histograms.buffer_arg(),
@@ -106,16 +106,16 @@ impl AuditInput<'_> {
                 ring_seeding,
             },
         );
-        host.dispatch::<_, HistogramInput>(
+        host.dispatch(
             total_household_histograms,
             Tiling::items(HISTOGRAM_BINS as usize * device.workgroup() as usize),
-            || HistogramInputLaunch {
+            HistogramInputLaunch {
                 rows: histograms.buffer_arg(),
                 groups: groups as u32,
             },
         );
         let selected = |indices: &CubeTensor| {
-            host.dispatch::<_, SelectedValidationInput>(
+            host.dispatch(
                 audit_selected_rings,
                 dispatch(
                     device.workgroup(),
@@ -125,7 +125,7 @@ impl AuditInput<'_> {
                         .div_ceil(device.workgroup() as usize),
                     Good::COUNT,
                 ),
-                || SelectedValidationInputLaunch {
+                SelectedValidationInputLaunch {
                     indices: indices.buffer_arg(),
                     tables: config.tables(),
                     ring_mask: ring_mask.buffer_arg(),
@@ -236,12 +236,6 @@ pub struct SelectedValidationInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::awaiting_cartage,
-    Actor::goods_transit,
-    Actor::inventory,
-    Actor::shipments
-))]
 pub fn audit_selected_rings(
     books: Books,
     mut control: Control,
@@ -274,23 +268,6 @@ pub fn audit_selected_rings(
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::awaiting_cartage,
-    Actor::cash,
-    Actor::charge_treasury,
-    Actor::due,
-    Actor::escrow,
-    Actor::goods_transit,
-    Actor::gross_income,
-    Actor::inventory,
-    Actor::living_members,
-    Actor::payroll_reserve,
-    Actor::pipeline,
-    Actor::shipments,
-    Actor::shortage,
-    Actor::tax_treasury,
-    Actor::transit
-))]
 pub fn audit_actor_ledgers(
     books: Books,
     mut control: Control,

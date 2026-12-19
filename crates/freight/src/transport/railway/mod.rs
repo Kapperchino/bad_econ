@@ -10,10 +10,7 @@ use bad_econ_compute::storage::codes::code_word;
 use bad_econ_core::{system, system::Clock};
 use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_domain::railway::{MAINTENANCE_TRACK_UNITS, RailCapacityField, RouteStorage};
-use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::actor,
-};
+use bad_econ_world::host::{Books, Control, EconomyHost};
 use burn_wgpu::CubeTensor;
 
 fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
@@ -59,33 +56,7 @@ pub enum RailStage {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::batch_crew,
-        Actor::enterprise_model,
-        Actor::enterprise_status,
-        Actor::labor_minutes,
-        Actor::occupied_plots,
-        Actor::opening_minutes,
-        Actor::output_ticks,
-        Actor::plan,
-        Actor::slots
-    ),
-    writes(
-        Actor::crew_minutes,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::produced,
-        Actor::rail_built,
-        Actor::rail_capacity,
-        Actor::rail_ledger,
-        Actor::rail_operating,
-        Actor::rail_revenue,
-        Actor::unscaled_produced,
-        Actor::used
-    )
-)]
-fn operate_railways(books: Books, mut control: Control, clock: Clock, members: Members) {
+fn operate_railways(mut books: Books, mut control: Control, clock: Clock, members: Members) {
     let mut economy = EconomyView::of(&books);
     infrastructure(
         &mut economy,
@@ -96,8 +67,7 @@ fn operate_railways(books: Books, mut control: Control, clock: Clock, members: M
 }
 
 #[system(threads)]
-#[access(reads(Actor::inventory), writes(Actor::rail_ledger))]
-fn record_dormant_demand(books: Books, members: Members) {
+fn record_dormant_demand(mut books: Books, members: Members) {
     dormant_demand(&mut Ledger::new(&books.words, &books.config), &members);
 }
 
@@ -112,21 +82,18 @@ fn locate_nearest_stations(mut books: Books, members: Members) {
 }
 
 #[system(threads)]
-#[access(reads(Actor::rail_operating))]
 fn flag_dirty_carriers(mut books: Books, members: Members) {
     let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
     rail_network::mark_dirty_carriers(&mut books.config.transport.rail, &levels, &members);
 }
 
 #[system(threads)]
-#[access(reads(Actor::rail_operating))]
 fn prepare_carrier_routes(mut books: Books, members: Members) {
     let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
     rail_network::prepare_routes(&mut books.config.transport.rail, &levels, &members);
 }
 
 #[system(threads)]
-#[access(reads(Actor::rail_operating))]
 fn rebuild_carrier_routes(mut books: Books, members: Members) {
     let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
     rail_network::rebuild_routes(
@@ -138,7 +105,6 @@ fn rebuild_carrier_routes(mut books: Books, members: Members) {
 }
 
 #[system(threads)]
-#[access(reads(Actor::rail_operating))]
 fn rebuild_carrier_routes_in_planes(mut books: Books, members: Members) {
     let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
     rail_network::rebuild_routes(
@@ -165,17 +131,7 @@ fn complete_rail_quotes(mut books: Books, members: Members) {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::enterprise_status),
-    writes(
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::rail_ledger,
-        Actor::rail_operating,
-        Actor::used
-    )
-)]
-fn close_railways(books: Books, mut control: Control, members: Members) {
+fn close_railways(mut books: Books, mut control: Control, members: Members) {
     close(
         &mut Ledger::new(&books.words, &books.config),
         &mut control.words,

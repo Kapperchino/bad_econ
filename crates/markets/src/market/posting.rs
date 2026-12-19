@@ -12,10 +12,7 @@ use bad_econ_core::{
     system::{Config, Group, RowId},
 };
 use bad_econ_domain::{RetailAccount, enterprise::FoodAccess};
-use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::{actor, firm},
-};
+use bad_econ_world::host::{Books, Control, EconomyHost};
 use burn_wgpu::CubeTensor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -44,7 +41,7 @@ impl Postings<'_> {
         let trades = self.book.trades.capacity;
         let records = self.book.trades.records();
         let sales = self.sales(device);
-        host.dispatch::<_, PricingInput>(count_sales, Tiling::items(trades), || {
+        host.dispatch(count_sales, Tiling::items(trades), {
             PricingInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 first_seller: self.sellers.first as u32,
@@ -54,7 +51,7 @@ impl Postings<'_> {
             }
         });
         let sold = sales.sums(device);
-        host.dispatch::<_, ReceiptInput>(receive_trades, Tiling::items(trades), || {
+        host.dispatch(receive_trades, Tiling::items(trades), {
             ReceiptInputLaunch {
                 tables: config.commercial_tables(),
                 buyers: self.buyers.buffer_arg(),
@@ -74,7 +71,7 @@ impl Postings<'_> {
 
     fn remember_suppliers(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) {
         let trades = self.book.trades.capacity;
-        host.dispatch::<_, AcquaintanceInput>(remember_suppliers, Tiling::items(trades), || {
+        host.dispatch(remember_suppliers, Tiling::items(trades), {
             AcquaintanceInputLaunch {
                 tables: host.config().commercial_tables(),
                 buyers: self.buyers.buffer_arg(),
@@ -100,7 +97,7 @@ impl Postings<'_> {
         let trades = self.book.trades.capacity;
         let records = self.book.trades.records();
         let sales = self.sales(device);
-        host.dispatch::<_, CheckoutInput>(count_purchases, Tiling::items(trades), || {
+        host.dispatch(count_purchases, Tiling::items(trades), {
             CheckoutInputLaunch {
                 trades: records.buffer_arg(),
                 trade_count: trades as u32,
@@ -109,7 +106,7 @@ impl Postings<'_> {
             }
         });
         let sold = sales.sums(device);
-        host.dispatch::<_, PurchaseInput>(receive_purchases, Tiling::items(trades), || {
+        host.dispatch(receive_purchases, Tiling::items(trades), {
             PurchaseInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 trades: records.buffer_arg(),
@@ -128,7 +125,7 @@ impl Postings<'_> {
         sold: &CubeTensor,
         feedback: &CubeTensor,
     ) {
-        host.dispatch::<_, SaleInput>(record_sales, Tiling::items(self.sellers.count), || {
+        host.dispatch(record_sales, Tiling::items(self.sellers.count), {
             SaleInputLaunch {
                 sold: sold.buffer_arg(),
                 first_seller: self.sellers.first as u32,
@@ -150,7 +147,6 @@ struct PricingInput {
 }
 
 #[system(threads)]
-#[access(reads(Actor::enterprise_model))]
 fn count_sales(books: Books, mut input: Config<PricingInput>, members: Members) {
     let row = members.item;
     if row < input.value.trade_count {
@@ -222,25 +218,13 @@ struct PurchaseInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::grain_quote, Actor::price, Firm::retail_quote),
-    writes(
-        Actor::bread_shop,
-        Actor::cash,
-        Actor::first_input_cost,
-        Actor::food_access,
-        Actor::food_price,
-        Actor::inventory,
-        Actor::purchased
-    )
-)]
 fn receive_purchases(
     mut books: Books,
     mut control: Control,
     mut input: Config<PurchaseInput>,
     members: Members,
 ) {
-    input.value.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.value.parameters);
     let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
     let mut row = members.item;
     if trades.leads(row) {
@@ -325,37 +309,13 @@ struct SaleInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::enterprise_model,
-        Actor::grain_quote,
-        Actor::price,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Firm::retail_quote
-    ),
-    writes(
-        Actor::business_revenue,
-        Actor::cash,
-        Actor::grain_sales,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::primary_retail_unfilled,
-        Firm::prior_sales,
-        Firm::prior_unfilled,
-        Firm::retail_orders,
-        Firm::retail_sold,
-        Actor::retail_sold_final,
-        Actor::sales
-    )
-)]
 fn record_sales(
     mut books: Books,
     mut control: Control,
     mut input: Config<SaleInput>,
     members: Members,
 ) {
-    input.value.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.value.parameters);
     let row = members.item;
     if row < input.value.sellers {
         let sold = input.value.sold.get(2 * row);
@@ -523,37 +483,13 @@ struct ReceiptInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::enterprise_model,
-        Actor::first_input,
-        Actor::grain_quote,
-        Actor::price,
-        Firm::retail_quote,
-        Actor::second_input
-    ),
-    writes(
-        Actor::awaiting_cartage,
-        Actor::cash,
-        Actor::delivery_escrow,
-        Actor::first_input_cost,
-        Actor::goods_transit,
-        Actor::purchased,
-        Actor::replacement_cost,
-        Actor::road_freight,
-        Actor::second_input_cost,
-        Actor::shipments,
-        Actor::transit,
-        Firm::retail_cost
-    )
-)]
 fn receive_trades(
     mut books: Books,
     mut control: Control,
     mut input: Config<ReceiptInput>,
     members: Members,
 ) {
-    input.value.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.value.parameters);
     let parameters = &input.value.parameters;
     let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
     let mut row = members.item;
@@ -596,14 +532,8 @@ struct AcquaintanceInput {
 }
 
 #[system(threads, lanes = Search)]
-#[access(reads(Actor::grain_quote, Actor::price, Firm::retail_quote))]
-fn remember_suppliers(
-    mut books: Books,
-    mut input: Config<AcquaintanceInput>,
-    id: RowId,
-    group: Group,
-) {
-    input.value.parameters.refresh(&mut books.config);
+fn remember_suppliers(books: Books, mut input: Config<AcquaintanceInput>, id: RowId, group: Group) {
+    let books = books.timed_by(&mut input.value.parameters);
     let config = &books.config;
     let good = input.value.parameters.traded_good();
     let day = input.value.parameters.day;

@@ -1,5 +1,5 @@
 use super::{
-    Arguments, LaneMode, Lanes, Members, ResourceTouch, StreamBindings, System, SystemSpec,
+    Arguments, LaneMode, Lanes, Members, ResourceTouch, StreamBindings, System, SystemSpec, View,
     declared,
 };
 use crate::capabilities::SIMDGROUP_WIDTH;
@@ -55,6 +55,7 @@ pub struct Unit<'a> {
 
 pub trait SystemParam: CubeType {
     const TABLES: &'static [&'static str] = &[];
+    const VIEW: View = View::Typed;
 
     fn resources() -> Vec<ResourceTouch> {
         Vec::new()

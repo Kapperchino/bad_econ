@@ -6,13 +6,9 @@ use super::owners::{RegionShare, ShareLane, ShareTable};
 use super::*;
 use crate::columns::InputGoods;
 use bad_econ_core::{system, system::Config};
-use bad_econ_world::{
-    host::{Books, Control},
-    tables::{actor, firm},
-};
+use bad_econ_world::host::{Books, Control};
 
 #[system(threads)]
-#[access(reads(Actor::cartage_payable, Actor::delivery_escrow))]
 pub(super) fn choose_freight_carriers(
     books: Books,
     control: Control,
@@ -26,7 +22,6 @@ pub(super) fn choose_freight_carriers(
 }
 
 #[system(threads)]
-#[access(reads(Actor::cartage_payable, Actor::delivery_escrow))]
 pub(super) fn commit_freight_bookings(
     books: Books,
     control: Control,
@@ -391,26 +386,8 @@ impl<'a> Deliveries<'a> {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::enterprise_model, Actor::first_input, Actor::second_input),
-    writes(
-        Actor::awaiting_cartage,
-        Actor::cartage_payable,
-        Actor::cash,
-        Actor::delivery_escrow,
-        Actor::first_input_cost,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Actor::road_freight,
-        Actor::second_input_cost,
-        Actor::shipments,
-        Actor::used
-    )
-)]
 pub(super) fn deliver_consignments(
-    books: Books,
+    mut books: Books,
     control: Control,
     market: Config<FreightMarket>,
     members: Members,

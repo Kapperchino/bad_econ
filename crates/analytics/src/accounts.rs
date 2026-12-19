@@ -4,7 +4,6 @@ use super::kernels::IntervalsLaunch;
 use super::kernels::{ComparisonWords, SignedIntervalWords, SignedWords};
 use super::model::{Contraction, Diagnostic, Scale, SolveBudget, SparseMatrix, TickEstimate};
 use super::request::AnalysisRequest;
-use super::systems::ComparisonInput;
 use super::systems::{ComparisonInputLaunch, compare_values};
 use anyhow::{Context, Result};
 use bad_econ_compute::Device;
@@ -237,15 +236,20 @@ pub(super) fn comparator(
     TickEstimate::new(living)?;
     let output = device.empty(ComparisonWords::WORDS);
     let control = AnalyticControl::new(device, 1);
-    dispatch::<_, ComparisonInput>(device, compare_values, single(), || ComparisonInputLaunch {
-        requirement: IntervalsLaunch::of(&requirement.data, 1),
-        output: output.buffer_arg(),
-        status: control.status(),
-        overflow: control.overflow(1),
-        living_low: living as u32,
-        living_high: (living >> 32) as u32,
-        scale: scale.get(),
-    });
+    dispatch(
+        device,
+        compare_values,
+        single(),
+        ComparisonInputLaunch {
+            requirement: IntervalsLaunch::of(&requirement.data, 1),
+            output: output.buffer_arg(),
+            status: control.status(),
+            overflow: control.overflow(1),
+            living_low: living as u32,
+            living_high: (living >> 32) as u32,
+            scale: scale.get(),
+        },
+    );
     let status = control.reported(device)?;
     let comparison = bytemuck::pod_read_unaligned::<ComparisonWords>(bytemuck::cast_slice(
         &device.read(&output)?,

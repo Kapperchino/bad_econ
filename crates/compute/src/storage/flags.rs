@@ -183,15 +183,15 @@ mod tests {
         let raised = || -> Result<FaultFlags> {
             FaultFlags::gather(&control.read(&device)?.layout()?.faults)
         };
-        dispatch::<_, FlagInput>(&device, raise_overflow, tiling(), input);
-        dispatch::<_, FlagInput>(&device, raise_underflow, tiling(), input);
+        dispatch(&device, raise_overflow, tiling(), input());
+        dispatch(&device, raise_underflow, tiling(), input());
         assert_eq!(
             raised()?,
             FaultFlags::ARITHMETIC_OVERFLOW | FaultFlags::TRANSIT_UNDERFLOW
         );
-        dispatch::<_, FlagInput>(&device, raise_overflow, tiling(), input);
+        dispatch(&device, raise_overflow, tiling(), input());
         control.clear(&device);
-        dispatch::<_, FlagInput>(&device, raise_underflow, tiling(), input);
+        dispatch(&device, raise_underflow, tiling(), input());
         assert_eq!(raised()?, FaultFlags::TRANSIT_UNDERFLOW);
         Ok(())
     }
@@ -200,11 +200,11 @@ mod tests {
     fn concurrent_flag_sets_survive_gpu_readback() -> Result<()> {
         let device = crate::testing::device(TEST_WORKGROUP)?;
         let control = ControlBuffer::new(&device);
-        dispatch::<_, FlagInput>(
+        dispatch(
             &device,
             concurrent_flags,
             Tiling::over(8 * TEST_WORKGROUP as usize, TEST_WORKGROUP),
-            || FlagInputLaunch {
+            FlagInputLaunch {
                 control: control.tensor().buffer_arg(),
             },
         );

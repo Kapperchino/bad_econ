@@ -156,7 +156,7 @@ pub fn sort_keys(
         parameters.sort_width = shift;
         let launch = |stage| {
             let groups = capacity.div_ceil(layout.source_workgroup as usize);
-            dispatch::<_, SortInput>(
+            dispatch(
                 device,
                 radix_sort_orders,
                 Tiling::whole(
@@ -164,7 +164,7 @@ pub fn sort_keys(
                     layout.source_workgroup,
                 )
                 .indirect(dispatches, orders::SORT_DISPATCH),
-                || SortInputLaunch {
+                SortInputLaunch {
                     scratch: scratch.buffer_arg(),
                     control: control.buffer_arg(),
                     parameters: parameters.launch(),
@@ -245,7 +245,7 @@ fn prepare_sort_dispatch(
     layout: parallel::HistogramLayout,
     histogram_span: u32,
 ) {
-    dispatch::<_, SortDispatchInput>(device, plan_sort_dispatch, Tiling::whole(1, 1), || {
+    dispatch(device, plan_sort_dispatch, Tiling::whole(1, 1), {
         SortDispatchInputLaunch {
             control: control.buffer_arg(),
             dispatches: dispatches.buffer_arg(),

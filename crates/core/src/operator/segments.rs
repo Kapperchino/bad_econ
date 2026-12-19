@@ -158,11 +158,11 @@ impl SegmentBuffers {
     }
 
     fn run(&self, device: &Device, pass: SegmentPass) {
-        dispatch::<_, SegmentInput>(
+        dispatch(
             device,
             mark_segments,
             Tiling::items(self.rows.capacity),
-            || SegmentInputLaunch {
+            SegmentInputLaunch {
                 segments: self.launch(),
                 pass,
             },

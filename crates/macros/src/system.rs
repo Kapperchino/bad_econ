@@ -5,7 +5,8 @@ use crate::{
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Expr, FnArg, Ident, ItemFn, Pat, Path, PathArguments, Result, Token, Type, parenthesized,
+    Expr, FnArg, Ident, ItemFn, Pat, PatIdent, Path, PathArguments, Result, Token, Type,
+    parenthesized,
     parse::{Parse, ParseStream},
     parse_quote, parse2,
     punctuated::Punctuated,
@@ -193,6 +194,18 @@ struct Parameter {
     outer: Type,
 }
 
+impl Parameter {
+    fn grasp(&self) -> TokenStream {
+        match &self.pattern {
+            Pat::Ident(PatIdent {
+                mutability: Some(_),
+                ..
+            }) => quote!(Mutable),
+            _ => quote!(Shared),
+        }
+    }
+}
+
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let SystemArguments {
         form,
@@ -282,11 +295,15 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         Type::Reference(_) => quote!(unit.space()),
         _ => quote!(<#ty as ::bad_econ_compute::system::SystemParam>::fetch(unit)),
     });
-    let owned = parameters
+    let held = parameters
+        .iter()
+        .filter(|parameter| !matches!(parameter.outer, Type::Reference(_)))
+        .collect::<Vec<_>>();
+    let owned = held
         .iter()
         .map(|parameter| &parameter.outer)
-        .filter(|ty| !matches!(ty, Type::Reference(_)))
         .collect::<Vec<_>>();
+    let grasps = held.iter().map(|parameter| parameter.grasp());
     let read_markers = reads.iter().map(|touched| &touched.marker);
     let write_markers = writes
         .iter()
@@ -303,7 +320,18 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let faults = &access.faults;
     let indexes = &access.indexes;
     let emitted = types.iter().filter_map(|ty| argument(ty, "Emit"));
-    let configs = types.iter().filter_map(|ty| argument(ty, "Config"));
+    let configs = types
+        .iter()
+        .filter_map(|ty| argument(ty, "Config"))
+        .collect::<Vec<_>>();
+    let launched = match configs.as_slice() {
+        [input] => quote! {
+            impl ::bad_econ_compute::system::Launched for #name {
+                type Input = #input;
+            }
+        },
+        _ => quote!(),
+    };
     let key_count = per.as_ref().map_or_else(
         || quote!(1u32.into()),
         |key| quote!(<#key as ::bad_econ_core::table::Key>::COUNT),
@@ -371,6 +399,11 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     extent: #extent,
                     filter: #filter,
                     lanes: #lanes,
+                    scope: [#(<#owned as ::bad_econ_compute::system::SystemParam>::VIEW
+                        .scope(::bad_econ_compute::system::Grasp::#grasps)),*]
+                        .into_iter()
+                        .max()
+                        .unwrap_or_default(),
                     reads: [
                         vec![#(::bad_econ_compute::system::Touch {
                             column: <#read_markers as ::bad_econ_core::table::ColumnMarker>::ID,
@@ -402,13 +435,6 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             }
         }
 
-        const _: () = {
-            #[::bad_econ_compute::system::linkme::distributed_slice(
-                ::bad_econ_compute::system::SYSTEMS
-            )]
-            #[linkme(crate = ::bad_econ_compute::system::linkme)]
-            static REGISTERED: ::bad_econ_compute::system::Registered =
-                ::bad_econ_compute::system::Registered::of::<#name>(module_path!());
-        };
+        #launched
     })
 }

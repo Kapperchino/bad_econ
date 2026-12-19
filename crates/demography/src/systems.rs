@@ -33,43 +33,9 @@ use bad_econ_world::{
 use cubecl::prelude::*;
 
 #[system(over = Actor)]
-#[access(
-    reads(
-        cash,
-        children,
-        fatigue,
-        food_price,
-        gross_income,
-        income_forecast,
-        infants,
-        inventory,
-        land_plots,
-        move_due,
-        older_adults,
-        public_pay,
-        young_adults
-    ),
-    writes(
-        eligible_workers,
-        food_need,
-        heating_need,
-        heating_served,
-        home_time,
-        household_budget,
-        living_members,
-        medical_minutes,
-        medical_officers,
-        nutrition_need,
-        opening_gross_income,
-        seniors,
-        split_person,
-        time,
-        worker
-    )
-)]
 pub(super) fn observe_households(
     id: RowId,
-    books: Books,
+    mut books: Books,
     registry: ResMut<HouseholdRegistry>,
     clock: Clock,
 ) {
@@ -78,29 +44,9 @@ pub(super) fn observe_households(
 }
 
 #[system(over = Actor)]
-#[access(
-    reads(
-        cash,
-        children,
-        fatigue,
-        food_price,
-        gross_income,
-        income_forecast,
-        infants,
-        inventory,
-        land_plots,
-        living_members,
-        older_adults,
-        opening_gross_income,
-        public_pay,
-        seniors,
-        young_adults
-    ),
-    writes(food_need)
-)]
 pub(super) fn plan_household_diets(
     id: RowId,
-    books: Books,
+    mut books: Books,
     registry: ResMut<HouseholdRegistry>,
     clock: Clock,
 ) {
@@ -109,33 +55,9 @@ pub(super) fn plan_household_diets(
 }
 
 #[system(over = Actor)]
-#[access(
-    reads(
-        cartage_minutes,
-        cash,
-        children,
-        fatigue,
-        food_price,
-        gross_income,
-        home_minutes,
-        hours,
-        income_forecast,
-        infants,
-        inventory,
-        land_plots,
-        living_members,
-        medical_minutes,
-        older_adults,
-        opening_gross_income,
-        public_pay,
-        seniors,
-        young_adults
-    ),
-    writes(food_fraction, food_need, nutrition_need)
-)]
 pub(super) fn assess_food_requirements(
     id: RowId,
-    books: Books,
+    mut books: Books,
     registry: ResMut<HouseholdRegistry>,
     clock: Clock,
 ) {
@@ -144,42 +66,9 @@ pub(super) fn assess_food_requirements(
 }
 
 #[system(over = Actor)]
-#[access(
-    reads(
-        active_method,
-        medical_care,
-        baking_remainder,
-        cartage_minutes,
-        cash,
-        employed,
-        employer,
-        equipment_condition,
-        food_need,
-        food_price,
-        Actor::goods_transit,
-        heating_served,
-        home_minutes,
-        hours,
-        housing_status,
-        income_forecast,
-        inventory,
-        land_plots,
-        landlord,
-        marked_workers,
-        nutrition_need,
-        price,
-        rent_arrears,
-        safety_provision,
-        shortage,
-        worker,
-        Actor::medical_minutes,
-        Actor::research_minutes
-    ),
-    writes(cohort_delegate, living_members, medical_officers, split_person)
-)]
 pub(super) fn age_people(
     id: RowId,
-    books: Books,
+    mut books: Books,
     mut control: Control,
     registry: ResMut<HouseholdRegistry>,
     samples: Res<Samples>,
@@ -193,64 +82,9 @@ pub(super) fn age_people(
 }
 
 #[system(over = Actor)]
-#[access(
-    reads(
-        active_method,
-        medical_care,
-        baking_remainder,
-        cartage_minutes,
-        cash,
-        employed,
-        employer,
-        equipment_condition,
-        fatigue,
-        food_need,
-        food_price,
-        Actor::goods_transit,
-        heating_served,
-        home_minutes,
-        hours,
-        housing_status,
-        income_forecast,
-        inventory,
-        land_plots,
-        landlord,
-        marked_workers,
-        nutrition_need,
-        price,
-        rent_arrears,
-        safety_provision,
-        shortage,
-        Actor::medical_minutes,
-        Actor::medical_officers
-    ),
-    writes(
-        background_deaths,
-        children,
-        cohort_births,
-        cohort_cold_exposure,
-        cohort_delegate,
-        cohort_famine_exposure,
-        cold_deaths,
-        famine_deaths,
-        female_children,
-        female_infants,
-        female_older_adults,
-        female_seniors,
-        female_young_adults,
-        infants,
-        living_members,
-        occupational_deaths,
-        older_adults,
-        recovering_mothers,
-        seniors,
-        violent_deaths,
-        young_adults
-    )
-)]
 pub(super) fn age_cohorts(
     id: RowId,
-    books: Books,
+    mut books: Books,
     mut control: Control,
     registry: ResMut<HouseholdRegistry>,
     samples: Res<Samples>,
@@ -380,13 +214,6 @@ fn widen_halves(sums: &mut Array<u32>, #[comptime] low: usize, #[comptime] high:
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::enterprise_status,
-    Actor::investment_firm,
-    Actor::land_plots,
-    Actor::medical_officers,
-    Actor::worker
-))]
 pub(super) fn count_people(books: Books, mut input: Config<PopulationInput>, members: Members) {
     let index = members.item;
     let counts = person_counts(

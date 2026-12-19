@@ -13,7 +13,6 @@ use bad_econ_domain::labor::{Dispute, EmployerTactic, UnionStanding};
 use bad_econ_world::{
     firms::shift_minutes,
     host::{Books, Control},
-    tables::actor,
     *,
 };
 
@@ -169,29 +168,7 @@ pub(crate) struct CanvassInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::cash,
-        Actor::eligible_workers,
-        Actor::enterprise_status,
-        Actor::equipment_condition,
-        Actor::fatigue,
-        Actor::food_need,
-        Actor::food_price,
-        Actor::income_forecast,
-        Actor::intimidation,
-        Actor::job,
-        Actor::medical_officers,
-        Actor::nutrition_need,
-        Actor::safety_provision,
-        Actor::strike_fund,
-        Actor::union_members,
-        Actor::worker,
-        Actor::workforce
-    ),
-    writes(Actor::grievance, Actor::union_standing)
-)]
-pub(crate) fn canvass_workers(books: Books, mut input: Config<CanvassInput>, members: Members) {
+pub(crate) fn canvass_workers(mut books: Books, mut input: Config<CanvassInput>, members: Members) {
     let config = &books.config;
     let worker = members.item;
     if worker < config.first_firm {
@@ -330,33 +307,7 @@ pub(crate) struct SidesInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::dispute,
-        Actor::eligible_workers,
-        Actor::employer_tactic,
-        Actor::enterprise_status,
-        Actor::food_need,
-        Actor::food_price,
-        Actor::labor_minutes,
-        Actor::medical_officers,
-        Actor::nutrition_need,
-        Actor::opening_minutes,
-        Actor::strike_fund,
-        Actor::union_members,
-        Actor::wage,
-        Actor::worker
-    ),
-    writes(
-        Actor::cash,
-        Actor::job,
-        Actor::job_days_remaining,
-        Actor::marked_workers,
-        Actor::time,
-        Actor::union_standing
-    )
-)]
-pub(crate) fn take_sides(books: Books, mut input: Config<SidesInput>, members: Members) {
+pub(crate) fn take_sides(mut books: Books, mut input: Config<SidesInput>, members: Members) {
     let config = &books.config;
     let worker = members.item;
     if worker < config.first_firm {
@@ -413,19 +364,8 @@ pub(crate) struct MourningInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::eligible_workers,
-        Actor::enterprise_status,
-        Actor::job,
-        Actor::medical_officers,
-        Actor::union_standing,
-        Actor::worker
-    ),
-    writes(Actor::cash, Actor::grievance, Actor::marked_workers)
-)]
 pub(crate) fn mourn(
-    books: Books,
+    mut books: Books,
     mut control: Control,
     input: Config<MourningInput>,
     members: Members,

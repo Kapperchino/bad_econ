@@ -11,25 +11,16 @@ use super::{
 use crate::accounting::audit::ObservationBuffers;
 use crate::phases::{actors, opening};
 use crate::property::{self, landlords};
-use crate::routing::{self, Modes};
+use crate::routing::Modes;
 use crate::trade::{
     MarketReplay, MarketTurn, MarketWork, Markets, MarketsRef, MatchingRound, ProvisionMarket,
 };
-use crate::{market, settlement, systems, trade};
 use anyhow::Result;
 use bad_econ_compute::capabilities;
 use bad_econ_compute::gpu::tensor;
-use bad_econ_compute::system::{Sharing, SystemSet};
-use bad_econ_core::{
-    schedule::{HostStage, Schedule, StageAccess},
-    table::Table,
-};
+use bad_econ_core::schedule::{HostStage, Schedule};
 use bad_econ_domain::{Market, Phase, Scenario, State, calendar::Weather};
-use bad_econ_world::{
-    configuration::{MarketTables, PlanningTables, market_tables},
-    host::{control, economy_config},
-    tables::{Actor, Firm},
-};
+use bad_econ_world::configuration::{MarketTables, PlanningTables};
 
 #[derive(Clone, Copy)]
 pub struct ExecutionModes {
@@ -86,23 +77,14 @@ impl EconomyRuntime {
         landlords::schedule_rentals(schedule);
         Self::schedule_proposal(schedule);
         schedule
-            .stage(
-                "labor_market",
-                recorded_stage(trading(), clear_labor_market),
-            )
+            .stage("labor_market", recorded_stage(clear_labor_market))
             .within(Phase::Commitment, Slot::Main);
         schedule
             .stage("produce_batches", actors::produce_batches)
             .within(Phase::Commitment, Slot::Close);
         Self::schedule_work(schedule, scenario);
         schedule
-            .stage(
-                "provision_markets",
-                recorded_stage(
-                    trading().and(actors::collect_household_rent),
-                    clear_provision_markets,
-                ),
-            )
+            .stage("provision_markets", recorded_stage(clear_provision_markets))
             .within(Phase::ProvisionPurchase, Slot::Main);
         schedule
             .stage("close_production", actors::close_production)
@@ -119,10 +101,7 @@ impl EconomyRuntime {
 
     fn schedule_opening<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .stage(
-                "clear_feedback",
-                hosted_stage(SystemSet::of(systems::clear_feedback), clear_feedback),
-            )
+            .stage("clear_feedback", hosted_stage(clear_feedback))
             .within(Phase::Opening, Slot::Main);
         schedule
             .stage("settle_arrivals", opening::settle_arrivals)
@@ -153,7 +132,7 @@ impl EconomyRuntime {
 
     fn schedule_work<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .stage("pay_wages", recorded_stage(trading(), pay_wages))
+            .stage("pay_wages", recorded_stage(pay_wages))
             .within(Phase::WorkPayment, Slot::Main);
         crate::production::grist::schedule_grist(schedule);
         schedule
@@ -172,7 +151,7 @@ impl EconomyRuntime {
             )
             .within(Phase::WorkPayment, Slot::Main);
         schedule
-            .stage("report_wages", recorded_stage(trading(), report_market))
+            .stage("report_wages", recorded_stage(report_market))
             .within(Phase::WorkPayment, Slot::Main);
     }
 
@@ -191,65 +170,35 @@ impl EconomyRuntime {
     }
 }
 
-fn trading() -> SystemSet {
-    market::systems()
-        .joined(settlement::systems())
-        .joined(routing::systems())
-        .joined(systems::systems())
-        .joined(trade::systems())
-        .without(systems::inspect_actor)
-}
-
 fn weather_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::new(
-        StageAccess::default().touching([economy_config(Sharing::Write)]),
-        |context: &mut C| {
-            let world = context.turn().world;
-            world.economy.config.heating_per_person =
-                Weather::on_day(world.clock.day).heating_units_per_person;
-            Ok(())
-        },
-    )
+    HostStage::open(|context: &mut C| {
+        let world = context.turn().world;
+        world.economy.config.heating_per_person =
+            Weather::on_day(world.clock.day).heating_units_per_person;
+        Ok(())
+    })
 }
 
 fn services_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::launching(services::systems(), |context: &mut C| {
+    HostStage::open(|context: &mut C| {
         services::refresh(&context.world().hosted()?);
         Ok(())
     })
-    .touching([
-        market_tables(Sharing::Write),
-        economy_config(Sharing::Write),
-    ])
 }
 
 fn reset_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::new(
-        StageAccess::resetting(&[Actor::schema(), Firm::schema()]),
-        |context: &mut C| {
-            context.world().hosted()?.core().reset();
-            Ok(())
-        },
-    )
+    HostStage::open(|context: &mut C| {
+        context.world().hosted()?.core().reset();
+        Ok(())
+    })
 }
 
 fn transport_stage<C: Hosts<EconomyRuntime>>(stage: TransportStage) -> HostStage<C> {
-    HostStage::launching(routing::systems(), move |context: &mut C| {
-        Modes::run(context.world(), stage)
-    })
-    .touching([
-        economy_config(Sharing::Write),
-        market_tables(Sharing::Write),
-        control(Sharing::Write),
-    ])
+    HostStage::open(move |context: &mut C| Modes::run(context.world(), stage))
 }
 
 fn input_quote_stage<C: Hosts<EconomyRuntime>>(phase: Phase) -> HostStage<C> {
-    hosted_stage(
-        SystemSet::of(systems::quote_inputs).and(systems::apply_input_quotes),
-        move |world, runtime| launch_input_quotes(MarketsRef::new(world, runtime), phase),
-    )
-    .touching([market_tables(Sharing::Read)])
+    hosted_stage(move |world, runtime| launch_input_quotes(MarketsRef::new(world, runtime), phase))
 }
 
 fn clear_feedback(world: &World, runtime: &mut EconomyRuntime) -> Result<()> {

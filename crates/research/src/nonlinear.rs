@@ -93,11 +93,11 @@ mod tests {
         );
         let table = device.tensor(&HAZARD_TABLE);
         let output = device.empty(OUTPUT_WORDS);
-        dispatch::<_, NonlinearInput>(
+        dispatch(
             &device,
             nonlinear_probe,
             Tiling::over(EXPOSURES, device.workgroup()),
-            || NonlinearInputLaunch {
+            NonlinearInputLaunch {
                 table: table.buffer_arg(),
                 output: output.buffer_arg(),
             },

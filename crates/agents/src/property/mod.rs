@@ -23,7 +23,7 @@ use bad_econ_domain::{
 use bad_econ_world::{
     host::{Books, Control},
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, actor},
+    tables::Actor,
     world::World,
 };
 
@@ -48,102 +48,30 @@ impl Resource for LandIndex {
 }
 
 #[system(over = Actor)]
-#[access(
-    reads(enterprise_model, enterprise_status, estate_settled),
-    writes(
-        construction_days_remaining,
-        construction_remaining,
-        project_status,
-        property_region,
-        property_use,
-        requested_plots,
-        requested_work,
-        reserved_plots
-    )
-)]
-fn register_property(id: RowId, books: Books) {
+fn register_property(id: RowId, mut books: Books) {
     let mut economy = EconomyView::of(&books);
     PropertySite::new(id.row).initialize(&mut economy);
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::estate_settled, Actor::occupied_plots, Actor::property_region),
-    writes(
-        Actor::crop_work,
-        Actor::displaced_plots,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::land_plots,
-        Actor::construction_remaining,
-        Actor::project_status,
-        Actor::requested_plots,
-        Actor::requested_work,
-        Actor::reserved_plots,
-        Actor::used
-    )
-)]
-fn allocate_land(books: Books, mut control: Control, members: Members) {
+fn allocate_land(mut books: Books, mut control: Control, members: Members) {
     let mut economy = EconomyView::of(&books);
     allocate(&mut economy, &mut control.words, members.item);
 }
 
 #[system(over = Actor)]
-#[access(
-    reads(
-        plant_method,
-        enterprise_model,
-        first_input_ticks,
-        second_input_ticks,
-        output_ticks,
-        requested_plots,
-        sales,
-        workers_per_plot
-    ),
-    writes(
-        installed_tools,
-        construction_days_remaining,
-        construction_remaining,
-        enterprise_status,
-        goods_consumed,
-        goods_used,
-        installed_capital,
-        inventory,
-        maintenance_days,
-        maintenance_work,
-        occupied_plots,
-        pending_capacity,
-        project_status,
-        reserved_plots,
-        used
-    )
-)]
-pub fn build_property(id: RowId, books: Books, mut control: Control) {
+pub fn build_property(id: RowId, mut books: Books, mut control: Control) {
     let mut economy = EconomyView::of(&books);
     PropertySite::new(id.row).construct(&mut economy, &mut control.words);
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::enterprise_model,
-        Actor::enterprise_status,
-        Actor::labor_minutes,
-        Actor::output_ticks,
-        Actor::pending_capacity,
-        Actor::project_status
-    ),
-    writes(
-        Actor::crop_work,
-        Actor::displaced_plots,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::land_plots,
-        Actor::occupied_plots,
-        Actor::used
-    )
-)]
-fn consolidate_farms(books: Books, mut control: Control, land: Res<LandIndex>, members: Members) {
+fn consolidate_farms(
+    mut books: Books,
+    mut control: Control,
+    land: Res<LandIndex>,
+    members: Members,
+) {
     let mut economy = EconomyView::of(&books);
     consolidate(
         &mut economy,

@@ -5,7 +5,6 @@ use bad_econ_core::{
 };
 use bad_econ_world::host::{Books, EconomyHost};
 use bad_econ_world::state::*;
-use bad_econ_world::tables::{actor, firm};
 pub mod acquisitions;
 mod assets;
 pub mod companies;
@@ -141,35 +140,6 @@ struct ProposalInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_first_input,
-    Actor::basic_first_input_ticks,
-    Actor::basic_second_input_ticks,
-    Actor::basic_output_ticks,
-    Actor::basic_second_input,
-    Firm::brokerage,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::food_need,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::grain_sales,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage
-))]
 fn quote_enterprise_entries(
     books: Books,
     input: Config<ProposalInput>,
@@ -196,79 +166,12 @@ fn quote_enterprise_entries(
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::basic_batch_crew,
-        Actor::batch_crew,
-        Actor::basic_first_input_ticks,
-        Actor::basic_second_input_ticks,
-        Actor::basic_labor_minutes,
-        Actor::basic_output_ticks,
-        Firm::brokerage,
-        Actor::cash,
-        Actor::cohort_delegate,
-        Actor::demand,
-        Actor::eligible_workers,
-        Actor::employed,
-        Actor::employer,
-        Actor::enterprise_model,
-        Actor::enterprise_status,
-        Actor::equity_invested,
-        Actor::estate_settled,
-        Actor::farm_hectares,
-        Actor::first_input_cost,
-        Actor::food_access,
-        Actor::food_need,
-        Actor::food_price,
-        Actor::grain_quote,
-        Actor::grain_reserve,
-        Actor::heating_need,
-        Actor::hours,
-        Actor::household_budget,
-        Actor::income_forecast,
-        Actor::first_input_ticks,
-        Actor::medical_officers,
-        Actor::opening_minutes,
-        Actor::second_input_ticks,
-        Actor::inventory,
-        Actor::investment_firm,
-        Actor::labor_minutes,
-        Actor::land_plots,
-        Actor::landlord,
-        Actor::living_members,
-        Actor::move_due,
-        Actor::nutrition_need,
-        Actor::occupied_plots,
-        Actor::older_adults,
-        Actor::operating_reserve,
-        Actor::output_ticks,
-        Actor::pending_capacity,
-        Actor::pipeline,
-        Actor::price,
-        Actor::project_status,
-        Actor::property_region,
-        Actor::rent_arrears,
-        Firm::retail_cost,
-        Firm::retail_demand,
-        Actor::retail_open,
-        Firm::retail_quote,
-        Actor::sales,
-        Actor::shortage,
-        Actor::slots,
-        Actor::stock_coverage,
-        Actor::wage,
-        Actor::workers_per_plot,
-        Actor::young_adults
-    ),
-    writes(
-        Actor::investment_good,
-        Actor::move_target,
-        Actor::replacement_cost,
-        Actor::second_input_cost,
-        Actor::split_person
-    )
-)]
-fn propose_enterprises(books: Books, input: Config<ProposalInput>, clock: Clock, members: Members) {
+fn propose_enterprises(
+    mut books: Books,
+    input: Config<ProposalInput>,
+    clock: Clock,
+    members: Members,
+) {
     let mut proposal = input.value;
     let mut economy = EconomyView::of(&books);
     let request = requests(
@@ -533,6 +436,6 @@ pub fn propose(
         entrepreneurship: config.entrepreneurship,
     };
     let tiling = || Tiling::items(elements);
-    host.dispatch::<_, ProposalInput>(quote_enterprise_entries, tiling(), input);
-    host.dispatch::<_, ProposalInput>(propose_enterprises, tiling(), input);
+    host.dispatch(quote_enterprise_entries, tiling(), input());
+    host.dispatch(propose_enterprises, tiling(), input());
 }

@@ -71,6 +71,36 @@ pub enum Reach {
     Any,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AccessScope {
+    #[default]
+    Listed,
+    Reads,
+    Everything,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grasp {
+    Shared,
+    Mutable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Typed,
+    Raw,
+}
+
+impl View {
+    pub fn scope(self, grasp: Grasp) -> AccessScope {
+        match (self, grasp) {
+            (Self::Typed, _) => AccessScope::Listed,
+            (Self::Raw, Grasp::Shared) => AccessScope::Reads,
+            (Self::Raw, Grasp::Mutable) => AccessScope::Everything,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Touch {
     pub column: ColumnId,

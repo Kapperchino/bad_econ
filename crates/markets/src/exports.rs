@@ -1,5 +1,4 @@
 use crate::*;
-use bad_econ_compute::system::Sharing;
 use bad_econ_core::{
     schedule::{HostStage, Schedule},
     system,
@@ -7,10 +6,8 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{RetailAccount, RetailHistory};
 use bad_econ_world::{
-    configuration::market_tables,
-    host::{Books, Control, EconomyHost, control, economy_config},
+    host::{Books, Control, EconomyHost},
     subsystem::{Hosted, Placed, Slot},
-    tables::{actor, firm},
 };
 
 #[derive(CubeType)]
@@ -109,31 +106,12 @@ struct ExportInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::basic_labor_minutes,
-        Actor::basic_output_ticks,
-        Actor::enterprise_model,
-        Actor::enterprise_status,
-        Actor::foreign_orders,
-        Actor::price,
-        Actor::retail_margin
-    ),
-    writes(
-        Actor::business_revenue,
-        Actor::cash,
-        Actor::foreign_credit,
-        Actor::foreign_price,
-        Actor::goods_consumed,
-        Actor::inventory,
-        Actor::primary_retail_unfilled,
-        Actor::sales,
-        Firm::prior_sales,
-        Firm::retail_orders,
-        Firm::retail_sold
-    )
-)]
-fn ship_exports(books: Books, mut control: Control, input: Config<ExportInput>, members: Members) {
+fn ship_exports(
+    mut books: Books,
+    mut control: Control,
+    input: Config<ExportInput>,
+    members: Members,
+) {
     let config = &books.config;
     let merchant = config.first_firm + members.group;
     if merchant < config.actors {
@@ -199,10 +177,10 @@ pub fn ship(host: &EconomyHost<'_>) {
     let config = host.config();
     let width = host.device().workgroup();
     let merchants = (config.actors - config.first_firm).max(1) as usize;
-    host.dispatch::<_, ExportInput>(
+    host.dispatch(
         ship_exports,
         Tiling::whole(merchants * width as usize, width),
-        || ExportInputLaunch {
+        ExportInputLaunch {
             tables: config.tables(),
         },
     );
@@ -212,19 +190,10 @@ pub fn schedule_exports<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "ship_exports",
-            HostStage::launching(systems(), |context: &mut C| {
+            HostStage::open(|context: &mut C| {
                 ship(&context.world().hosted()?);
                 Ok(())
-            })
-            .touching([
-                economy_config(Sharing::Read),
-                market_tables(Sharing::Read),
-                control(Sharing::Write),
-            ]),
+            }),
         )
         .within(Phase::PhysicalClose, Slot::Main);
-}
-
-pub fn systems() -> bad_econ_compute::system::SystemSet {
-    bad_econ_compute::system::SystemSet::within(module_path!())
 }

@@ -40,11 +40,11 @@ fn gpu_buffer_larger_than_two_gib_preserves_distant_writes() -> Result<()> {
     let buffer = device.empty(words);
     let probes = device.tensor(&positions);
     for seed in [0x923a5ce1, 0x6dc5a31e] {
-        dispatch::<_, ProbeInput>(
+        dispatch(
             &device,
             buffer_probes,
             Tiling::items(positions.len()),
-            || ProbeInputLaunch {
+            ProbeInputLaunch {
                 buffer: buffer.buffer_arg(),
                 positions: probes.buffer_arg(),
                 count: positions.len() as u32,

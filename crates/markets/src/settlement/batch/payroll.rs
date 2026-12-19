@@ -1,16 +1,6 @@
 use super::*;
 
 #[system(threads)]
-#[access(writes(
-    Actor::cash,
-    Actor::charge_treasury,
-    Actor::due,
-    Actor::employer,
-    Actor::escrow,
-    Actor::gross_income,
-    Actor::payroll_reserve,
-    Actor::tax_treasury
-))]
 pub fn settle_payroll_orders(
     mut books: Books,
     mut control: Control,
@@ -18,7 +8,7 @@ pub fn settle_payroll_orders(
     members: Members,
 ) {
     let mut input = input.value;
-    input.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.parameters);
     let mut economy = EconomyView::of(&books);
     let jobs = orders::job_count(&control.words, RANGE_SLOTS_WORD);
     let job = members.group;

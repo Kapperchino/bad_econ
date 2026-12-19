@@ -31,14 +31,14 @@ pub(crate) fn extend(
     let added = device.tensor(&SpatialIndex::from_actors(scenario, additions).words);
     let output = device.empty(layout.words());
     device.clear(&output);
-    dispatch::<_, SpatialGrowthInput>(
+    dispatch(
         device,
         grow_spatial_index,
         Tiling::over(
             count.max(layout.cells().max(layout.query.cells() as usize) + 1),
             device.workgroup(),
         ),
-        || SpatialGrowthInputLaunch {
+        SpatialGrowthInputLaunch {
             prior: prior.buffer_arg(),
             additions: added.buffer_arg(),
             actors: actors.buffer_arg(),
@@ -281,14 +281,14 @@ pub(crate) fn migrate(
             removed: removed_count as u32,
             inserted: inserted_count as u32,
         };
-        dispatch::<_, SpatialMigrationInput>(
+        dispatch(
             device,
             migrate_spatial_index,
             Tiling::over(
                 members.max(inserted_count).max(grid.cells() as usize + 1),
                 device.workgroup(),
             ),
-            || SpatialMigrationInputLaunch {
+            SpatialMigrationInputLaunch {
                 prior: migration.spatial.buffer_arg(),
                 actors: migration.actors.buffer_arg(),
                 changes: changes.buffer_arg(),

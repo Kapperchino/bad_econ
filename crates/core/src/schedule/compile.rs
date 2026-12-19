@@ -9,7 +9,7 @@ use crate::{
     world::World,
 };
 use anyhow::{Result, anyhow};
-use bad_econ_compute::system::Overlap;
+use bad_econ_compute::system::{AccessScope, Overlap};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -105,6 +105,7 @@ fn joins<C>(
         !crosses(access, other)
             && !crosses(other, access)
             && access.contends(other) == Overlap::Compatible
+            && access.overlaps_unlisted(other) == Overlap::Compatible
     });
     let bindings = group.iter().copied().chain([stage]).collect::<Vec<_>>();
     let bound = tables(&bindings, graph) + resources(&bindings, graph);
@@ -141,6 +142,7 @@ fn check_initialized<C>(order: &[usize], graph: &Graph<'_, C>, world: &World) ->
     order
         .iter()
         .enumerate()
+        .take_while(|&(_, &stage)| graph.access(stage).scope != AccessScope::Everything)
         .find_map(|(position, &stage)| {
             let access = graph.access(stage);
             written.extend(access.written());
@@ -219,7 +221,10 @@ impl<C> Schedule<C> {
         let order = graph.order()?;
         check_initialized(&order, &graph, world)?;
         let written = (0..self.stages.len())
-            .flat_map(|stage| graph.access(stage).written())
+            .flat_map(|stage| match graph.access(stage).scope {
+                AccessScope::Everything => world.columns(),
+                AccessScope::Listed | AccessScope::Reads => graph.access(stage).written(),
+            })
             .collect();
         let steps: Vec<PlannedStep<C>> = fuse(&order, &self.stages, &graph)
             .into_iter()
@@ -335,13 +340,7 @@ impl<C: Context> CompiledSchedule<C> {
             CompiledStep::Stage(stage) => match &self.stages[*stage].node {
                 Node::System { spec, .. } => Err(anyhow!("{} was never instantiated", spec.name)),
                 Node::Pipeline { plan, .. } => context.run_pipeline(plan),
-                Node::Host {
-                    access,
-                    launches,
-                    run,
-                } => access
-                    .admission(self.stages[*stage].name, launches)
-                    .during(|| run(context)),
+                Node::Host { run, .. } => run(context),
             },
         }
     }

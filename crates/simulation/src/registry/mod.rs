@@ -490,20 +490,20 @@ pub(super) fn apply(
         config,
     } = gpu;
     let tiling = || Tiling::over(requests.meta.num_elements(), device.workgroup());
-    dispatch::<_, IncomingClearInput>(device, clear_incoming, tiling(), || {
+    dispatch(device, clear_incoming, tiling(), {
         IncomingClearInputLaunch {
             incoming: scratch.buffer_arg(),
             actors: config.actors,
         }
     });
-    dispatch::<_, IncomingCountInput>(device, count_incoming, tiling(), || {
+    dispatch(device, count_incoming, tiling(), {
         IncomingCountInputLaunch {
             requests: requests.buffer_arg(),
             incoming: scratch.buffer_arg(),
             actors: config.actors,
         }
     });
-    dispatch::<_, TransitionInput>(device, apply_transitions, tiling(), || {
+    dispatch(device, apply_transitions, tiling(), {
         TransitionInputLaunch {
             state: state.buffer_arg(),
             actors: actors.buffer_arg(),
@@ -519,11 +519,11 @@ fn patch_capacity(device: &Device, actors: &CubeTensor, requests: &CubeTensor) -
     let words = actors.meta.num_elements();
     let count = requests.meta.num_elements();
     let output = device.empty(words);
-    dispatch::<_, CapacityInput>(
+    dispatch(
         device,
         patch_capacities,
         Tiling::over(words, device.workgroup()),
-        || CapacityInputLaunch {
+        CapacityInputLaunch {
             actors: actors.buffer_arg(),
             requests: requests.buffer_arg(),
             output: output.buffer_arg(),
@@ -544,11 +544,11 @@ pub(super) fn extend_actors(
     let added = additions.meta.num_elements();
     let words = before + added;
     let output = device.empty(words);
-    dispatch::<_, ActorGrowthInput>(
+    dispatch(
         device,
         append_actors,
         Tiling::over(words, device.workgroup()),
-        || ActorGrowthInputLaunch {
+        ActorGrowthInputLaunch {
             actors: actors.buffer_arg(),
             additions: additions.buffer_arg(),
             output: output.buffer_arg(),

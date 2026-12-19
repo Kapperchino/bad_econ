@@ -41,11 +41,11 @@ pub fn copy(device: &Device, source: &CubeTensor, target: &CubeTensor) {
 
 pub fn copy_contiguous(device: &Device, source: &CubeTensor, target: &CubeTensor) {
     let words = source.meta.num_elements();
-    dispatch::<_, CopyInput>(
+    dispatch(
         device,
         copy_words,
         Tiling::over(words, device.workgroup()),
-        || CopyInputLaunch {
+        CopyInputLaunch {
             source: source.buffer_arg(),
             target: target.buffer_arg(),
             count: words as u32,

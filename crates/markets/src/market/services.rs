@@ -4,7 +4,6 @@ use bad_econ_domain::enterprise::{EnterpriseModel, EnterpriseState};
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
     service::{Service, ServiceBook, post_going_price},
-    tables::actor,
 };
 
 const QUOTE_WORDS: u32 = 5;
@@ -175,12 +174,6 @@ impl ServiceQuotes {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::demand,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::price
-))]
 fn post_service_quotes(
     books: Books,
     mut control: Control,
@@ -272,14 +265,10 @@ pub fn refresh(host: &EconomyHost<'_>) {
         tables: config.tables(),
         cells: cells.buffer_arg(),
     };
-    host.dispatch::<_, QuoteCells>(post_service_quotes, Tiling::whole(firms, width), &input);
-    host.dispatch::<_, QuoteCells>(
+    host.dispatch(post_service_quotes, Tiling::whole(firms, width), input());
+    host.dispatch(
         fold_service_quotes,
         Tiling::whole(width as usize, width),
-        input,
+        input(),
     );
-}
-
-pub fn systems() -> bad_econ_compute::system::SystemSet {
-    bad_econ_compute::system::SystemSet::within(module_path!())
 }

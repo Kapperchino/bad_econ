@@ -102,10 +102,6 @@ impl LaborBalances {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::labor_minutes, Actor::opening_minutes, Actor::wage),
-    writes(Actor::cash, Actor::batch_work, Actor::escrow, Actor::slots)
-)]
 pub fn settle_labor_orders(
     mut books: Books,
     mut control: Control,
@@ -113,7 +109,7 @@ pub fn settle_labor_orders(
     members: Members,
 ) {
     let mut input = input.value;
-    input.parameters.refresh(&mut books.config);
+    let books = books.timed_by(&mut input.parameters);
     settle_labor(
         &mut EconomyView::of(&books).ledger,
         &mut input.proposals,

@@ -5,7 +5,6 @@ use bad_econ_domain::commerce::*;
 use bad_econ_world::{
     commerce::broker_actor,
     host::{Books, EconomyHost},
-    tables::{actor, firm},
 };
 
 const DESK_MINUTES: u64 = 15;
@@ -257,28 +256,16 @@ pub(crate) fn staffing(
 pub fn open_desks(host: &EconomyHost<'_>) {
     let config = host.config();
     if matches!(config.commercial_networks, CommercialNetworks::Enabled) {
-        host.dispatch::<_, MarketTables>(
+        host.dispatch(
             open_broker_accounts,
             Tiling::items(config.broker_directory.len()),
-            || config.commercial_tables(),
+            config.commercial_tables(),
         );
     }
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::basic_labor_minutes,
-        Actor::basic_output_ticks,
-        Actor::inventory,
-        Actor::opening_minutes,
-        Actor::retail_margin,
-        Actor::retail_open,
-        Actor::wage
-    ),
-    writes(Firm::brokerage)
-)]
-fn open_broker_accounts(books: Books, mut tables: Config<MarketTables>, members: Members) {
+fn open_broker_accounts(mut books: Books, mut tables: Config<MarketTables>, members: Members) {
     let tables = &mut tables.value;
     let slot = members.item;
     if slot < books.config.brokers {

@@ -474,11 +474,11 @@ mod tests {
             .collect::<Vec<_>>();
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * ProbeOutput::WORDS);
-        dispatch::<_, ArithmeticInput>(
+        dispatch(
             device,
             arithmetic_probe,
             Tiling::over(cases.len(), TEST_WORKGROUP),
-            || ArithmeticInputLaunch {
+            ArithmeticInputLaunch {
                 cases: input.buffer_arg(),
                 output: output.buffer_arg(),
                 count: cases.len() as u32,

@@ -15,7 +15,6 @@ use bad_econ_domain::{codes::word_codes, landlords::COMMUTE_LIMIT_MINUTES};
 use bad_econ_world::{
     configuration::Configuration,
     host::{Books, Control, EconomyHost},
-    tables::actor,
 };
 use burn_wgpu::CubeTensor;
 
@@ -45,9 +44,13 @@ pub fn collect_rents(host: &EconomyHost<'_>) -> CubeTensor {
     let config = host.config();
     let actors = config.actors as usize;
     let rents = ScatterGroups::new(device, actors, landlord_keys(config));
-    host.dispatch::<_, RentInput>(gather_rents, Tiling::items(actors), || RentInputLaunch {
-        rents: rents.buffer.buffer_arg(),
-    });
+    host.dispatch(
+        gather_rents,
+        Tiling::items(actors),
+        RentInputLaunch {
+            rents: rents.buffer.buffer_arg(),
+        },
+    );
     rents.sums(device)
 }
 
@@ -76,14 +79,14 @@ impl Lettings {
         let config = host.config();
         let width = device.workgroup();
         let tenancies = ScatterGroups::new(device, self.actors, self.keys);
-        host.dispatch::<_, TenureInput>(keep_tenancies, Tiling::whole(self.actors, width), || {
+        host.dispatch(keep_tenancies, Tiling::whole(self.actors, width), {
             TenureInputLaunch {
                 tenancies: tenancies.buffer.buffer_arg(),
             }
         });
         let committed = tenancies.sums(device);
         let seekers = StreamStore::new::<Want>(device, "seekers", self.actors, 0);
-        host.dispatch::<_, SeekerInput>(list_seekers, Tiling::whole(self.actors, width), || {
+        host.dispatch(list_seekers, Tiling::whole(self.actors, width), {
             SeekerInputLaunch {
                 towns: config.towns.towns.buffer_arg(),
                 grid: config.towns.grid().launch(),
@@ -93,10 +96,10 @@ impl Lettings {
             }
         });
         let vacancies = StreamStore::new::<Supply>(device, "vacancies", self.landlords, 0);
-        host.dispatch::<_, VacancyInput>(
+        host.dispatch(
             list_vacancies,
             Tiling::whole(self.landlords, width),
-            || VacancyInputLaunch {
+            VacancyInputLaunch {
                 committed: committed.buffer_arg(),
                 towns: config.towns.towns.buffer_arg(),
                 grid: config.towns.grid().launch(),
@@ -126,7 +129,7 @@ impl Lettings {
         let bookings = ScatterGroups::new(device, self.actors, self.keys);
         let releases = ScatterGroups::new(device, self.actors, self.keys);
         let totals = ScatterGroups::new(device, self.actors, 1);
-        host.dispatch::<_, BookingInput>(book_lettings, Tiling::whole(self.actors, width), || {
+        host.dispatch(book_lettings, Tiling::whole(self.actors, width), {
             BookingInputLaunch {
                 trades: trades.buffer_arg(),
                 trade_count,
@@ -138,10 +141,10 @@ impl Lettings {
         let booked = bookings.sums(device);
         let released = releases.sums(device);
         let totals = totals.sums(device);
-        host.dispatch::<_, CloseInput>(
+        host.dispatch(
             close_lettings,
             Tiling::whole(self.landlords, width),
-            || CloseInputLaunch {
+            CloseInputLaunch {
                 committed: committed.buffer_arg(),
                 booked: booked.buffer_arg(),
                 released: released.buffer_arg(),
@@ -242,17 +245,7 @@ struct TenureInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::employer,
-        Actor::inventory,
-        Actor::land_plots,
-        Actor::living_members,
-        Actor::rent_arrears
-    ),
-    writes(Actor::housing_available, Actor::landlord)
-)]
-fn keep_tenancies(books: Books, mut input: Config<TenureInput>, members: Members) {
+fn keep_tenancies(mut books: Books, mut input: Config<TenureInput>, members: Members) {
     let row = members.item;
     let config = &books.config;
     if row < config.actors {
@@ -289,16 +282,6 @@ struct SeekerInput {
 }
 
 #[system(threads)]
-#[access(reads(
-    Actor::cartage_payable,
-    Actor::cash,
-    Actor::employer,
-    Actor::housing_available,
-    Actor::land_plots,
-    Actor::landlord,
-    Actor::living_members,
-    Actor::rent_arrears
-))]
 fn list_seekers(books: Books, mut input: Config<SeekerInput>, clock: Clock, members: Members) {
     let row = members.item;
     let config = &books.config;
@@ -344,7 +327,6 @@ struct VacancyInput {
 }
 
 #[system(threads)]
-#[access(reads(Actor::enterprise_status, Actor::inventory, Actor::price))]
 fn list_vacancies(books: Books, mut input: Config<VacancyInput>, clock: Clock, members: Members) {
     let group = members.item;
     let config = &books.config;
@@ -496,11 +478,7 @@ struct BookingInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::land_plots, Actor::living_members),
-    writes(Actor::housing_available, Actor::landlord)
-)]
-fn book_lettings(books: Books, mut input: Config<BookingInput>, members: Members) {
+fn book_lettings(mut books: Books, mut input: Config<BookingInput>, members: Members) {
     let row = members.item;
     let config = &books.config;
     if row < config.actors {
@@ -559,17 +537,12 @@ struct CloseInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::enterprise_status),
-    writes(
-        Actor::demand,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::sales,
-        Actor::used
-    )
-)]
-fn close_lettings(books: Books, mut control: Control, input: Config<CloseInput>, members: Members) {
+fn close_lettings(
+    mut books: Books,
+    mut control: Control,
+    input: Config<CloseInput>,
+    members: Members,
+) {
     let group = members.item;
     let config = &books.config;
     if group < config.rental_businesses {
@@ -610,11 +583,7 @@ struct RentInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::land_plots, Actor::landlord, Actor::living_members),
-    writes(Actor::housing_available, Actor::rent_pending)
-)]
-fn gather_rents(books: Books, mut input: Config<RentInput>, members: Members) {
+fn gather_rents(mut books: Books, mut input: Config<RentInput>, members: Members) {
     let row = members.item;
     let config = &books.config;
     if row < config.actors {
@@ -642,8 +611,4 @@ fn gather_rents(books: Books, mut input: Config<RentInput>, members: Members) {
             slots.clear(&mut input.value.rents, row);
         }
     }
-}
-
-pub fn systems() -> bad_econ_compute::system::SystemSet {
-    bad_econ_compute::system::SystemSet::within(module_path!())
 }

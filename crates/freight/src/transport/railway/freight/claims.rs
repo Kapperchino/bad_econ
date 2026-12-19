@@ -14,11 +14,8 @@ use bad_econ_compute::parallel::{
 use bad_econ_compute::storage::rows::{RecordView, RecordViewMut};
 use bad_econ_compute::system::Tiling;
 use bad_econ_core::{system, system::Config};
+use bad_econ_world::host::{Books, Control, EconomyHost};
 pub use bad_econ_world::transport::rail::{SORT_TILE, SortMethod};
-use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::actor,
-};
 
 #[system(threads)]
 pub(super) fn count_freight_claims(
@@ -34,7 +31,6 @@ pub(super) fn count_freight_claims(
 }
 
 #[system(threads)]
-#[access(reads(Actor::cartage_payable, Actor::delivery_escrow))]
 pub(super) fn total_freight_claims(
     books: Books,
     control: Control,
@@ -61,7 +57,6 @@ pub(super) fn total_freight_claims(
 }
 
 #[system(threads)]
-#[access(reads(Actor::cartage_payable, Actor::delivery_escrow))]
 pub(super) fn emit_freight_claims(
     books: Books,
     control: Control,
@@ -297,11 +292,11 @@ fn admit_immediate(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: 
 fn sort_blocks(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
     let tile = buffers.sorting.tile();
     match buffers.sorting {
-        SortMethod::Block2048 => host.dispatch::<_, ClaimTiles>(
+        SortMethod::Block2048 => host.dispatch(
             sort_claim_tiles,
             Tiling::whole(buffers.claim_capacity.div_ceil(tile) * 256, 256)
                 .indirect(&buffers.dispatches, DispatchSlot::BlockSort.word()),
-            || ClaimTilesLaunch {
+            ClaimTilesLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
                 capacity: buffers.claim_capacity as u32,
@@ -316,14 +311,14 @@ fn sort_blocks(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Exec
 fn merge_passes(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
     let workgroup = host.device().workgroup();
     claim_passes(buffers).for_each(|pass| {
-        host.dispatch::<_, ClaimRuns>(
+        host.dispatch(
             merge_claim_runs,
             Tiling::whole(
                 buffers.claim_capacity.div_ceil(workgroup as usize) * workgroup as usize,
                 workgroup,
             )
             .indirect(&buffers.dispatches, DispatchSlot::MergeSort.word()),
-            || ClaimRunsLaunch {
+            ClaimRunsLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
                 capacity: buffers.claim_capacity as u32,

@@ -81,11 +81,11 @@ mod tests {
         let output = device.empty(targets.len() * 2);
         let sorted = device.tensor(&values);
         let probes = device.tensor(&targets);
-        dispatch::<_, PartitionInput>(
+        dispatch(
             &device,
             partition_probe,
             Tiling::over(targets.len(), device.workgroup()),
-            || PartitionInputLaunch {
+            PartitionInputLaunch {
                 values: sorted.buffer_arg(),
                 targets: probes.buffer_arg(),
                 output: output.buffer_arg(),

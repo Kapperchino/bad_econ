@@ -296,11 +296,11 @@ struct StateGrowth<'a> {
 impl StateGrowth<'_> {
     fn launch(&self, device: &Device) -> CubeTensor {
         let grown = device.state_buffer(self.target.words());
-        dispatch::<_, GrowFieldsInput>(
+        dispatch(
             device,
             grow_fields,
             Tiling::over(self.target.stride, device.workgroup()),
-            || GrowFieldsInputLaunch {
+            GrowFieldsInputLaunch {
                 source: self.previous.buffer_arg(),
                 target: grown.buffer_arg(),
                 before: self.source.launch(),

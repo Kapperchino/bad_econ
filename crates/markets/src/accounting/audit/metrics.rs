@@ -12,7 +12,6 @@ use bad_econ_domain::{
     enterprise::EnterpriseModel,
     labor::{Dispute, UnionStanding},
 };
-use bad_econ_world::tables::Firm;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 
@@ -359,10 +358,10 @@ impl AuditBuffers {
         let host = input.host;
         let device = host.device();
         for set in &self.sets {
-            host.dispatch::<_, SummaryInput>(
+            host.dispatch(
                 measure_metrics,
                 dispatch(device.workgroup(), set.groups, set.ids.meta.num_elements()),
-                || SummaryInputLaunch {
+                SummaryInputLaunch {
                     spatial: input.spatial.buffer_arg(),
                     metrics: self.metrics.buffer_arg(),
                     ids: set.ids.buffer_arg(),
@@ -409,7 +408,6 @@ struct SummaryInput {
 }
 
 #[system(threads)]
-#[access(every(Actor, Firm))]
 fn measure_metrics(
     books: Books,
     mut control: Control,

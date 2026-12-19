@@ -4,12 +4,9 @@ use bad_econ_core::{
     system,
     system::{Config, Group, RowId},
 };
-use bad_econ_world::tables::Actor;
-use bad_econ_world::tables::Firm;
 use bad_econ_world::{
     buffers::DeviceEconomy,
     host::{Books, Control, EconomyHost},
-    tables::{actor, firm},
 };
 use burn_wgpu::CubeTensor;
 
@@ -29,23 +26,18 @@ pub struct RangeInput {
 }
 
 #[cube]
-fn current(books: &mut Books, parameters: &mut EconomyParameters) {
-    parameters.refresh(&mut books.config);
-}
-
-#[cube]
 fn ranges_open(control: &[u32]) -> bool {
     market::is_open(control) && KernelFaults::load(control).is_empty()
 }
 
 #[system(threads)]
 fn count_order_ranges(
-    mut books: Books,
+    books: Books,
     control: Control,
     mut input: Config<RangeInput>,
     members: Members,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    let books = books.timed_by(&mut input.value.parameters);
     if ranges_open(&control.words) {
         orders::OrderRanges::new(&mut input.value.bundles, &input.value.parameters).count_ranges(
             &control.words,
@@ -58,12 +50,12 @@ fn count_order_ranges(
 
 #[system(threads)]
 fn scan_order_ranges(
-    mut books: Books,
+    books: Books,
     mut control: Control,
     mut input: Config<RangeInput>,
     members: Members,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    books.timed_by(&mut input.value.parameters);
     if ranges_open(&control.words) {
         orders::OrderRanges::new(&mut input.value.bundles, &input.value.parameters)
             .scan_ranges(&mut control.words, &members);
@@ -72,12 +64,12 @@ fn scan_order_ranges(
 
 #[system(threads)]
 fn fill_order_ranges(
-    mut books: Books,
+    books: Books,
     control: Control,
     mut input: Config<RangeInput>,
     members: Members,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    let books = books.timed_by(&mut input.value.parameters);
     if ranges_open(&control.words) {
         orders::OrderRanges::new(&mut input.value.bundles, &input.value.parameters).fill_ranges(
             &control.words,
@@ -90,12 +82,12 @@ fn fill_order_ranges(
 
 #[system(threads)]
 fn join_order_ranges(
-    mut books: Books,
+    books: Books,
     mut control: Control,
     mut input: Config<RangeInput>,
     members: Members,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    let books = books.timed_by(&mut input.value.parameters);
     if ranges_open(&control.words) {
         orders::OrderRanges::new(&mut input.value.bundles, &input.value.parameters).join_ranges(
             &mut control.words,
@@ -107,35 +99,13 @@ fn join_order_ranges(
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::enterprise_model,
-        Actor::grain_quote,
-        Actor::grain_sales,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::price,
-        Actor::replacement_cost,
-        Firm::retail_cost,
-        Firm::retail_quote,
-        Actor::sales
-    ),
-    writes(
-        Actor::business_revenue,
-        Actor::primary_retail_unfilled,
-        Firm::prior_sales,
-        Firm::prior_unfilled,
-        Firm::retail_orders,
-        Firm::retail_sold
-    )
-)]
 fn record_retail_orders(
     mut books: Books,
     mut control: Control,
     mut input: Config<MarketInput>,
     members: Members,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    let books = books.timed_by(&mut input.value.parameters);
     let mut economy = EconomyView::of(&books);
     market::distribution::record(
         &mut economy,
@@ -162,52 +132,14 @@ impl QuoteSlot {
 }
 
 #[system(threads, lanes = Search)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_labor_minutes,
-    Actor::basic_output_ticks,
-    Firm::brokerage,
-    Actor::cartage_payable,
-    Actor::delivery_escrow,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::farm_hectares,
-    Actor::first_input,
-    Actor::first_input_cost,
-    Actor::food_need,
-    Actor::goods_transit,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::grain_sales,
-    Actor::first_input_ticks,
-    Actor::second_input_ticks,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::occupied_plots,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Actor::retail_open,
-    Firm::retail_quote,
-    Actor::sales,
-    Actor::second_input,
-    Actor::second_input_cost,
-    Actor::stock_coverage,
-    Actor::unfilled,
-    Actor::wage
-))]
 pub(crate) fn quote_inputs(
-    mut books: Books,
+    books: Books,
     mut control: Control,
     mut input: Config<MarketInput>,
     id: RowId,
     group: Group,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    let books = books.timed_by(&mut input.value.parameters);
     let slot = QuoteSlot::new(&books.config, id.row);
     if slot.buyer < books.config.actors {
         let economy = EconomyView::of(&books);
@@ -231,17 +163,12 @@ pub(crate) fn quote_inputs(
 }
 
 #[system(threads)]
-#[access(writes(
-    Actor::first_input_cost,
-    Actor::replacement_cost,
-    Actor::second_input_cost
-))]
 pub(crate) fn apply_input_quotes(
     mut books: Books,
     mut input: Config<MarketInput>,
     members: Members,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    let books = books.timed_by(&mut input.value.parameters);
     let slot = QuoteSlot::new(&books.config, members.item);
     if slot.buyer < books.config.actors {
         let quote = input.value.proposals.get(members.item);
@@ -261,35 +188,12 @@ pub(crate) fn clear_feedback(mut control: Control, members: Members) {
 }
 
 #[system(threads)]
-#[access(writes(Actor::unfilled))]
-fn apply_feedback(books: Books, control: Control, members: Members) {
+fn apply_feedback(mut books: Books, control: Control, members: Members) {
     let mut economy = EconomyView::of(&books);
     feedback::apply_feedback(&mut economy.ledger, &control.words, members.item);
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::first_input,
-        Actor::first_input_ticks,
-        Actor::opening_minutes,
-        Actor::second_input_ticks,
-        Actor::labor_minutes,
-        Actor::output_ticks,
-        Actor::second_input,
-        Actor::wage
-    ),
-    writes(
-        Actor::batch_work,
-        Actor::cash,
-        Actor::escrow,
-        Actor::goods_used,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::slots,
-        Actor::used
-    )
-)]
 fn settle_order_groups(
     mut books: Books,
     mut control: Control,
@@ -298,7 +202,7 @@ fn settle_order_groups(
 ) {
     if market::is_open(&control.words) {
         let input = &mut input.value;
-        current(&mut books, &mut input.parameters);
+        let books = books.timed_by(&mut input.parameters);
         groups::GroupedOrders::new(&mut input.proposals, &mut input.bundles, &input.parameters)
             .execute_range(
                 &mut control.words,
@@ -329,40 +233,13 @@ fn post_actor(
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::first_input,
-        Actor::first_input_ticks,
-        Actor::opening_minutes,
-        Actor::second_input_ticks,
-        Actor::labor_minutes,
-        Actor::output_ticks,
-        Actor::second_input
-    ),
-    writes(
-        Actor::batch_work,
-        Actor::cash,
-        Actor::due,
-        Actor::employed,
-        Actor::employer,
-        Actor::escrow,
-        Actor::goods_used,
-        Actor::hours,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::slots,
-        Actor::time,
-        Actor::used,
-        Actor::wage
-    )
-)]
 fn check_actor_orders(
     mut books: Books,
     mut control: Control,
     mut input: Config<MarketInput>,
     members: Members,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    let books = books.timed_by(&mut input.value.parameters);
     if market::is_open(&control.words) {
         post_actor(
             &books,
@@ -375,40 +252,13 @@ fn check_actor_orders(
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::first_input,
-        Actor::first_input_ticks,
-        Actor::opening_minutes,
-        Actor::second_input_ticks,
-        Actor::labor_minutes,
-        Actor::output_ticks,
-        Actor::second_input
-    ),
-    writes(
-        Actor::batch_work,
-        Actor::cash,
-        Actor::due,
-        Actor::employed,
-        Actor::employer,
-        Actor::escrow,
-        Actor::goods_used,
-        Actor::hours,
-        Actor::inventory,
-        Actor::pipeline,
-        Actor::slots,
-        Actor::time,
-        Actor::used,
-        Actor::wage
-    )
-)]
 fn post_actor_orders(
     mut books: Books,
     mut control: Control,
     mut input: Config<MarketInput>,
     members: Members,
 ) {
-    current(&mut books, &mut input.value.parameters);
+    let books = books.timed_by(&mut input.value.parameters);
     if market::is_open(&control.words) {
         post_actor(
             &books,
@@ -421,7 +271,6 @@ fn post_actor_orders(
 }
 
 #[system(threads)]
-#[access(every(Actor, Firm))]
 pub(crate) fn inspect_actor(books: Books, mut input: Config<MarketInput>, members: Members) {
     let economy = EconomyView::of(&books);
     economy.ledger.inspect(
@@ -467,27 +316,23 @@ impl<'a> EconomyBuffers<'a> {
             parameters: parameters.launch(),
         };
         match stage {
-            GroupRanges => host.supply::<_, RangeInput>(count_order_ranges, tiling, ranges()),
-            ScanOrderRanges => host.supply::<_, RangeInput>(scan_order_ranges, tiling, ranges()),
-            GroupRangesFill => host.supply::<_, RangeInput>(fill_order_ranges, tiling, ranges()),
-            GroupRangesJoin => host.supply::<_, RangeInput>(join_order_ranges, tiling, ranges()),
-            RetailOrders => host.supply::<_, MarketInput>(record_retail_orders, tiling, input()),
-            InputQuotes => host.supply::<_, MarketInput>(quote_inputs, tiling, input()),
-            ApplyInputQuotes => host.supply::<_, MarketInput>(apply_input_quotes, tiling, input()),
+            GroupRanges => host.dispatch(count_order_ranges, tiling, ranges()),
+            ScanOrderRanges => host.dispatch(scan_order_ranges, tiling, ranges()),
+            GroupRangesFill => host.dispatch(fill_order_ranges, tiling, ranges()),
+            GroupRangesJoin => host.dispatch(join_order_ranges, tiling, ranges()),
+            RetailOrders => host.dispatch(record_retail_orders, tiling, input()),
+            InputQuotes => host.dispatch(quote_inputs, tiling, input()),
+            ApplyInputQuotes => host.dispatch(apply_input_quotes, tiling, input()),
             ClearFeedback => host.run_tiled(clear_feedback, tiling),
             ApplyFeedback => host.run_tiled(apply_feedback, tiling),
-            GroupExecute => host.supply::<_, MarketInput>(settle_order_groups, tiling, input()),
-            GroupPrepare => host.supply::<_, MarketInput>(check_actor_orders, tiling, input()),
-            GroupFinalize => host.supply::<_, MarketInput>(post_actor_orders, tiling, input()),
-            Inspect => host.supply::<_, MarketInput>(inspect_actor, tiling, input()),
+            GroupExecute => host.dispatch(settle_order_groups, tiling, input()),
+            GroupPrepare => host.dispatch(check_actor_orders, tiling, input()),
+            GroupFinalize => host.dispatch(post_actor_orders, tiling, input()),
+            Inspect => host.dispatch(inspect_actor, tiling, input()),
         }
     }
 
     pub(crate) fn run(&self, stage: EconomyStage, count: usize, parameters: &EconomyParameters) {
         self.launch(stage, Tiling::items(count), parameters);
     }
-}
-
-pub fn systems() -> bad_econ_compute::system::SystemSet {
-    bad_econ_compute::system::SystemSet::within(module_path!())
 }

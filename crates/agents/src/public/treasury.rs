@@ -6,7 +6,6 @@ use super::{
 };
 use crate::households::{food, heating};
 use crate::*;
-use bad_econ_compute::system::Sharing;
 use bad_econ_core::{
     schedule::{Gating, HostStage, Schedule},
     system,
@@ -14,10 +13,8 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{Chapter, legislation::SETTING_SCALE};
 use bad_econ_world::{
-    configuration::market_tables,
-    host::{Books, Control, EconomyHost, control, economy_config},
+    host::{Books, Control, EconomyHost},
     subsystem::{Hosted, Placed, Slot},
-    tables::actor,
 };
 
 #[derive(CubeType)]
@@ -181,37 +178,8 @@ impl BudgetInput {
 }
 
 #[system(threads)]
-#[access(
-    reads(
-        Actor::cash,
-        Actor::eligible_workers,
-        Actor::employed,
-        Actor::enterprise_status,
-        Actor::food_need,
-        Actor::food_price,
-        Actor::goods_transit,
-        Actor::gross_income,
-        Actor::inventory,
-        Actor::investment_firm,
-        Actor::land_plots,
-        Actor::living_members,
-        Actor::medical_minutes,
-        Actor::medical_officers,
-        Actor::nutrition_need,
-        Actor::opening_gross_income,
-        Actor::seniors,
-        Actor::union_standing,
-        Actor::worker
-    ),
-    writes(
-        Actor::cash,
-        Actor::public_claims,
-        Actor::public_funds,
-        Actor::public_revenue
-    )
-)]
 fn assess_households(
-    books: Books,
+    mut books: Books,
     mut control: Control,
     input: Config<BudgetInput>,
     members: Members,
@@ -245,7 +213,6 @@ fn assess_households(
 }
 
 #[system(threads)]
-#[access(reads(Actor::public_funds))]
 fn assess_funds(books: Books, input: Config<BudgetInput>, members: Members) {
     let config = &books.config;
     let row = members.item;
@@ -257,7 +224,6 @@ fn assess_funds(books: Books, input: Config<BudgetInput>, members: Members) {
 }
 
 #[system(threads)]
-#[access(reads(Actor::cash, Actor::operating_reserve))]
 fn assess_ratepayers(
     books: Books,
     mut control: Control,
@@ -275,17 +241,8 @@ fn assess_ratepayers(
 }
 
 #[system(threads)]
-#[access(
-    reads(Actor::operating_reserve),
-    writes(
-        Actor::cash,
-        Actor::poor_rate,
-        Actor::public_funds,
-        Actor::public_revenue
-    )
-)]
 fn levy_poor_rate(
-    books: Books,
+    mut books: Books,
     mut control: Control,
     input: Config<BudgetInput>,
     members: Members,
@@ -310,7 +267,6 @@ fn levy_poor_rate(
 }
 
 #[system(threads)]
-#[access(reads(Actor::public_funds))]
 fn assess_treasury(books: Books, input: Config<BudgetInput>, members: Members) {
     let config = &books.config;
     let row = members.item;
@@ -322,8 +278,7 @@ fn assess_treasury(books: Books, input: Config<BudgetInput>, members: Members) {
 }
 
 #[system(threads)]
-#[access(writes(Actor::public_funds))]
-fn draw_treasury(books: Books, input: Config<BudgetInput>, members: Members) {
+fn draw_treasury(mut books: Books, input: Config<BudgetInput>, members: Members) {
     let config = &books.config;
     let row = members.item;
     let input = input.value;
@@ -337,18 +292,8 @@ fn draw_treasury(books: Books, input: Config<BudgetInput>, members: Members) {
 }
 
 #[system(threads)]
-#[access(writes(
-    Actor::cash,
-    Actor::medical_care,
-    Actor::medical_minutes,
-    Actor::poor_relief,
-    Actor::public_funds,
-    Actor::public_pay,
-    Actor::public_revenue,
-    Actor::public_wages
-))]
 fn pay_households(
-    books: Books,
+    mut books: Books,
     mut control: Control,
     input: Config<BudgetInput>,
     members: Members,
@@ -413,17 +358,17 @@ fn settle(host: &EconomyHost<'_>) {
         treasury: treasury.launch(),
     };
     let tiling = |rows: usize| Tiling::whole(rows, width);
-    host.dispatch::<_, BudgetInput>(assess_households, tiling(households), &input);
-    host.dispatch::<_, BudgetInput>(assess_funds, tiling(actors), &input);
-    host.dispatch::<_, BudgetInput>(assess_ratepayers, tiling(firms), &input);
+    host.dispatch(assess_households, tiling(households), input());
+    host.dispatch(assess_funds, tiling(actors), input());
+    host.dispatch(assess_ratepayers, tiling(firms), input());
     [claims, duty, patients, funds, means]
         .into_iter()
         .for_each(|roll| book.accumulate(device, roll));
-    host.dispatch::<_, BudgetInput>(levy_poor_rate, tiling(firms), &input);
-    host.dispatch::<_, BudgetInput>(assess_treasury, tiling(actors), &input);
+    host.dispatch(levy_poor_rate, tiling(firms), input());
+    host.dispatch(assess_treasury, tiling(actors), input());
     book.accumulate(device, treasury);
-    host.dispatch::<_, BudgetInput>(draw_treasury, tiling(actors), &input);
-    host.dispatch::<_, BudgetInput>(pay_households, tiling(households), input);
+    host.dispatch(draw_treasury, tiling(actors), input());
+    host.dispatch(pay_households, tiling(households), input());
 }
 
 fn public_finance<C: Hosted>(context: &C) -> Gating {
@@ -438,15 +383,10 @@ pub fn schedule_treasury<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "settle_treasury",
-            HostStage::launching(super::systems(), |context: &mut C| {
+            HostStage::open(|context: &mut C| {
                 settle(&context.world().hosted()?);
                 Ok(())
-            })
-            .touching([
-                economy_config(Sharing::Read),
-                market_tables(Sharing::Read),
-                control(Sharing::Write),
-            ]),
+            }),
         )
         .within(Phase::WorkPayment, Slot::Main)
         .when(public_finance);

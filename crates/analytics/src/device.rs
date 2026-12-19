@@ -8,10 +8,6 @@ use super::model::{
 };
 use super::solver::IterationBuffers;
 use super::systems::{
-    CertificateRowInput, CertificateStatusInput, NormalizationInput, ReciprocalInput,
-    ResidualInput, SolutionBoundsInput, SolutionErrorInput,
-};
-use super::systems::{
     CertificateRowInputLaunch, CertificateStatusInputLaunch, NormalizationInputLaunch,
     ReciprocalInputLaunch, ResidualInputLaunch, SolutionBoundsInputLaunch,
     SolutionErrorInputLaunch, bound_solution, certify_rows, certify_status, invert_reference,
@@ -128,11 +124,11 @@ impl DeviceVector {
             .context("normalization requires an existing reference")?;
         let output = Self::empty(device, self.length);
         let control = AnalyticControl::new(device, self.length);
-        dispatch::<_, NormalizationInput>(
+        dispatch(
             device,
             normalize_vector,
             items(device, self.length),
-            || NormalizationInputLaunch {
+            NormalizationInputLaunch {
                 values: IntervalsLaunch::of(&self.data, self.length),
                 output: IntervalsLaunch::of(&output.data, self.length),
                 status: control.status(),
@@ -156,7 +152,7 @@ impl DeviceVector {
             .context("reciprocal reference requires an existing index")?;
         let output = Self::empty(device, 1);
         let control = AnalyticControl::new(device, 1);
-        dispatch::<_, ReciprocalInput>(device, invert_reference, single(), || {
+        dispatch(device, invert_reference, single(), {
             ReciprocalInputLaunch {
                 values: IntervalsLaunch::of(&self.data, self.length),
                 output: IntervalsLaunch::of(&output.data, 1),
@@ -237,7 +233,7 @@ impl DeviceOperator {
         )?;
         launch_rescaling(device, &product.data, control, Scale::ONE.units());
         let rows = device.empty(self.rows.max(1) * CertificateWords::WORDS);
-        dispatch::<_, CertificateRowInput>(device, certify_rows, items(device, self.rows), || {
+        dispatch(device, certify_rows, items(device, self.rows), {
             CertificateRowInputLaunch {
                 product: IntervalsLaunch::of(&product.data, self.rows),
                 weights: IntervalsLaunch::of(&weights.data, self.rows),
@@ -253,7 +249,7 @@ impl DeviceOperator {
             &[self.rows, CertificateWords::WORDS],
             ReduceOperation::All,
         )?;
-        dispatch::<_, CertificateStatusInput>(device, certify_status, Tiling::over(1, 1), || {
+        dispatch(device, certify_status, Tiling::over(1, 1), {
             CertificateStatusInputLaunch {
                 flags: flags.buffer_arg(),
                 status: control.status(),
@@ -303,7 +299,7 @@ impl DeviceOperator {
         })?;
         buffers.step(device, self, rhs, &control)?;
         let residuals = floats::empty(device, [self.rows]);
-        dispatch::<_, ResidualInput>(device, measure_residual, items(device, self.rows), || {
+        dispatch(device, measure_residual, items(device, self.rows), {
             ResidualInputLaunch {
                 product: IntervalsLaunch::of(&buffers.next, self.rows),
                 estimate: IntervalsLaunch::of(&buffers.current, self.rows),
@@ -314,7 +310,7 @@ impl DeviceOperator {
         });
         let norm = reduced(device, &residuals, &[self.rows], ReduceOperation::Max)?;
         let error = floats::empty(device, [1]);
-        dispatch::<_, SolutionErrorInput>(device, measure_error, single(), || {
+        dispatch(device, measure_error, single(), {
             SolutionErrorInputLaunch {
                 norm: norm.buffer_arg(),
                 error: error.buffer_arg(),
@@ -326,11 +322,11 @@ impl DeviceOperator {
             }
         });
         let output = DeviceVector::empty(device, self.rows);
-        dispatch::<_, SolutionBoundsInput>(
+        dispatch(
             device,
             bound_solution,
             items(device, self.rows),
-            || SolutionBoundsInputLaunch {
+            SolutionBoundsInputLaunch {
                 estimate: IntervalsLaunch::of(&buffers.current, self.rows),
                 weights: weights.buffer_arg(),
                 error: error.buffer_arg(),

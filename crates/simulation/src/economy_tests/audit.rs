@@ -58,14 +58,14 @@ pub(crate) mod tests {
                 .device
                 .empty(count.div_ceil(workgroup as usize) * HISTOGRAM_BINS as usize);
             let host = simulation.world.hosted()?;
-            host.dispatch::<_, ValidationInput>(
+            host.dispatch(
                 audit_actor_ledgers,
                 dispatch(
                     workgroup,
                     count.div_ceil(workgroup as usize),
                     Good::COUNT + 1,
                 ),
-                || ValidationInputLaunch {
+                ValidationInputLaunch {
                     tables: simulation.world.economy.config.tables(),
                     ring_mask: mask.buffer_arg(),
                     histograms: histograms.buffer_arg(),
@@ -83,10 +83,10 @@ pub(crate) mod tests {
                 .world
                 .device
                 .tensor(&(0..count as u32).collect::<Vec<_>>());
-            host.dispatch::<_, SelectedValidationInput>(
+            host.dispatch(
                 audit_selected_rings,
                 dispatch(workgroup, count.div_ceil(workgroup as usize), Good::COUNT),
-                || SelectedValidationInputLaunch {
+                SelectedValidationInputLaunch {
                     indices: indices.buffer_arg(),
                     tables: simulation.world.economy.config.tables(),
                     ring_mask: mask.buffer_arg(),

@@ -255,11 +255,11 @@ mod tests {
         let metadata = ActorMetadataRows::from_actors(scenario, &initial.actors);
         let actors = device.tensor(&metadata.words());
         let control = ControlBuffer::new(&device);
-        dispatch::<_, RentInput>(
+        dispatch(
             &device,
             rent_collection,
             Tiling::items(initial.actors.len()),
-            || RentInputLaunch {
+            RentInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 config: config.launch(),

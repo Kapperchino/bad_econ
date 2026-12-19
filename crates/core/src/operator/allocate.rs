@@ -103,11 +103,11 @@ impl Allocation {
                 quantity: self.quantity,
             },
         );
-        dispatch::<_, GrantInput>(
+        dispatch(
             device,
             grant_requests,
             Tiling::items(sorted.capacity),
-            || GrantInputLaunch {
+            GrantInputLaunch {
                 segments: segments.launch(),
                 source: RecordsLaunch::of(sorted),
                 granted: RecordsLaunch::of(granted),

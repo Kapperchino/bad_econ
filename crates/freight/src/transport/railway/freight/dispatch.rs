@@ -10,7 +10,7 @@ use super::compaction::queue_freight_bookings;
 use super::owners::{fold_freight_claims, fold_freight_commits, used_share_chunks};
 use super::storage;
 use super::*;
-use bad_econ_compute::system::Tiling;
+use bad_econ_compute::system::{Launched, Tiling};
 use bad_econ_core::{system, system::Config};
 use bad_econ_world::host::{Books, Control, EconomyHost};
 
@@ -202,28 +202,24 @@ pub fn launch_buffered(
     let config = host.config();
     let buffers = &config.transport.rail.freight;
     match stage {
-        Stage::Snapshot => {
-            host.dispatch::<_, DispatchPlan>(plan_freight_dispatches, Tiling::whole(1, 1), || {
-                DispatchPlanLaunch {
-                    progress: buffers.progress.buffer_arg(),
-                    workgroup: device.workgroup(),
-                    parameters: work.parameters.into(),
-                    spatial: work.spatial.buffer_arg(),
-                }
-            })
-        }
+        Stage::Snapshot => host.dispatch(plan_freight_dispatches, Tiling::whole(1, 1), {
+            DispatchPlanLaunch {
+                progress: buffers.progress.buffer_arg(),
+                workgroup: device.workgroup(),
+                parameters: work.parameters.into(),
+                spatial: work.spatial.buffer_arg(),
+            }
+        }),
         Stage::SortClaims => claims::sort_buffered(host, buffers, execution),
         Stage::AdmitClaims => admit_claims(host, buffers, execution),
-        Stage::Queue => {
-            host.dispatch::<_, QueuePlan>(plan_booking_dispatches, Tiling::whole(1, 1), || {
-                QueuePlanLaunch {
-                    progress: buffers.progress.buffer_arg(),
-                    workgroup: device.workgroup(),
-                    chunks: buffers.share_chunks as u32,
-                    execution,
-                }
-            })
-        }
+        Stage::Queue => host.dispatch(plan_booking_dispatches, Tiling::whole(1, 1), {
+            QueuePlanLaunch {
+                progress: buffers.progress.buffer_arg(),
+                workgroup: device.workgroup(),
+                chunks: buffers.share_chunks as u32,
+                execution,
+            }
+        }),
         _ => (),
     }
     let settlement = SettlementLaunch {
@@ -265,12 +261,12 @@ impl SettlementLaunch<'_> {
         }
     }
 
-    fn run<S: bad_econ_core::system::System>(&self, stage: KernelStage, system: S) {
+    fn run<S: Launched<Input = FreightMarket>>(&self, stage: KernelStage, system: S) {
         let device = self.host.device();
         let config = self.host.config();
         let buffers = &config.transport.rail.freight;
         let parameters = self.work.parameters;
-        self.host.dispatch::<_, FreightMarket>(
+        self.host.dispatch(
             system,
             settlement_dispatch(
                 device,
@@ -280,7 +276,7 @@ impl SettlementLaunch<'_> {
                 self.execution,
                 self.fusion,
             ),
-            || FreightMarketLaunch {
+            FreightMarketLaunch {
                 spatial: self.work.spatial.buffer_arg(),
                 proposals: self.work.proposals.buffer_arg(),
                 scratch: self.work.scratch.buffer_arg(),
@@ -397,7 +393,7 @@ fn admit_freight_claims(mut control: Control, admission: Config<ClaimAdmission>)
 }
 
 pub fn admit_claims(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
-    host.dispatch::<_, ClaimAdmission>(admit_freight_claims, Tiling::whole(1, 1), || {
+    host.dispatch(admit_freight_claims, Tiling::whole(1, 1), {
         ClaimAdmissionLaunch {
             progress: buffers.progress.buffer_arg(),
             terms: storage::admission_terms(buffers, host.device()),
