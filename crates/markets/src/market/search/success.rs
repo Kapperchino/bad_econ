@@ -11,11 +11,10 @@ pub fn assemble_successes(
     host.dispatch::<_, AssemblyInput>(
         pack_successes,
         Tiling::whole(
-            ITEMS,
             orders::search_blocks(count) * orders::COMPACTION_BLOCK as usize,
             orders::COMPACTION_BLOCK,
         ),
-        |_| AssemblyInputLaunch {
+        || AssemblyInputLaunch {
             successes: successes.buffer_arg(),
             count: count as u32,
             actors,

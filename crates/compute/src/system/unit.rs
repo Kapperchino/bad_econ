@@ -1,6 +1,6 @@
 use super::{
-    Arguments, LaneMode, Lanes, Members, PartitioningExpand, ResourceTouch, StreamBindings, System,
-    SystemSpec, declared,
+    Arguments, LaneMode, Lanes, Members, ResourceTouch, StreamBindings, System, SystemSpec,
+    declared,
 };
 use crate::capabilities::SIMDGROUP_WIDTH;
 use cubecl::prelude::*;
@@ -44,17 +44,11 @@ impl Place {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Spread<'a> {
-    Thread(PlaceExpand),
-    Whole(&'a PartitioningExpand),
-}
-
 pub struct Unit<'a> {
     pub scope: &'a Scope,
     pub arguments: &'a Arguments,
     pub streams: &'a StreamBindings,
-    pub spread: Spread<'a>,
+    pub place: PlaceExpand,
     pub lane_mode: LaneMode,
     pub spec: &'a SystemSpec,
 }
@@ -93,16 +87,6 @@ impl Unit<'_> {
     }
 
     pub fn place(&self) -> PlaceExpand {
-        match self.spread {
-            Spread::Thread(place) => place,
-            Spread::Whole(_) => panic!("{} runs as a whole kernel", self.spec.name),
-        }
-    }
-
-    pub fn space(&self) -> &PartitioningExpand {
-        match self.spread {
-            Spread::Whole(space) => space,
-            Spread::Thread(_) => panic!("{} runs one thread at a time", self.spec.name),
-        }
+        self.place
     }
 }

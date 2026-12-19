@@ -107,7 +107,7 @@ impl Allocation {
             device,
             grant_requests,
             Tiling::items(sorted.capacity),
-            |_| GrantInputLaunch {
+            || GrantInputLaunch {
                 segments: segments.launch(),
                 source: RecordsLaunch::of(sorted),
                 granted: RecordsLaunch::of(granted),

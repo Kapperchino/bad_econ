@@ -259,17 +259,15 @@ impl WordWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::{COLUMN, INDEX, RECORD_WORD, ROW};
+    use crate::system::AsBufferArg;
     use crate::{
         storage::{
-            tiles::{Row, RowMut, Words, coordinates},
+            tiles::{Row, Words},
             words::ticks,
         },
         system,
-        system::{Config, Partitioning, Tiling, dispatch},
+        system::{Config, Members, Tiling, dispatch},
     };
-    use cubecl::tile::TileTensor;
-    const COLUMNS: usize = 3;
 
     #[repr(u32)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -309,62 +307,37 @@ mod tests {
     };
 
     #[derive(CubeType, CubeLaunch)]
-    struct ViewTiles {
-        columns: TileTensor<'static>,
-        indices: TileTensor<'static>,
-        records: TileTensor<'static>,
-        output: TileTensor<'static>,
+    struct ViewInput {
+        columns: Words,
+        indices: Words,
+        records: Words,
+        output: Words,
         stride: u32,
         selected: u32,
     }
 
-    #[cube]
-    fn column_value(
-        columns: &cubecl::tile::Tile,
-        #[comptime] column: ProbeColumn,
-        row: u32,
-    ) -> u32 {
-        columns.values().read::<u32>(
-            comptime!(vec![COLUMN, ROW]),
-            &coordinates(comptime!(column.column()), row),
-        )
-    }
-
-    #[system(raw)]
-    fn view_probe(input: Config<ViewTiles>, space: &Partitioning) {
+    #[system(threads)]
+    fn view_probe(input: Config<ViewInput>, members: Members) {
         let mut input = input.value;
-        let columns = input.columns.tile_mut(space);
-        let indices = Words::of(&input.indices.tile(space), INDEX);
-        let records = input.records.tile(space);
-        let output = input.output.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                let row = unit.origin(ROW) as u32;
-                if row < input.stride {
-                    let second = column_value(&columns, ProbeColumn::Second, row);
-                    let third = column_value(&columns, ProbeColumn::Third, row);
-                    let first = columns
-                        .values()
-                        .read::<u32>(comptime!(vec![COLUMN, ROW]), &coordinates(0u32, row));
-                    let mut cell = columns.at(&unit);
-                    let mut write = cell.view_mut::<u32, Const<1>>();
-                    write.write(
-                        coordinates(comptime!(ProbeColumn::Third.column()), 0u32),
-                        Vector::<u32, Const<1>>::cast_from(second + third + first),
-                    );
-                    let selected =
-                        row / input.selected * input.stride + indices.get(row % input.selected);
-                    let record = Row::of(&records.at(&unit), RECORD_WORD);
-                    let amount = record.amount(ProbeRecord::AMOUNT);
-                    let mut result = RowMut::of(output.at(&unit));
-                    result.set_number(ProbeRecord::FIRST, selected);
-                    result.set_amount(
-                        ProbeRecord::AMOUNT,
-                        ticks(amount.extract(1usize), record.number(ProbeRecord::FIRST)),
-                    );
-                    result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
-                }
-            }
+        let row = members.item;
+        let stride = input.stride;
+        if row < stride {
+            let second = comptime!(ProbeColumn::Second.column()) * stride + row;
+            let third = comptime!(ProbeColumn::Third.column()) * stride + row;
+            let total =
+                input.columns.get(second) + input.columns.get(third) + input.columns.get(row);
+            input.columns.set(third, total);
+            let selected = row / input.selected * stride + input.indices.get(row % input.selected);
+            let width = comptime!(ProbeRecord::WORDS as u32);
+            let record = Row::of(&input.records, row, width);
+            let amount = record.amount(ProbeRecord::AMOUNT);
+            let mut result = Row::of(&input.output, row, width);
+            result.set_number(ProbeRecord::FIRST, selected);
+            result.set_amount(
+                ProbeRecord::AMOUNT,
+                ticks(amount.extract(1usize), record.number(ProbeRecord::FIRST)),
+            );
+            result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
         }
     }
 
@@ -384,26 +357,16 @@ mod tests {
         let output = device.empty(stride * ProbeRecord::WORDS);
         let index_buffer = device.tensor(&indices);
         let record_buffer = device.tensor(&records);
-        dispatch::<_, ViewTiles>(
-            &device,
-            view_probe,
-            Tiling::over(ROW, stride, 64)
-                .axis(COLUMN, COLUMNS)
-                .axis(RECORD_WORD, ProbeRecord::WORDS)
-                .axis(INDEX, indices.len()),
-            |binder| ViewTilesLaunch {
-                columns: binder.bind(&column_buffer, &[COLUMN, ROW], &[COLUMNS, stride]),
-                indices: binder.bind(&index_buffer, &[INDEX], &[indices.len()]),
-                records: binder.bind(
-                    &record_buffer,
-                    &[ROW, RECORD_WORD],
-                    &[stride, ProbeRecord::WORDS],
-                ),
-                output: binder.bind(&output, &[ROW, RECORD_WORD], &[stride, ProbeRecord::WORDS]),
+        dispatch::<_, ViewInput>(&device, view_probe, Tiling::over(stride, 64), || {
+            ViewInputLaunch {
+                columns: column_buffer.buffer_arg(),
+                indices: index_buffer.buffer_arg(),
+                records: record_buffer.buffer_arg(),
+                output: output.buffer_arg(),
                 stride: stride as u32,
                 selected: indices.len() as u32,
-            },
-        );
+            }
+        });
         let expected_columns = (0..3 * stride)
             .map(|word| match word / stride {
                 2 => {

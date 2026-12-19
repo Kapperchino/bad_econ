@@ -12,7 +12,7 @@ use bad_econ_compute::storage::{
     tiles::Words,
 };
 use bad_econ_compute::system::{
-    AsBufferArg, Binder, BoundArgument, Cast, ProgramHost, ResourceTouch, Sharing, Tiling,
+    AsBufferArg, BoundArgument, Cast, ProgramHost, ResourceTouch, Sharing, Tiling,
 };
 use bad_econ_core::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, Fault, FaultId, FaultKinds, Faults},
@@ -214,7 +214,7 @@ impl<'a> ControlHost<'a> {
         &self,
         system: S,
         tiling: Tiling,
-        input: impl FnOnce(&Binder<'_>) -> C::RuntimeArg,
+        input: impl FnOnce() -> C::RuntimeArg,
     ) where
         C::RuntimeArg: 'static,
     {
@@ -222,12 +222,10 @@ impl<'a> ControlHost<'a> {
             &[self.core.instance(system)],
             &StreamSet::none(&self.core),
             tiling,
-            |binder| {
-                vec![
-                    BoundArgument::new::<Box<[u32]>>(CONTROL, self.control.buffer_arg()),
-                    ConfigId::argument::<C>(input(binder)),
-                ]
-            },
+            vec![
+                BoundArgument::new::<Box<[u32]>>(CONTROL, self.control.buffer_arg()),
+                ConfigId::argument::<C>(input()),
+            ],
         );
     }
 }
@@ -314,40 +312,33 @@ impl EconomyHost<'_> {
     }
 
     pub fn run_tiled<S: System>(&self, system: S, tiling: Tiling) {
-        self.launch_tiled(system, tiling, |_| None);
+        self.launch_tiled(system, tiling, None);
     }
 
     pub fn supply<S: System, C: LaunchArg>(&self, system: S, tiling: Tiling, input: C::RuntimeArg)
     where
         C::RuntimeArg: 'static,
     {
-        self.dispatch::<S, C>(system, tiling, |_| input);
+        self.dispatch::<S, C>(system, tiling, || input);
     }
 
     pub fn dispatch<S: System, C: LaunchArg>(
         &self,
         system: S,
         tiling: Tiling,
-        input: impl FnOnce(&Binder<'_>) -> C::RuntimeArg,
+        input: impl FnOnce() -> C::RuntimeArg,
     ) where
         C::RuntimeArg: 'static,
     {
-        self.launch_tiled(system, tiling, |binder| {
-            Some(ConfigId::argument::<C>(input(binder)))
-        });
+        self.launch_tiled(system, tiling, Some(ConfigId::argument::<C>(input())));
     }
 
-    fn launch_tiled<S: System>(
-        &self,
-        system: S,
-        tiling: Tiling,
-        config: impl FnOnce(&Binder<'_>) -> Option<BoundArgument>,
-    ) {
+    fn launch_tiled<S: System>(&self, system: S, tiling: Tiling, config: Option<BoundArgument>) {
         self.core.launch_with(
             &[self.core.instance(system)],
             &StreamSet::none(&self.core),
             tiling,
-            |binder| self.shared().chain(config(binder)).collect(),
+            self.shared().chain(config).collect(),
         );
     }
 
@@ -383,7 +374,7 @@ impl EconomyHost<'_> {
             StageTiling::Extent => self.core.launch_bound(launch.systems, &streams, arguments),
             StageTiling::Stated(tiling) => {
                 self.core
-                    .launch_with(launch.systems, &streams, tiling, |_| arguments)
+                    .launch_with(launch.systems, &streams, tiling, arguments)
             }
         }
     }

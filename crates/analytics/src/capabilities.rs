@@ -1,13 +1,10 @@
 use anyhow::{Context, Result};
-use bad_econ_compute::system::{NODE, WORD};
+use bad_econ_compute::system::AsBufferArg;
 pub use bad_econ_compute::{
     Device,
     parallel::{Reduction, reduce},
-    storage::{
-        segments::Segmented,
-        tiles::{CellMut, Words},
-    },
-    system::{Members, Partitioning, Tiling},
+    storage::{segments::Segmented, tiles::Words},
+    system::{Members, Tiling},
 };
 use bad_econ_core::{
     system,
@@ -15,7 +12,6 @@ use bad_econ_core::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,7 +55,7 @@ impl CapabilityGraph {
         let segmented = Segmented::new(&adjacency, |neighbors| neighbors.iter().copied());
         let offsets = segmented.offsets(0).collect::<Vec<_>>();
         let edges = segmented.entries.len();
-        let words = (self.nodes + 1).max(edges);
+        let _words = (self.nodes + 1).max(edges);
         let seed = device.tensor(non_empty(seeds));
         let offsets = device.tensor(&offsets);
         let sources = device.tensor(non_empty(&segmented.entries));
@@ -68,10 +64,10 @@ impl CapabilityGraph {
         dispatch::<_, ClosureInitializationInput>(
             device,
             initialize_closure,
-            Tiling::over(NODE, self.nodes, device.workgroup()),
-            |binder| ClosureInitializationInputLaunch {
-                seed: binder.bind(&seed, &[NODE], &[self.nodes]),
-                output: binder.bind(&current, &[NODE], &[self.nodes]),
+            Tiling::over(self.nodes, device.workgroup()),
+            || ClosureInitializationInputLaunch {
+                seed: seed.buffer_arg(),
+                output: current.buffer_arg(),
                 nodes: self.nodes as u32,
             },
         );
@@ -79,15 +75,14 @@ impl CapabilityGraph {
             dispatch::<_, ClosurePropagationInput>(
                 device,
                 propagate_closure,
-                Tiling::over(NODE, self.nodes, device.workgroup())
-                    .axis(WORD, words.max(changes.groups)),
-                |binder| ClosurePropagationInputLaunch {
-                    seed: binder.bind(&seed, &[NODE], &[self.nodes]),
-                    offsets: binder.bind(&offsets, &[WORD], &[self.nodes + 1]),
-                    sources: binder.bind(&sources, &[WORD], &[edges]),
-                    previous: binder.bind(&current, &[NODE], &[self.nodes]),
-                    next: binder.bind(&next, &[NODE], &[self.nodes]),
-                    changes: binder.bind(&changes.tensor, &[WORD], &[changes.groups]),
+                Tiling::over(self.nodes, device.workgroup()),
+                || ClosurePropagationInputLaunch {
+                    seed: seed.buffer_arg(),
+                    offsets: offsets.buffer_arg(),
+                    sources: sources.buffer_arg(),
+                    previous: current.buffer_arg(),
+                    next: next.buffer_arg(),
+                    changes: changes.tensor.buffer_arg(),
                     nodes: self.nodes as u32,
                 },
             );
@@ -165,34 +160,30 @@ fn record_change(changes: &mut Words, changed: u32, group: u32, members: &Member
 
 #[derive(CubeType, CubeLaunch)]
 struct ClosureInitializationInput {
-    seed: TileTensor<'static>,
-    output: TileTensor<'static>,
+    seed: Words,
+    output: Words,
     nodes: u32,
 }
 
-#[system(raw)]
-fn initialize_closure(input: Config<ClosureInitializationInput>, space: &Partitioning) {
+#[system(threads)]
+fn initialize_closure(input: Config<ClosureInitializationInput>, members: Members) {
     let mut input = input.value;
-    let seed = Words::of(&input.seed.tile(space), NODE);
-    let output = input.output.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            let node = unit.origin(NODE) as u32;
-            if node < input.nodes {
-                CellMut::of(output.at(&unit)).set(seed.get(node));
-            }
-        }
+    let seed = input.seed;
+    let mut output = input.output;
+    let node = members.item;
+    if node < input.nodes {
+        output.set(node, seed.get(node));
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct ClosurePropagationInput {
-    seed: TileTensor<'static>,
-    offsets: TileTensor<'static>,
-    sources: TileTensor<'static>,
-    previous: TileTensor<'static>,
-    next: TileTensor<'static>,
-    changes: TileTensor<'static>,
+    seed: Words,
+    offsets: Words,
+    sources: Words,
+    previous: Words,
+    next: Words,
+    changes: Words,
     nodes: u32,
 }
 
@@ -215,32 +206,23 @@ impl ClosureSources {
     }
 }
 
-#[system(raw)]
-fn propagate_closure(input: Config<ClosurePropagationInput>, space: &Partitioning) {
+#[system(threads)]
+fn propagate_closure(input: Config<ClosurePropagationInput>, members: Members) {
     let mut input = input.value;
     let closure = ClosureSources {
-        seed: Words::of(&input.seed.tile(space), NODE),
-        offsets: Words::of(&input.offsets.tile(space), WORD),
-        sources: Words::of(&input.sources.tile(space), WORD),
-        previous: Words::of(&input.previous.tile(space), NODE),
+        seed: input.seed,
+        offsets: input.offsets,
+        sources: input.sources,
+        previous: input.previous,
     };
-    let next = input.next.tile_mut(space);
-    let mut changes = Words::of(&input.changes.tile_mut(space), WORD);
-    for group in space {
-        for unit in &group {
-            let node = unit.origin(NODE) as u32;
-            let mut changed = 0u32;
-            if node < input.nodes {
-                let labels = closure.gather(node);
-                CellMut::of(next.at(&unit)).set(labels);
-                changed = u32::cast_from(labels != closure.previous.get(node));
-            }
-            record_change(
-                &mut changes,
-                changed,
-                group.coord(NODE) as u32,
-                &Members::of(space, &unit),
-            );
-        }
+    let mut next = input.next;
+    let mut changes = input.changes;
+    let node = members.item;
+    let mut changed = 0u32;
+    if node < input.nodes {
+        let labels = closure.gather(node);
+        next.set(node, labels);
+        changed = u32::cast_from(labels != closure.previous.get(node));
     }
+    record_change(&mut changes, changed, members.group, &members);
 }

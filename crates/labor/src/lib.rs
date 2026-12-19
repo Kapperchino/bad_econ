@@ -26,27 +26,27 @@ fn relate(host: &EconomyHost<'_>, rules: LaborRules) {
     let by_firm = || ScatterGroups::new(device, households, firms);
 
     let [roll, mood] = [by_firm(), by_firm()];
-    host.dispatch::<_, CanvassInput>(canvass_workers, each_household(), |_| CanvassInputLaunch {
+    host.dispatch::<_, CanvassInput>(canvass_workers, each_household(), || CanvassInputLaunch {
         rules: rules.launch(),
         roll: roll.buffer.buffer_arg(),
         mood: mood.buffer.buffer_arg(),
     });
     let [roll, mood] = [roll, mood].map(|groups| groups.sums(device));
-    host.dispatch::<_, DisputeInput>(settle_disputes, each_firm(), |_| DisputeInputLaunch {
+    host.dispatch::<_, DisputeInput>(settle_disputes, each_firm(), || DisputeInputLaunch {
         rules: rules.launch(),
         roll: roll.buffer_arg(),
         mood: mood.buffer_arg(),
     });
 
     let toll = by_firm();
-    host.dispatch::<_, SidesInput>(take_sides, each_household(), |_| SidesInputLaunch {
+    host.dispatch::<_, SidesInput>(take_sides, each_household(), || SidesInputLaunch {
         rules: rules.launch(),
         toll: toll.buffer.buffer_arg(),
     });
     let toll = toll.sums(device);
     let verdicts = device.empty(firms * Verdicts::WORDS);
     let hangings = ScatterGroups::new(device, firms, households);
-    host.dispatch::<_, InquestInput>(hold_inquests, each_firm(), |_| InquestInputLaunch {
+    host.dispatch::<_, InquestInput>(hold_inquests, each_firm(), || InquestInputLaunch {
         rules: rules.launch(),
         toll: toll.buffer_arg(),
         verdicts: VerdictsLaunch::over(&verdicts),
@@ -54,7 +54,7 @@ fn relate(host: &EconomyHost<'_>, rules: LaborRules) {
         firms: firms as u32,
     });
     let hangings = hangings.sums(device);
-    host.dispatch::<_, MourningInput>(mourn, each_household(), |_| MourningInputLaunch {
+    host.dispatch::<_, MourningInput>(mourn, each_household(), || MourningInputLaunch {
         verdicts: VerdictsLaunch::over(&verdicts),
         hangings: hangings.buffer_arg(),
     });

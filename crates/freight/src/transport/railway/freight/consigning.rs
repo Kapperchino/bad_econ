@@ -35,7 +35,7 @@ pub(super) fn list(
     let orders = lot.len();
     let lottery = KeyGroups::new(device, orders);
     let each_order = || Tiling::items(orders);
-    host.dispatch::<_, ConsigningInput>(list_consignments, each_order(), |_| {
+    host.dispatch::<_, ConsigningInput>(list_consignments, each_order(), || {
         ConsigningInputLaunch {
             consignments: consignments.records().buffer_arg(),
             consigned: consignments.capacity as u32,
@@ -49,7 +49,7 @@ pub(super) fn list(
         }
     });
     let drawn = lottery.sort(device, PRIORITY_BITS);
-    host.dispatch::<_, QueueInput>(queue_consignments, each_order(), |_| QueueInputLaunch {
+    host.dispatch::<_, QueueInput>(queue_consignments, each_order(), || QueueInputLaunch {
         order: lottery.buffer.buffer_arg(),
         items: drawn.items,
         region: drawn.region,

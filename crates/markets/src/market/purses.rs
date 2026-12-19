@@ -252,7 +252,7 @@ impl Purses {
             }
             estimated.launch([estimating(stand, quotes)]);
         });
-        host.dispatch::<_, ShareInput>(share_purses, Tiling::items(buyers.count), |_| {
+        host.dispatch::<_, ShareInput>(share_purses, Tiling::items(buyers.count), || {
             ShareInputLaunch {
                 estimates: EstimatesLaunch {
                     words: estimates.buffer_arg(),
@@ -348,7 +348,7 @@ pub fn index_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &E
     host.dispatch::<_, PriceInput>(
         index_luxury_prices,
         Tiling::items(firms.div_ceil(QUOTE_BLOCK as usize) * device.workgroup() as usize),
-        |_| PriceInputLaunch {
+        || PriceInputLaunch {
             tables: host.config().tables(),
             spatial: spatial.buffer_arg(),
             parameters: parameters.launch(),
@@ -360,7 +360,7 @@ pub fn mask_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &Ec
     host.dispatch::<_, PriceInput>(
         mask_shop_prices,
         Tiling::items(BuyerRows::firms(host.config()).count),
-        |_| PriceInputLaunch {
+        || PriceInputLaunch {
             tables: host.config().tables(),
             spatial: spatial.buffer_arg(),
             parameters: parameters.launch(),

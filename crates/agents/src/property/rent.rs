@@ -259,7 +259,7 @@ mod tests {
             &device,
             rent_collection,
             Tiling::items(initial.actors.len()),
-            |_| RentInputLaunch {
+            || RentInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 config: config.launch(),

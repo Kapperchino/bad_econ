@@ -142,8 +142,8 @@ pub(crate) mod tests {
             dispatch::<_, TotalsInput>(
                 &device,
                 total_requests,
-                Tiling::whole(ITEMS, count, workgroup),
-                |_| TotalsInputLaunch {
+                Tiling::whole(count, workgroup),
+                || TotalsInputLaunch {
                     records: claims.buffer_arg(),
                     resources: resources.buffer_arg(),
                     count: count as u32,
@@ -446,8 +446,8 @@ pub(crate) mod tests {
             dispatch::<_, TotalsInput>(
                 &device,
                 total_requests,
-                Tiling::whole(ITEMS, records.len().max(budgets.len()), workgroup),
-                |_| TotalsInputLaunch {
+                Tiling::whole(records.len().max(budgets.len()), workgroup),
+                || TotalsInputLaunch {
                     records: buffers.claims.buffer_arg(),
                     resources: buffers.resources.buffer_arg(),
                     count: records.len() as u32,

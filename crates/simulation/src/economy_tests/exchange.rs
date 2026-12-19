@@ -177,7 +177,7 @@ pub(crate) mod tests {
                 &device,
                 settle_portfolio,
                 Tiling::items(1),
-                |_| SettlePortfolioInputLaunch {
+                || SettlePortfolioInputLaunch {
                     config: simulation.world.economy.config.launch(),
                     tables: simulation.world.economy.config.commercial_tables(),
                     parameters: EconomyParameters {
@@ -390,19 +390,16 @@ pub(crate) mod tests {
     fn desk_units(simulation: &Simulation, broker: usize) -> anyhow::Result<u32> {
         let device = &simulation.world.device;
         let units = device.empty(1);
-        dispatch::<_, DeskUnitsInput>(
-            device,
-            measure_desk_units,
-            Tiling::whole(ITEMS, 1, 1),
-            |_| DeskUnitsInputLaunch {
+        dispatch::<_, DeskUnitsInput>(device, measure_desk_units, Tiling::whole(1, 1), || {
+            DeskUnitsInputLaunch {
                 config: simulation.world.economy.config.launch(),
                 tables: simulation.world.economy.config.commercial_tables(),
                 state: simulation.world.economy.state.buffer_arg(),
                 broker: broker as u32,
                 day: simulation.world.clock.day as u32,
                 units: units.buffer_arg(),
-            },
-        );
+            }
+        });
         Ok(device.read(&units)?[0])
     }
 
@@ -466,14 +463,11 @@ pub(crate) mod tests {
     {
         let device = bad_econ_compute::testing::device(64)?;
         let minutes = device.empty(3);
-        dispatch::<_, DeskWorkloadsInput>(
-            &device,
-            desk_workloads,
-            Tiling::whole(ITEMS, 1, 1),
-            |_| DeskWorkloadsInputLaunch {
+        dispatch::<_, DeskWorkloadsInput>(&device, desk_workloads, Tiling::whole(1, 1), || {
+            DeskWorkloadsInputLaunch {
                 minutes: minutes.buffer_arg(),
-            },
-        );
+            }
+        });
         assert_eq!(device.read(&minutes)?, [16, 0, 1]);
         Ok(())
     }

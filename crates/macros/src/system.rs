@@ -21,7 +21,6 @@ enum Over {
 enum Form {
     Rows,
     Threads,
-    Raw,
 }
 
 struct SystemArguments {
@@ -49,10 +48,6 @@ impl Parse for SystemArguments {
         while !input.is_empty() {
             let name: Ident = input.parse()?;
             match name.to_string().as_str() {
-                "raw" => {
-                    form = Form::Raw;
-                    Ok(())
-                }
                 "threads" => {
                     form = Form::Threads;
                     Ok(())
@@ -87,14 +82,14 @@ impl Parse for SystemArguments {
                 }
                 _ => Err(syn::Error::new(
                     name.span(),
-                    "expected raw, threads, over, per, lanes or filter",
+                    "expected threads, over, per, lanes or filter",
                 )),
             }?;
             separator(input)?;
         }
         let over = match (over, &form) {
             (Some(over), _) => Ok(over),
-            (None, Form::Raw | Form::Threads) => Ok(Over::Dispatched),
+            (None, Form::Threads) => Ok(Over::Dispatched),
             (None, Form::Rows) => Err(input.error("a system needs over = ...")),
         }?;
         match (&filter, &over, &per, &lanes) {
@@ -338,7 +333,6 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let form = match form {
         Form::Rows => quote!(::bad_econ_compute::system::Form::Rows),
         Form::Threads => quote!(::bad_econ_compute::system::Form::Threads),
-        Form::Raw => quote!(::bad_econ_compute::system::Form::Raw),
     };
     Ok(quote! {
         #[allow(non_camel_case_types)]

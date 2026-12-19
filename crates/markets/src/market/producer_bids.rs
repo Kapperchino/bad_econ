@@ -150,7 +150,7 @@ impl BidMarket<'_> {
         let [urgent, spare] =
             ["urgent", "spare"].map(|label| StreamStore::new::<Supply>(device, label, sellers, 0));
         let orders = StreamStore::new::<Want>(device, "orders", buyers.count, 0);
-        host.dispatch::<_, OrderInput>(list_orders, Tiling::items(buyers.count), |_| {
+        host.dispatch::<_, OrderInput>(list_orders, Tiling::items(buyers.count), || {
             OrderInputLaunch {
                 tables: config.tables(),
                 spatial: spatial.buffer_arg(),
@@ -165,7 +165,7 @@ impl BidMarket<'_> {
                 parameters: self.parameters.launch(),
             }
         });
-        host.dispatch::<_, SurplusInput>(list_surplus, Tiling::items(sellers), |_| {
+        host.dispatch::<_, SurplusInput>(list_surplus, Tiling::items(sellers), || {
             SurplusInputLaunch {
                 tables: config.tables(),
                 towns: config.towns.towns.buffer_arg(),
@@ -240,7 +240,7 @@ impl BidMarket<'_> {
             host.dispatch::<_, CollectionInput>(
                 mark_collected,
                 Tiling::items(buyers.count),
-                |_| CollectionInputLaunch {
+                || CollectionInputLaunch {
                     firms: buyers.firms.buffer_arg(),
                     trades: book.trades.records().buffer_arg(),
                     trade_count: book.trades.capacity as u32,

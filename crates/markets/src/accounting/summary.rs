@@ -2,17 +2,18 @@ use anyhow::Result;
 use bad_econ_compute::Device;
 use bad_econ_compute::parallel::reduction::{combine_metrics, reduce_metric};
 use bad_econ_compute::parallel::workgroup::Reduction;
+use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::{
     codes::Code,
-    tiles::{coordinate, coordinates, coordinates3, put},
-    words::ceildiv,
+    layout::TICK_WORDS,
+    words::{ceildiv, ticks},
 };
-use bad_econ_compute::system::{LANE, METRIC, Members, Partitioning, ROW, TICK_WORD, Tiling};
+use bad_econ_compute::system::AsBufferArg;
+use bad_econ_compute::system::{Members, Tiling};
 use bad_econ_core::{system, system::Config};
 use bad_econ_world::host::{Control, ControlHost};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::{Level, TileTensor};
 
 pub(crate) fn summary(
     device: &Device,
@@ -22,21 +23,14 @@ pub(crate) fn summary(
     groups: &CubeTensor,
 ) -> Result<()> {
     use crate::layout::SummaryLayout as S;
-    let rows = input.meta.num_elements() / (S::METRICS * 2);
+    let _rows = input.meta.num_elements() / (S::METRICS * 2);
     ControlHost::new(device, control).dispatch::<_, SummaryInput>(
         reduce_metric_rows,
-        Tiling::over(
-            LANE,
-            S::METRICS * device.workgroup() as usize,
-            device.workgroup(),
-        )
-        .axis(ROW, rows)
-        .axis(METRIC, S::METRICS)
-        .axis(TICK_WORD, 2),
-        |binder| SummaryInputLaunch {
-            values: binder.bind(input, &[ROW, METRIC, TICK_WORD], &[rows, S::METRICS, 2]),
-            output: binder.bind(output, &[METRIC, TICK_WORD], &[S::METRICS, 2]),
-            groups: binder.bind(groups, &[METRIC], &[S::METRICS]),
+        Tiling::over(S::METRICS * device.workgroup() as usize, device.workgroup()),
+        || SummaryInputLaunch {
+            values: input.buffer_arg(),
+            output: output.buffer_arg(),
+            groups: groups.buffer_arg(),
         },
     );
     Ok(())
@@ -44,68 +38,38 @@ pub(crate) fn summary(
 
 #[derive(CubeType, CubeLaunch)]
 struct SummaryInput {
-    values: TileTensor<'static>,
-    output: TileTensor<'static>,
-    groups: TileTensor<'static>,
+    values: Words,
+    output: Words,
+    groups: Words,
 }
 
-#[system(raw)]
-fn reduce_metric_rows(mut control: Control, mut input: Config<SummaryInput>, space: &Partitioning) {
+#[system(threads)]
+fn reduce_metric_rows(mut control: Control, mut input: Config<SummaryInput>, members: Members) {
     use crate::layout::SummaryLayout as S;
-    let values = input.value.values.tile(space);
-    let counts = input.value.groups.tile(space);
-    let mut output = input.value.output.tile_mut(space);
-    let chunk = comptime!({
-        let level = &space.levels()[0];
-        Level::every(&[(ROW, level.tile(level.dimensions()[0]).unwrap_or(1))])
-    });
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let metric = group.coord(LANE) as u32;
-            if metric < S::METRICS as u32 {
-                let summary = MetricSummary::of(metric);
-                let rows = counts
-                    .values()
-                    .read::<u32>(comptime!(vec![METRIC]), &coordinate(metric));
-                let mut total = summary.identity();
-                for block in values
-                    .over(&chunk)
-                    .range(0usize, ceildiv(rows, members.width) as usize)
-                {
-                    let row = block.origin(ROW) as u32 + members.unit;
-                    if row < rows {
-                        let low = values.values().read::<u32>(
-                            comptime!(vec![ROW, METRIC, TICK_WORD]),
-                            &coordinates3(row, metric, 0u32),
-                        );
-                        let high = values.values().read::<u32>(
-                            comptime!(vec![ROW, METRIC, TICK_WORD]),
-                            &coordinates3(row, metric, 1u32),
-                        );
-                        total = combine_metrics(
-                            total,
-                            u64::cast_from(low) | (u64::cast_from(high) << 32),
-                            summary.operation,
-                            &mut control.words,
-                        );
-                    }
-                }
-                let total = reduce_metric(total, summary.operation, &mut control.words, &members);
-                if members.unit == 0 {
-                    let value = summary.settled(total);
-                    put(
-                        &mut output,
-                        coordinates(metric, 0u32),
-                        u32::cast_from(value),
-                    );
-                    put(
-                        &mut output,
-                        coordinates(metric, 1u32),
-                        u32::cast_from(value >> 32),
-                    );
-                }
+    let metric = members.group;
+    if metric < S::METRICS as u32 {
+        let summary = MetricSummary::of(metric);
+        let rows = input.value.groups.get(metric);
+        let mut total = summary.identity();
+        for block in 0..ceildiv(rows, members.width) {
+            let row = block * members.width + members.unit;
+            if row < rows {
+                let at = (row * S::METRICS as u32 + metric) * comptime!(TICK_WORDS as u32);
+                total = combine_metrics(
+                    total,
+                    input.value.values.wide(at),
+                    summary.operation,
+                    &mut control.words,
+                );
             }
+        }
+        let total = reduce_metric(total, summary.operation, &mut control.words, &members);
+        if members.unit == 0 {
+            let value = summary.settled(total);
+            input.value.output.set_amount(
+                metric * comptime!(TICK_WORDS as u32),
+                ticks(u32::cast_from(value), u32::cast_from(value >> 32)),
+            );
         }
     }
 }

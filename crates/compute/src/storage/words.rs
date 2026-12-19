@@ -319,16 +319,16 @@ pub fn store_tick_pair(words: &mut [u32], at: usize, #[comptime] offset: usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::batch::{self, RecordTiles};
+    use crate::gpu::batch::{self, RecordInput};
     use crate::storage::{
         rows::word_layout,
-        tiles::{Row, RowMut},
+        tiles::{Row, Words},
     };
-    use crate::system::{CASE, CASE_WORD, RECORD, RECORD_WORD, RESULT_WORD};
+    use crate::system::AsBufferArg;
     use crate::{Device, gpu::device::TEST_WORKGROUP};
     use crate::{
         system,
-        system::{Config, Partitioning, Tiling, dispatch},
+        system::{Config, Members, Tiling, dispatch},
     };
     use anyhow::Result;
     use bad_econ_domain::{
@@ -336,7 +336,6 @@ mod tests {
         arithmetic::{DrawKey, DrawPurpose, DrawSubject},
         ledger::TickLayout,
     };
-    use cubecl::tile::TileTensor;
 
     word_layout!(
         #[derive(Debug)]
@@ -363,52 +362,54 @@ mod tests {
     );
 
     #[derive(CubeType, CubeLaunch)]
-    struct ArithmeticTiles {
-        cases: TileTensor<'static>,
-        output: TileTensor<'static>,
+    struct ArithmeticInput {
+        cases: Words,
+        output: Words,
         count: u32,
         #[cube(comptime)]
         fixed_divisor: Option<u32>,
     }
 
-    #[system(raw)]
-    fn arithmetic_probe(probe: Config<ArithmeticTiles>, space: &Partitioning) {
+    #[system(threads)]
+    fn arithmetic_probe(probe: Config<ArithmeticInput>, members: Members) {
         let mut probe = probe.value;
         let fixed_divisor = comptime!(probe.fixed_divisor);
-        let cases = probe.cases.tile(space);
-        let output = probe.output.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(CASE) as u32) < probe.count {
-                    let case = Row::of(&cases.at(&unit), CASE_WORD);
-                    let a = case.amount(ProbeInput::LEFT);
-                    let numerator = case.number(ProbeInput::NUMERATOR);
-                    let denominator = case.number(ProbeInput::DENOMINATOR);
-                    let b = case.amount(ProbeInput::RIGHT);
-                    let sum = plus(a, b);
-                    let product = times(a, numerator);
-                    let divisor = match comptime!(fixed_divisor) {
-                        Some(value) => TickDivisor::fixed(comptime!(value)),
-                        None => TickDivisor {
-                            value: denominator,
-                            method: DivisionMethod::Restoring,
-                        },
-                    };
-                    let quotient = divisor.quotient(a);
-                    let scaled = divisor.ratio(a, numerator);
-                    let difference = minus(a, b);
-                    let mut result = RowMut::of(output.at(&unit));
-                    result.set_amount(ProbeOutput::SUM, sum.value);
-                    result.set_number(ProbeOutput::SUM_FAULTS, sum.faults.bits());
-                    result.set_amount(ProbeOutput::PRODUCT, product.value);
-                    result.set_number(ProbeOutput::PRODUCT_FAULTS, product.faults.bits());
-                    result.set_amount(ProbeOutput::QUOTIENT, quotient);
-                    result.set_amount(ProbeOutput::RATIO, scaled.value);
-                    result.set_number(ProbeOutput::RATIO_FAULTS, scaled.faults.bits());
-                    result.set_number(ProbeOutput::FRACTION, fraction_index(a, b));
-                    result.set_amount(ProbeOutput::DIFFERENCE, difference);
-                }
-            }
+        if members.item < probe.count {
+            let case = Row::of(
+                &probe.cases,
+                members.item,
+                comptime!(ProbeInput::WORDS as u32),
+            );
+            let a = case.amount(ProbeInput::LEFT);
+            let numerator = case.number(ProbeInput::NUMERATOR);
+            let denominator = case.number(ProbeInput::DENOMINATOR);
+            let b = case.amount(ProbeInput::RIGHT);
+            let sum = plus(a, b);
+            let product = times(a, numerator);
+            let divisor = match comptime!(fixed_divisor) {
+                Some(value) => TickDivisor::fixed(comptime!(value)),
+                None => TickDivisor {
+                    value: denominator,
+                    method: DivisionMethod::Restoring,
+                },
+            };
+            let quotient = divisor.quotient(a);
+            let scaled = divisor.ratio(a, numerator);
+            let difference = minus(a, b);
+            let mut result = Row::of(
+                &probe.output,
+                members.item,
+                comptime!(ProbeOutput::WORDS as u32),
+            );
+            result.set_amount(ProbeOutput::SUM, sum.value);
+            result.set_number(ProbeOutput::SUM_FAULTS, sum.faults.bits());
+            result.set_amount(ProbeOutput::PRODUCT, product.value);
+            result.set_number(ProbeOutput::PRODUCT_FAULTS, product.faults.bits());
+            result.set_amount(ProbeOutput::QUOTIENT, quotient);
+            result.set_amount(ProbeOutput::RATIO, scaled.value);
+            result.set_number(ProbeOutput::RATIO_FAULTS, scaled.faults.bits());
+            result.set_number(ProbeOutput::FRACTION, fraction_index(a, b));
+            result.set_amount(ProbeOutput::DIFFERENCE, difference);
         }
     }
 
@@ -473,23 +474,13 @@ mod tests {
             .collect::<Vec<_>>();
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * ProbeOutput::WORDS);
-        dispatch::<_, ArithmeticTiles>(
+        dispatch::<_, ArithmeticInput>(
             device,
             arithmetic_probe,
-            Tiling::over(CASE, cases.len(), TEST_WORKGROUP)
-                .axis(CASE_WORD, ProbeInput::WORDS)
-                .axis(RESULT_WORD, ProbeOutput::WORDS),
-            |binder| ArithmeticTilesLaunch {
-                cases: binder.bind(
-                    &input,
-                    &[CASE, CASE_WORD],
-                    &[cases.len(), ProbeInput::WORDS],
-                ),
-                output: binder.bind(
-                    &output,
-                    &[CASE, RESULT_WORD],
-                    &[cases.len(), ProbeOutput::WORDS],
-                ),
+            Tiling::over(cases.len(), TEST_WORKGROUP),
+            || ArithmeticInputLaunch {
+                cases: input.buffer_arg(),
+                output: output.buffer_arg(),
                 count: cases.len() as u32,
                 fixed_divisor,
             },
@@ -608,22 +599,16 @@ mod tests {
         Ok(())
     }
 
-    #[system(raw)]
-    fn division_probe(probe: Config<RecordTiles>, space: &Partitioning) {
+    #[system(threads)]
+    fn division_probe(probe: Config<RecordInput>, members: Members) {
         let mut probe = probe.value;
-        let cases = probe.records.tile(space);
-        let quotients = probe.output.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(RECORD) as u32) < probe.count {
-                    let case = Row::of(&cases.at(&unit), RECORD_WORD);
-                    let quotient = divide(
-                        case.amount(ProbeInput::LEFT),
-                        case.number(ProbeInput::DENOMINATOR),
-                    );
-                    RowMut::of(quotients.at(&unit)).set_amount(0usize, quotient);
-                }
-            }
+        if members.item < probe.count {
+            let case = probe.record(members.item);
+            let quotient = divide(
+                case.amount(ProbeInput::LEFT),
+                case.number(ProbeInput::DENOMINATOR),
+            );
+            probe.result(members.item).set_amount(0usize, quotient);
         }
     }
 

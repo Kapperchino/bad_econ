@@ -1,13 +1,14 @@
-use super::control::{AnalyticControl, intervals, single};
+use super::control::{AnalyticControl, single};
 use super::device::{DeviceOperator, DeviceSolution, DeviceVector};
+use super::kernels::IntervalsLaunch;
 use super::kernels::{ComparisonWords, SignedIntervalWords, SignedWords};
 use super::model::{Contraction, Diagnostic, Scale, SolveBudget, SparseMatrix, TickEstimate};
 use super::request::AnalysisRequest;
-use super::systems::ComparisonTiles;
-use super::systems::{ComparisonTilesLaunch, compare_values};
+use super::systems::ComparisonInput;
+use super::systems::{ComparisonInputLaunch, compare_values};
 use anyhow::{Context, Result};
 use bad_econ_compute::Device;
-use bad_econ_compute::system::{FIELD, ITEM, WORD};
+use bad_econ_compute::system::AsBufferArg;
 use bad_econ_core::system::dispatch;
 use serde::{Deserialize, Serialize};
 
@@ -236,20 +237,15 @@ pub(super) fn comparator(
     TickEstimate::new(living)?;
     let output = device.empty(ComparisonWords::WORDS);
     let control = AnalyticControl::new(device, 1);
-    dispatch::<_, ComparisonTiles>(
-        device,
-        compare_values,
-        single().axis(FIELD, ComparisonWords::WORDS).axis(WORD, 1),
-        |binder| ComparisonTilesLaunch {
-            requirement: intervals(binder, &requirement.data, ITEM, 1),
-            output: binder.bind(&output, &[ITEM, FIELD], &[1, ComparisonWords::WORDS]),
-            status: control.status(binder),
-            overflow: control.overflow(binder, 1),
-            living_low: living as u32,
-            living_high: (living >> 32) as u32,
-            scale: scale.get(),
-        },
-    );
+    dispatch::<_, ComparisonInput>(device, compare_values, single(), || ComparisonInputLaunch {
+        requirement: IntervalsLaunch::of(&requirement.data, 1),
+        output: output.buffer_arg(),
+        status: control.status(),
+        overflow: control.overflow(1),
+        living_low: living as u32,
+        living_high: (living >> 32) as u32,
+        scale: scale.get(),
+    });
     let status = control.reported(device)?;
     let comparison = bytemuck::pod_read_unaligned::<ComparisonWords>(bytemuck::cast_slice(
         &device.read(&output)?,

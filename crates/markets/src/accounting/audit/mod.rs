@@ -3,7 +3,7 @@ use anyhow::Result;
 use bad_econ_compute::Device;
 use bad_econ_compute::capabilities::PlaneProfile;
 use bad_econ_compute::gpu::device::MAX_WORKGROUP_SIZE;
-use bad_econ_compute::system::{Partitioning, Tiling};
+use bad_econ_compute::system::Tiling;
 use bad_econ_core::{system, system::Config};
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
@@ -21,7 +21,7 @@ pub struct ObservationBuffers {
 }
 
 pub fn dispatch(width: u32, groups: usize, tasks: usize) -> Tiling {
-    Tiling::whole(ITEMS, groups * width as usize, width).lanes(tasks as u32)
+    Tiling::whole(groups * width as usize, width).parts(tasks as u32)
 }
 
 pub struct AuditInput<'a> {
@@ -98,7 +98,7 @@ impl AuditInput<'_> {
         host.dispatch::<_, ValidationInput>(
             audit_actor_ledgers,
             dispatch(validation_workgroup, groups, tasks),
-            |_| ValidationInputLaunch {
+            || ValidationInputLaunch {
                 tables: config.tables(),
                 ring_mask: ring_mask.buffer_arg(),
                 histograms: histograms.buffer_arg(),
@@ -109,7 +109,7 @@ impl AuditInput<'_> {
         host.dispatch::<_, HistogramInput>(
             total_household_histograms,
             Tiling::items(HISTOGRAM_BINS as usize * device.workgroup() as usize),
-            |_| HistogramInputLaunch {
+            || HistogramInputLaunch {
                 rows: histograms.buffer_arg(),
                 groups: groups as u32,
             },
@@ -125,7 +125,7 @@ impl AuditInput<'_> {
                         .div_ceil(device.workgroup() as usize),
                     Good::COUNT,
                 ),
-                |_| SelectedValidationInputLaunch {
+                || SelectedValidationInputLaunch {
                     indices: indices.buffer_arg(),
                     tables: config.tables(),
                     ring_mask: ring_mask.buffer_arg(),
@@ -235,7 +235,7 @@ pub struct SelectedValidationInput {
     pub ring_seeding: RingSeeding,
 }
 
-#[system(raw)]
+#[system(threads)]
 #[access(reads(
     Actor::awaiting_cartage,
     Actor::goods_transit,
@@ -246,38 +246,34 @@ pub fn audit_selected_rings(
     books: Books,
     mut control: Control,
     input: Config<SelectedValidationInput>,
-    space: &Partitioning,
+    members: Members,
 ) {
     let mut input = input.value;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let index = members.item;
-            if index < input.indices.len() {
-                let audit = LedgerAudit::new(
-                    &books,
-                    comptime!(input.ring_tracking),
-                    comptime!(input.ring_seeding),
-                );
-                let actor = input.indices.get(index);
-                let good = group.coord(LANES) as u32;
-                audit.validate_ring(
-                    &mut control.words,
-                    &mut input.ring_mask,
-                    &input.tables,
-                    actor,
-                    good,
-                    &members,
-                );
-                if good == 0 {
-                    audit.seed_selected(&mut input.tables, actor);
-                }
-            }
+
+    let index = members.item;
+    if index < input.indices.len() {
+        let audit = LedgerAudit::new(
+            &books,
+            comptime!(input.ring_tracking),
+            comptime!(input.ring_seeding),
+        );
+        let actor = input.indices.get(index);
+        let good = members.part;
+        audit.validate_ring(
+            &mut control.words,
+            &mut input.ring_mask,
+            &input.tables,
+            actor,
+            good,
+            &members,
+        );
+        if good == 0 {
+            audit.seed_selected(&mut input.tables, actor);
         }
     }
 }
 
-#[system(raw)]
+#[system(threads)]
 #[access(reads(
     Actor::awaiting_cartage,
     Actor::cash,
@@ -299,28 +295,24 @@ pub fn audit_actor_ledgers(
     books: Books,
     mut control: Control,
     input: Config<ValidationInput>,
-    space: &Partitioning,
+    members: Members,
 ) {
     let mut input = input.value;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let audit = LedgerAudit::new(
-                &books,
-                comptime!(input.ring_tracking),
-                comptime!(input.ring_seeding),
-            );
-            audit.validate_actors(
-                &mut control.words,
-                &mut input.ring_mask,
-                &mut input.tables,
-                &books.actors,
-                group.coord(LANES) as u32,
-                &mut input.histograms,
-                &members,
-            );
-        }
-    }
+
+    let audit = LedgerAudit::new(
+        &books,
+        comptime!(input.ring_tracking),
+        comptime!(input.ring_seeding),
+    );
+    audit.validate_actors(
+        &mut control.words,
+        &mut input.ring_mask,
+        &mut input.tables,
+        &books.actors,
+        members.part,
+        &mut input.histograms,
+        &members,
+    );
 }
 
 #[derive(CubeType)]

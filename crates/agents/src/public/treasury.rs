@@ -412,18 +412,18 @@ fn settle(host: &EconomyHost<'_>) {
         means: means.launch(),
         treasury: treasury.launch(),
     };
-    let tiling = |rows: usize| Tiling::whole(ITEMS, rows, width);
-    host.dispatch::<_, BudgetInput>(assess_households, tiling(households), |_| input());
-    host.dispatch::<_, BudgetInput>(assess_funds, tiling(actors), |_| input());
-    host.dispatch::<_, BudgetInput>(assess_ratepayers, tiling(firms), |_| input());
+    let tiling = |rows: usize| Tiling::whole(rows, width);
+    host.dispatch::<_, BudgetInput>(assess_households, tiling(households), &input);
+    host.dispatch::<_, BudgetInput>(assess_funds, tiling(actors), &input);
+    host.dispatch::<_, BudgetInput>(assess_ratepayers, tiling(firms), &input);
     [claims, duty, patients, funds, means]
         .into_iter()
         .for_each(|roll| book.accumulate(device, roll));
-    host.dispatch::<_, BudgetInput>(levy_poor_rate, tiling(firms), |_| input());
-    host.dispatch::<_, BudgetInput>(assess_treasury, tiling(actors), |_| input());
+    host.dispatch::<_, BudgetInput>(levy_poor_rate, tiling(firms), &input);
+    host.dispatch::<_, BudgetInput>(assess_treasury, tiling(actors), &input);
     book.accumulate(device, treasury);
-    host.dispatch::<_, BudgetInput>(draw_treasury, tiling(actors), |_| input());
-    host.dispatch::<_, BudgetInput>(pay_households, tiling(households), |_| input());
+    host.dispatch::<_, BudgetInput>(draw_treasury, tiling(actors), &input);
+    host.dispatch::<_, BudgetInput>(pay_households, tiling(households), input);
 }
 
 fn public_finance<C: Hosted>(context: &C) -> Gating {

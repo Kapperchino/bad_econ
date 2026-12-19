@@ -9,7 +9,7 @@ use crate::{
 use anyhow::Result;
 use bad_econ_compute::{
     parallel,
-    system::{AsBufferArg, ITEMS, Tiling},
+    system::{AsBufferArg, Tiling},
 };
 use bad_econ_domain::Market;
 
@@ -70,13 +70,12 @@ impl OrderPreparation {
         let workgroup = markets.world.device.workgroup();
         let count = self.round.count;
         match stage {
-            SearchStage::Propose => Tiling::whole(ITEMS, count, workgroup),
+            SearchStage::Propose => Tiling::whole(count, workgroup),
             SearchStage::Compact => {
-                Tiling::whole(ITEMS, count.next_multiple_of(workgroup as usize), workgroup)
-                    .indirect(
-                        &markets.runtime.market.searches.dispatches,
-                        orders::SEARCH_COMPACT_DISPATCH,
-                    )
+                Tiling::whole(count.next_multiple_of(workgroup as usize), workgroup).indirect(
+                    &markets.runtime.market.searches.dispatches,
+                    orders::SEARCH_COMPACT_DISPATCH,
+                )
             }
         }
     }

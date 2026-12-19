@@ -1,23 +1,24 @@
 use super::ANALYTICAL_PROFILE;
-use super::control::{AnalyticControl, intervals, items, reduced, single};
+use super::control::{AnalyticControl, items, reduced, single};
 use super::kernels::CertificateWords;
+use super::kernels::IntervalsLaunch;
 use super::model::{
     ApproximateValues, Contraction, Diagnostic, Estimate, MAX_DIMENSION, Scale, SolveBudget,
     SparseMatrix, TickEstimate,
 };
 use super::solver::IterationBuffers;
 use super::systems::{
-    CertificateRowTiles, CertificateStatusTiles, NormalizationTiles, ReciprocalTiles,
-    ResidualTiles, SolutionBoundsTiles, SolutionErrorTiles,
+    CertificateRowInput, CertificateStatusInput, NormalizationInput, ReciprocalInput,
+    ResidualInput, SolutionBoundsInput, SolutionErrorInput,
 };
 use super::systems::{
-    CertificateRowTilesLaunch, CertificateStatusTilesLaunch, NormalizationTilesLaunch,
-    ReciprocalTilesLaunch, ResidualTilesLaunch, SolutionBoundsTilesLaunch,
-    SolutionErrorTilesLaunch, bound_solution, certify_rows, certify_status, invert_reference,
+    CertificateRowInputLaunch, CertificateStatusInputLaunch, NormalizationInputLaunch,
+    ReciprocalInputLaunch, ResidualInputLaunch, SolutionBoundsInputLaunch,
+    SolutionErrorInputLaunch, bound_solution, certify_rows, certify_status, invert_reference,
     launch_addition, launch_rescaling, measure_error, measure_residual, normalize_vector,
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::system::{CELL, FIELD, ITEM, WORD};
+use bad_econ_compute::system::AsBufferArg;
 pub use bad_econ_compute::{
     Device, gpu::floats, storage::layout::MIN_BUFFER_WORDS, system::Tiling,
 };
@@ -127,15 +128,15 @@ impl DeviceVector {
             .context("normalization requires an existing reference")?;
         let output = Self::empty(device, self.length);
         let control = AnalyticControl::new(device, self.length);
-        dispatch::<_, NormalizationTiles>(
+        dispatch::<_, NormalizationInput>(
             device,
             normalize_vector,
-            items(device, self.length).axis(WORD, 1),
-            |binder| NormalizationTilesLaunch {
-                values: intervals(binder, &self.data, ITEM, self.length),
-                output: intervals(binder, &output.data, ITEM, self.length),
-                status: control.status(binder),
-                overflow: control.overflow(binder, self.length),
+            items(device, self.length),
+            || NormalizationInputLaunch {
+                values: IntervalsLaunch::of(&self.data, self.length),
+                output: IntervalsLaunch::of(&output.data, self.length),
+                status: control.status(),
+                overflow: control.overflow(self.length),
                 length: self.length as u32,
                 reference: reference as u32,
                 scale: scale.get(),
@@ -155,19 +156,16 @@ impl DeviceVector {
             .context("reciprocal reference requires an existing index")?;
         let output = Self::empty(device, 1);
         let control = AnalyticControl::new(device, 1);
-        dispatch::<_, ReciprocalTiles>(
-            device,
-            invert_reference,
-            single().axis(CELL, self.length).axis(WORD, 1),
-            |binder| ReciprocalTilesLaunch {
-                values: intervals(binder, &self.data, CELL, self.length),
-                output: intervals(binder, &output.data, ITEM, 1),
-                status: control.status(binder),
-                overflow: control.overflow(binder, 1),
+        dispatch::<_, ReciprocalInput>(device, invert_reference, single(), || {
+            ReciprocalInputLaunch {
+                values: IntervalsLaunch::of(&self.data, self.length),
+                output: IntervalsLaunch::of(&output.data, 1),
+                status: control.status(),
+                overflow: control.overflow(1),
                 reference: reference as u32,
                 scale: scale.get(),
-            },
-        );
+            }
+        });
         Ok(control.reported(device)?.diagnostic(output))
     }
 }
@@ -239,34 +237,28 @@ impl DeviceOperator {
         )?;
         launch_rescaling(device, &product.data, control, Scale::ONE.units());
         let rows = device.empty(self.rows.max(1) * CertificateWords::WORDS);
-        dispatch::<_, CertificateRowTiles>(
-            device,
-            certify_rows,
-            items(device, self.rows).axis(FIELD, CertificateWords::WORDS),
-            |binder| CertificateRowTilesLaunch {
-                product: intervals(binder, &product.data, ITEM, self.rows),
-                weights: intervals(binder, &weights.data, ITEM, self.rows),
-                flags: binder.bind(&rows, &[ITEM, FIELD], &[self.rows, CertificateWords::WORDS]),
+        dispatch::<_, CertificateRowInput>(device, certify_rows, items(device, self.rows), || {
+            CertificateRowInputLaunch {
+                product: IntervalsLaunch::of(&product.data, self.rows),
+                weights: IntervalsLaunch::of(&weights.data, self.rows),
+                flags: rows.buffer_arg(),
                 rows: self.rows as u32,
                 numerator: certificate.numerator,
                 denominator: certificate.denominator,
-            },
-        );
+            }
+        });
         let flags = reduced(
             device,
             &rows,
             &[self.rows, CertificateWords::WORDS],
             ReduceOperation::All,
         )?;
-        dispatch::<_, CertificateStatusTiles>(
-            device,
-            certify_status,
-            Tiling::over(ITEM, 1, 1).axis(WORD, CertificateWords::WORDS),
-            |binder| CertificateStatusTilesLaunch {
-                flags: binder.bind(&flags, &[WORD], &[CertificateWords::WORDS]),
-                status: control.status(binder),
-            },
-        );
+        dispatch::<_, CertificateStatusInput>(device, certify_status, Tiling::over(1, 1), || {
+            CertificateStatusInputLaunch {
+                flags: flags.buffer_arg(),
+                status: control.status(),
+            }
+        });
         Ok(())
     }
 
@@ -311,46 +303,40 @@ impl DeviceOperator {
         })?;
         buffers.step(device, self, rhs, &control)?;
         let residuals = floats::empty(device, [self.rows]);
-        dispatch::<_, ResidualTiles>(
-            device,
-            measure_residual,
-            items(device, self.rows).axis(WORD, self.rows),
-            |binder| ResidualTilesLaunch {
-                product: intervals(binder, &buffers.next, ITEM, self.rows),
-                estimate: intervals(binder, &buffers.current, ITEM, self.rows),
-                weights: binder.bind(&weights, &[WORD], &[self.rows]),
-                residuals: binder.bind_as::<f32>(&residuals, &[ITEM], &[self.rows]),
+        dispatch::<_, ResidualInput>(device, measure_residual, items(device, self.rows), || {
+            ResidualInputLaunch {
+                product: IntervalsLaunch::of(&buffers.next, self.rows),
+                estimate: IntervalsLaunch::of(&buffers.current, self.rows),
+                weights: weights.buffer_arg(),
+                residuals: residuals.buffer_arg(),
                 rows: self.rows as u32,
-            },
-        );
+            }
+        });
         let norm = reduced(device, &residuals, &[self.rows], ReduceOperation::Max)?;
         let error = floats::empty(device, [1]);
-        dispatch::<_, SolutionErrorTiles>(
-            device,
-            measure_error,
-            single().axis(WORD, 1),
-            |binder| SolutionErrorTilesLaunch {
-                norm: binder.bind_as::<f32>(&norm, &[WORD], &[1]),
-                error: binder.bind_as::<f32>(&error, &[ITEM], &[1]),
-                status: control.status(binder),
-                overflow: control.overflow(binder, 1),
+        dispatch::<_, SolutionErrorInput>(device, measure_error, single(), || {
+            SolutionErrorInputLaunch {
+                norm: norm.buffer_arg(),
+                error: error.buffer_arg(),
+                status: control.status(),
+                overflow: control.overflow(1),
                 numerator: certificate.numerator,
                 denominator: certificate.denominator,
                 tolerance: budget.weighted_tolerance as f32,
-            },
-        );
+            }
+        });
         let output = DeviceVector::empty(device, self.rows);
-        dispatch::<_, SolutionBoundsTiles>(
+        dispatch::<_, SolutionBoundsInput>(
             device,
             bound_solution,
-            items(device, self.rows).axis(WORD, self.rows),
-            |binder| SolutionBoundsTilesLaunch {
-                estimate: intervals(binder, &buffers.current, ITEM, self.rows),
-                weights: binder.bind(&weights, &[WORD], &[self.rows]),
-                error: binder.bind_as::<f32>(&error, &[WORD], &[1]),
-                output: intervals(binder, &output.data, ITEM, self.rows),
-                status: control.status(binder),
-                overflow: control.overflow(binder, self.rows),
+            items(device, self.rows),
+            || SolutionBoundsInputLaunch {
+                estimate: IntervalsLaunch::of(&buffers.current, self.rows),
+                weights: weights.buffer_arg(),
+                error: error.buffer_arg(),
+                output: IntervalsLaunch::of(&output.data, self.rows),
+                status: control.status(),
+                overflow: control.overflow(self.rows),
                 rows: self.rows as u32,
             },
         );

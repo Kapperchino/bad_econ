@@ -3,17 +3,13 @@ use super::*;
 #[cfg(any(test, feature = "testing"))]
 use anyhow::Context;
 use bad_econ_compute::capabilities::Backend;
-use bad_econ_compute::system::{AsBufferArg, ITEM, ITEM_WORD, Members, Partitioning};
-use bad_econ_compute::{
-    parallel,
-    storage::{rows::word_layout, tiles::Row},
-};
+use bad_econ_compute::system::{AsBufferArg, Members};
+use bad_econ_compute::{parallel, storage::rows::word_layout};
 use bad_econ_core::{
     system,
     system::{Config, dispatch},
 };
 use bad_econ_domain::demography::Sex;
-use cubecl::tile::TileTensor;
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -97,14 +93,14 @@ impl RecordBuffers<'_> {
             actors,
             actors.div_ceil(device.workgroup() as usize),
         );
-        let birth_words = births.meta.num_elements();
+        let _birth_words = births.meta.num_elements();
         dispatch::<_, RecordCompactionInput>(
             device,
             compact_records,
-            Tiling::over(ITEM, actors, device.workgroup()),
-            |binder| RecordCompactionInputLaunch {
-                requests: binder.bind(requests, &[ITEM], &[actors]),
-                births: binder.bind(births, &[ITEM], &[birth_words]),
+            Tiling::over(actors, device.workgroup()),
+            || RecordCompactionInputLaunch {
+                requests: requests.buffer_arg(),
+                births: births.buffer_arg(),
                 scratch: scratch.buffer_arg(),
                 output: output.buffer_arg(),
                 count: actors as u32,
@@ -141,13 +137,9 @@ pub fn upload_requests(device: &Device, records: &[PendingRecord], actors: usize
     dispatch::<_, RequestInput>(
         device,
         expand_requests,
-        Tiling::over(ITEM, records.len(), device.workgroup()).axis(ITEM_WORD, PendingRecord::WORDS),
-        |binder| RequestInputLaunch {
-            records: binder.bind(
-                &input,
-                &[ITEM, ITEM_WORD],
-                &[records.len(), PendingRecord::WORDS],
-            ),
+        Tiling::over(records.len(), device.workgroup()),
+        || RequestInputLaunch {
+            records: input.buffer_arg(),
             requests: requests.buffer_arg(),
             count: records.len() as u32,
         },
@@ -157,26 +149,22 @@ pub fn upload_requests(device: &Device, records: &[PendingRecord], actors: usize
 
 #[derive(CubeType, CubeLaunch)]
 struct RequestInput {
-    records: TileTensor<'static>,
+    records: Words,
     requests: Words,
     count: u32,
 }
 
-#[system(raw)]
-fn expand_requests(input: Config<RequestInput>, space: &Partitioning) {
+#[system(threads)]
+fn expand_requests(input: Config<RequestInput>, members: Members) {
     let input = input.value;
-    let records = input.records.tile(space);
+    let records = input.records;
     let mut requests = input.requests;
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ITEM) as u32) < input.count {
-                let record = Row::of(&records.at(&unit), ITEM_WORD);
-                requests.set(
-                    record.number(PendingRecord::ACTOR),
-                    record.number(PendingRecord::REQUEST),
-                );
-            }
-        }
+    if members.item < input.count {
+        let record = records.window(members.item * comptime!(PendingRecord::WORDS as u32));
+        requests.set(
+            record.get(comptime!(PendingRecord::ACTOR as u32)),
+            record.get(comptime!(PendingRecord::REQUEST as u32)),
+        );
     }
 }
 
@@ -197,67 +185,56 @@ pub struct ProposedRecord {
 
 #[derive(CubeType, CubeLaunch)]
 struct RecordCompactionInput {
-    requests: TileTensor<'static>,
-    births: TileTensor<'static>,
+    requests: Words,
+    births: Words,
     scratch: Words,
     output: Words,
     count: u32,
 }
 
 #[cube]
-pub fn count_records(mut input: ProposedRecord, space: &Partitioning) {
+pub fn count_records(mut input: ProposedRecord, members: &Members) {
     let count = input.buffers.actors;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let actor = members.item;
-            let mut present = 0u32;
-            if actor < count {
-                present = u32::cast_from(input.request > 0 || input.buffers.births.get(actor) > 0);
-            }
-            let prefix = parallel::scan_prefix(present, comptime!(input.buffers.scan), &members);
-            if actor < count {
-                input.buffers.scratch.set(actor, prefix.inclusive);
-            }
-            if members.unit == 0 {
-                input
-                    .buffers
-                    .scratch
-                    .set(count + members.group, prefix.total);
-            }
-        }
+    let actor = members.item;
+    let mut present = 0u32;
+    if actor < count {
+        present = u32::cast_from(input.request > 0 || input.buffers.births.get(actor) > 0);
+    }
+    let prefix = parallel::scan_prefix(present, comptime!(input.buffers.scan), members);
+    if actor < count {
+        input.buffers.scratch.set(actor, prefix.inclusive);
+    }
+    if members.unit == 0 {
+        input
+            .buffers
+            .scratch
+            .set(count + members.group, prefix.total);
     }
 }
 
-#[system(raw)]
-fn compact_records(input: Config<RecordCompactionInput>, space: &Partitioning) {
+#[system(threads)]
+fn compact_records(input: Config<RecordCompactionInput>, members: Members) {
     let input = input.value;
-    let requests = Words::of(&input.requests.tile(space), ITEM);
-    let births = Words::of(&input.births.tile(space), ITEM);
+    let requests = input.requests;
+    let births = input.births;
     let scratch = input.scratch;
     let mut output = input.output;
     let count = input.count;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let actor = unit.origin(ITEM) as u32;
-            let block = group.coord(ITEM) as u32;
-            if actor == 0 {
-                output.set(0, scratch.get(count + ceildiv(count, members.width) - 1));
-            }
-            let request = requests.get(actor);
-            let birth = births.get(actor);
-            let present = actor < count && (request > 0 || birth > 0);
-            if present {
-                let slot = scratch.get(actor) - 1
-                    + select(block > 0, scratch.get(count + block - 1), 0u32);
-                let base =
-                    slot * comptime!(PendingRecord::WORDS as u32) + comptime!(COUNT_WORDS as u32);
-                output.set(base + comptime!(PendingRecord::ACTOR as u32), actor);
-                output.set(base + comptime!(PendingRecord::REQUEST as u32), request);
-                output.set(base + comptime!(PendingRecord::BIRTH as u32), birth);
-            }
-        }
+
+    let actor = members.item;
+    let block = members.group;
+    if actor == 0 {
+        output.set(0, scratch.get(count + ceildiv(count, members.width) - 1));
+    }
+    let request = requests.get(actor);
+    let birth = births.get(actor);
+    let present = actor < count && (request > 0 || birth > 0);
+    if present {
+        let slot = scratch.get(actor) - 1 + select(block > 0, scratch.get(count + block - 1), 0u32);
+        let base = slot * comptime!(PendingRecord::WORDS as u32) + comptime!(COUNT_WORDS as u32);
+        output.set(base + comptime!(PendingRecord::ACTOR as u32), actor);
+        output.set(base + comptime!(PendingRecord::REQUEST as u32), request);
+        output.set(base + comptime!(PendingRecord::BIRTH as u32), birth);
     }
 }
 
@@ -268,29 +245,20 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct RequestsInput {
-        requests: TileTensor<'static>,
+        requests: Words,
         records: RecordCountBuffers,
     }
 
-    #[system(raw)]
-    fn pending_counting(input: Config<RequestsInput>, space: &Partitioning) {
+    #[system(threads)]
+    fn pending_counting(input: Config<RequestsInput>, members: Members) {
         let input = input.value;
-        count_records(load_request(input, space), space);
-    }
-
-    #[cube]
-    fn load_request(input: RequestsInput, space: &Partitioning) -> ProposedRecord {
-        let requests = Words::of(&input.requests.tile(space), ITEM);
-        let mut request = 0u32;
-        for group in space {
-            for unit in &group {
-                request = requests.get(unit.origin(ITEM) as u32);
-            }
-        }
-        ProposedRecord {
-            buffers: input.records,
-            request,
-        }
+        count_records(
+            ProposedRecord {
+                request: input.requests.get(members.item),
+                buffers: input.records,
+            },
+            &members,
+        );
     }
 
     #[test]
@@ -337,9 +305,9 @@ mod tests {
                 dispatch::<_, RequestsInput>(
                     &device,
                     pending_counting,
-                    Tiling::over(ITEM, count, workgroup),
-                    |binder| RequestsInputLaunch {
-                        requests: binder.bind(&requests, &[ITEM], &[count]),
+                    Tiling::over(count, workgroup),
+                    || RequestsInputLaunch {
+                        requests: requests.buffer_arg(),
                         records: RecordCountBuffersLaunch {
                             births: births.buffer_arg(),
                             scratch: scratch.buffer_arg(),

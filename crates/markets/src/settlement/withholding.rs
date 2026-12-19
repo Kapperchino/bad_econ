@@ -177,7 +177,7 @@ mod tests {
             &device,
             check_teaching_cases,
             Tiling::items(device.workgroup() as usize),
-            |_| TeachingInputLaunch {
+            || TeachingInputLaunch {
                 gross: gross.buffer_arg(),
                 output: output.buffer_arg(),
                 config: config.launch(),

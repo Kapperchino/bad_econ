@@ -260,7 +260,7 @@ pub fn open_desks(host: &EconomyHost<'_>) {
         host.dispatch::<_, MarketTables>(
             open_broker_accounts,
             Tiling::items(config.broker_directory.len()),
-            |_| config.commercial_tables(),
+            || config.commercial_tables(),
         );
     }
 }

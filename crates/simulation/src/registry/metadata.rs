@@ -1,10 +1,10 @@
-use super::{bind_words, over_words};
-use bad_econ_compute::system::{ITEM, ITEM_WORD, WORD};
+use bad_econ_compute::system::AsBufferArg;
+use bad_econ_compute::system::Members;
 use bad_econ_compute::{
     Device,
     gpu::tensor,
     storage::{rows::word_layout, tiles::Words},
-    system::{Partitioning, Tiling},
+    system::Tiling,
 };
 use bad_econ_core::{
     system,
@@ -14,7 +14,6 @@ use bad_econ_domain::{ActorRows, Scenario};
 use bad_econ_economy::layout::ActorLayout;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 
 word_layout!(
     struct ActorPatch {
@@ -43,18 +42,10 @@ pub(crate) fn patch_actors(
     dispatch::<_, PatchInput>(
         device,
         patch_metadata,
-        over_words(
-            Tiling::over(ITEM, patches.len(), device.workgroup())
-                .axis(ITEM_WORD, ActorPatch::WORDS),
-            [&output],
-        ),
-        |binder| PatchInputLaunch {
-            patches: binder.bind(
-                &records,
-                &[ITEM, ITEM_WORD],
-                &[patches.len(), ActorPatch::WORDS],
-            ),
-            actors: bind_words(binder, &output),
+        Tiling::over(patches.len(), device.workgroup()),
+        || PatchInputLaunch {
+            patches: records.buffer_arg(),
+            actors: output.buffer_arg(),
             count: patches.len() as u32,
             stride: (words / ActorLayout::WORDS) as u32,
         },
@@ -64,30 +55,26 @@ pub(crate) fn patch_actors(
 
 #[derive(CubeType, CubeLaunch)]
 struct PatchInput {
-    patches: TileTensor<'static>,
-    actors: TileTensor<'static>,
+    patches: Words,
+    actors: Words,
     count: u32,
     stride: u32,
 }
 
-#[system(raw)]
-fn patch_metadata(input: Config<PatchInput>, space: &Partitioning) {
+#[system(threads)]
+fn patch_metadata(input: Config<PatchInput>, members: Members) {
     let mut input = input.value;
-    let patches = input.patches.tile(space);
-    let mut actors = Words::of(&input.actors.tile_mut(space), WORD);
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ITEM) as u32) < input.count {
-                let record = Words::of(&patches.at(&unit), ITEM_WORD);
-                let actor = record.get(comptime!(ActorPatch::INDEX as u32));
-                #[unroll]
-                for field in 0..ActorLayout::WORDS {
-                    actors.set(
-                        field as u32 * input.stride + actor,
-                        record.get(comptime!(ActorPatch::METADATA as u32) + field as u32),
-                    );
-                }
-            }
+    let patches = input.patches;
+    let mut actors = input.actors;
+    if members.item < input.count {
+        let record = patches.window(members.item * comptime!(ActorPatch::WORDS as u32));
+        let actor = record.get(comptime!(ActorPatch::INDEX as u32));
+        #[unroll]
+        for field in 0..ActorLayout::WORDS {
+            actors.set(
+                field as u32 * input.stride + actor,
+                record.get(comptime!(ActorPatch::METADATA as u32) + field as u32),
+            );
         }
     }
 }

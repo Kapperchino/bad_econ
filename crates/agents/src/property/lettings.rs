@@ -45,7 +45,7 @@ pub fn collect_rents(host: &EconomyHost<'_>) -> CubeTensor {
     let config = host.config();
     let actors = config.actors as usize;
     let rents = ScatterGroups::new(device, actors, landlord_keys(config));
-    host.dispatch::<_, RentInput>(gather_rents, Tiling::items(actors), |_| RentInputLaunch {
+    host.dispatch::<_, RentInput>(gather_rents, Tiling::items(actors), || RentInputLaunch {
         rents: rents.buffer.buffer_arg(),
     });
     rents.sums(device)
@@ -76,31 +76,27 @@ impl Lettings {
         let config = host.config();
         let width = device.workgroup();
         let tenancies = ScatterGroups::new(device, self.actors, self.keys);
-        host.dispatch::<_, TenureInput>(
-            keep_tenancies,
-            Tiling::whole(ITEMS, self.actors, width),
-            |_| TenureInputLaunch {
+        host.dispatch::<_, TenureInput>(keep_tenancies, Tiling::whole(self.actors, width), || {
+            TenureInputLaunch {
                 tenancies: tenancies.buffer.buffer_arg(),
-            },
-        );
+            }
+        });
         let committed = tenancies.sums(device);
         let seekers = StreamStore::new::<Want>(device, "seekers", self.actors, 0);
-        host.dispatch::<_, SeekerInput>(
-            list_seekers,
-            Tiling::whole(ITEMS, self.actors, width),
-            |_| SeekerInputLaunch {
+        host.dispatch::<_, SeekerInput>(list_seekers, Tiling::whole(self.actors, width), || {
+            SeekerInputLaunch {
                 towns: config.towns.towns.buffer_arg(),
                 grid: config.towns.grid().launch(),
                 flags: seekers.flags().buffer_arg(),
                 records: seekers.records().buffer_arg(),
                 seed,
-            },
-        );
+            }
+        });
         let vacancies = StreamStore::new::<Supply>(device, "vacancies", self.landlords, 0);
         host.dispatch::<_, VacancyInput>(
             list_vacancies,
-            Tiling::whole(ITEMS, self.landlords, width),
-            |_| VacancyInputLaunch {
+            Tiling::whole(self.landlords, width),
+            || VacancyInputLaunch {
                 committed: committed.buffer_arg(),
                 towns: config.towns.towns.buffer_arg(),
                 grid: config.towns.grid().launch(),
@@ -130,24 +126,22 @@ impl Lettings {
         let bookings = ScatterGroups::new(device, self.actors, self.keys);
         let releases = ScatterGroups::new(device, self.actors, self.keys);
         let totals = ScatterGroups::new(device, self.actors, 1);
-        host.dispatch::<_, BookingInput>(
-            book_lettings,
-            Tiling::whole(ITEMS, self.actors, width),
-            |_| BookingInputLaunch {
+        host.dispatch::<_, BookingInput>(book_lettings, Tiling::whole(self.actors, width), || {
+            BookingInputLaunch {
                 trades: trades.buffer_arg(),
                 trade_count,
                 bookings: bookings.buffer.buffer_arg(),
                 releases: releases.buffer.buffer_arg(),
                 totals: totals.buffer.buffer_arg(),
-            },
-        );
+            }
+        });
         let booked = bookings.sums(device);
         let released = releases.sums(device);
         let totals = totals.sums(device);
         host.dispatch::<_, CloseInput>(
             close_lettings,
-            Tiling::whole(ITEMS, self.landlords, width),
-            |_| CloseInputLaunch {
+            Tiling::whole(self.landlords, width),
+            || CloseInputLaunch {
                 committed: committed.buffer_arg(),
                 booked: booked.buffer_arg(),
                 released: released.buffer_arg(),

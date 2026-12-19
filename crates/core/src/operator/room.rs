@@ -351,7 +351,7 @@ impl Room {
             .items(count_left, rows)
             .build()
             .run(device, &shelves);
-        dispatch::<_, SplitInput>(device, share_room, Tiling::items(self.sellers), |_| {
+        dispatch::<_, SplitInput>(device, share_room, Tiling::items(self.sellers), || {
             SplitInputLaunch {
                 room: self.whole(),
                 tiers: self.tiers.buffer_arg(),

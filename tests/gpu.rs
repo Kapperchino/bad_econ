@@ -1,49 +1,29 @@
 use anyhow::{Context, Result};
-use bad_econ_compute::system::{PROBE, WORD};
 use bad_econ_compute::testing as support;
 use bad_econ_compute::{
-    MemoryBudget, system,
-    system::{Config, Partitioning, Tiling, dispatch},
+    MemoryBudget,
+    storage::tiles::Words,
+    system,
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use bad_econ_domain::*;
 use bad_econ_simulation::{MemoryEstimate, Simulation};
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
 struct ProbeInput {
-    buffer: TileTensor<'static>,
-    positions: TileTensor<'static>,
+    buffer: Words,
+    positions: Words,
     count: u32,
     seed: u32,
 }
 
-#[cube]
-fn coordinate(first: u32) -> Sequence<u32> {
-    let mut coordinates = Sequence::<u32>::new();
-    coordinates.push(first);
-    coordinates
-}
-
-#[system(raw)]
-fn buffer_probes(input: Config<ProbeInput>, space: &Partitioning) {
+#[system(threads)]
+fn buffer_probes(input: Config<ProbeInput>, members: Members) {
     let mut input = input.value;
-    let positions = input.positions.tile(space);
-    let mut buffer = input.buffer.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            let item = unit.origin(PROBE) as u32;
-            if item < input.count {
-                let position = positions
-                    .values()
-                    .read::<u32>(comptime!(vec![PROBE]), &coordinate(item));
-                let mut view = buffer.view_mut::<u32, Const<1>>();
-                view.write(
-                    coordinate(position),
-                    Vector::<u32, Const<1>>::cast_from(position ^ input.seed),
-                );
-            }
-        }
+    if members.item < input.count {
+        let position = input.positions.get(members.item);
+        input.buffer.set(position, position ^ input.seed);
     }
 }
 
@@ -63,10 +43,10 @@ fn gpu_buffer_larger_than_two_gib_preserves_distant_writes() -> Result<()> {
         dispatch::<_, ProbeInput>(
             &device,
             buffer_probes,
-            Tiling::over(PROBE, positions.len(), device.workgroup()).axis(WORD, words),
-            |binder| ProbeInputLaunch {
-                buffer: binder.bind(&buffer, &[WORD], &[words]),
-                positions: binder.bind(&probes, &[PROBE], &[positions.len()]),
+            Tiling::items(positions.len()),
+            || ProbeInputLaunch {
+                buffer: buffer.buffer_arg(),
+                positions: probes.buffer_arg(),
                 count: positions.len() as u32,
                 seed,
             },

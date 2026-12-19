@@ -34,7 +34,7 @@ pub use resource::{
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
-pub use unit::{Place, PlaceExpand, RowId, Spread, SystemParam, Unit};
+pub use unit::{Place, PlaceExpand, RowId, SystemParam, Unit};
 
 use crate::{Device, memo::Memo};
 use std::{any::TypeId, fmt::Debug, hash::Hash, sync::Arc};
@@ -43,7 +43,6 @@ use std::{any::TypeId, fmt::Debug, hash::Hash, sync::Arc};
 pub enum Form {
     Rows,
     Threads,
-    Raw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

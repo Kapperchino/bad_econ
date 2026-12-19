@@ -1,15 +1,14 @@
-use super::kernels::{AnalyticStatus, BOUNDS, Overflow};
+use super::kernels::{AnalyticStatus, Overflow};
 use anyhow::Result;
-use bad_econ_compute::system::{BOUND, ITEM, WORD};
+use bad_econ_compute::system::AsBufferArg;
 pub use bad_econ_compute::{Device, parallel::reduction, storage::layout::MIN_BUFFER_WORDS};
-use bad_econ_compute::{
-    gpu::device::WordRange,
-    system::{Binder, Tiling},
-};
+use bad_econ_compute::{gpu::device::WordRange, system::Tiling};
 use burn::tensor::{DType, Shape};
 use burn_wgpu::CubeTensor;
-use cubecl::tile::{Dimension, TileTensorLaunch};
-use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
+use cubecl::{
+    prelude::{BufferArg, Scalar},
+    std::tensor::TensorHandle,
+};
 use cubek::reduce::ReduceOperation;
 
 pub(super) struct AnalyticControl {
@@ -28,17 +27,17 @@ impl AnalyticControl {
         }
     }
 
-    pub(super) fn status(&self, binder: &Binder<'_>) -> TileTensorLaunch {
-        binder.bind(&self.status, &[WORD], &[1])
+    pub(super) fn status(&self) -> BufferArg {
+        self.status.buffer_arg()
     }
 
-    pub(super) fn overflow(&self, binder: &Binder<'_>, items: usize) -> TileTensorLaunch {
+    pub(super) fn overflow(&self, items: usize) -> BufferArg {
         assert!(
             items <= self.slots,
             "analytic overflow cells cover {} items, not {items}",
             self.slots
         );
-        binder.bind(&self.overflow, &[ITEM], &[items])
+        self.overflow.buffer_arg()
     }
 
     pub(super) fn check(&self, device: &Device) -> Result<()> {
@@ -83,18 +82,9 @@ pub(super) fn reduced(
 }
 
 pub(super) fn items(device: &Device, count: usize) -> Tiling {
-    Tiling::over(ITEM, count, device.workgroup()).axis(BOUND, BOUNDS)
+    Tiling::over(count, device.workgroup())
 }
 
 pub(super) fn single() -> Tiling {
-    Tiling::over(ITEM, 1, 1).axis(BOUND, BOUNDS)
-}
-
-pub(super) fn intervals(
-    binder: &Binder<'_>,
-    data: &CubeTensor,
-    dimension: Dimension,
-    length: usize,
-) -> TileTensorLaunch {
-    binder.bind_as::<f32>(data, &[BOUND, dimension], &[BOUNDS, length])
+    Tiling::over(1, 1)
 }

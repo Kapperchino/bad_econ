@@ -6,7 +6,7 @@ use crate::{
     schedule::Admission,
     stream::{Counts, StreamStore, Words},
     system::{
-        ClockInput, ClockInputLaunch, ConfigId, Extent, FilterTouch, Form, LaneMode, Lanes,
+        ClockInput, ClockInputLaunch, ConfigId, Extent, FilterTouch, LaneMode, Lanes,
         StreamBindings, System, SystemInstance,
     },
     table::{ColumnId, TableLayout},
@@ -15,14 +15,13 @@ use bad_econ_compute::{
     Device,
     capabilities::SIMDGROUP_WIDTH,
     memo::Memo,
-    system::{AsBufferArg, Binder, BoundArgument, Cast, ITEMS, ProgramHost, Stage, Tiling},
+    system::{AsBufferArg, BoundArgument, Cast, ProgramHost, Stage, Tiling},
 };
 use std::{any::TypeId, collections::BTreeSet, sync::Arc};
 
 pub(super) struct LaunchPlan {
     tables: Vec<(&'static str, TableLayout)>,
     written: BTreeSet<ColumnId>,
-    form: Form,
 }
 
 pub(super) type LaunchPlans = Memo<Vec<TypeId>, LaunchPlan>;
@@ -102,10 +101,6 @@ impl World {
                 .flat_map(|cast| &cast.spec.writes)
                 .map(|touch| touch.column)
                 .collect(),
-            form: match casts.iter().any(|cast| cast.spec.form == Form::Raw) {
-                true => Form::Raw,
-                false => Form::Threads,
-            },
         }
     }
 
@@ -129,18 +124,17 @@ impl World {
                 Some(filter) => {
                     let active = self.active(filter);
                     let store = active.store();
-                    Tiling::whole(ITEMS, store.capacity, width)
+                    Tiling::whole(store.capacity, width)
                         .indirect(&active.counts().words, Counts::dispatch_word(store.slot))
                 }
                 None => Tiling::whole(
-                    ITEMS,
                     spread(self.table(table).rows * instance.keys as usize),
                     width,
                 ),
             },
             Extent::Records { .. } => {
                 let store = streams.store(instance.streams.input());
-                let tiling = Tiling::whole(ITEMS, spread(store.capacity), width);
+                let tiling = Tiling::whole(spread(store.capacity), width);
                 match lanes {
                     Lanes::Single => {
                         tiling.indirect(&streams.counts.words, Counts::dispatch_word(store.slot))
@@ -247,7 +241,7 @@ impl World {
     ) {
         if let Some(first) = instances.first() {
             let tiling = self.tiling(first, streams);
-            self.launch_with(instances, streams, tiling, |_| configs);
+            self.launch_with(instances, streams, tiling, configs);
         }
     }
 
@@ -282,7 +276,7 @@ impl World {
         instances: &[SystemInstance],
         streams: &StreamSet,
         tiling: Tiling,
-        bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
+        configs: Vec<BoundArgument>,
     ) {
         let casts = instances
             .iter()
@@ -296,15 +290,13 @@ impl World {
         let arguments = self
             .standing_arguments(&casts, &plan)
             .into_iter()
-            .chain(self.stream_arguments(instances, streams));
+            .chain(self.stream_arguments(instances, streams))
+            .chain(configs);
         let stage = arguments.fold(
             Stage::new(instances.iter().map(|instance| instance.handle.clone())),
             Stage::bind,
         );
-        self.tracked(&casts, || match plan.form {
-            Form::Raw => stage.launch_whole(&self.device, tiling, bind),
-            Form::Rows | Form::Threads => stage.launch_threads(&self.device, tiling, bind),
-        });
+        self.tracked(&casts, || stage.launch(&self.device, tiling));
         self.wrote(&plan.written);
     }
 }

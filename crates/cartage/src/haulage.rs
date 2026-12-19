@@ -38,20 +38,18 @@ pub fn haul(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
         _ => {
             let clients = config.actors as usize;
             let loads = StreamStore::new::<Want>(device, "loads", clients, 0);
-            host.dispatch::<_, LoadInput>(list_loads, Tiling::items(clients), |_| {
-                LoadInputLaunch {
-                    tables: config.tables(),
-                    towns: config.towns.towns.buffer_arg(),
-                    grid: config.towns.grid().launch(),
-                    flags: loads.flags().buffer_arg(),
-                    records: loads.records().buffer_arg(),
-                    seed,
-                }
+            host.dispatch::<_, LoadInput>(list_loads, Tiling::items(clients), || LoadInputLaunch {
+                tables: config.tables(),
+                towns: config.towns.towns.buffer_arg(),
+                grid: config.towns.grid().launch(),
+                flags: loads.flags().buffer_arg(),
+                records: loads.records().buffer_arg(),
+                seed,
             });
             let needed = needed(host, &loads);
             let firms = Fleet::Firms.assign(host, seed, &loads)?;
             let left = firms.wants_left(device);
-            host.dispatch::<_, RemainderInput>(keep_remainders, Tiling::items(clients), |_| {
+            host.dispatch::<_, RemainderInput>(keep_remainders, Tiling::items(clients), || {
                 RemainderInputLaunch {
                     left: left.buffer_arg(),
                     flags: loads.flags().buffer_arg(),
@@ -83,7 +81,7 @@ impl Fleet {
         let config = host.config();
         let carters = config.cartage_accounts.meta.num_elements();
         let carts = StreamStore::new::<Supply>(device, "carts", carters, 0);
-        host.dispatch::<_, CartInput>(list_carts, Tiling::items(carters), |_| CartInputLaunch {
+        host.dispatch::<_, CartInput>(list_carts, Tiling::items(carters), || CartInputLaunch {
             drivers: config.cartage_accounts.buffer_arg(),
             firms: config.cartage_firms,
             fleet: self,
@@ -128,7 +126,7 @@ impl Shifts {
         let carters = config.cartage_accounts.meta.num_elements();
         let trades = book.trades.records();
         let hauled = device.empty(rows * HAUL_WORDS as usize);
-        host.dispatch::<_, HaulInput>(load_carts, Tiling::items(clients), |_| HaulInputLaunch {
+        host.dispatch::<_, HaulInput>(load_carts, Tiling::items(clients), || HaulInputLaunch {
             tables: config.tables(),
             drivers: config.cartage_accounts.buffer_arg(),
             firms: config.cartage_firms,
@@ -137,7 +135,7 @@ impl Shifts {
             hauled: hauled.buffer_arg(),
         });
         let [shifts, fleet] = [carters, 1].map(|keys| ScatterGroups::new(device, rows, keys));
-        host.dispatch::<_, ShareInput>(share_fares, Tiling::items(rows), |_| ShareInputLaunch {
+        host.dispatch::<_, ShareInput>(share_fares, Tiling::items(rows), || ShareInputLaunch {
             drivers: config.cartage_accounts.buffer_arg(),
             firms: config.cartage_firms,
             trades: trades.buffer_arg(),
@@ -155,7 +153,7 @@ impl Shifts {
     fn pay(&self, host: &EconomyHost<'_>, needed: &CubeTensor) {
         let config = host.config();
         let carters = config.cartage_accounts.meta.num_elements();
-        host.dispatch::<_, WageInput>(pay_carters, Tiling::items(carters), |_| WageInputLaunch {
+        host.dispatch::<_, WageInput>(pay_carters, Tiling::items(carters), || WageInputLaunch {
             drivers: config.cartage_accounts.buffer_arg(),
             firms: config.cartage_firms,
             shifts: self.carters.buffer_arg(),
@@ -169,7 +167,7 @@ fn needed(host: &EconomyHost<'_>, loads: &StreamStore) -> CubeTensor {
     let device = host.device();
     let clients = loads.capacity;
     let totals = ScatterGroups::new(device, clients, 1);
-    host.dispatch::<_, NeedInput>(total_needs, Tiling::items(clients), |_| NeedInputLaunch {
+    host.dispatch::<_, NeedInput>(total_needs, Tiling::items(clients), || NeedInputLaunch {
         flags: loads.flags().buffer_arg(),
         records: loads.records().buffer_arg(),
         clients: clients as u32,

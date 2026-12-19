@@ -1,5 +1,4 @@
 use bad_econ_compute::storage::tiles::Words;
-use bad_econ_compute::system::Partitioning;
 use bad_econ_core::{
     system,
     system::{Clock, Config},
@@ -30,7 +29,7 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::codes::{KernelActorKind, code_word};
 use bad_econ_compute::{
     storage::words::*,
-    system::{AsBufferArg, Binder, Members, Tiling, word_count},
+    system::{AsBufferArg, Members, Tiling, word_count},
 };
 use bad_econ_domain::{
     ActorKind, Field, Good, MOVING_FARE,
@@ -196,7 +195,7 @@ fn quote_enterprise_entries(
     );
 }
 
-#[system(raw)]
+#[system(threads)]
 #[access(
     reads(
         Actor::basic_batch_crew,
@@ -269,37 +268,26 @@ fn quote_enterprise_entries(
         Actor::split_person
     )
 )]
-fn propose_enterprises(
-    books: Books,
-    input: Config<ProposalInput>,
-    clock: Clock,
-    space: &Partitioning,
-) {
+fn propose_enterprises(books: Books, input: Config<ProposalInput>, clock: Clock, members: Members) {
     let mut proposal = input.value;
-    let mut request = 0u32;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let mut economy = EconomyView::of(&books);
-            request = requests(
-                &proposal.tables,
-                &mut economy,
-                &proposal.spatial,
-                &proposal.companies,
-                &proposal.records.scratch,
-                &mut proposal.output,
-                clock.day(),
-                proposal.entrepreneurship,
-                &members,
-            );
-        }
-    }
+    let mut economy = EconomyView::of(&books);
+    let request = requests(
+        &proposal.tables,
+        &mut economy,
+        &proposal.spatial,
+        &proposal.companies,
+        &proposal.records.scratch,
+        &mut proposal.output,
+        clock.day(),
+        proposal.entrepreneurship,
+        &members,
+    );
     count_records(
         ProposedRecord {
             buffers: proposal.records,
             request,
         },
-        space,
+        &members,
     );
 }
 
@@ -531,7 +519,7 @@ pub fn propose(
     let device = host.device();
     let config = host.config();
     let elements = records.requests.meta.num_elements();
-    let input = |_: &Binder<'_>| ProposalInputLaunch {
+    let input = || ProposalInputLaunch {
         tables: config.tables(),
         spatial: spatial.buffer_arg(),
         companies: companies.words().buffer_arg(),

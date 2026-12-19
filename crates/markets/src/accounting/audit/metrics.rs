@@ -362,7 +362,7 @@ impl AuditBuffers {
             host.dispatch::<_, SummaryInput>(
                 measure_metrics,
                 dispatch(device.workgroup(), set.groups, set.ids.meta.num_elements()),
-                |_| SummaryInputLaunch {
+                || SummaryInputLaunch {
                     spatial: input.spatial.buffer_arg(),
                     metrics: self.metrics.buffer_arg(),
                     ids: set.ids.buffer_arg(),
@@ -408,30 +408,26 @@ struct SummaryInput {
     cash: Arc<[ColumnSpan]>,
 }
 
-#[system(raw)]
+#[system(threads)]
 #[access(every(Actor, Firm))]
 fn measure_metrics(
     books: Books,
     mut control: Control,
     input: Config<SummaryInput>,
-    space: &Partitioning,
+    members: Members,
 ) {
     let mut input = input.value;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            let block = members.group;
-            if block < input.groups {
-                let metric = input.ids.get(group.coord(LANES) as u32);
-                let total = input.measure(&books, &mut control.words, metric, block, &members);
-                if members.unit == 0 {
-                    let base = block * SummaryLayout::METRICS as u32 + metric;
-                    input.output.set_amount(
-                        base * comptime!(TICK_WORDS as u32),
-                        ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
-                    );
-                }
-            }
+
+    let block = members.group;
+    if block < input.groups {
+        let metric = input.ids.get(members.part);
+        let total = input.measure(&books, &mut control.words, metric, block, &members);
+        if members.unit == 0 {
+            let base = block * SummaryLayout::METRICS as u32 + metric;
+            input.output.set_amount(
+                base * comptime!(TICK_WORDS as u32),
+                ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
+            );
         }
     }
 }

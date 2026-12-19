@@ -685,7 +685,7 @@ mod tests {
         let device = device(64)?;
         let looped = Market::new(&device, &LOTS, holding);
         (0..LOTS.len()).for_each(|lot| {
-            dispatch::<_, LotInput>(&device, system.clone(), Tiling::items(LOTS[lot]), |_| {
+            dispatch::<_, LotInput>(&device, system.clone(), Tiling::items(LOTS[lot]), || {
                 looped.instance(lot)
             });
         });
@@ -707,10 +707,10 @@ mod tests {
         let device = device(64)?;
         let looped = Market::new(&device, lots, Holding::Shared);
         (0..lots.len()).for_each(|lot| {
-            dispatch::<_, LotInput>(&device, price_lot, Tiling::items(lots[lot]), |_| {
+            dispatch::<_, LotInput>(&device, price_lot, Tiling::items(lots[lot]), || {
                 looped.instance(lot)
             });
-            dispatch::<_, TotalInput>(&device, total_lot, one_crew(), |_| looped.total(lot));
+            dispatch::<_, TotalInput>(&device, total_lot, one_crew(), || looped.total(lot));
         });
         let chained = Market::new(&device, lots, Holding::Shared);
         device.meter.start(Metering::Launches);

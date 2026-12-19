@@ -43,7 +43,7 @@ impl Carried<'_> {
 
     fn gather(&self, host: &EconomyHost<'_>, gathered: &StreamStore, first: usize) -> usize {
         let orders = self.carried.trades.capacity;
-        host.dispatch::<_, ManifestInput>(gather_consignments, Tiling::items(orders), |_| {
+        host.dispatch::<_, ManifestInput>(gather_consignments, Tiling::items(orders), || {
             ManifestInputLaunch {
                 good: self.good,
                 buyers: self.buyers.buffer_arg(),

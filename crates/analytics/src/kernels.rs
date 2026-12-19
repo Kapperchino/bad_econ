@@ -5,18 +5,17 @@ pub use bad_econ_compute::storage::{
     flags::FaultFlags,
     layout::{HIGH_WORD, LOW_WORD},
     rows::word_layout,
-    tiles::{CellMut, RowMut, Words, coordinate, coordinates},
+    tiles::Words,
     words::Rounding,
 };
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::ledger::TickLayout;
+use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::procedural::MemoryValues;
-use cubecl::tile::{Dimension, Tile};
 
 pub(super) const BOUNDS: usize = 2;
 
-use bad_econ_compute::system::{BOUND, WORD};
+use bad_econ_compute::system::AsBufferArg;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,9 +93,9 @@ pub(super) struct StatusWord {
 
 #[cube]
 impl StatusWord {
-    pub fn of(tile: &Tile) -> StatusWord {
+    pub fn of(words: &Words) -> StatusWord {
         StatusWord {
-            words: Words::of(tile, WORD),
+            words: words.clone(),
         }
     }
 
@@ -111,18 +110,23 @@ impl StatusWord {
 
 #[derive(CubeType)]
 pub(super) struct RangeCheck {
-    cell: Tile,
+    cells: Words,
+    slot: u32,
 }
 
 #[cube]
 impl RangeCheck {
-    pub fn of(cell: Tile) -> RangeCheck {
-        RangeCheck { cell }
+    pub fn of(cells: &Words, slot: u32) -> RangeCheck {
+        RangeCheck {
+            cells: cells.clone(),
+            slot,
+        }
     }
 
     pub fn checked(&self, value: f32) -> f32 {
         if !(value >= 0.0 && value < 18446744073709551616.0) {
-            CellMut::of(self.cell.clone()).set(code_word::<Overflow>(Overflow::Exceeded));
+            let mut cells = self.cells.clone();
+            cells.set(self.slot, code_word::<Overflow>(Overflow::Exceeded));
         }
         value
     }
@@ -151,107 +155,50 @@ impl Bounds {
     }
 }
 
-#[derive(CubeType, Clone)]
-pub(super) struct IntervalCell {
-    values: MemoryValues,
+#[derive(CubeType, CubeLaunch, Clone)]
+#[expand(derive(Clone))]
+pub(super) struct Intervals {
+    words: Words,
+    length: u32,
 }
 
-#[cube]
-impl IntervalCell {
-    pub fn of(window: &Tile) -> IntervalCell {
-        IntervalCell {
-            values: window.values(),
-        }
-    }
-
-    pub fn read(&self) -> Bounds {
-        Bounds {
-            lower: self
-                .values
-                .read::<f32>(comptime!(vec![BOUND]), &coordinate(0u32)),
-            upper: self
-                .values
-                .read::<f32>(comptime!(vec![BOUND]), &coordinate(1u32)),
-        }
-    }
-}
-
-#[derive(CubeType)]
-pub(super) struct IntervalCellMut {
-    window: Tile,
-}
-
-#[cube]
-impl IntervalCellMut {
-    pub fn of(window: Tile) -> IntervalCellMut {
-        IntervalCellMut { window }
-    }
-
-    pub fn store(&mut self, bounds: Bounds) {
-        let mut view = self.window.view_mut::<f32, Const<1>>();
-        view.write_checked(
-            coordinates(0u32, 0u32),
-            Vector::<f32, Const<1>>::cast_from(bounds.lower),
+impl IntervalsLaunch {
+    pub fn of(data: &CubeTensor, length: usize) -> Self {
+        assert!(
+            length * BOUNDS <= data.meta.num_elements(),
+            "{length} intervals do not fit {} values",
+            data.meta.num_elements()
         );
-        view.write_checked(
-            coordinates(1u32, 0u32),
-            Vector::<f32, Const<1>>::cast_from(bounds.upper),
-        );
+        Self {
+            words: data.buffer_arg(),
+            length: length as u32,
+        }
     }
-}
-
-#[derive(CubeType, Clone)]
-pub(super) struct IntervalCells {
-    tile: Tile,
-    #[cube(comptime)]
-    dimension: Dimension,
 }
 
 #[cube]
-impl IntervalCells {
-    pub fn of(tile: &Tile, #[comptime] dimension: Dimension) -> IntervalCells {
-        IntervalCells {
-            tile: tile.clone(),
-            dimension,
-        }
-    }
-
+impl Intervals {
     pub fn read(&self, index: u32) -> Bounds {
-        let values = self.tile.values();
         Bounds {
-            lower: values.read::<f32>(
-                comptime!(vec![BOUND, self.dimension]),
-                &coordinates(0u32, index),
-            ),
-            upper: values.read::<f32>(
-                comptime!(vec![BOUND, self.dimension]),
-                &coordinates(1u32, index),
-            ),
+            lower: number(&self.words, index),
+            upper: number(&self.words, self.length + index),
         }
     }
-}
 
-#[derive(CubeType)]
-pub(super) struct ValueMut {
-    window: Tile,
-}
-
-#[cube]
-impl ValueMut {
-    pub fn of(window: Tile) -> ValueMut {
-        ValueMut { window }
-    }
-
-    pub fn set(&mut self, value: f32) {
-        let mut view = self.window.view_mut::<f32, Const<1>>();
-        view.write_checked(coordinate(0u32), Vector::<f32, Const<1>>::cast_from(value));
+    pub fn store(&mut self, index: u32, bounds: Bounds) {
+        set_number(&mut self.words, index, bounds.lower);
+        set_number(&mut self.words, self.length + index, bounds.upper);
     }
 }
 
 #[cube]
-pub(super) fn value_word(tile: &Tile, index: u32) -> f32 {
-    tile.values()
-        .read::<f32>(comptime!(vec![WORD]), &coordinate(index))
+pub(super) fn number(words: &Words, index: u32) -> f32 {
+    f32::reinterpret(words.get(index))
+}
+
+#[cube]
+pub(super) fn set_number(words: &mut Words, index: u32, value: f32) {
+    words.set(index, u32::reinterpret(value));
 }
 
 #[cube]
@@ -275,7 +222,7 @@ pub(super) fn divide_product(
 
 #[cube]
 pub(super) fn signed_difference(
-    output: &mut RowMut,
+    output: &mut Words,
     #[comptime] offset: usize,
     left: f32,
     right: f32,
@@ -287,16 +234,16 @@ pub(super) fn signed_difference(
         Rounding::Ceiling => f32::ceil(left - right),
     };
     let magnitude = u64::cast_from(range.checked(f32::abs(difference)));
-    output.set_number(
-        comptime!(offset + SignedWords::SIGN),
+    output.set(
+        comptime!((offset + SignedWords::SIGN) as u32),
         u32::cast_from(difference < 0.0),
     );
-    output.set_number(
-        comptime!(offset + SignedWords::MAGNITUDE + LOW_WORD),
+    output.set(
+        comptime!((offset + SignedWords::MAGNITUDE + LOW_WORD) as u32),
         magnitude as u32,
     );
-    output.set_number(
-        comptime!(offset + SignedWords::MAGNITUDE + HIGH_WORD),
+    output.set(
+        comptime!((offset + SignedWords::MAGNITUDE + HIGH_WORD) as u32),
         (magnitude >> 32) as u32,
     );
 }

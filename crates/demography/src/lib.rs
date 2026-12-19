@@ -13,7 +13,7 @@ use bad_econ_compute::{
         rows::word_layout,
         segments::Segment,
     },
-    system::{AsBufferArg, HOUSEHOLD, METRIC, PEOPLE, PERSON, Tiling},
+    system::{AsBufferArg, Tiling},
 };
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{

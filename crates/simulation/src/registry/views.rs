@@ -3,11 +3,9 @@ use bad_econ_compute::storage::{
     tiles::Words,
     words::{Ticks, ticks},
 };
-use bad_econ_compute::system::WORD;
 use bad_econ_domain::Field;
 use bad_econ_economy::{layout::ActorLayout, shape::StoredShape};
 use cubecl::prelude::*;
-use cubecl::tile::Tile;
 
 #[derive(CubeType, Clone)]
 pub(super) struct WordSpan {
@@ -17,9 +15,9 @@ pub(super) struct WordSpan {
 
 #[cube]
 impl WordSpan {
-    pub fn at(tile: &Tile, start: u32) -> WordSpan {
+    pub fn at(words: &Words, start: u32) -> WordSpan {
         WordSpan {
-            words: Words::of(tile, WORD),
+            words: words.clone(),
             start,
         }
     }

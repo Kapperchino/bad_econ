@@ -201,8 +201,8 @@ pub fn ship(host: &EconomyHost<'_>) {
     let merchants = (config.actors - config.first_firm).max(1) as usize;
     host.dispatch::<_, ExportInput>(
         ship_exports,
-        Tiling::whole(ITEMS, merchants * width as usize, width),
-        |_| ExportInputLaunch {
+        Tiling::whole(merchants * width as usize, width),
+        || ExportInputLaunch {
             tables: config.tables(),
         },
     );

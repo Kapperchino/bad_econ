@@ -47,15 +47,13 @@ impl MarketStart {
             Self::ResetOrders => parameters.count as usize,
             Self::Standard => width as usize,
         };
-        host.dispatch::<_, MarketStartInput>(
-            start_market,
-            Tiling::whole(ITEMS, items, width),
-            |_| MarketStartInputLaunch {
+        host.dispatch::<_, MarketStartInput>(start_market, Tiling::whole(items, width), || {
+            MarketStartInputLaunch {
                 outcomes: outcomes.buffer_arg(),
                 parameters: parameters.launch(),
                 start: self,
-            },
-        );
+            }
+        });
     }
 }
 

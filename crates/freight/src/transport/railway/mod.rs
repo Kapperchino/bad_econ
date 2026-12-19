@@ -188,7 +188,7 @@ pub fn launch(host: &EconomyHost<'_>, stage: RailStage) {
     let config = host.config();
     let topology = &config.transport.rail.topology;
     let workgroup = device.workgroup();
-    let tiled = |count: u32| Tiling::whole(ITEMS, count as usize, workgroup);
+    let tiled = |count: u32| Tiling::whole(count as usize, workgroup);
     if topology.company_count > 0 {
         match stage {
             RailStage::Infrastructure => {

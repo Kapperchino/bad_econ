@@ -1,4 +1,5 @@
-use crate::system::{CONTROL, Members, SLOT, WORD};
+use crate::system::AsBufferArg;
+use crate::system::Members;
 pub mod bits;
 pub mod crew;
 pub mod group;
@@ -81,12 +82,12 @@ pub fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
 
 fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
     use crate::gpu::device::MAX_WORKGROUP_SIZE;
-    use crate::system::{AsBufferArg, ITEMS};
+    use crate::system::AsBufferArg;
     dispatch::<_, FlatScanInput>(
         device,
         scan_flat,
-        Tiling::whole(ITEMS, MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
-        |_| FlatScanInputLaunch {
+        Tiling::whole(MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
+        || FlatScanInputLaunch {
             buffer: buffer.buffer_arg(),
             offset: offset as u32,
             count: count as u32,
@@ -99,14 +100,14 @@ fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) 
 fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
     let mode = ScanMode::new(device);
     let hierarchy = ScanHierarchy::new(offset, count, device.workgroup(), 1);
-    let words = buffer.meta.num_elements();
+    let _words = buffer.meta.num_elements();
     for level in &hierarchy.levels {
         dispatch::<_, BlockScanInput>(
             device,
             accumulate_blocks,
-            Tiling::over(SLOT, level.count, device.workgroup()).axis(WORD, words),
-            |binder| BlockScanInputLaunch {
-                buffer: binder.bind(buffer, &[WORD], &[words]),
+            Tiling::over(level.count, device.workgroup()),
+            || BlockScanInputLaunch {
+                buffer: buffer.buffer_arg(),
                 offset: level.offset as u32,
                 count: level.count as u32,
                 mode,
@@ -117,9 +118,9 @@ fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize)
         dispatch::<_, BlockOffsetInput>(
             device,
             carry_block_totals,
-            Tiling::over(SLOT, level.count, device.workgroup()).axis(WORD, words),
-            |binder| BlockOffsetInputLaunch {
-                buffer: binder.bind(buffer, &[WORD], &[words]),
+            Tiling::over(level.count, device.workgroup()),
+            || BlockOffsetInputLaunch {
+                buffer: buffer.buffer_arg(),
                 offset: level.offset as u32,
                 count: level.count as u32,
             },
@@ -187,9 +188,9 @@ mod tests {
                     dispatch::<_, BlockScanInput>(
                         &device,
                         accumulate_blocks,
-                        Tiling::over(SLOT, count, workgroup).axis(WORD, words.len()),
-                        |binder| BlockScanInputLaunch {
-                            buffer: binder.bind(&buffer, &[WORD], &[words.len()]),
+                        Tiling::over(count, workgroup),
+                        || BlockScanInputLaunch {
+                            buffer: buffer.buffer_arg(),
                             offset: offset as u32,
                             count: count as u32,
                             mode,
@@ -342,23 +343,20 @@ pub fn scan_histogram(
     let mode = ScanMode::new(device);
     let span = device.workgroup() * items;
     let hierarchy = ScanHierarchy::new(offset, count, span, 1);
-    let words = buffer.meta.num_elements();
-    let control_words = control.meta.num_elements();
+    let _words = buffer.meta.num_elements();
+    let _control_words = control.meta.num_elements();
     let launch = |index: usize, level: &ScanLevel, pass| {
         dispatch::<_, HistogramInput>(
             device,
             accumulate_histogram,
             Tiling::over(
-                SLOT,
                 level.blocks * device.workgroup() as usize,
                 device.workgroup(),
             )
-            .axis(WORD, words)
-            .axis(CONTROL, control_words)
             .indirect(dispatches.buffer, dispatches.slot + index * DISPATCH_WORDS),
-            |binder| HistogramInputLaunch {
-                buffer: binder.bind(buffer, &[WORD], &[words]),
-                control: binder.bind(control, &[CONTROL], &[control_words]),
+            || HistogramInputLaunch {
+                buffer: buffer.buffer_arg(),
+                control: control.buffer_arg(),
                 offset: level.offset as u32,
                 bound: level.count as u32,
                 divisor: span.pow(index as u32),

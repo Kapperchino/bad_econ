@@ -2,7 +2,7 @@ use super::PrefixSum;
 use crate::{
     gpu::device::MAX_WORKGROUP_SIZE,
     storage::{tiles::Words, words::ceildiv},
-    system::{ITEMS, Members, Tiling},
+    system::{Members, Tiling},
 };
 use cubecl::prelude::*;
 
@@ -12,7 +12,7 @@ const DIGITS: u32 = 1 << DIGIT_BITS;
 const BENCH: u32 = 16;
 
 pub fn one_crew() -> Tiling {
-    Tiling::whole(ITEMS, CREW as usize, CREW)
+    Tiling::whole(CREW as usize, CREW)
 }
 
 #[derive(CubeType, Clone, Copy)]

@@ -202,28 +202,28 @@ pub fn launch_buffered(
     let config = host.config();
     let buffers = &config.transport.rail.freight;
     match stage {
-        Stage::Snapshot => host.dispatch::<_, DispatchPlan>(
-            plan_freight_dispatches,
-            Tiling::whole(ITEMS, 1, 1),
-            |_| DispatchPlanLaunch {
-                progress: buffers.progress.buffer_arg(),
-                workgroup: device.workgroup(),
-                parameters: work.parameters.into(),
-                spatial: work.spatial.buffer_arg(),
-            },
-        ),
+        Stage::Snapshot => {
+            host.dispatch::<_, DispatchPlan>(plan_freight_dispatches, Tiling::whole(1, 1), || {
+                DispatchPlanLaunch {
+                    progress: buffers.progress.buffer_arg(),
+                    workgroup: device.workgroup(),
+                    parameters: work.parameters.into(),
+                    spatial: work.spatial.buffer_arg(),
+                }
+            })
+        }
         Stage::SortClaims => claims::sort_buffered(host, buffers, execution),
         Stage::AdmitClaims => admit_claims(host, buffers, execution),
-        Stage::Queue => host.dispatch::<_, QueuePlan>(
-            plan_booking_dispatches,
-            Tiling::whole(ITEMS, 1, 1),
-            |_| QueuePlanLaunch {
-                progress: buffers.progress.buffer_arg(),
-                workgroup: device.workgroup(),
-                chunks: buffers.share_chunks as u32,
-                execution,
-            },
-        ),
+        Stage::Queue => {
+            host.dispatch::<_, QueuePlan>(plan_booking_dispatches, Tiling::whole(1, 1), || {
+                QueuePlanLaunch {
+                    progress: buffers.progress.buffer_arg(),
+                    workgroup: device.workgroup(),
+                    chunks: buffers.share_chunks as u32,
+                    execution,
+                }
+            })
+        }
         _ => (),
     }
     let settlement = SettlementLaunch {
@@ -280,7 +280,7 @@ impl SettlementLaunch<'_> {
                 self.execution,
                 self.fusion,
             ),
-            |_| FreightMarketLaunch {
+            || FreightMarketLaunch {
                 spatial: self.work.spatial.buffer_arg(),
                 proposals: self.work.proposals.buffer_arg(),
                 scratch: self.work.scratch.buffer_arg(),
@@ -313,7 +313,7 @@ fn settlement_dispatch(
 ) -> Tiling {
     let buffers = &config.transport.rail.freight;
     let workgroup = device.workgroup();
-    let grouped = |groups: usize| Tiling::whole(ITEMS, groups * workgroup as usize, workgroup);
+    let grouped = |groups: usize| Tiling::whole(groups * workgroup as usize, workgroup);
     let planned = |groups: usize, slot: DispatchSlot| {
         grouped(groups).indirect(&buffers.dispatches, slot.word())
     };
@@ -397,7 +397,7 @@ fn admit_freight_claims(mut control: Control, admission: Config<ClaimAdmission>)
 }
 
 pub fn admit_claims(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
-    host.dispatch::<_, ClaimAdmission>(admit_freight_claims, Tiling::whole(ITEMS, 1, 1), |_| {
+    host.dispatch::<_, ClaimAdmission>(admit_freight_claims, Tiling::whole(1, 1), || {
         ClaimAdmissionLaunch {
             progress: buffers.progress.buffer_arg(),
             terms: storage::admission_terms(buffers, host.device()),

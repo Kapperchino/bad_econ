@@ -61,7 +61,7 @@ impl World {
         self.identity_column(name).iter().for_each(|&column| {
             let next = self.next_identity(name);
             let table = self.table(name);
-            dispatch::<_, StampInput>(&self.device, stamp_rows, Tiling::items(rows.len()), |_| {
+            dispatch::<_, StampInput>(&self.device, stamp_rows, Tiling::items(rows.len()), || {
                 StampInputLaunch {
                     words: table.buffer.buffer_arg(),
                     column: (table.base + table.layout.span(column).start as usize * table.stride)

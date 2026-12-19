@@ -162,7 +162,7 @@ impl SegmentBuffers {
             device,
             mark_segments,
             Tiling::items(self.rows.capacity),
-            |_| SegmentInputLaunch {
+            || SegmentInputLaunch {
                 segments: self.launch(),
                 pass,
             },

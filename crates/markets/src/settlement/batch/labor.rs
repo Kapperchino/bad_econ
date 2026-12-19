@@ -1,5 +1,4 @@
 use super::*;
-use bad_econ_compute::system::{Partitioning, active_walk};
 
 #[derive(CubeType)]
 struct UniformBalance {
@@ -102,7 +101,7 @@ impl LaborBalances {
     }
 }
 
-#[system(raw)]
+#[system(threads)]
 #[access(
     reads(Actor::labor_minutes, Actor::opening_minutes, Actor::wage),
     writes(Actor::cash, Actor::batch_work, Actor::escrow, Actor::slots)
@@ -111,25 +110,18 @@ pub fn settle_labor_orders(
     mut books: Books,
     mut control: Control,
     input: Config<SettlementInput>,
-    space: &Partitioning,
+    members: Members,
 ) {
     let mut input = input.value;
     input.parameters.refresh(&mut books.config);
-    let active = orders::job_count(&control.words, RANGE_SLOTS_WORD);
-    for group in active_walk(space, active) {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            settle_labor(
-                &mut EconomyView::of(&books).ledger,
-                &mut input.proposals,
-                &mut input.scratch,
-                &mut control.words,
-                &input.parameters,
-                &members,
-            );
-        }
-        sync_cube();
-    }
+    settle_labor(
+        &mut EconomyView::of(&books).ledger,
+        &mut input.proposals,
+        &mut input.scratch,
+        &mut control.words,
+        &input.parameters,
+        &members,
+    );
 }
 
 #[cube]

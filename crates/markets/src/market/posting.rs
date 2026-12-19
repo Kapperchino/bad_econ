@@ -44,7 +44,7 @@ impl Postings<'_> {
         let trades = self.book.trades.capacity;
         let records = self.book.trades.records();
         let sales = self.sales(device);
-        host.dispatch::<_, PricingInput>(count_sales, Tiling::items(trades), |_| {
+        host.dispatch::<_, PricingInput>(count_sales, Tiling::items(trades), || {
             PricingInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 first_seller: self.sellers.first as u32,
@@ -54,7 +54,7 @@ impl Postings<'_> {
             }
         });
         let sold = sales.sums(device);
-        host.dispatch::<_, ReceiptInput>(receive_trades, Tiling::items(trades), |_| {
+        host.dispatch::<_, ReceiptInput>(receive_trades, Tiling::items(trades), || {
             ReceiptInputLaunch {
                 tables: config.commercial_tables(),
                 buyers: self.buyers.buffer_arg(),
@@ -74,7 +74,7 @@ impl Postings<'_> {
 
     fn remember_suppliers(&self, host: &EconomyHost<'_>, parameters: &EconomyParameters) {
         let trades = self.book.trades.capacity;
-        host.dispatch::<_, AcquaintanceInput>(remember_suppliers, Tiling::items(trades), |_| {
+        host.dispatch::<_, AcquaintanceInput>(remember_suppliers, Tiling::items(trades), || {
             AcquaintanceInputLaunch {
                 tables: host.config().commercial_tables(),
                 buyers: self.buyers.buffer_arg(),
@@ -100,7 +100,7 @@ impl Postings<'_> {
         let trades = self.book.trades.capacity;
         let records = self.book.trades.records();
         let sales = self.sales(device);
-        host.dispatch::<_, CheckoutInput>(count_purchases, Tiling::items(trades), |_| {
+        host.dispatch::<_, CheckoutInput>(count_purchases, Tiling::items(trades), || {
             CheckoutInputLaunch {
                 trades: records.buffer_arg(),
                 trade_count: trades as u32,
@@ -109,7 +109,7 @@ impl Postings<'_> {
             }
         });
         let sold = sales.sums(device);
-        host.dispatch::<_, PurchaseInput>(receive_purchases, Tiling::items(trades), |_| {
+        host.dispatch::<_, PurchaseInput>(receive_purchases, Tiling::items(trades), || {
             PurchaseInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 trades: records.buffer_arg(),
@@ -128,7 +128,7 @@ impl Postings<'_> {
         sold: &CubeTensor,
         feedback: &CubeTensor,
     ) {
-        host.dispatch::<_, SaleInput>(record_sales, Tiling::items(self.sellers.count), |_| {
+        host.dispatch::<_, SaleInput>(record_sales, Tiling::items(self.sellers.count), || {
             SaleInputLaunch {
                 sold: sold.buffer_arg(),
                 first_seller: self.sellers.first as u32,

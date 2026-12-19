@@ -1,4 +1,3 @@
-use bad_econ_compute::system::{ITEM, WORD};
 use bad_econ_core::system::dispatch;
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::configuration::{Configuration, PropertyModel};
@@ -20,14 +19,13 @@ use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
     storage::{layout::NO_ACTOR, tiles::Words, words::*},
-    system::{AsBufferArg, Binder, Tiling},
+    system::{AsBufferArg, Tiling},
 };
 use bad_econ_domain::{ActorRows, Economy, Field, Identity, Position, Scenario, State};
 use bad_econ_economy::layout::{ActorLayout as A, ActorMetadataRows};
 pub(crate) use bad_econ_economy::registry::{records, request};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensorLaunch;
 use records::PendingRecord;
 use request::{KernelRequest, Request, RequestKind};
 use settlement::SettlementBatch;
@@ -416,20 +414,6 @@ fn move_actor(
     }
 }
 
-fn bind_words(binder: &Binder<'_>, tensor: &CubeTensor) -> TileTensorLaunch {
-    binder.bind(tensor, &[WORD], &[tensor.meta.num_elements()])
-}
-
-fn over_words<const N: usize>(tiling: Tiling, tensors: [&CubeTensor; N]) -> Tiling {
-    tiling.axis(
-        WORD,
-        tensors
-            .into_iter()
-            .map(|tensor| tensor.meta.num_elements())
-            .fold(0, usize::max),
-    )
-}
-
 pub(super) fn apply(
     gpu: DeviceEconomy<'_>,
     requests: &CubeTensor,
@@ -443,39 +427,30 @@ pub(super) fn apply(
         actors,
         config,
     } = gpu;
-    let tiling = || Tiling::over(ITEM, requests.meta.num_elements(), device.workgroup());
-    dispatch::<_, IncomingClearInput>(
-        device,
-        clear_incoming,
-        over_words(tiling(), [scratch]),
-        |binder| IncomingClearInputLaunch {
-            incoming: bind_words(binder, scratch),
+    let tiling = || Tiling::over(requests.meta.num_elements(), device.workgroup());
+    dispatch::<_, IncomingClearInput>(device, clear_incoming, tiling(), || {
+        IncomingClearInputLaunch {
+            incoming: scratch.buffer_arg(),
             actors: config.actors,
-        },
-    );
-    dispatch::<_, IncomingCountInput>(
-        device,
-        count_incoming,
-        over_words(tiling(), [scratch, requests]),
-        |binder| IncomingCountInputLaunch {
-            requests: bind_words(binder, requests),
-            incoming: binder.accumulate(scratch, &[WORD], &[scratch.meta.num_elements()]),
+        }
+    });
+    dispatch::<_, IncomingCountInput>(device, count_incoming, tiling(), || {
+        IncomingCountInputLaunch {
+            requests: requests.buffer_arg(),
+            incoming: scratch.buffer_arg(),
             actors: config.actors,
-        },
-    );
-    dispatch::<_, TransitionInput>(
-        device,
-        apply_transitions,
-        over_words(tiling(), [state, actors, requests, scratch]),
-        |binder| TransitionInputLaunch {
-            state: bind_words(binder, state),
-            actors: bind_words(binder, actors),
-            requests: bind_words(binder, requests),
-            incoming: bind_words(binder, scratch),
+        }
+    });
+    dispatch::<_, TransitionInput>(device, apply_transitions, tiling(), || {
+        TransitionInputLaunch {
+            state: state.buffer_arg(),
+            actors: actors.buffer_arg(),
+            requests: requests.buffer_arg(),
+            incoming: scratch.buffer_arg(),
             control: control.buffer_arg(),
             relocation: Relocation::of(&gpu, day),
-        },
-    );
+        }
+    });
 }
 
 fn patch_capacity(device: &Device, actors: &CubeTensor, requests: &CubeTensor) -> CubeTensor {
@@ -485,11 +460,11 @@ fn patch_capacity(device: &Device, actors: &CubeTensor, requests: &CubeTensor) -
     dispatch::<_, CapacityInput>(
         device,
         patch_capacities,
-        over_words(Tiling::over(ITEM, words, device.workgroup()), [requests]),
-        |binder| CapacityInputLaunch {
-            actors: binder.bind(actors, &[ITEM], &[words]),
-            requests: bind_words(binder, requests),
-            output: binder.bind(&output, &[ITEM], &[words]),
+        Tiling::over(words, device.workgroup()),
+        || CapacityInputLaunch {
+            actors: actors.buffer_arg(),
+            requests: requests.buffer_arg(),
+            output: output.buffer_arg(),
             words: words as u32,
             count: count as u32,
         },
@@ -510,14 +485,11 @@ pub(super) fn extend_actors(
     dispatch::<_, ActorGrowthInput>(
         device,
         append_actors,
-        over_words(
-            Tiling::over(ITEM, words, device.workgroup()),
-            [actors, &additions],
-        ),
-        |binder| ActorGrowthInputLaunch {
-            actors: bind_words(binder, actors),
-            additions: bind_words(binder, &additions),
-            output: binder.bind(&output, &[ITEM], &[words]),
+        Tiling::over(words, device.workgroup()),
+        || ActorGrowthInputLaunch {
+            actors: actors.buffer_arg(),
+            additions: additions.buffer_arg(),
+            output: output.buffer_arg(),
             words: words as u32,
             before: (before / A::WORDS) as u32,
             added: (added / A::WORDS) as u32,

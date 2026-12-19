@@ -80,7 +80,7 @@ pub fn offer_jobs(
     let firms = config.actors as usize - workers;
     let each_worker = || Tiling::items(workers);
     let seekers = StreamStore::new::<Want>(device, "seekers", workers, 0);
-    host.dispatch::<_, SeekerInput>(list_seekers, each_worker(), |_| SeekerInputLaunch {
+    host.dispatch::<_, SeekerInput>(list_seekers, each_worker(), || SeekerInputLaunch {
         towns: config.towns.towns.buffer_arg(),
         grid: config.towns.grid().launch(),
         flags: seekers.flags().buffer_arg(),
@@ -89,7 +89,7 @@ pub fn offer_jobs(
         parameters: parameters.launch(),
     });
     let vacancies = StreamStore::new::<Supply>(device, "vacancies", firms, 0);
-    host.dispatch::<_, VacancyInput>(list_vacancies, Tiling::items(firms), |_| {
+    host.dispatch::<_, VacancyInput>(list_vacancies, Tiling::items(firms), || {
         VacancyInputLaunch {
             towns: config.towns.towns.buffer_arg(),
             grid: config.towns.grid().launch(),
@@ -120,7 +120,7 @@ pub fn offer_jobs(
         config.actors as usize,
     ));
     hired.iter().for_each(|book| {
-        host.dispatch::<_, JobInput>(apply_for_jobs, each_worker(), |_| JobInputLaunch {
+        host.dispatch::<_, JobInput>(apply_for_jobs, each_worker(), || JobInputLaunch {
             workers: workers as u32,
             trades: book.trades.records().buffer_arg(),
             trade_count: book.trades.capacity as u32,

@@ -134,7 +134,7 @@ impl Operator<SupportRequest> for ProRata {
         let count_word = Counts::count_word(requests.slot) as u32;
         let needs = device.empty(prefix_words(device, capacity));
         let tiling = || Tiling::items(capacity);
-        dispatch::<_, NeedInput>(device, list_needs, tiling(), |_| NeedInputLaunch {
+        dispatch::<_, NeedInput>(device, list_needs, tiling(), || NeedInputLaunch {
             requests: requests.records().buffer_arg(),
             counts: launch.counts.words.buffer_arg(),
             needs: needs.buffer_arg(),
@@ -143,7 +143,7 @@ impl Operator<SupportRequest> for ProRata {
         });
         tick_prefix(device, &needs, capacity);
         let held = launch.world.table(Treasury::NAME);
-        dispatch::<_, ShareInput>(device, share_treasury, tiling(), |_| ShareInputLaunch {
+        dispatch::<_, ShareInput>(device, share_treasury, tiling(), || ShareInputLaunch {
             requests: requests.records().buffer_arg(),
             counts: launch.counts.words.buffer_arg(),
             needs: needs.buffer_arg(),

@@ -306,7 +306,7 @@ impl World {
             &self.device,
             decide_fates,
             Tiling::items(capacity.max(rows)),
-            |_| FateInputLaunch {
+            || FateInputLaunch {
                 records: records.buffer_arg(),
                 counts: counts.buffer_arg(),
                 fates: marks.buffer_arg(),
@@ -323,7 +323,7 @@ impl World {
         let table = self.table(name);
         let mut resized = table.sized(&self.device, rows);
         table.layout.spans().iter().for_each(|&span| {
-            dispatch::<_, MoveInput>(&self.device, move_rows, Tiling::items(table.rows), |_| {
+            dispatch::<_, MoveInput>(&self.device, move_rows, Tiling::items(table.rows), || {
                 MoveInputLaunch {
                     source: table.owned().buffer_arg(),
                     target: resized.buffer.buffer_arg(),
@@ -363,7 +363,7 @@ impl World {
                 &self.device,
                 relink_rows,
                 Tiling::items(table.rows * table.layout.span(column).keys() as usize),
-                |_| RelinkInputLaunch {
+                || RelinkInputLaunch {
                     table: table.owned().buffer_arg(),
                     fates: fates.marks.buffer_arg(),
                     places: fates.places.buffer_arg(),

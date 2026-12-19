@@ -3,7 +3,8 @@ use super::request::{Request, RequestWord};
 use super::staging::{StagedRows, Transfer, transfer};
 use super::*;
 use bad_econ_compute::storage::layout::{TICK_WORDS, encode};
-use bad_econ_compute::system::{Partitioning, Tiling};
+use bad_econ_compute::system::Members;
+use bad_econ_compute::system::Tiling;
 use bad_econ_core::{
     system,
     system::{Config, dispatch},
@@ -15,7 +16,6 @@ use bad_econ_domain::{
 use bad_econ_economy::{buffers::state_capacity, registry::HouseholdFormation};
 use bad_econ_enterprise::{MarketQuery, MerchantMarkets};
 use bad_econ_world::world::LedgerColumns;
-use cubecl::tile::TileTensor;
 use std::collections::BTreeSet;
 
 pub(crate) fn registry_stride(scenario: &Scenario, actors: &ActorRows, spare_bytes: u64) -> usize {
@@ -299,13 +299,10 @@ impl StateGrowth<'_> {
         dispatch::<_, GrowFieldsInput>(
             device,
             grow_fields,
-            over_words(
-                Tiling::over(ITEM, self.target.stride, device.workgroup()),
-                [self.previous, &grown],
-            ),
-            |binder| GrowFieldsInputLaunch {
-                source: bind_words(binder, self.previous),
-                target: bind_words(binder, &grown),
+            Tiling::over(self.target.stride, device.workgroup()),
+            || GrowFieldsInputLaunch {
+                source: self.previous.buffer_arg(),
+                target: grown.buffer_arg(),
                 before: self.source.launch(),
                 after: self.target.launch(),
                 fields: self.target.fields as u32,
@@ -317,35 +314,30 @@ impl StateGrowth<'_> {
 
 #[derive(CubeType, CubeLaunch)]
 struct GrowFieldsInput {
-    source: TileTensor<'static>,
-    target: TileTensor<'static>,
+    source: Words,
+    target: Words,
     before: StoredShape,
     after: StoredShape,
     fields: u32,
 }
 
-#[system(raw)]
-fn grow_fields(input: Config<GrowFieldsInput>, space: &Partitioning) {
+#[system(threads)]
+fn grow_fields(input: Config<GrowFieldsInput>, members: Members) {
     let mut input = input.value;
-    let source = Words::of(&input.source.tile(space), WORD);
-    let mut target = Words::of(&input.target.tile_mut(space), WORD);
-    for group in space {
-        for unit in &group {
-            let row = unit.origin(ITEM) as u32;
-            if row < input.after.stride {
-                let retained = row < input.before.stride;
-                for field in 0..input.fields {
-                    let held = input
-                        .before
-                        .logical(field)
-                        .load(&source, select(retained, row, 0u32));
-                    input.after.logical(field).store(
-                        &mut target,
-                        row,
-                        select(retained, held, zero()),
-                    );
-                }
-            }
+    let source = input.source;
+    let mut target = input.target;
+    let row = members.item;
+    if row < input.after.stride {
+        let retained = row < input.before.stride;
+        for field in 0..input.fields {
+            let held = input
+                .before
+                .logical(field)
+                .load(&source, select(retained, row, 0u32));
+            input
+                .after
+                .logical(field)
+                .store(&mut target, row, select(retained, held, zero()));
         }
     }
 }

@@ -6,57 +6,22 @@ use crate::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::kind::Boundary;
 use cubecl::tile::launch::Grid;
-use cubecl::tile::launch::{AccumulateArgLaunch, Bound, BoundaryPolicy};
 use cubecl::tile::space::{CubeOrder, PlaneOrder};
-use cubecl::tile::{Dimension, Launcher, Levels, Region, Space, TileTensorLaunch, Walk};
+use cubecl::tile::{Dimension, Launcher, Levels, Region, Space, Walk};
 
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock},
 };
 
-pub use cubecl::tile::Partitioning;
-pub type PartitioningExpand = <Partitioning as CubeType>::ExpandType;
+pub(super) use cubecl::tile::Partitioning;
 
 const PERSISTENT_GROUPS_PER_CORE: usize = 32;
 pub const DISPATCH_WORDS: usize = 3;
 
-pub const ITEMS: Dimension = Dimension(0);
-pub const LANES: Dimension = Dimension(1);
-pub const BLOCK: Dimension = Dimension(2);
-pub const BOUND: Dimension = Dimension(3);
-pub const CASE: Dimension = Dimension(4);
-pub const CASE_WORD: Dimension = Dimension(5);
-pub const CELL: Dimension = Dimension(6);
-pub const COLUMN: Dimension = Dimension(7);
-pub const CONTROL: Dimension = Dimension(8);
-pub const EXPOSURE: Dimension = Dimension(10);
-pub const FIELD: Dimension = Dimension(11);
-pub const FLAG: Dimension = Dimension(12);
-pub const HOUSEHOLD: Dimension = Dimension(13);
-pub const INDEX: Dimension = Dimension(14);
-pub const ITEM: Dimension = Dimension(15);
-pub const ITEM_WORD: Dimension = Dimension(16);
-pub const LANE: Dimension = Dimension(17);
-pub const METRIC: Dimension = Dimension(18);
-pub const NODE: Dimension = Dimension(19);
-pub const PEOPLE: Dimension = Dimension(21);
-pub const PERSON: Dimension = Dimension(22);
-pub const PROBE: Dimension = Dimension(23);
-pub const RECORD: Dimension = Dimension(24);
-pub const RECORD_WORD: Dimension = Dimension(25);
-pub const RESULT_WORD: Dimension = Dimension(26);
-pub const ROW: Dimension = Dimension(27);
-pub const SLOT: Dimension = Dimension(28);
-pub const TARGET: Dimension = Dimension(30);
-pub const TARGET_WORD: Dimension = Dimension(31);
-pub const TICK_WORD: Dimension = Dimension(32);
-pub const VALUE: Dimension = Dimension(33);
-
-pub const WORD: Dimension = Dimension(35);
-pub const WORK: Dimension = Dimension(36);
+const ITEMS: Dimension = Dimension(0);
+const PARTS: Dimension = Dimension(1);
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
@@ -71,15 +36,20 @@ pub struct Members {
 #[cube]
 impl Members {
     pub fn of(space: &Partitioning, unit: &Region) -> Members {
-        let work = comptime!(space.levels()[0].dimensions()[0]);
+        let launched = comptime!(space.levels()[0].dimensions().to_vec());
+        let work = comptime!(launched[0]);
         let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
         let item = unit.origin(work) as u32;
+        let mut part = 0u32;
+        if comptime!(launched.contains(&PARTS)) {
+            part = unit.origin(PARTS) as u32;
+        }
         Members {
             unit: unit.coord(work) as u32,
             width,
             item,
             group: item / width,
-            part: 0u32,
+            part,
         }
     }
 }
@@ -98,7 +68,7 @@ impl SystemParam for Members {
 }
 
 #[cube]
-pub fn active_walk(space: &Partitioning, active: u32) -> Walk {
+pub(super) fn active_walk(space: &Partitioning, active: u32) -> Walk {
     let work = comptime!(space.levels()[0].dimensions()[0]);
     let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
     let walk = space.walk();
@@ -175,9 +145,15 @@ impl Dispatch {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum LaneAxis {
+enum PartAxis {
     Absent,
     Launched(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Stay {
+    Once,
+    Repeating,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -188,11 +164,9 @@ enum Launch {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Shape {
-    dimension: Dimension,
     extent: usize,
-    axes: Vec<(Dimension, usize)>,
     width: u32,
-    lanes: LaneAxis,
+    parts: PartAxis,
     launch: Launch,
 }
 
@@ -234,7 +208,7 @@ impl Tiling {
     pub fn items(count: usize) -> Self {
         Self {
             sizing: Sizing::Fitted,
-            ..Self::over(ITEMS, count, 1)
+            ..Self::over(count, 1)
         }
     }
 
@@ -265,14 +239,12 @@ impl Tiling {
         }
     }
 
-    pub fn over(dimension: Dimension, extent: usize, width: u32) -> Self {
+    pub fn over(extent: usize, width: u32) -> Self {
         Self {
             shape: Shape {
-                dimension,
                 extent: extent.max(1),
-                axes: Vec::new(),
                 width,
-                lanes: LaneAxis::Absent,
+                parts: PartAxis::Absent,
                 launch: Launch::Full,
             },
             dispatch: Dispatch::Levels,
@@ -280,15 +252,28 @@ impl Tiling {
         }
     }
 
-    pub fn whole(dimension: Dimension, extent: usize, width: u32) -> Self {
+    pub fn whole(extent: usize, width: u32) -> Self {
         Self::over(
-            dimension,
             extent.div_ceil(width as usize).max(1) * width as usize,
             width,
         )
     }
 
     pub fn persistent(self, device: &Device) -> Self {
+        match device.capabilities.backend {
+            Backend::Metal => self.capped(device),
+            Backend::Wgpu => self,
+        }
+    }
+
+    pub(super) fn stay(&self) -> Stay {
+        match (self.shape.launch, self.shape.parts) {
+            (Launch::Capped(_), PartAxis::Absent) => Stay::Repeating,
+            _ => Stay::Once,
+        }
+    }
+
+    fn capped(self, device: &Device) -> Self {
         let cores = device
             .client
             .properties()
@@ -304,15 +289,10 @@ impl Tiling {
         }
     }
 
-    pub fn axis(mut self, dimension: Dimension, extent: usize) -> Self {
-        self.shape.axes.push((dimension, extent.max(1)));
-        self
-    }
-
-    pub fn lanes(self, lanes: u32) -> Self {
+    pub fn parts(self, parts: u32) -> Self {
         Self {
             shape: Shape {
-                lanes: LaneAxis::Launched(lanes.max(1)),
+                parts: PartAxis::Launched(parts.max(1)),
                 ..self.shape
             },
             ..self
@@ -334,9 +314,9 @@ impl Tiling {
     }
 
     fn order(&self) -> PlaneOrder {
-        match (self.shape.launch, self.shape.lanes) {
-            (Launch::Capped(cubes), LaneAxis::Absent) => {
-                PlaneOrder::new(&[(self.shape.dimension, 1)], CubeOrder::RowMajor).capped(cubes)
+        match (self.shape.launch, self.shape.parts) {
+            (Launch::Capped(cubes), PartAxis::Absent) => {
+                PlaneOrder::new(&[(ITEMS, 1)], CubeOrder::RowMajor).capped(cubes)
             }
             _ => PlaneOrder::new(&[], CubeOrder::RowMajor),
         }
@@ -344,20 +324,17 @@ impl Tiling {
 
     fn partitioning(&self) -> Partitioning {
         let Shape {
-            dimension,
             extent,
-            axes,
             width,
-            lanes,
+            parts,
             ..
         } = &self.shape;
-        let launched = match lanes {
-            LaneAxis::Absent => vec![(*dimension, *extent)],
-            LaneAxis::Launched(lanes) => {
-                vec![(*dimension, *extent), (LANES, *lanes as usize)]
+        let launched = match parts {
+            PartAxis::Absent => vec![(ITEMS, *extent)],
+            PartAxis::Launched(parts) => {
+                vec![(ITEMS, *extent), (PARTS, *parts as usize)]
             }
         };
-        let extents = launched.iter().chain(axes).copied().collect::<Vec<_>>();
         let leaf = launched
             .iter()
             .map(|&(dimension, _)| (dimension, 1))
@@ -367,9 +344,9 @@ impl Tiling {
             .map(|&(dimension, _)| dimension)
             .collect::<Vec<_>>();
         Partitioning::new(
-            Space::new(&extents),
+            Space::new(&launched),
             Levels::leaf(&leaf)
-                .units(&[(*dimension, *width as usize)])
+                .units(&[(ITEMS, *width as usize)])
                 .launch_planes(&planes, self.order())
                 .build(),
         )
@@ -405,86 +382,6 @@ impl Tiling {
     }
 }
 
-pub struct Binder<'a> {
-    launcher: &'a Launcher,
-}
-
 pub fn word_count(tensor: &CubeTensor) -> usize {
     tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
-}
-
-impl<'a> Binder<'a> {
-    pub(super) fn over(launcher: &'a Launcher) -> Self {
-        Self { launcher }
-    }
-
-    pub fn bind(
-        &self,
-        tensor: &CubeTensor,
-        dimensions: &[Dimension],
-        shape: &[usize],
-    ) -> TileTensorLaunch {
-        self.bind_handle(&tensor.handle, dimensions, shape)
-    }
-
-    pub fn bind_as<E: Scalar>(
-        &self,
-        tensor: &CubeTensor,
-        dimensions: &[Dimension],
-        shape: &[usize],
-    ) -> TileTensorLaunch {
-        self.bound::<E>(&tensor.handle, dimensions, shape).arg()
-    }
-
-    pub fn bind_handle(
-        &self,
-        handle: &cubecl::server::Handle,
-        dimensions: &[Dimension],
-        shape: &[usize],
-    ) -> TileTensorLaunch {
-        self.bound::<u32>(handle, dimensions, shape).arg()
-    }
-
-    pub fn accumulate(
-        &self,
-        tensor: &CubeTensor,
-        dimensions: &[Dimension],
-        shape: &[usize],
-    ) -> AccumulateArgLaunch<'static, u32> {
-        let bound = self.bound::<u32>(&tensor.handle, dimensions, shape);
-        let (spec, width) = (bound.spec.clone(), bound.vector_size);
-        AccumulateArgLaunch::new(bound.tensor(), width, spec)
-    }
-
-    fn bound<E: Scalar>(
-        &self,
-        handle: &cubecl::server::Handle,
-        dimensions: &[Dimension],
-        shape: &[usize],
-    ) -> Bound {
-        assert!(
-            shape.iter().product::<usize>() * size_of::<E>() <= handle.size_in_used() as usize,
-            "kernel operand shape {shape:?} does not fit its {}-byte buffer",
-            handle.size_in_used()
-        );
-        let extents = shape
-            .iter()
-            .map(|&extent| extent.max(1))
-            .collect::<Vec<_>>();
-        let strides = (1..=extents.len())
-            .map(|axis| extents[axis..].iter().product())
-            .collect::<Vec<usize>>();
-        let binding = TensorBinding {
-            handle: handle.clone().binding(),
-            shape: extents.into(),
-            strides: strides.into(),
-            tiling: Default::default(),
-        };
-        self.launcher
-            .arg(binding, E::elem_type_native())
-            .dimensions(dimensions)
-            .boundary(BoundaryPolicy::AnyExtent(Boundary::Zero))
-            .build()
-            .unwrap_or_else(|decline| panic!("kernel operand declined: {decline}"))
-    }
 }

@@ -1,25 +1,23 @@
-use crate::system::WORD;
+use crate::storage::tiles::Words;
+use crate::system::AsBufferArg;
+use crate::system::Members;
 use crate::{
     Device,
-    storage::{
-        flags::{FAULT_KINDS, FAULT_WORD},
-        tiles::CellMut,
-    },
+    storage::flags::{FAULT_KINDS, FAULT_WORD},
     system,
-    system::{Config, Partitioning, Tiling, dispatch},
+    system::{Config, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 
 pub(super) fn fill_words(device: &Device, tensor: &CubeTensor, scope: ClearScope, value: u32) {
     let words = tensor.meta.num_elements();
-    dispatch::<_, ClearTiles>(
+    dispatch::<_, ClearInput>(
         device,
         overwrite_words,
-        Tiling::over(WORD, words, device.workgroup()),
-        |binder| ClearTilesLaunch {
-            words: binder.bind(tensor, &[WORD], &[words]),
+        Tiling::over(words, device.workgroup()),
+        || ClearInputLaunch {
+            words: tensor.buffer_arg(),
             count: words as u32,
             value,
             scope,
@@ -34,25 +32,20 @@ pub(super) enum ClearScope {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct ClearTiles {
-    words: TileTensor<'static>,
+struct ClearInput {
+    words: Words,
     count: u32,
     value: u32,
     #[cube(comptime)]
     scope: ClearScope,
 }
 
-#[system(raw)]
-fn overwrite_words(input: Config<ClearTiles>, space: &Partitioning) {
+#[system(threads)]
+fn overwrite_words(input: Config<ClearInput>, members: Members) {
     let mut input = input.value;
-    let words = input.words.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            let index = unit.origin(WORD) as u32;
-            if index < input.count && cleared(index, comptime!(input.scope)) {
-                CellMut::of(words.at(&unit)).set(input.value);
-            }
-        }
+    let index = members.item;
+    if index < input.count && cleared(index, comptime!(input.scope)) {
+        input.words.set(index, input.value);
     }
 }
 

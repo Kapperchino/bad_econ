@@ -274,19 +274,19 @@ pub fn exchange_grist(host: &EconomyHost<'_>) {
     let mills = (config.actors - config.first_firm).max(1) as usize;
     let per_actor = || Tiling::items(actors);
     let requests = ScatterGroups::new(device, actors, mills);
-    host.dispatch::<_, RequestInput>(request_grist, per_actor(), |_| RequestInputLaunch {
+    host.dispatch::<_, RequestInput>(request_grist, per_actor(), || RequestInputLaunch {
         requests: requests.buffer.buffer_arg(),
     });
     let requested = requests.sums(device);
     let exchanged = ScatterGroups::new(device, actors, mills);
     let tolls = ScatterGroups::new(device, actors, mills);
-    host.dispatch::<_, ServeInput>(serve_grist, per_actor(), |_| ServeInputLaunch {
+    host.dispatch::<_, ServeInput>(serve_grist, per_actor(), || ServeInputLaunch {
         requests: requested.buffer_arg(),
         exchanged: exchanged.buffer.buffer_arg(),
         tolls: tolls.buffer.buffer_arg(),
     });
     let [exchanged, tolls] = [exchanged, tolls].map(|groups| groups.sums(device));
-    host.dispatch::<_, SettleInput>(settle_grist, Tiling::items(mills), |_| SettleInputLaunch {
+    host.dispatch::<_, SettleInput>(settle_grist, Tiling::items(mills), || SettleInputLaunch {
         exchanged: exchanged.buffer_arg(),
         tolls: tolls.buffer_arg(),
     });

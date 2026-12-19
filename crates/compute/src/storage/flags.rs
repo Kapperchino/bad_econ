@@ -128,7 +128,7 @@ impl KernelFaults {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::{FLAG, Members};
+    use crate::system::Members;
     use crate::{
         gpu::{control::ControlBuffer, device::TEST_WORKGROUP},
         system,
@@ -159,8 +159,8 @@ mod tests {
         dispatch::<_, FlagInput>(
             &device,
             concurrent_flags,
-            Tiling::over(FLAG, 8 * TEST_WORKGROUP as usize, TEST_WORKGROUP),
-            |_| FlagInputLaunch {
+            Tiling::over(8 * TEST_WORKGROUP as usize, TEST_WORKGROUP),
+            || FlagInputLaunch {
                 control: control.tensor().buffer_arg(),
             },
         );

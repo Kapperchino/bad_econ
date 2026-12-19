@@ -1,17 +1,13 @@
-use super::control::{AnalyticControl, intervals, items};
+use super::control::{AnalyticControl, items};
 use super::kernels::{
-    AnalyticStatus, BOUNDS, Bounds, CertificateWords, ComparisonWords, IntervalCell,
-    IntervalCellMut, IntervalCells, RangeCheck, SignedIntervalWords, StatusWord, ValueMut,
-    divide_product, signed_difference, status_code, sum, value_word,
+    AnalyticStatus, BOUNDS, Bounds, CertificateWords, ComparisonWords, Intervals, IntervalsLaunch,
+    RangeCheck, SignedIntervalWords, StatusWord, divide_product, number, set_number,
+    signed_difference, status_code, sum,
 };
-use bad_econ_compute::system::{CELL, ITEM, WORD};
 pub use bad_econ_compute::{
     Device,
-    storage::{
-        tiles::{RowMut, Words},
-        words::Rounding,
-    },
-    system::Partitioning,
+    storage::{tiles::Words, words::Rounding},
+    system::Members,
 };
 use bad_econ_core::{
     system,
@@ -19,12 +15,11 @@ use bad_econ_core::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct RescaleTiles {
-    values: TileTensor<'static>,
-    overflow: TileTensor<'static>,
+pub(super) struct RescaleInput {
+    values: Intervals,
+    overflow: Words,
     scale: f32,
     count: u32,
 }
@@ -37,10 +32,10 @@ pub(super) fn launch_rescaling(
 ) {
     let count = values.meta.num_elements() / BOUNDS;
     if count > 0 {
-        dispatch::<_, RescaleTiles>(device, rescale_vector, items(device, count), |binder| {
-            RescaleTilesLaunch {
-                values: intervals(binder, values, ITEM, count),
-                overflow: control.overflow(binder, count),
+        dispatch::<_, RescaleInput>(device, rescale_vector, items(device, count), || {
+            RescaleInputLaunch {
+                values: IntervalsLaunch::of(values, count),
+                overflow: control.overflow(count),
                 scale,
                 count: count as u32,
             }
@@ -48,45 +43,32 @@ pub(super) fn launch_rescaling(
     }
 }
 
-#[system(raw)]
-pub(super) fn rescale_vector(input: Config<RescaleTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn rescale_vector(input: Config<RescaleInput>, members: Members) {
     let mut input = input.value;
-    rescale_cells(
-        &mut input.values,
-        &mut input.overflow,
-        input.scale,
-        input.count,
-        space,
-    );
-}
-
-#[cube]
-pub(super) fn rescale_cells(
-    values: &mut TileTensor<'static>,
-    overflow: &mut TileTensor<'static>,
-    scale: f32,
-    count: u32,
-    space: &Partitioning,
-) {
-    let values = values.tile_mut(space);
-    let overflow = overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ITEM) as u32) < count {
-                let range = RangeCheck::of(overflow.at(&unit));
-                let value = IntervalCell::of(&values.at(&unit)).read();
-                IntervalCellMut::of(values.at(&unit)).store(value.divided(scale, &range));
-            }
-        }
+    if members.item < input.count {
+        rescale(
+            &mut input.values,
+            &input.overflow,
+            input.scale,
+            members.item,
+        );
     }
 }
 
+#[cube]
+pub(super) fn rescale(values: &mut Intervals, overflow: &Words, scale: f32, index: u32) {
+    let range = RangeCheck::of(overflow, index);
+    let value = values.read(index).divided(scale, &range);
+    values.store(index, value);
+}
+
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct AdditionTiles {
-    left: TileTensor<'static>,
-    right: TileTensor<'static>,
-    output: TileTensor<'static>,
-    overflow: TileTensor<'static>,
+pub(super) struct AdditionInput {
+    left: Intervals,
+    right: Intervals,
+    output: Intervals,
+    overflow: Words,
     count: u32,
 }
 
@@ -99,383 +81,356 @@ pub(super) fn launch_addition(
 ) {
     let count = output.meta.num_elements() / BOUNDS;
     if count > 0 {
-        dispatch::<_, AdditionTiles>(device, add_vectors, items(device, count), |binder| {
-            AdditionTilesLaunch {
-                left: intervals(binder, left, ITEM, count),
-                right: intervals(binder, right, ITEM, count),
-                output: intervals(binder, output, ITEM, count),
-                overflow: control.overflow(binder, count),
+        dispatch::<_, AdditionInput>(device, add_vectors, items(device, count), || {
+            AdditionInputLaunch {
+                left: IntervalsLaunch::of(left, count),
+                right: IntervalsLaunch::of(right, count),
+                output: IntervalsLaunch::of(output, count),
+                overflow: control.overflow(count),
                 count: count as u32,
             }
         });
     }
 }
 
-#[system(raw)]
-pub(super) fn add_vectors(input: Config<AdditionTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn add_vectors(input: Config<AdditionInput>, members: Members) {
     let mut input = input.value;
-    let left = input.left.tile(space);
-    let right = input.right.tile(space);
-    let output = input.output.tile_mut(space);
-    let overflow = input.overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ITEM) as u32) < input.count {
-                let range = RangeCheck::of(overflow.at(&unit));
-                let augend = IntervalCell::of(&left.at(&unit)).read();
-                let addend = IntervalCell::of(&right.at(&unit)).read();
-                IntervalCellMut::of(output.at(&unit)).store(augend.plus(&addend, &range));
-            }
-        }
+    let left = input.left;
+    let right = input.right;
+    let mut output = input.output;
+    let mut overflow = input.overflow;
+    if members.item < input.count {
+        let range = RangeCheck::of(&overflow, members.item);
+        let augend = left.read(members.item);
+        let addend = right.read(members.item);
+        output.store(members.item, augend.plus(&addend, &range));
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct NormalizationTiles {
-    pub(super) values: TileTensor<'static>,
-    pub(super) output: TileTensor<'static>,
-    pub(super) status: TileTensor<'static>,
-    pub(super) overflow: TileTensor<'static>,
+pub(super) struct NormalizationInput {
+    pub(super) values: Intervals,
+    pub(super) output: Intervals,
+    pub(super) status: Words,
+    pub(super) overflow: Words,
     pub(super) length: u32,
     pub(super) reference: u32,
     pub(super) scale: u32,
 }
 
-#[system(raw)]
-pub(super) fn normalize_vector(input: Config<NormalizationTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn normalize_vector(input: Config<NormalizationInput>, members: Members) {
     let mut input = input.value;
-    let values = input.values.tile(space);
-    let output = input.output.tile_mut(space);
-    let status = input.status.tile_mut(space);
-    let overflow = input.overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            let index = unit.origin(ITEM) as u32;
-            if index < input.length {
-                let divisor = IntervalCells::of(&values, ITEM).read(input.reference);
-                let reference = index == input.reference;
-                if reference {
-                    let mut word = StatusWord::of(&status);
-                    word.set(select(
-                        divisor.lower == 0.0,
-                        status_code(AnalyticStatus::Unresolved),
-                        status_code(AnalyticStatus::Available),
-                    ));
-                }
-                if divisor.lower > 0.0 {
-                    let range = RangeCheck::of(overflow.at(&unit));
-                    let value = IntervalCell::of(&values.at(&unit)).read();
-                    let scale = input.scale as f32;
-                    IntervalCellMut::of(output.at(&unit)).store(Bounds {
-                        lower: select(
-                            reference,
-                            scale,
-                            divide_product(value.lower, scale, divisor.upper, &range).lower,
-                        ),
-                        upper: select(
-                            reference,
-                            scale,
-                            divide_product(value.upper, scale, divisor.lower, &range).upper,
-                        ),
-                    });
-                }
-            }
+    let values = input.values;
+    let mut output = input.output;
+    let mut status = input.status;
+    let mut overflow = input.overflow;
+    let index = members.item;
+    if index < input.length {
+        let divisor = values.read(input.reference);
+        let reference = index == input.reference;
+        if reference {
+            let mut word = StatusWord::of(&status);
+            word.set(select(
+                divisor.lower == 0.0,
+                status_code(AnalyticStatus::Unresolved),
+                status_code(AnalyticStatus::Available),
+            ));
+        }
+        if divisor.lower > 0.0 {
+            let range = RangeCheck::of(&overflow, members.item);
+            let value = values.read(members.item);
+            let scale = input.scale as f32;
+            output.store(
+                members.item,
+                Bounds {
+                    lower: select(
+                        reference,
+                        scale,
+                        divide_product(value.lower, scale, divisor.upper, &range).lower,
+                    ),
+                    upper: select(
+                        reference,
+                        scale,
+                        divide_product(value.upper, scale, divisor.lower, &range).upper,
+                    ),
+                },
+            );
         }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct CertificateRowTiles {
-    pub(super) product: TileTensor<'static>,
-    pub(super) weights: TileTensor<'static>,
-    pub(super) flags: TileTensor<'static>,
+pub(super) struct CertificateRowInput {
+    pub(super) product: Intervals,
+    pub(super) weights: Intervals,
+    pub(super) flags: Words,
     pub(super) rows: u32,
     pub(super) numerator: u32,
     pub(super) denominator: u32,
 }
 
-#[system(raw)]
-pub(super) fn certify_rows(input: Config<CertificateRowTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn certify_rows(input: Config<CertificateRowInput>, members: Members) {
     let mut input = input.value;
-    let product = input.product.tile(space);
-    let weights = input.weights.tile(space);
-    let flags = input.flags.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ITEM) as u32) < input.rows {
-                let value = IntervalCell::of(&product.at(&unit)).read();
-                let weight = IntervalCell::of(&weights.at(&unit)).read().lower;
-                let mut row = RowMut::of(flags.at(&unit));
-                row.set_number(
-                    CertificateWords::CONTRACTING,
-                    u32::cast_from(
-                        (input.numerator as f32) < input.denominator as f32
-                            && value.upper
-                                <= weight * input.numerator as f32 / input.denominator as f32,
-                    ),
-                );
-                row.set_number(
-                    CertificateWords::EXPANDING,
-                    u32::cast_from(value.lower >= weight),
-                );
-            }
-        }
+    let product = input.product;
+    let weights = input.weights;
+    let mut flags = input.flags;
+    if members.item < input.rows {
+        let value = product.read(members.item);
+        let weight = weights.read(members.item).lower;
+        let mut row = flags.window(members.item * comptime!(CertificateWords::WORDS as u32));
+        row.set(
+            comptime!(CertificateWords::CONTRACTING as u32),
+            u32::cast_from(
+                (input.numerator as f32) < input.denominator as f32
+                    && value.upper <= weight * input.numerator as f32 / input.denominator as f32,
+            ),
+        );
+        row.set(
+            comptime!(CertificateWords::EXPANDING as u32),
+            u32::cast_from(value.lower >= weight),
+        );
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct CertificateStatusTiles {
-    pub(super) flags: TileTensor<'static>,
-    pub(super) status: TileTensor<'static>,
+pub(super) struct CertificateStatusInput {
+    pub(super) flags: Words,
+    pub(super) status: Words,
 }
 
-#[system(raw)]
-pub(super) fn certify_status(input: Config<CertificateStatusTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn certify_status(input: Config<CertificateStatusInput>, members: Members) {
     let mut input = input.value;
-    let flags = Words::of(&input.flags.tile(space), WORD);
-    let status = input.status.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if unit.origin(ITEM) == 0 {
-                let mut word = StatusWord::of(&status);
-                word.set(select(
-                    flags.get(CertificateWords::CONTRACTING as u32) != 0,
-                    status_code(AnalyticStatus::Available),
-                    select(
-                        flags.get(CertificateWords::EXPANDING as u32) != 0,
-                        status_code(AnalyticStatus::Inadmissible),
-                        status_code(AnalyticStatus::Unresolved),
-                    ),
-                ));
-            }
-        }
+    let flags = input.flags;
+    let mut status = input.status;
+    if members.item == 0 {
+        let mut word = StatusWord::of(&status);
+        word.set(select(
+            flags.get(CertificateWords::CONTRACTING as u32) != 0,
+            status_code(AnalyticStatus::Available),
+            select(
+                flags.get(CertificateWords::EXPANDING as u32) != 0,
+                status_code(AnalyticStatus::Inadmissible),
+                status_code(AnalyticStatus::Unresolved),
+            ),
+        ));
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct ResidualTiles {
-    pub(super) product: TileTensor<'static>,
-    pub(super) estimate: TileTensor<'static>,
-    pub(super) weights: TileTensor<'static>,
-    pub(super) residuals: TileTensor<'static>,
+pub(super) struct ResidualInput {
+    pub(super) product: Intervals,
+    pub(super) estimate: Intervals,
+    pub(super) weights: Words,
+    pub(super) residuals: Words,
     pub(super) rows: u32,
 }
 
-#[system(raw)]
-pub(super) fn measure_residual(input: Config<ResidualTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn measure_residual(input: Config<ResidualInput>, members: Members) {
     let mut input = input.value;
-    let product = input.product.tile(space);
-    let estimate = input.estimate.tile(space);
-    let weights = Words::of(&input.weights.tile(space), WORD);
-    let residuals = input.residuals.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            let row = unit.origin(ITEM) as u32;
-            if row < input.rows {
-                let product = IntervalCell::of(&product.at(&unit)).read();
-                let approximate = IntervalCell::of(&estimate.at(&unit)).read();
-                ValueMut::of(residuals.at(&unit)).set(
-                    max(
-                        f32::abs(product.lower - approximate.lower),
-                        f32::abs(product.upper - approximate.upper),
-                    ) / weights.get(row) as f32,
-                );
-            }
-        }
+    let product = input.product;
+    let estimate = input.estimate;
+    let weights = input.weights;
+    let mut residuals = input.residuals;
+    let row = members.item;
+    if row < input.rows {
+        let product = product.read(members.item);
+        let approximate = estimate.read(members.item);
+        set_number(
+            &mut residuals,
+            row,
+            max(
+                f32::abs(product.lower - approximate.lower),
+                f32::abs(product.upper - approximate.upper),
+            ) / weights.get(row) as f32,
+        );
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct SolutionErrorTiles {
-    pub(super) norm: TileTensor<'static>,
-    pub(super) error: TileTensor<'static>,
-    pub(super) status: TileTensor<'static>,
-    pub(super) overflow: TileTensor<'static>,
+pub(super) struct SolutionErrorInput {
+    pub(super) norm: Words,
+    pub(super) error: Words,
+    pub(super) status: Words,
+    pub(super) overflow: Words,
     pub(super) numerator: u32,
     pub(super) denominator: u32,
     pub(super) tolerance: f32,
 }
 
-#[system(raw)]
-pub(super) fn measure_error(input: Config<SolutionErrorTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn measure_error(input: Config<SolutionErrorInput>, members: Members) {
     let mut input = input.value;
-    let norm = input.norm.tile(space);
-    let error = input.error.tile_mut(space);
-    let status = input.status.tile_mut(space);
-    let overflow = input.overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if unit.origin(ITEM) == 0 {
-                let range = RangeCheck::of(overflow.at(&unit));
-                let bound = range.checked(
-                    max(value_word(&norm, 0u32), 0.0) * input.denominator as f32
-                        / (input.denominator - input.numerator) as f32,
-                );
-                ValueMut::of(error.at(&unit)).set(bound);
-                let mut word = StatusWord::of(&status);
-                let reported = word.analytic();
-                word.set(select(
-                    reported.is(AnalyticStatus::Available) && bound > input.tolerance,
-                    status_code(AnalyticStatus::Unresolved),
-                    reported.bits(),
-                ));
-            }
-        }
+    let norm = input.norm;
+    let mut error = input.error;
+    let mut status = input.status;
+    let mut overflow = input.overflow;
+    if members.item == 0 {
+        let range = RangeCheck::of(&overflow, members.item);
+        let bound = range.checked(
+            max(number(&norm, 0u32), 0.0) * input.denominator as f32
+                / (input.denominator - input.numerator) as f32,
+        );
+        set_number(&mut error, 0u32, bound);
+        let mut word = StatusWord::of(&status);
+        let reported = word.analytic();
+        word.set(select(
+            reported.is(AnalyticStatus::Available) && bound > input.tolerance,
+            status_code(AnalyticStatus::Unresolved),
+            reported.bits(),
+        ));
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct SolutionBoundsTiles {
-    pub(super) estimate: TileTensor<'static>,
-    pub(super) weights: TileTensor<'static>,
-    pub(super) error: TileTensor<'static>,
-    pub(super) output: TileTensor<'static>,
-    pub(super) status: TileTensor<'static>,
-    pub(super) overflow: TileTensor<'static>,
+pub(super) struct SolutionBoundsInput {
+    pub(super) estimate: Intervals,
+    pub(super) weights: Words,
+    pub(super) error: Words,
+    pub(super) output: Intervals,
+    pub(super) status: Words,
+    pub(super) overflow: Words,
     pub(super) rows: u32,
 }
 
-#[system(raw)]
-pub(super) fn bound_solution(input: Config<SolutionBoundsTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn bound_solution(input: Config<SolutionBoundsInput>, members: Members) {
     let mut input = input.value;
-    let estimate = input.estimate.tile(space);
-    let weights = Words::of(&input.weights.tile(space), WORD);
-    let error = input.error.tile(space);
-    let output = input.output.tile_mut(space);
-    let status = StatusWord::of(&input.status.tile(space));
-    let overflow = input.overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            let row = unit.origin(ITEM) as u32;
-            if row < input.rows && status.analytic().is(AnalyticStatus::Available) {
-                let range = RangeCheck::of(overflow.at(&unit));
-                let bound = range.checked(value_word(&error, 0u32) * weights.get(row) as f32);
-                let value = IntervalCell::of(&estimate.at(&unit)).read();
-                IntervalCellMut::of(output.at(&unit)).store(Bounds {
-                    lower: max(value.lower - bound, 0.0),
-                    upper: sum(value.upper, bound, &range),
-                });
-            }
-        }
+    let estimate = input.estimate;
+    let weights = input.weights;
+    let error = input.error;
+    let mut output = input.output;
+    let status = StatusWord::of(&input.status);
+    let mut overflow = input.overflow;
+    let row = members.item;
+    if row < input.rows && status.analytic().is(AnalyticStatus::Available) {
+        let range = RangeCheck::of(&overflow, members.item);
+        let bound = range.checked(number(&error, 0u32) * weights.get(row) as f32);
+        let value = estimate.read(members.item);
+        output.store(
+            members.item,
+            Bounds {
+                lower: max(value.lower - bound, 0.0),
+                upper: sum(value.upper, bound, &range),
+            },
+        );
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct ComparisonTiles {
-    pub(super) requirement: TileTensor<'static>,
-    pub(super) output: TileTensor<'static>,
-    pub(super) status: TileTensor<'static>,
-    pub(super) overflow: TileTensor<'static>,
+pub(super) struct ComparisonInput {
+    pub(super) requirement: Intervals,
+    pub(super) output: Words,
+    pub(super) status: Words,
+    pub(super) overflow: Words,
     pub(super) living_low: u32,
     pub(super) living_high: u32,
     pub(super) scale: u32,
 }
 
-#[system(raw)]
-pub(super) fn compare_values(input: Config<ComparisonTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn compare_values(input: Config<ComparisonInput>, members: Members) {
     let mut input = input.value;
-    let requirement = input.requirement.tile(space);
-    let output = input.output.tile_mut(space);
-    let status = input.status.tile_mut(space);
-    let overflow = input.overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if unit.origin(ITEM) == 0 {
-                let living = (u64::cast_from(input.living_low)
-                    | (u64::cast_from(input.living_high) << 32))
-                    as f32;
-                let value = IntervalCell::of(&requirement.at(&unit)).read();
-                let range = RangeCheck::of(overflow.at(&unit));
-                let mut row = RowMut::of(output.at(&unit));
-                signed_difference(
-                    &mut row,
-                    comptime!(ComparisonWords::SURPLUS + SignedIntervalWords::LOWER),
-                    living,
-                    value.upper,
-                    Rounding::Floor,
-                    &range,
-                );
-                signed_difference(
-                    &mut row,
-                    comptime!(ComparisonWords::SURPLUS + SignedIntervalWords::UPPER),
-                    living,
-                    value.lower,
-                    Rounding::Ceiling,
-                    &range,
-                );
-                let mut word = StatusWord::of(&status);
-                word.set(select(
-                    value.lower == 0.0,
-                    select(
-                        value.upper == 0.0,
-                        status_code(AnalyticStatus::Inapplicable),
-                        status_code(AnalyticStatus::Unresolved),
-                    ),
-                    status_code(AnalyticStatus::Available),
-                ));
-                if value.lower > 0.0 {
-                    signed_difference(
-                        &mut row,
-                        comptime!(ComparisonWords::RATE + SignedIntervalWords::LOWER),
-                        living * input.scale as f32 / value.upper,
-                        input.scale as f32,
-                        Rounding::Floor,
-                        &range,
-                    );
-                    signed_difference(
-                        &mut row,
-                        comptime!(ComparisonWords::RATE + SignedIntervalWords::UPPER),
-                        living * input.scale as f32 / value.lower,
-                        input.scale as f32,
-                        Rounding::Ceiling,
-                        &range,
-                    );
-                }
-            }
+    let requirement = input.requirement;
+    let mut output = input.output;
+    let mut status = input.status;
+    let mut overflow = input.overflow;
+    if members.item == 0 {
+        let living =
+            (u64::cast_from(input.living_low) | (u64::cast_from(input.living_high) << 32)) as f32;
+        let value = requirement.read(members.item);
+        let range = RangeCheck::of(&overflow, members.item);
+        let mut row = output.clone();
+        signed_difference(
+            &mut row,
+            comptime!(ComparisonWords::SURPLUS + SignedIntervalWords::LOWER),
+            living,
+            value.upper,
+            Rounding::Floor,
+            &range,
+        );
+        signed_difference(
+            &mut row,
+            comptime!(ComparisonWords::SURPLUS + SignedIntervalWords::UPPER),
+            living,
+            value.lower,
+            Rounding::Ceiling,
+            &range,
+        );
+        let mut word = StatusWord::of(&status);
+        word.set(select(
+            value.lower == 0.0,
+            select(
+                value.upper == 0.0,
+                status_code(AnalyticStatus::Inapplicable),
+                status_code(AnalyticStatus::Unresolved),
+            ),
+            status_code(AnalyticStatus::Available),
+        ));
+        if value.lower > 0.0 {
+            signed_difference(
+                &mut row,
+                comptime!(ComparisonWords::RATE + SignedIntervalWords::LOWER),
+                living * input.scale as f32 / value.upper,
+                input.scale as f32,
+                Rounding::Floor,
+                &range,
+            );
+            signed_difference(
+                &mut row,
+                comptime!(ComparisonWords::RATE + SignedIntervalWords::UPPER),
+                living * input.scale as f32 / value.lower,
+                input.scale as f32,
+                Rounding::Ceiling,
+                &range,
+            );
         }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct ReciprocalTiles {
-    pub(super) values: TileTensor<'static>,
-    pub(super) output: TileTensor<'static>,
-    pub(super) status: TileTensor<'static>,
-    pub(super) overflow: TileTensor<'static>,
+pub(super) struct ReciprocalInput {
+    pub(super) values: Intervals,
+    pub(super) output: Intervals,
+    pub(super) status: Words,
+    pub(super) overflow: Words,
     pub(super) reference: u32,
     pub(super) scale: u32,
 }
 
-#[system(raw)]
-pub(super) fn invert_reference(input: Config<ReciprocalTiles>, space: &Partitioning) {
+#[system(threads)]
+pub(super) fn invert_reference(input: Config<ReciprocalInput>, members: Members) {
     let mut input = input.value;
-    let values = input.values.tile(space);
-    let output = input.output.tile_mut(space);
-    let status = input.status.tile_mut(space);
-    let overflow = input.overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if unit.origin(ITEM) == 0 {
-                let divisor = IntervalCells::of(&values, CELL).read(input.reference);
-                let mut word = StatusWord::of(&status);
-                word.set(select(
-                    divisor.upper == 0.0,
-                    status_code(AnalyticStatus::Inapplicable),
-                    select(
-                        divisor.lower == 0.0,
-                        status_code(AnalyticStatus::Unresolved),
-                        status_code(AnalyticStatus::Available),
-                    ),
-                ));
-                if !(divisor.lower == 0.0) {
-                    let range = RangeCheck::of(overflow.at(&unit));
-                    let units = input.scale as f32;
-                    IntervalCellMut::of(output.at(&unit)).store(Bounds {
-                        lower: divide_product(units, units, divisor.upper, &range).lower,
-                        upper: divide_product(units, units, divisor.lower, &range).upper,
-                    });
-                }
-            }
+    let values = input.values;
+    let mut output = input.output;
+    let mut status = input.status;
+    let mut overflow = input.overflow;
+    if members.item == 0 {
+        let divisor = values.read(input.reference);
+        let mut word = StatusWord::of(&status);
+        word.set(select(
+            divisor.upper == 0.0,
+            status_code(AnalyticStatus::Inapplicable),
+            select(
+                divisor.lower == 0.0,
+                status_code(AnalyticStatus::Unresolved),
+                status_code(AnalyticStatus::Available),
+            ),
+        ));
+        if !(divisor.lower == 0.0) {
+            let range = RangeCheck::of(&overflow, members.item);
+            let units = input.scale as f32;
+            output.store(
+                members.item,
+                Bounds {
+                    lower: divide_product(units, units, divisor.upper, &range).lower,
+                    upper: divide_product(units, units, divisor.lower, &range).upper,
+                },
+            );
         }
     }
 }

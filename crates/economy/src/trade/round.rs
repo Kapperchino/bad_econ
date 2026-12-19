@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use anyhow::Result;
-use bad_econ_compute::system::{ITEMS, Tiling};
+use bad_econ_compute::system::Tiling;
 use bad_econ_core::stream::StreamStore;
 use bad_econ_domain::Market;
 use bad_econ_world::host::EconomyHost;
@@ -150,13 +150,11 @@ impl MarketRound {
         };
         let dispatch = match stage {
             GroupExecute | GroupPrepare | GroupFinalize | GroupRanges | GroupRangesFill
-            | GroupRangesJoin => Tiling::whole(
-                ITEMS,
-                invocations.next_multiple_of(workgroup as usize),
-                workgroup,
-            )
-            .indirect(&markets.runtime.market.searches.dispatches, offset),
-            _ => Tiling::whole(ITEMS, invocations, workgroup),
+            | GroupRangesJoin => {
+                Tiling::whole(invocations.next_multiple_of(workgroup as usize), workgroup)
+                    .indirect(&markets.runtime.market.searches.dispatches, offset)
+            }
+            _ => Tiling::whole(invocations, workgroup),
         };
         markets
             .context()

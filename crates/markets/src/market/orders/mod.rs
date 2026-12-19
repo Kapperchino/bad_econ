@@ -19,7 +19,7 @@ use bad_econ_compute::{
         search::{SortedProbe, SortedProbeExpand, partition_point},
     },
     storage::{codes::max_word, flags::*, rows::word_layout, tiles::Words, words::ceildiv},
-    system::{AsBufferArg, ITEMS, Members, Tiling},
+    system::{AsBufferArg, Members, Tiling},
 };
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::ActorRows;
@@ -127,8 +127,8 @@ pub fn prepare_dispatch(
 ) {
     ControlHost::new(device, control).dispatch::<_, DispatchInput>(
         publish_dispatches,
-        Tiling::whole(ITEMS, 1, 1),
-        |_| DispatchInputLaunch {
+        Tiling::whole(1, 1),
+        || DispatchInputLaunch {
             dispatches: dispatches.buffer_arg(),
             shape: DispatchShape::new(device, capacity),
         },
@@ -207,8 +207,8 @@ pub fn prepare_folded_dispatch(
 ) {
     host.dispatch::<_, FoldedDispatchInput>(
         fold_dispatch_evidence,
-        Tiling::whole(ITEMS, MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
-        |_| FoldedDispatchInputLaunch {
+        Tiling::whole(MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
+        || FoldedDispatchInputLaunch {
             dispatches: dispatches.buffer_arg(),
             scratch: scratch.buffer_arg(),
             count,

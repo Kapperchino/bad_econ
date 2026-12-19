@@ -276,11 +276,10 @@ impl KernelRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_compute::gpu::batch::{self, RecordTiles};
-    use bad_econ_compute::storage::tiles::{Row, RowMut};
+    use bad_econ_compute::gpu::batch::{self, RecordInput};
     use bad_econ_compute::{
         system,
-        system::{Config, Partitioning, RECORD, RECORD_WORD},
+        system::{Config, Members},
     };
 
     #[test]
@@ -357,39 +356,32 @@ mod tests {
         );
     }
 
-    #[system(raw)]
-    fn request_probe(probe: Config<RecordTiles>, space: &Partitioning) {
+    #[system(threads)]
+    fn request_probe(probe: Config<RecordInput>, members: Members) {
         let mut probe = probe.value;
-        let rows = probe.records.tile(space);
-        let output = probe.output.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(RECORD) as u32) < probe.count {
-                    let row = Row::of(&rows.at(&unit), RECORD_WORD).number(0usize);
-                    let mut words = RowMut::of(output.at(&unit));
-                    words.set_number(
-                        0usize,
-                        KernelRequest::targeting(RequestKind::Invest, row).bits(),
-                    );
-                    words.set_number(1usize, KernelRequest::new(RequestKind::Expand, row).bits());
-                    words.set_number(2usize, KernelRequest::bare(RequestKind::Close).bits());
-                    words.set_number(
-                        3usize,
-                        KernelRequest::household(HouseholdSplit::SeparateOwner).bits(),
-                    );
-                    let decoded = KernelRequest::load(
-                        KernelRequest::targeting(RequestKind::Move, row).bits(),
-                    );
-                    words.set_number(4usize, decoded.kind());
-                    words.set_number(5usize, decoded.payload());
-                    words.set_number(6usize, decoded.target());
-                    words.set_number(
-                        7usize,
-                        u32::cast_from(decoded.is(RequestKind::Move))
-                            + 2 * u32::cast_from(decoded.is(RequestKind::Arrive)),
-                    );
-                }
-            }
+        if members.item < probe.count {
+            let row = probe.record(members.item).number(0usize);
+            let mut words = probe.result(members.item);
+            words.set_number(
+                0usize,
+                KernelRequest::targeting(RequestKind::Invest, row).bits(),
+            );
+            words.set_number(1usize, KernelRequest::new(RequestKind::Expand, row).bits());
+            words.set_number(2usize, KernelRequest::bare(RequestKind::Close).bits());
+            words.set_number(
+                3usize,
+                KernelRequest::household(HouseholdSplit::SeparateOwner).bits(),
+            );
+            let decoded =
+                KernelRequest::load(KernelRequest::targeting(RequestKind::Move, row).bits());
+            words.set_number(4usize, decoded.kind());
+            words.set_number(5usize, decoded.payload());
+            words.set_number(6usize, decoded.target());
+            words.set_number(
+                7usize,
+                u32::cast_from(decoded.is(RequestKind::Move))
+                    + 2 * u32::cast_from(decoded.is(RequestKind::Arrive)),
+            );
         }
     }
 

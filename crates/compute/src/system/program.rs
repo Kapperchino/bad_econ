@@ -867,7 +867,7 @@ mod tests {
         let count = 333usize;
         let expected = (0..count as u32).map(nearest).collect::<Vec<_>>();
         let alone = Ledger::new(&device, &[count]);
-        dispatch::<_, LedgerInput>(&device, choose_alone, Tiling::items(count), |_| {
+        dispatch::<_, LedgerInput>(&device, choose_alone, Tiling::items(count), || {
             alone.launch()
         });
         for counts in [vec![12], vec![count]] {
@@ -883,7 +883,7 @@ mod tests {
             );
         }
         let fitted = Ledger::new(&device, &[count]);
-        dispatch::<_, LedgerInput>(&device, choose_fitted, Tiling::items(count), |_| {
+        dispatch::<_, LedgerInput>(&device, choose_fitted, Tiling::items(count), || {
             fitted.launch()
         });
         assert_eq!(device.read(&alone.nearest)?[..count], expected);

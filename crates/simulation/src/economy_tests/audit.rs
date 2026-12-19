@@ -65,7 +65,7 @@ pub(crate) mod tests {
                     count.div_ceil(workgroup as usize),
                     Good::COUNT + 1,
                 ),
-                |_| ValidationInputLaunch {
+                || ValidationInputLaunch {
                     tables: simulation.world.economy.config.tables(),
                     ring_mask: mask.buffer_arg(),
                     histograms: histograms.buffer_arg(),
@@ -86,7 +86,7 @@ pub(crate) mod tests {
             host.dispatch::<_, SelectedValidationInput>(
                 audit_selected_rings,
                 dispatch(workgroup, count.div_ceil(workgroup as usize), Good::COUNT),
-                |_| SelectedValidationInputLaunch {
+                || SelectedValidationInputLaunch {
                     indices: indices.buffer_arg(),
                     tables: simulation.world.economy.config.tables(),
                     ring_mask: mask.buffer_arg(),

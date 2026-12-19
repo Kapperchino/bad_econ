@@ -139,7 +139,7 @@ impl Reaching<'_> {
         ]
         .into_iter()
         .for_each(|(pass, items)| {
-            dispatch::<_, ExtremeInput>(device, find_extremes, Tiling::items(items), |_| {
+            dispatch::<_, ExtremeInput>(device, find_extremes, Tiling::items(items), || {
                 ExtremeInputLaunch {
                     source: self.stream.records().buffer_arg(),
                     counts: self.counts.words.buffer_arg(),

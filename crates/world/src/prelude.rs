@@ -34,7 +34,7 @@ pub use bad_econ_compute::{
         tiles::{LocalWords, Words},
         words::*,
     },
-    system::{AsBufferArg, ITEMS, LANES, Members, System, Tiling},
+    system::{AsBufferArg, Members, System, Tiling},
 };
 pub use bad_econ_domain::{
     ActorKind, BASE_FIELDS, Field, Good, GoodAccount, MillModel, PRODUCTION_FIELDS, Phase, Statute,

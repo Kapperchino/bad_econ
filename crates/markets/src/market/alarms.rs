@@ -28,7 +28,7 @@ impl Alarms {
     }
 
     pub fn sound(&self, host: &EconomyHost<'_>) {
-        host.dispatch::<_, AlarmInput>(sound_alarms, Tiling::items(self.stands), |_| {
+        host.dispatch::<_, AlarmInput>(sound_alarms, Tiling::items(self.stands), || {
             AlarmInputLaunch {
                 words: self.words.buffer_arg(),
                 stands: self.stands as u32,

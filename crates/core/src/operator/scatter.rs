@@ -135,7 +135,7 @@ impl Scatter {
             device,
             scatter_amounts,
             Tiling::items(posted.stream.capacity),
-            |_| ScatterInputLaunch {
+            || ScatterInputLaunch {
                 segments: segments.launch(),
                 table: table.buffer.buffer_arg(),
                 faults: FaultsLaunch::bound(posted.faults.buffer_arg(), posted.kinds.clone()),

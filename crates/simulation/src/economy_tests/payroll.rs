@@ -176,8 +176,8 @@ pub(crate) mod tests {
                 )?;
                 expected.world.hosted()?.dispatch::<_, SettlementInput>(
                     pay_in_turn,
-                    Tiling::whole(ITEMS, 1, workgroup),
-                    |_| {
+                    Tiling::whole(1, workgroup),
+                    || {
                         SettlementInputLaunch::for_market(
                             &expected.subsystems.economy.market,
                             &parameters,
@@ -186,8 +186,8 @@ pub(crate) mod tests {
                 );
                 actual.world.hosted()?.dispatch::<_, SettlementInput>(
                     settle_payroll_orders,
-                    Tiling::whole(ITEMS, workgroup as usize, workgroup),
-                    |_| {
+                    Tiling::whole(workgroup as usize, workgroup),
+                    || {
                         SettlementInputLaunch::for_market(
                             &actual.subsystems.economy.market,
                             &parameters,

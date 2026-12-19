@@ -1,14 +1,14 @@
-use crate::system::WORD;
+use crate::system::AsBufferArg;
+use crate::system::Members;
 use crate::{
     Device,
-    storage::tiles::{CellMut, Words},
+    storage::tiles::Words,
     system,
-    system::{Config, Partitioning, Tiling, dispatch},
+    system::{Config, Tiling, dispatch},
 };
 use burn::tensor::{DType, Shape};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 
 pub fn same_buffer(recorded: &CubeTensor, current: &CubeTensor) -> bool {
     (
@@ -41,13 +41,13 @@ pub fn copy(device: &Device, source: &CubeTensor, target: &CubeTensor) {
 
 pub fn copy_contiguous(device: &Device, source: &CubeTensor, target: &CubeTensor) {
     let words = source.meta.num_elements();
-    dispatch::<_, CopyTiles>(
+    dispatch::<_, CopyInput>(
         device,
         copy_words,
-        Tiling::over(WORD, words, device.workgroup()),
-        |binder| CopyTilesLaunch {
-            source: binder.bind(source, &[WORD], &[words]),
-            target: binder.bind(target, &[WORD], &[words]),
+        Tiling::over(words, device.workgroup()),
+        || CopyInputLaunch {
+            source: source.buffer_arg(),
+            target: target.buffer_arg(),
             count: words as u32,
         },
     );
@@ -70,23 +70,19 @@ pub fn word_slice(tensor: &CubeTensor, offset: usize, words: usize) -> CubeTenso
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct CopyTiles {
-    source: TileTensor<'static>,
-    target: TileTensor<'static>,
+struct CopyInput {
+    source: Words,
+    target: Words,
     count: u32,
 }
 
-#[system(raw)]
-fn copy_words(input: Config<CopyTiles>, space: &Partitioning) {
+#[system(threads)]
+fn copy_words(input: Config<CopyInput>, members: Members) {
     let mut input = input.value;
-    let source = Words::of(&input.source.tile(space), WORD);
-    let target = input.target.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            let index = unit.origin(WORD) as u32;
-            if index < input.count {
-                CellMut::of(target.at(&unit)).set(source.get(index));
-            }
-        }
+    let source = input.source;
+    let mut target = input.target;
+    let index = members.item;
+    if index < input.count {
+        target.set(index, source.get(index));
     }
 }

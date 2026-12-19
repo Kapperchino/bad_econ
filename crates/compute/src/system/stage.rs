@@ -1,12 +1,11 @@
 use super::{
-    Arguments, Binder, BoundArgument, ITEMS, Lanes, Members, MembersExpand, Partitioning,
-    PartitioningExpand, SystemHandle, Tiling,
+    Arguments, BoundArgument, Lanes, Members, MembersExpand, SystemHandle, Tiling,
     argument::{CompiledArgument, Frame},
     program::{
         Fusing, Pace, Roster, RosterExpand, RosterLaunch, part_members, thread_members,
         walk_instances, walk_program,
     },
-    tiling::Route,
+    tiling::{Partitioning, Route, Stay, active_walk},
 };
 use crate::Device;
 use cubecl::{
@@ -17,6 +16,7 @@ use cubecl::{
         settings::{ExecutionMode, KernelSettings},
     },
     prelude::*,
+    tile::Region,
     unexpanded,
 };
 use std::{cell::RefCell, rc::Rc};
@@ -115,28 +115,6 @@ impl Stage {
             .join(" + ")
     }
 
-    pub fn launch(self, device: &Device, tiling: Tiling) {
-        self.walk(device, tiling, Walking::Threads, |_| Vec::new());
-    }
-
-    pub fn launch_threads(
-        self,
-        device: &Device,
-        tiling: Tiling,
-        bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
-    ) {
-        self.walk(device, tiling, Walking::Threads, bind);
-    }
-
-    pub fn launch_whole(
-        self,
-        device: &Device,
-        tiling: Tiling,
-        bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
-    ) {
-        self.walk(device, tiling, Walking::Whole, bind);
-    }
-
     pub(super) fn launch_program(
         self,
         device: &Device,
@@ -165,39 +143,31 @@ impl Stage {
         );
     }
 
-    fn walk(
-        self,
-        device: &Device,
-        tiling: Tiling,
-        walking: Walking,
-        bind: impl FnOnce(&Binder<'_>) -> Vec<BoundArgument>,
-    ) {
+    pub fn launch(self, device: &Device, tiling: Tiling) {
         let tiling = tiling.fitted(device, Lanes::Single);
         let groups = tiling.groups();
         let route = tiling.route(device);
         let launcher = tiling.launcher(device, &route);
-        let stage = bind(&Binder::over(&launcher))
-            .into_iter()
-            .fold(self, Self::bind);
-        let label = stage.label();
+        let label = self.label();
+        let stay = tiling.stay();
         let launch = || match route {
             Route::Levels | Route::Counted(_) => walk_tiles::launch(
                 &device.client,
                 launcher.cube_count(),
                 launcher.cube_dim(),
-                stage,
+                self,
                 launcher.partitioning_arg(),
-                walking,
+                stay,
             ),
             Route::Bounded { counts, offset } => walk_counted_tiles::launch(
                 &device.client,
                 launcher.cube_count(),
                 launcher.cube_dim(),
-                stage,
+                self,
                 launcher.partitioning_arg(),
                 counts,
                 offset,
-                walking,
+                stay,
             ),
         };
         device.meter.measure(device, || label, groups, launch);
@@ -207,7 +177,7 @@ impl Stage {
 fn group_count(device: &Device, groups: usize, width: u32) -> CubeCount {
     match u16::try_from(groups) {
         Ok(groups) => CubeCount::Static(u32::from(groups), 1, 1),
-        Err(_) => Tiling::whole(ITEMS, groups * width as usize, width)
+        Err(_) => Tiling::whole(groups * width as usize, width)
             .launcher(device, &Route::Levels)
             .cube_count(),
     }
@@ -250,10 +220,6 @@ pub struct StageInput;
 
 impl StageInput {
     fn run(&self, _members: &Members) {
-        unexpanded!()
-    }
-
-    fn run_whole(&self, _space: &Partitioning) {
         unexpanded!()
     }
 
@@ -362,12 +328,6 @@ impl StageInputExpand {
     ) {
         self.systems[at].expand(scope, &self.arguments, members);
     }
-
-    fn __expand_run_whole_method(&self, scope: &Scope, space: &PartitioningExpand) {
-        self.systems
-            .iter()
-            .for_each(|system| system.expand_whole(scope, &self.arguments, space));
-    }
 }
 
 impl CubeType for StageInput {
@@ -467,29 +427,22 @@ impl LaunchArg for StageInput {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Walking {
-    Threads,
-    Whole,
-}
-
 #[cube]
-fn walk_stage(input: StageInput, space: &Partitioning, #[comptime] walking: Walking) {
-    match comptime!(walking) {
-        Walking::Threads => {
-            for group in space {
-                for unit in &group {
-                    input.run(&Members::of(space, &unit));
-                }
-            }
-        }
-        Walking::Whole => input.run_whole(space),
+fn walk_group(input: &StageInput, space: &Partitioning, group: &Region, #[comptime] stay: Stay) {
+    for unit in group {
+        input.run(&Members::of(space, &unit));
+    }
+    match comptime!(stay) {
+        Stay::Once => {}
+        Stay::Repeating => sync_cube(),
     }
 }
 
 #[cube(launch)]
-fn walk_tiles(input: StageInput, space: Partitioning, #[comptime] walking: Walking) {
-    walk_stage(input, &space, walking);
+fn walk_tiles(input: StageInput, space: Partitioning, #[comptime] stay: Stay) {
+    for group in &space {
+        walk_group(&input, &space, &group, stay);
+    }
 }
 
 #[cube(launch)]
@@ -498,13 +451,11 @@ fn walk_counted_tiles(
     space: Partitioning,
     counts: &[u32],
     offset: u32,
-    #[comptime] walking: Walking,
+    #[comptime] stay: Stay,
 ) {
-    let work = comptime!(space.levels()[0].dimensions()[0]);
-    let group = space.walk().region(0usize).coord(work);
-    let active = counts[offset as usize] as usize * counts[offset as usize + 1] as usize;
-    if group < active {
-        walk_stage(input, &space, walking);
+    let active = counts[offset as usize] * counts[offset as usize + 1];
+    for group in active_walk(&space, active) {
+        walk_group(&input, &space, &group, stay);
     }
 }
 
@@ -513,7 +464,7 @@ mod tests {
     use super::*;
     use crate::{
         storage::tiles::Words,
-        system::{AsBufferArg, ITEMS, SystemBody},
+        system::{AsBufferArg, SystemBody},
         testing::device,
     };
     use anyhow::Result;
@@ -558,7 +509,7 @@ mod tests {
         stages.iter().for_each(|steps| {
             Stage::new(steps.iter().copied().map(SystemHandle::new))
                 .bind(BoundArgument::new::<Words>("rows", words.buffer_arg()))
-                .launch(&device, Tiling::whole(ITEMS, ROWS, device.workgroup()));
+                .launch(&device, Tiling::whole(ROWS, device.workgroup()));
         });
         device.read(&words)
     }

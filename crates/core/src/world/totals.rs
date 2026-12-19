@@ -13,7 +13,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{Ticks, plus, ticks, zero},
     },
-    system::{AsBufferArg, Config, ITEMS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -129,8 +129,8 @@ impl ColumnTotals {
         dispatch::<_, ColumnSumInput>(
             device,
             sum_column,
-            Tiling::whole(ITEMS, channels * blocks * width, width as u32),
-            |_| ColumnSumInputLaunch {
+            Tiling::whole(channels * blocks * width, width as u32),
+            || ColumnSumInputLaunch {
                 table: table.buffer.buffer_arg(),
                 partial: words.buffer_arg(),
                 faults: faults(),
@@ -147,8 +147,8 @@ impl ColumnTotals {
             dispatch::<_, PartialSumInput>(
                 device,
                 sum_partials,
-                Tiling::whole(ITEMS, channels * groups * width, width as u32),
-                |_| PartialSumInputLaunch {
+                Tiling::whole(channels * groups * width, width as u32),
+                || PartialSumInputLaunch {
                     partial: words.buffer_arg(),
                     faults: faults(),
                     source: source as u32,

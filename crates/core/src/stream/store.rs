@@ -82,7 +82,7 @@ impl Counts {
     }
 
     pub fn note(&self, device: &Device, stream: usize, log: &CubeTensor, at: usize) {
-        dispatch::<_, NoteInput>(device, note_count, Tiling::items(1), |_| NoteInputLaunch {
+        dispatch::<_, NoteInput>(device, note_count, Tiling::items(1), || NoteInputLaunch {
             counts: self.words.buffer_arg(),
             log: log.buffer_arg(),
             count_word: Self::count_word(stream) as u32,

@@ -1,14 +1,14 @@
-use super::control::{AnalyticControl, intervals, items};
+use super::control::{AnalyticControl, items};
 use super::device::{DeviceOperator, DeviceVector};
-use super::kernels::{BOUNDS, IntervalCell, IntervalCellMut, RangeCheck};
+use super::kernels::{BOUNDS, Intervals, IntervalsLaunch, RangeCheck};
 use super::model::Scale;
-use super::systems::rescale_cells;
+use super::systems::rescale;
 use anyhow::Result;
-use bad_econ_compute::system::ITEM;
+use bad_econ_compute::storage::tiles::Words;
+use bad_econ_compute::system::Members;
 use bad_econ_compute::{
     Device,
     gpu::{floats, tensor},
-    system::Partitioning,
 };
 use bad_econ_core::{
     system,
@@ -16,7 +16,6 @@ use bad_econ_core::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 
 pub(super) struct IterationBuffers {
     pub current: CubeTensor,
@@ -49,18 +48,15 @@ impl IterationBuffers {
         floats::matmul(device, &operator.data, &self.current, &self.next)?;
         let count = self.next.meta.num_elements() / BOUNDS;
         if count > 0 {
-            dispatch::<_, IterationTiles>(
-                device,
-                update_iteration,
-                items(device, count),
-                |binder| IterationTilesLaunch {
-                    values: intervals(binder, &self.next, ITEM, count),
-                    rhs: intervals(binder, &rhs.data, ITEM, count),
-                    overflow: control.overflow(binder, count),
+            dispatch::<_, IterationInput>(device, update_iteration, items(device, count), || {
+                IterationInputLaunch {
+                    values: IntervalsLaunch::of(&self.next, count),
+                    rhs: IntervalsLaunch::of(&rhs.data, count),
+                    overflow: control.overflow(count),
                     scale: Scale::ONE.units(),
                     count: count as u32,
-                },
-            );
+                }
+            });
         }
         Ok(())
     }
@@ -71,35 +67,25 @@ impl IterationBuffers {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct IterationTiles {
-    values: TileTensor<'static>,
-    rhs: TileTensor<'static>,
-    overflow: TileTensor<'static>,
+struct IterationInput {
+    values: Intervals,
+    rhs: Intervals,
+    overflow: Words,
     scale: f32,
     count: u32,
 }
 
-#[system(raw)]
-fn update_iteration(input: Config<IterationTiles>, space: &Partitioning) {
+#[system(threads)]
+fn update_iteration(input: Config<IterationInput>, members: Members) {
     let mut input = input.value;
-    rescale_cells(
-        &mut input.values,
-        &mut input.overflow,
-        input.scale,
-        input.count,
-        space,
-    );
-    let values = input.values.tile_mut(space);
-    let rhs = input.rhs.tile(space);
-    let overflow = input.overflow.tile_mut(space);
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ITEM) as u32) < input.count {
-                let range = RangeCheck::of(overflow.at(&unit));
-                let value = IntervalCell::of(&values.at(&unit)).read();
-                let forcing = IntervalCell::of(&rhs.at(&unit)).read();
-                IntervalCellMut::of(values.at(&unit)).store(value.plus(&forcing, &range));
-            }
-        }
+    if members.item < input.count {
+        let mut values = input.values;
+        let overflow = input.overflow;
+        let rhs = input.rhs;
+        rescale(&mut values, &overflow, input.scale, members.item);
+        let range = RangeCheck::of(&overflow, members.item);
+        let value = values.read(members.item);
+        let forcing = rhs.read(members.item);
+        values.store(members.item, value.plus(&forcing, &range));
     }
 }

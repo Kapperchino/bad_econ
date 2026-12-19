@@ -23,30 +23,23 @@ pub fn pair_low(key: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::batch::{self, RecordTiles};
-    use crate::storage::tiles::{Row, RowMut};
+    use crate::gpu::batch::{self, RecordInput};
     use crate::{
         system,
-        system::{Config, Partitioning, RECORD, RECORD_WORD},
+        system::{Config, Members},
     };
 
-    #[system(raw)]
-    fn bits_probe(probe: Config<RecordTiles>, space: &Partitioning) {
+    #[system(threads)]
+    fn bits_probe(probe: Config<RecordInput>, members: Members) {
         let mut probe = probe.value;
-        let records = probe.records.tile(space);
-        let output = probe.output.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                let index = unit.origin(RECORD) as u32;
-                if index < probe.count {
-                    let value = Row::of(&records.at(&unit), RECORD_WORD).number(0usize);
-                    let mut result = RowMut::of(output.at(&unit));
-                    result.set_number(0usize, next_power_of_two(value));
-                    let key = pack_pair(value, index);
-                    result.set_number(1usize, pair_high(key));
-                    result.set_number(2usize, pair_low(key));
-                }
-            }
+        let index = members.item;
+        if index < probe.count {
+            let value = probe.record(members.item).number(0usize);
+            let mut result = probe.result(members.item);
+            result.set_number(0usize, next_power_of_two(value));
+            let key = pack_pair(value, index);
+            result.set_number(1usize, pair_high(key));
+            result.set_number(2usize, pair_low(key));
         }
     }
 

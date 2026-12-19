@@ -17,7 +17,7 @@ pub(crate) mod tests {
         ACTIVE_SCAN_ITEMS, ActiveScanTile, HistogramDispatch, scan_active,
     };
     use bad_econ_compute::storage::tiles::Words;
-    use bad_econ_compute::system::{ITEMS, Members, Tiling};
+    use bad_econ_compute::system::{Members, Tiling};
     use bad_econ_compute::{Device, parallel::ScanMode, storage::layout::NO_ACTOR};
     use bad_econ_domain::Phase;
     pub(crate) use bad_econ_economy::market::orders::testing::{
@@ -74,8 +74,8 @@ pub(crate) mod tests {
             dispatch::<_, DispatchProbeInput>(
                 &device,
                 dispatch_probe,
-                Tiling::whole(ITEMS, 129, device.workgroup()).indirect(&dispatches, SORT_DISPATCH),
-                |_| DispatchProbeInputLaunch {
+                Tiling::whole(129, device.workgroup()).indirect(&dispatches, SORT_DISPATCH),
+                || DispatchProbeInputLaunch {
                     executed: executed.buffer_arg(),
                 },
             );
@@ -270,14 +270,13 @@ pub(crate) mod tests {
             };
             let queued = || {
                 Tiling::whole(
-                    ITEMS,
                     count.next_multiple_of(device.workgroup() as usize),
                     device.workgroup(),
                 )
                 .indirect(&dispatches, SEARCH_COMPACT_DISPATCH)
             };
             prepare_dispatch(device, &control, &dispatches, count);
-            dispatch::<_, ProposalInput>(device, record_proposals, queued(), |_| {
+            dispatch::<_, ProposalInput>(device, record_proposals, queued(), || {
                 ProposalInputLaunch {
                     proposals: proposals.buffer_arg(),
                     successes: successes.buffer_arg(),
@@ -404,7 +403,7 @@ pub(crate) mod tests {
             &device,
             success_offsets,
             Tiling::items(actors.len()),
-            |_| SuccessOffsetsInputLaunch {
+            || SuccessOffsetsInputLaunch {
                 actors: counts.buffer_arg(),
                 offsets: offsets.buffer_arg(),
             },

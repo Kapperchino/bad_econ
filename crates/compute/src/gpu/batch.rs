@@ -1,19 +1,34 @@
 use super::device::Device;
-use crate::system::{RECORD, RECORD_WORD, RESULT_WORD};
+use crate::system::AsBufferArg;
 use crate::{
-    storage::layout::WORD_BYTES,
+    storage::{
+        layout::WORD_BYTES,
+        tiles::{Row, Words},
+    },
     system::{System, Tiling, dispatch},
 };
 use anyhow::Result;
 use bytemuck::Pod;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
-pub struct RecordTiles {
-    pub records: TileTensor<'static>,
-    pub output: TileTensor<'static>,
+pub struct RecordInput {
+    records: Words,
+    output: Words,
     pub count: u32,
+    record_words: u32,
+    result_words: u32,
+}
+
+#[cube]
+impl RecordInput {
+    pub fn record(&self, item: u32) -> Row {
+        Row::of(&self.records, item, self.record_words)
+    }
+
+    pub fn result(&self, item: u32) -> Row {
+        Row::of(&self.output, item, self.result_words)
+    }
 }
 
 pub fn records<S: System, R: Pod, I: Pod>(
@@ -26,16 +41,16 @@ pub fn records<S: System, R: Pod, I: Pod>(
     let result_words = size_of::<R>() / WORD_BYTES;
     let input = device.record_tensor(records);
     let output = device.empty(count.max(1) * result_words);
-    dispatch::<_, RecordTiles>(
+    dispatch::<_, RecordInput>(
         device,
         system,
-        Tiling::over(RECORD, count, device.workgroup())
-            .axis(RECORD_WORD, record_words)
-            .axis(RESULT_WORD, result_words),
-        |binder| RecordTilesLaunch {
-            records: binder.bind(&input, &[RECORD, RECORD_WORD], &[count, record_words]),
-            output: binder.bind(&output, &[RECORD, RESULT_WORD], &[count, result_words]),
+        Tiling::over(count, device.workgroup()),
+        || RecordInputLaunch {
+            records: input.buffer_arg(),
+            output: output.buffer_arg(),
             count: count as u32,
+            record_words: record_words as u32,
+            result_words: result_words as u32,
         },
     );
     Ok(device

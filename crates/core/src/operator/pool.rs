@@ -282,7 +282,7 @@ impl Pool<'_> {
             .items(return_change, rows)
             .build()
             .run(device, &supplies);
-        dispatch::<_, SplitInput>(device, split_again, Tiling::items(self.buyers), |_| {
+        dispatch::<_, SplitInput>(device, split_again, Tiling::items(self.buyers), || {
             SplitInputLaunch {
                 change: change.buffer_arg(),
                 seeking: seeking.buffer_arg(),

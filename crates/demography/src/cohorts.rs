@@ -11,7 +11,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::*,
     },
-    system::{AsBufferArg, HOUSEHOLD, Members, Tiling},
+    system::{AsBufferArg, Members, Tiling},
 };
 use bad_econ_core::{system, system::Config};
 use bad_econ_domain::ledger::TickLayout;
@@ -437,15 +437,15 @@ pub(super) fn totals(
     let totals = device.empty(partials * CohortTotals::WORDS);
     host.dispatch::<_, CohortPartials>(
         count_cohorts,
-        Tiling::whole(HOUSEHOLD, rows, device.workgroup()),
-        |_| CohortPartialsLaunch {
+        Tiling::whole(rows, device.workgroup()),
+        || CohortPartialsLaunch {
             partials: totals.buffer_arg(),
             parameters: parameters.launch(),
             lanes,
         },
     );
     let sums = device.empty(CohortTotals::WORDS);
-    host.dispatch::<_, CohortSumInput>(sum_cohorts, one_crew(), |_| CohortSumInputLaunch {
+    host.dispatch::<_, CohortSumInput>(sum_cohorts, one_crew(), || CohortSumInputLaunch {
         partials: totals.buffer_arg(),
         rows: partials as u32,
         totals: sums.buffer_arg(),

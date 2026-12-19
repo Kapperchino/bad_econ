@@ -299,9 +299,9 @@ fn sort_blocks(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Exec
     match buffers.sorting {
         SortMethod::Block2048 => host.dispatch::<_, ClaimTiles>(
             sort_claim_tiles,
-            Tiling::whole(ITEMS, buffers.claim_capacity.div_ceil(tile) * 256, 256)
+            Tiling::whole(buffers.claim_capacity.div_ceil(tile) * 256, 256)
                 .indirect(&buffers.dispatches, DispatchSlot::BlockSort.word()),
-            |_| ClaimTilesLaunch {
+            || ClaimTilesLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
                 capacity: buffers.claim_capacity as u32,
@@ -319,12 +319,11 @@ fn merge_passes(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Exe
         host.dispatch::<_, ClaimRuns>(
             merge_claim_runs,
             Tiling::whole(
-                ITEMS,
                 buffers.claim_capacity.div_ceil(workgroup as usize) * workgroup as usize,
                 workgroup,
             )
             .indirect(&buffers.dispatches, DispatchSlot::MergeSort.word()),
-            |_| ClaimRunsLaunch {
+            || ClaimRunsLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
                 capacity: buffers.claim_capacity as u32,

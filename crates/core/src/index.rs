@@ -119,7 +119,7 @@ impl IndexStore {
         let ranges = device.empty(2 * domain);
         device.clear(&ranges);
         let launch = |pass, region| {
-            dispatch::<_, RangeInput>(device, build_ranges, Tiling::items(items), |_| {
+            dispatch::<_, RangeInput>(device, build_ranges, Tiling::items(items), || {
                 RangeInputLaunch {
                     table: table.owned().buffer_arg(),
                     order: groups.buffer.buffer_arg(),

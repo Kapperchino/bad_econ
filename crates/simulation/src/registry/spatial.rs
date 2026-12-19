@@ -2,7 +2,7 @@ use super::views::{ActorColumns, WordSpan};
 use super::*;
 use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_compute::system::Partitioning;
+use bad_econ_compute::system::Members;
 use bad_econ_core::{
     system,
     system::{Config, dispatch},
@@ -10,7 +10,6 @@ use bad_econ_core::{
 use bad_econ_economy::spatial::{
     SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments,
 };
-use cubecl::tile::{Tile, TileTensor};
 
 #[derive(CubeType, CubeLaunch)]
 struct SpatialGrowth {
@@ -35,19 +34,15 @@ pub(crate) fn extend(
     dispatch::<_, SpatialGrowthInput>(
         device,
         grow_spatial_index,
-        over_words(
-            Tiling::over(
-                ITEM,
-                count.max(layout.cells().max(layout.query.cells() as usize) + 1),
-                device.workgroup(),
-            ),
-            [prior, &added, actors, &output],
+        Tiling::over(
+            count.max(layout.cells().max(layout.query.cells() as usize) + 1),
+            device.workgroup(),
         ),
-        |binder| SpatialGrowthInputLaunch {
-            prior: bind_words(binder, prior),
-            additions: bind_words(binder, &added),
-            actors: bind_words(binder, actors),
-            output: bind_words(binder, &output),
+        || SpatialGrowthInputLaunch {
+            prior: prior.buffer_arg(),
+            additions: added.buffer_arg(),
+            actors: actors.buffer_arg(),
+            output: output.buffer_arg(),
             growth: SpatialGrowthLaunch {
                 before: (count - additions.len()) as u32,
                 added: additions.len() as u32,
@@ -66,41 +61,34 @@ fn actor_cell(actors: &ActorColumns, grid: &SpatialGrid, actor: u32) -> u32 {
 
 #[derive(CubeType, CubeLaunch)]
 struct SpatialGrowthInput {
-    prior: TileTensor<'static>,
-    additions: TileTensor<'static>,
-    actors: TileTensor<'static>,
-    output: TileTensor<'static>,
+    prior: Words,
+    additions: Words,
+    actors: Words,
+    output: Words,
     growth: SpatialGrowth,
 }
 
-#[system(raw)]
-fn grow_spatial_index(input: Config<SpatialGrowthInput>, space: &Partitioning) {
+#[system(threads)]
+fn grow_spatial_index(input: Config<SpatialGrowthInput>, members: Members) {
     let mut input = input.value;
-    let prior = input.prior.tile(space);
-    let additions = input.additions.tile(space);
-    let actors = ActorColumns::new(
-        Words::of(&input.actors.tile(space), WORD),
-        input.growth.before + input.growth.added,
+    let prior = input.prior;
+    let additions = input.additions;
+    let actors = ActorColumns::new(input.actors, input.growth.before + input.growth.added);
+    let mut output = input.output;
+    merge(
+        &prior,
+        &additions,
+        &actors,
+        &mut output,
+        &input.growth,
+        members.item,
     );
-    let mut output = Words::of(&input.output.tile_mut(space), WORD);
-    for group in space {
-        for unit in &group {
-            merge(
-                &prior,
-                &additions,
-                &actors,
-                &mut output,
-                &input.growth,
-                unit.origin(ITEM) as u32,
-            );
-        }
-    }
 }
 
 #[cube]
 fn merge(
-    prior: &Tile,
-    additions: &Tile,
+    prior: &Words,
+    additions: &Words,
     actors: &ActorColumns,
     output: &mut Words,
     growth: &SpatialGrowth,
@@ -226,11 +214,11 @@ struct SpatialMigrationParameters {
 
 #[cube]
 impl SpatialMigrationParameters {
-    fn removed_before(&self, changes: &Tile, cell: u32, actor: u32) -> u32 {
+    fn removed_before(&self, changes: &Words, cell: u32, actor: u32) -> u32 {
         changed_offset(changes, 0u32, self.removed, cell, actor)
     }
 
-    fn inserted_before(&self, changes: &Tile, cell: u32, actor: u32) -> u32 {
+    fn inserted_before(&self, changes: &Words, cell: u32, actor: u32) -> u32 {
         changed_offset(changes, self.removed, self.inserted, cell, actor)
     }
 }
@@ -296,19 +284,15 @@ pub(crate) fn migrate(
         dispatch::<_, SpatialMigrationInput>(
             device,
             migrate_spatial_index,
-            over_words(
-                Tiling::over(
-                    ITEM,
-                    members.max(inserted_count).max(grid.cells() as usize + 1),
-                    device.workgroup(),
-                ),
-                [migration.spatial, migration.actors, &changes, &output],
+            Tiling::over(
+                members.max(inserted_count).max(grid.cells() as usize + 1),
+                device.workgroup(),
             ),
-            |binder| SpatialMigrationInputLaunch {
-                prior: bind_words(binder, migration.spatial),
-                actors: bind_words(binder, migration.actors),
-                changes: bind_words(binder, &changes),
-                output: bind_words(binder, &output),
+            || SpatialMigrationInputLaunch {
+                prior: migration.spatial.buffer_arg(),
+                actors: migration.actors.buffer_arg(),
+                changes: changes.buffer_arg(),
+                output: output.buffer_arg(),
                 parameters,
                 population,
             },
@@ -319,35 +303,31 @@ pub(crate) fn migrate(
 
 #[derive(CubeType, CubeLaunch)]
 struct SpatialMigrationInput {
-    prior: TileTensor<'static>,
-    actors: TileTensor<'static>,
-    changes: TileTensor<'static>,
-    output: TileTensor<'static>,
+    prior: Words,
+    actors: Words,
+    changes: Words,
+    output: Words,
     parameters: SpatialMigrationParameters,
     #[cube(comptime)]
     population: SpatialPopulation,
 }
 
-#[system(raw)]
-fn migrate_spatial_index(input: Config<SpatialMigrationInput>, space: &Partitioning) {
+#[system(threads)]
+fn migrate_spatial_index(input: Config<SpatialMigrationInput>, members: Members) {
     let mut input = input.value;
-    let prior = input.prior.tile(space);
-    let actors = input.actors.tile(space);
-    let changes = input.changes.tile(space);
-    let mut output = Words::of(&input.output.tile_mut(space), WORD);
-    for group in space {
-        for unit in &group {
-            migrate_rows(
-                &prior,
-                &actors,
-                &changes,
-                &mut output,
-                &input.parameters,
-                comptime!(input.population),
-                unit.origin(ITEM) as u32,
-            );
-        }
-    }
+    let prior = input.prior;
+    let actors = input.actors;
+    let changes = input.changes;
+    let mut output = input.output;
+    migrate_rows(
+        &prior,
+        &actors,
+        &changes,
+        &mut output,
+        &input.parameters,
+        comptime!(input.population),
+        members.item,
+    );
 }
 
 #[cube]
@@ -374,9 +354,9 @@ impl SortedProbe for ChangeOrder {
 }
 
 #[cube]
-fn changed_offset(changes: &Tile, start: u32, count: u32, cell: u32, actor: u32) -> u32 {
+fn changed_offset(changes: &Words, start: u32, count: u32, cell: u32, actor: u32) -> u32 {
     let order = ChangeOrder {
-        changes: Words::of(changes, WORD),
+        changes: changes.clone(),
         start,
         cell,
         actor,
@@ -404,15 +384,15 @@ impl SortedProbe for PriorOrder {
 
 #[cube]
 fn prior_offset(
-    prior: &Tile,
-    actors: &Tile,
+    prior: &Words,
+    actors: &Words,
     parameters: &SpatialMigrationParameters,
     cell: u32,
     actor: u32,
 ) -> u32 {
     let order = PriorOrder {
         members: WordSpan::at(prior, parameters.source + parameters.border),
-        actors: ActorColumns::new(Words::of(actors, WORD), parameters.before),
+        actors: ActorColumns::new(actors.clone(), parameters.before),
         grid: SpatialGrid {
             side: parameters.grid.side,
             tile: parameters.grid.tile,
@@ -425,16 +405,16 @@ fn prior_offset(
 
 #[cube]
 fn migrate_rows(
-    prior: &Tile,
-    actor_tile: &Tile,
-    changes: &Tile,
+    prior: &Words,
+    actor_tile: &Words,
+    changes: &Words,
     output: &mut Words,
     parameters: &SpatialMigrationParameters,
     #[comptime] population: SpatialPopulation,
     id: u32,
 ) {
-    let actors = ActorColumns::new(Words::of(actor_tile, WORD), parameters.before);
-    let records = Words::of(changes, WORD);
+    let actors = ActorColumns::new(actor_tile.clone(), parameters.before);
+    let records = changes.clone();
     if id <= parameters.grid.cell_count() {
         let removed = parameters.removed_before(changes, id, 0);
         let inserted = parameters.inserted_before(changes, id, 0);

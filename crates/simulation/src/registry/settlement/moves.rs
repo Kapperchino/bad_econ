@@ -1,19 +1,19 @@
 use super::super::{
-    PendingRecord, Relocation, bind_words, move_actor, over_words,
+    PendingRecord, Relocation, move_actor,
     request::{KernelRequest, Request},
     views::{ActorColumns, StateWords},
 };
-use bad_econ_compute::system::{ITEM, ITEM_WORD, WORD};
+use bad_econ_compute::system::Members;
 use bad_econ_compute::{
     Device,
     storage::{
         flags::{FaultFlags, KernelFaults},
         layout::NO_ACTOR,
         rows::word_layout,
-        tiles::{Row, Words},
+        tiles::Words,
         words::*,
     },
-    system::{AsBufferArg, Partitioning, Tiling},
+    system::{AsBufferArg, Tiling},
 };
 use bad_econ_core::{
     system,
@@ -23,7 +23,6 @@ use bad_econ_domain::{Field, MOVING_FARE};
 use bad_econ_economy::buffers::DeviceEconomy;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::TileTensor;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -123,20 +122,12 @@ impl IndependentMoves {
             dispatch::<_, MoveInput>(
                 gpu.device,
                 post_moves,
-                over_words(
-                    Tiling::over(ITEM, count, gpu.device.workgroup())
-                        .axis(ITEM_WORD, MoveAccount::WORDS),
-                    [gpu.state, gpu.actors, requests],
-                ),
-                |binder| MoveInputLaunch {
-                    state: bind_words(binder, gpu.state),
-                    actors: bind_words(binder, gpu.actors),
-                    requests: bind_words(binder, requests),
-                    accounts: binder.bind(
-                        accounts,
-                        &[ITEM, ITEM_WORD],
-                        &[count, MoveAccount::WORDS],
-                    ),
+                Tiling::over(count, gpu.device.workgroup()),
+                || MoveInputLaunch {
+                    state: gpu.state.buffer_arg(),
+                    actors: gpu.actors.buffer_arg(),
+                    requests: requests.buffer_arg(),
+                    accounts: accounts.buffer_arg(),
                     control: control.buffer_arg(),
                     relocation: Relocation::of(&gpu, day),
                     count: count as u32,
@@ -148,63 +139,58 @@ impl IndependentMoves {
 
 #[derive(CubeType, CubeLaunch)]
 struct MoveInput {
-    state: TileTensor<'static>,
-    actors: TileTensor<'static>,
-    requests: TileTensor<'static>,
-    accounts: TileTensor<'static>,
+    state: Words,
+    actors: Words,
+    requests: Words,
+    accounts: Words,
     control: Box<[u32]>,
     relocation: Relocation,
     count: u32,
 }
 
-#[system(raw)]
-fn post_moves(input: Config<MoveInput>, space: &Partitioning) {
+#[system(threads)]
+fn post_moves(input: Config<MoveInput>, members: Members) {
     let mut input = input.value;
-    let mut state = StateWords::new(
-        Words::of(&input.state.tile_mut(space), WORD),
-        input.relocation.state_stride,
-    );
-    let actors = ActorColumns::new(
-        Words::of(&input.actors.tile(space), WORD),
-        input.relocation.actor_stride,
-    );
-    let requests = Words::of(&input.requests.tile(space), WORD);
-    let accounts = input.accounts.tile(space);
+    let mut state = StateWords::new(input.state, input.relocation.state_stride);
+    let actors = ActorColumns::new(input.actors, input.relocation.actor_stride);
+    let requests = input.requests;
+    let accounts = input.accounts;
     let control: &mut [u32] = &mut input.control;
-    for group in space {
-        for unit in &group {
-            if (unit.origin(ITEM) as u32) < input.count {
-                let account = Row::of(&accounts.at(&unit), ITEM_WORD);
-                let actor = account.number(MoveAccount::ACTOR);
-                let mut faults = KernelFaults::none();
-                let available = plus(
-                    state.value(Field::Cash, actor),
-                    times32(account.number(MoveAccount::EARLIER), MOVING_FARE),
-                )
-                .accumulate(&mut faults);
-                let cost = ticks(
-                    select(
-                        KernelRequest::load(requests.get(actor))
-                            .destination(input.relocation.actors)
-                            != NO_ACTOR,
-                        MOVING_FARE,
-                        0u32,
-                    ),
-                    0,
-                );
-                faults.insert(KernelFaults::when(
-                    lt(available, cost),
-                    KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
-                ));
-                let total = plus(
-                    minus(available, cost),
-                    times32(account.number(MoveAccount::LATER), MOVING_FARE),
-                )
-                .accumulate(&mut faults);
-                state.set(Field::Cash, actor, total);
-                move_actor(&mut state, &actors, &requests, actor, &input.relocation);
-                faults.record(control);
-            }
-        }
+    if members.item < input.count {
+        let account = accounts.window(members.item * comptime!(MoveAccount::WORDS as u32));
+        let actor = account.get(comptime!(MoveAccount::ACTOR as u32));
+        let mut faults = KernelFaults::none();
+        let available = plus(
+            state.value(Field::Cash, actor),
+            times32(
+                account.get(comptime!(MoveAccount::EARLIER as u32)),
+                MOVING_FARE,
+            ),
+        )
+        .accumulate(&mut faults);
+        let cost = ticks(
+            select(
+                KernelRequest::load(requests.get(actor)).destination(input.relocation.actors)
+                    != NO_ACTOR,
+                MOVING_FARE,
+                0u32,
+            ),
+            0,
+        );
+        faults.insert(KernelFaults::when(
+            lt(available, cost),
+            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+        ));
+        let total = plus(
+            minus(available, cost),
+            times32(
+                account.get(comptime!(MoveAccount::LATER as u32)),
+                MOVING_FARE,
+            ),
+        )
+        .accumulate(&mut faults);
+        state.set(Field::Cash, actor, total);
+        move_actor(&mut state, &actors, &requests, actor, &input.relocation);
+        faults.record(control);
     }
 }

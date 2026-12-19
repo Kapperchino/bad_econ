@@ -6,7 +6,7 @@ use crate::{
 use bad_econ_compute::{
     Device, parallel,
     storage::{flags::CONSTRUCTED_EVENTS_WORD, tiles::Words, words::ceildiv},
-    system::{AsBufferArg, ITEMS, Members, Partitioning, Tiling},
+    system::{AsBufferArg, Members, Tiling},
 };
 use bad_econ_core::{
     system,
@@ -160,12 +160,11 @@ pub fn sort_keys(
                 device,
                 radix_sort_orders,
                 Tiling::whole(
-                    ITEMS,
                     groups * layout.source_workgroup as usize,
                     layout.source_workgroup,
                 )
                 .indirect(dispatches, orders::SORT_DISPATCH),
-                |_| SortInputLaunch {
+                || SortInputLaunch {
                     scratch: scratch.buffer_arg(),
                     control: control.buffer_arg(),
                     parameters: parameters.launch(),
@@ -222,25 +221,21 @@ struct SortDispatchInput {
     histogram_span: u32,
 }
 
-#[system(raw)]
-fn plan_sort_dispatch(input: Config<SortDispatchInput>, space: &Partitioning) {
+#[system(threads)]
+fn plan_sort_dispatch(input: Config<SortDispatchInput>, _members: Members) {
     let mut input = input.value;
-    for group in space {
-        for _unit in &group {
-            let active = input.control[CONSTRUCTED_EVENTS_WORD];
-            let groups = ceildiv(active, comptime!(input.source_workgroup));
-            orders::store_dispatch(
-                &mut input.dispatches,
-                comptime!(orders::SORT_DISPATCH),
-                groups,
-            );
-            orders::store_histogram_dispatches(
-                &mut input.dispatches,
-                input.bins * groups,
-                comptime!(input.histogram_span),
-            );
-        }
-    }
+    let active = input.control[CONSTRUCTED_EVENTS_WORD];
+    let groups = ceildiv(active, comptime!(input.source_workgroup));
+    orders::store_dispatch(
+        &mut input.dispatches,
+        comptime!(orders::SORT_DISPATCH),
+        groups,
+    );
+    orders::store_histogram_dispatches(
+        &mut input.dispatches,
+        input.bins * groups,
+        comptime!(input.histogram_span),
+    );
 }
 
 fn prepare_sort_dispatch(
@@ -250,18 +245,15 @@ fn prepare_sort_dispatch(
     layout: parallel::HistogramLayout,
     histogram_span: u32,
 ) {
-    dispatch::<_, SortDispatchInput>(
-        device,
-        plan_sort_dispatch,
-        Tiling::whole(ITEMS, 1, 1),
-        |_| SortDispatchInputLaunch {
+    dispatch::<_, SortDispatchInput>(device, plan_sort_dispatch, Tiling::whole(1, 1), || {
+        SortDispatchInputLaunch {
             control: control.buffer_arg(),
             dispatches: dispatches.buffer_arg(),
             bins: layout.bins,
             source_workgroup: layout.source_workgroup,
             histogram_span,
-        },
-    );
+        }
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -286,17 +278,13 @@ struct SortInput {
     key_base: u32,
 }
 
-#[system(raw)]
-fn radix_sort_orders(input: Config<SortInput>, space: &Partitioning) {
+#[system(threads)]
+fn radix_sort_orders(input: Config<SortInput>, members: Members) {
     let mut input = input.value;
-    for group in space {
-        for unit in &group {
-            let members = Members::of(space, &unit);
-            if orders::faults_clear(&input.control) {
-                let size = orders::RadixPassSize::new(&input.control, &members);
-                input.sort(members.item, &size, &members);
-            }
-        }
+
+    if orders::faults_clear(&input.control) {
+        let size = orders::RadixPassSize::new(&input.control, &members);
+        input.sort(members.item, &size, &members);
     }
 }
 

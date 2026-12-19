@@ -759,7 +759,7 @@ impl Assignment {
     }
 
     fn note_food_access(&self, host: &EconomyHost<'_>, access: &CubeTensor) {
-        host.dispatch::<_, AccessInput>(note_food_access, Tiling::items(self.jobs), |_| {
+        host.dispatch::<_, AccessInput>(note_food_access, Tiling::items(self.jobs), || {
             AccessInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 access: access.buffer_arg(),
@@ -1178,7 +1178,7 @@ impl Carriage<'_> {
         host.dispatch::<_, CarriageInput>(
             flag_carriage,
             Tiling::items(self.book.trades.capacity),
-            |_| CarriageInputLaunch {
+            || CarriageInputLaunch {
                 buyers: self.buyers.buffer_arg(),
                 first_seller: self.first_seller as u32,
                 trades: self.book.trades.records().buffer_arg(),
@@ -1616,7 +1616,7 @@ impl Unmet {
         host.dispatch::<_, ReportInput>(
             report_unmet,
             Tiling::items((end - first) as usize),
-            |_| ReportInputLaunch {
+            || ReportInputLaunch {
                 shortages: shortages.input(),
                 markets: self.shortages.len() as u32,
                 unmet: self.unmet.words.buffer_arg(),

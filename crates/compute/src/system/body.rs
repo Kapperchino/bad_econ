@@ -1,4 +1,4 @@
-use super::{Arguments, MembersExpand, PartitioningExpand};
+use super::{Arguments, MembersExpand};
 use cubecl::prelude::*;
 use std::{
     any::{Any, type_name},
@@ -10,10 +10,6 @@ use std::{
 pub trait SystemBody: fmt::Debug + Eq + Hash + Send + Sync + 'static {
     fn expand(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand);
 
-    fn expand_whole(&self, _scope: &Scope, _arguments: &Arguments, _space: &PartitioningExpand) {
-        panic!("{self:?} runs one thread at a time");
-    }
-
     fn label(&self) -> &'static str {
         type_name::<Self>()
     }
@@ -21,7 +17,6 @@ pub trait SystemBody: fmt::Debug + Eq + Hash + Send + Sync + 'static {
 
 trait ErasedSystem: fmt::Debug + Send + Sync {
     fn expand(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand);
-    fn expand_whole(&self, scope: &Scope, arguments: &Arguments, space: &PartitioningExpand);
     fn matches(&self, other: &dyn ErasedSystem) -> bool;
     fn digest(&self, state: &mut dyn Hasher);
     fn value(&self) -> &dyn Any;
@@ -32,10 +27,6 @@ trait ErasedSystem: fmt::Debug + Send + Sync {
 impl<S: SystemBody> ErasedSystem for S {
     fn expand(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) {
         SystemBody::expand(self, scope, arguments, members);
-    }
-
-    fn expand_whole(&self, scope: &Scope, arguments: &Arguments, space: &PartitioningExpand) {
-        SystemBody::expand_whole(self, scope, arguments, space);
     }
 
     fn matches(&self, other: &dyn ErasedSystem) -> bool {
@@ -81,15 +72,6 @@ impl SystemHandle {
 
     pub(super) fn expand(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) {
         self.body.expand(scope, arguments, members);
-    }
-
-    pub(super) fn expand_whole(
-        &self,
-        scope: &Scope,
-        arguments: &Arguments,
-        space: &PartitioningExpand,
-    ) {
-        self.body.expand_whole(scope, arguments, space);
     }
 }
 

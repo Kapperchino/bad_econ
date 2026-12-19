@@ -839,7 +839,7 @@ pub(crate) mod tests {
                     &device,
                     quote_check,
                     Tiling::items(count * count),
-                    |_| QuoteCheckInputLaunch {
+                    || QuoteCheckInputLaunch {
                         actors: simulation.world.economy.actors.buffer_arg(),
                         config: simulation.world.economy.config.launch(),
                         mismatches: mismatches.buffer_arg(),

@@ -278,40 +278,33 @@ impl SegmentCells {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::gpu::batch::{self, RecordTiles};
-    use bad_econ_compute::storage::tiles::{Row, RowMut};
+    use bad_econ_compute::gpu::batch::{self, RecordInput};
     use bad_econ_compute::{
         system,
-        system::{Config, Partitioning, RECORD, RECORD_WORD},
+        system::{Config, Members},
     };
 
-    #[system(raw)]
-    fn formula_probe(probe: Config<RecordTiles>, space: &Partitioning) {
+    #[system(threads)]
+    fn formula_probe(probe: Config<RecordInput>, members: Members) {
         let mut probe = probe.value;
-        let records = probe.records.tile(space);
-        let output = probe.output.tile_mut(space);
-        for group in space {
-            for unit in &group {
-                if (unit.origin(RECORD) as u32) < probe.count {
-                    let case = Row::of(&records.at(&unit), RECORD_WORD);
-                    let grid = SpatialGrid {
-                        side: case.number(0usize),
-                        tile: case.number(1usize),
-                    };
-                    let actors = case.number(4usize);
-                    let segments = SpatialSegments::new(grid.cell_count(), actors);
-                    let mut result = RowMut::of(output.at(&unit));
-                    result.set_number(0usize, grid.cell_count());
-                    result.set_number(
-                        1usize,
-                        grid.cell_at(case.number(2usize), case.number(3usize)),
-                    );
-                    result.set_number(2usize, segments.segment(SpatialSegment::Actors));
-                    result.set_number(3usize, segments.segment(SpatialSegment::Firms));
-                    result.set_number(4usize, segments.query_members());
-                    result.set_number(5usize, segments.query_offsets());
-                }
-            }
+        if members.item < probe.count {
+            let case = probe.record(members.item);
+            let grid = SpatialGrid {
+                side: case.number(0usize),
+                tile: case.number(1usize),
+            };
+            let actors = case.number(4usize);
+            let segments = SpatialSegments::new(grid.cell_count(), actors);
+            let mut result = probe.result(members.item);
+            result.set_number(0usize, grid.cell_count());
+            result.set_number(
+                1usize,
+                grid.cell_at(case.number(2usize), case.number(3usize)),
+            );
+            result.set_number(2usize, segments.segment(SpatialSegment::Actors));
+            result.set_number(3usize, segments.segment(SpatialSegment::Firms));
+            result.set_number(4usize, segments.query_members());
+            result.set_number(5usize, segments.query_offsets());
         }
     }
 

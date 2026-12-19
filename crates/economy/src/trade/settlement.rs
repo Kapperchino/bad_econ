@@ -11,7 +11,6 @@ use crate::{
         payroll::settle_payroll_orders,
     },
 };
-use bad_econ_compute::capabilities::Backend;
 use bad_econ_compute::system::Tiling;
 use bad_econ_domain::Market;
 
@@ -79,14 +78,12 @@ impl OrderSettlement {
 
     fn execute_orders(&self, markets: MarketsRef<'_>, batch: MarketBatch) {
         let device = &markets.world.device;
-        let tiling = Tiling::items(self.round.count * device.workgroup() as usize);
-        let shape = match device.capabilities.backend {
-            Backend::Metal => tiling.persistent(device),
-            _ => tiling.indirect(
+        let shape = Tiling::items(self.round.count * device.workgroup() as usize)
+            .indirect(
                 &markets.runtime.market.searches.dispatches,
                 orders::QUEUE_DISPATCH,
-            ),
-        };
+            )
+            .persistent(device);
         let host = markets
             .context()
             .market_buffers()
@@ -96,10 +93,10 @@ impl OrderSettlement {
         match batch {
             MarketBatch::Bargained => self.launch_stage(markets, EconomyStage::GroupExecute),
             MarketBatch::Payroll => {
-                host.dispatch::<_, SettlementInput>(settle_payroll_orders, shape, |_| input())
+                host.dispatch::<_, SettlementInput>(settle_payroll_orders, shape, &input)
             }
             MarketBatch::Labor => {
-                host.dispatch::<_, SettlementInput>(settle_labor_orders, shape, |_| input())
+                host.dispatch::<_, SettlementInput>(settle_labor_orders, shape, input)
             }
         }
     }

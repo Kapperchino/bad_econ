@@ -30,10 +30,10 @@ impl SearchInputLaunch {
     pub fn launch(self, host: &EconomyHost<'_>, tiling: Tiling, stage: SearchStage) {
         match stage {
             SearchStage::Propose => {
-                host.dispatch::<_, SearchInput>(propose_orders, tiling, |_| self)
+                host.dispatch::<_, SearchInput>(propose_orders, tiling, || self)
             }
             SearchStage::Compact => {
-                host.dispatch::<_, SearchInput>(compact_matched_orders, tiling, |_| self)
+                host.dispatch::<_, SearchInput>(compact_matched_orders, tiling, || self)
             }
         }
     }

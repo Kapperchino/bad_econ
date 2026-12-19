@@ -1,6 +1,5 @@
 use super::{
-    Extent, Form, LaneMode, Lanes, Place, PlaceExpand, Spread, StreamBindings, System, SystemSpec,
-    Unit,
+    Extent, Form, LaneMode, Lanes, Place, PlaceExpand, StreamBindings, System, SystemSpec, Unit,
 };
 use crate::{
     filter::ActiveInput,
@@ -9,10 +8,7 @@ use crate::{
 };
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{
-        Arguments, Cast, MembersExpand, PartitioningExpand, SystemBody, SystemHandle,
-        discovery_session,
-    },
+    system::{Arguments, Cast, MembersExpand, SystemBody, SystemHandle, discovery_session},
 };
 use cubecl::{frontend::branch::if_expand, prelude::*};
 use std::{any::TypeId, sync::Arc};
@@ -85,12 +81,12 @@ impl<S: System> Scheduled<S> {
         }
     }
 
-    fn expand_at(&self, scope: &Scope, arguments: &Arguments, spread: Spread<'_>) {
+    fn expand_at(&self, scope: &Scope, arguments: &Arguments, place: PlaceExpand) {
         Unit {
             scope,
             arguments,
             streams: &self.streams,
-            spread,
+            place,
             lane_mode: self.lane_mode,
             spec: &SystemSpec::shared(&self.system),
         }
@@ -102,19 +98,15 @@ impl<S: System> SystemBody for Scheduled<S> {
     fn expand(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) {
         let place = self.place(scope, arguments, members);
         match self.form {
-            Form::Raw | Form::Threads => self.expand_at(scope, arguments, Spread::Thread(place)),
+            Form::Threads => self.expand_at(scope, arguments, place),
             Form::Rows => if_expand(scope, place.present, |scope| {
-                self.expand_at(scope, arguments, Spread::Thread(place))
+                self.expand_at(scope, arguments, place)
             }),
         }
     }
 
     fn label(&self) -> &'static str {
         self.name
-    }
-
-    fn expand_whole(&self, scope: &Scope, arguments: &Arguments, space: &PartitioningExpand) {
-        self.expand_at(scope, arguments, Spread::Whole(space));
     }
 }
 

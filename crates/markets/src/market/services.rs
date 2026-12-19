@@ -272,15 +272,11 @@ pub fn refresh(host: &EconomyHost<'_>) {
         tables: config.tables(),
         cells: cells.buffer_arg(),
     };
-    host.dispatch::<_, QuoteCells>(
-        post_service_quotes,
-        Tiling::whole(ITEMS, firms, width),
-        |_| input(),
-    );
+    host.dispatch::<_, QuoteCells>(post_service_quotes, Tiling::whole(firms, width), &input);
     host.dispatch::<_, QuoteCells>(
         fold_service_quotes,
-        Tiling::whole(ITEMS, width as usize, width),
-        |_| input(),
+        Tiling::whole(width as usize, width),
+        input,
     );
 }
 

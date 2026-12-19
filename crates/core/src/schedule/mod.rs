@@ -82,7 +82,7 @@ impl Context for World {
         match launch.tiling {
             StageTiling::Extent => self.launch_bound(launch.systems, &streams, configs),
             StageTiling::Stated(tiling) => {
-                self.launch_with(launch.systems, &streams, tiling, |_| configs)
+                self.launch_with(launch.systems, &streams, tiling, configs)
             }
         }
         Ok(())

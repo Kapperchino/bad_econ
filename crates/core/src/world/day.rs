@@ -56,7 +56,7 @@ pub(super) enum Direction {
 impl World {
     fn transfer(&self, source: &CubeTensor, target: &CubeTensor, span: ColumnSpan, stride: usize) {
         let words = span.row_words() as usize * stride;
-        dispatch::<_, TransferInput>(&self.device, transfer_words, Tiling::items(words), |_| {
+        dispatch::<_, TransferInput>(&self.device, transfer_words, Tiling::items(words), || {
             TransferInputLaunch {
                 source: source.buffer_arg(),
                 target: target.buffer_arg(),

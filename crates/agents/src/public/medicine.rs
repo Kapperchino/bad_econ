@@ -167,11 +167,11 @@ fn appoint(host: &EconomyHost<'_>) {
         staff: staff.launch(),
     };
     let tiling = || Tiling::items(households);
-    host.dispatch::<_, AppointmentInput>(call_applicants, tiling(), |_| input());
+    host.dispatch::<_, AppointmentInput>(call_applicants, tiling(), &input);
     book.rolls
         .into_iter()
         .for_each(|roll| book.accumulate(device, roll));
-    host.dispatch::<_, AppointmentInput>(appoint_officers, tiling(), |_| input());
+    host.dispatch::<_, AppointmentInput>(appoint_officers, tiling(), input);
 }
 
 fn public_medicine<C: Hosted>(context: &C) -> Gating {

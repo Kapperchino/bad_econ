@@ -188,7 +188,7 @@ pub fn schedule_consolidation<C: Hosted>(schedule: &mut Schedule<C>, scenario: &
             .stage(
                 "consolidate_farms",
                 tiled(consolidate_farms, |_: &C| {
-                    Tiling::whole(ITEMS, 1, CONSOLIDATION_WORKGROUP as u32)
+                    Tiling::whole(1, CONSOLIDATION_WORKGROUP as u32)
                 }),
             )
             .within(Phase::AccountsDecisions, Slot::Main);

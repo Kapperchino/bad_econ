@@ -184,7 +184,7 @@ impl Keying {
             device,
             fill_keys,
             Tiling::items(self.groups.items()),
-            |_| KeyInputLaunch {
+            || KeyInputLaunch {
                 source: self.source(),
                 keys: self.groups.keys.buffer_arg(),
             },

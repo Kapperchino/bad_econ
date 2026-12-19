@@ -131,7 +131,7 @@ pub fn settle_rents(host: &EconomyHost<'_>) {
     host.dispatch::<_, SettleInput>(
         settle_rentals,
         group_per_business(host.device(), config),
-        |_| SettleInputLaunch {
+        || SettleInputLaunch {
             tables: config.tables(),
             rents: rents.buffer_arg(),
         },
@@ -151,11 +151,7 @@ fn per_business(_device: &Device, config: &Configuration) -> Tiling {
 
 fn group_per_business(device: &Device, config: &Configuration) -> Tiling {
     let width = device.workgroup();
-    Tiling::whole(
-        ITEMS,
-        config.rental_businesses as usize * width as usize,
-        width,
-    )
+    Tiling::whole(config.rental_businesses as usize * width as usize, width)
 }
 
 fn businesses<C: Hosted>(
