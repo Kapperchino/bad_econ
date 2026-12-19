@@ -1,5 +1,5 @@
 use super::{
-    BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Stage, StageInput, System,
+    BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Sharing, Stage, StageInput, System,
     SystemHandle,
 };
 use crate::{
@@ -288,7 +288,25 @@ pub(super) struct Linked {
     work: Work,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Footing {
+    OwnBuffers,
+    World,
+}
+
 impl Linked {
+    pub fn footing(&self) -> Footing {
+        let spec = &self.cast.spec;
+        let holds = spec
+            .resources
+            .iter()
+            .any(|resource| resource.source.is_none() && resource.sharing == Sharing::Write);
+        match holds || !spec.writes.is_empty() || !spec.emits.is_empty() {
+            true => Footing::World,
+            false => Footing::OwnBuffers,
+        }
+    }
+
     pub fn new<S: System>(device: &Device, system: S, work: Work) -> Self {
         let cast = Cast::of(&system);
         let lanes = cast.spec.lanes;

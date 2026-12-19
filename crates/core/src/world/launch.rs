@@ -330,13 +330,18 @@ mod tests {
         fault::Fault,
         policy::{Conserved, Daily, Quantity, Reset},
         system,
-        system::{Clock, Group},
+        system::{Clock, Config, Group},
         table,
-        table::{At, Key, KeyCount, Link, Ref},
+        table::{At, Key, KeyCount, Link, Ref, Unique},
         world::WorldBuilder,
     };
     use anyhow::Result;
-    use bad_econ_compute::{storage::words::ticks, testing::device};
+    use bad_econ_compute::{
+        gpu::profiling::Metering,
+        storage::words::ticks,
+        system::{Chain, FrameArg, Instance, Members},
+        testing::device,
+    };
     use cubecl::prelude::*;
 
     const RING: &str = "ring";
@@ -424,6 +429,22 @@ mod tests {
         }
     }
 
+    #[derive(CubeType, CubeLaunch, FrameArg)]
+    pub struct Raise {
+        rate: u32,
+        bonus: u32,
+    }
+
+    #[system(threads)]
+    #[access(writes(Firm::wage))]
+    fn raise_wages(firms: Firms, raise: Config<Raise>, members: Members) {
+        if members.item < firms.count() {
+            let mut row = firms.claim(Unique::<Firm>::held_by(&members));
+            let wage = row.wage();
+            row.set_wage(wage * raise.value.rate + raise.value.bonus);
+        }
+    }
+
     fn world(households: usize, firms: usize) -> Result<World> {
         let mut builder = WorldBuilder::default();
         builder
@@ -469,6 +490,28 @@ mod tests {
         world.launch(&[world.instance(land_deliveries)]);
         let error = world.check().unwrap_err().to_string();
         assert_eq!(error, "day 6 raised TransitUnderflow");
+        Ok(())
+    }
+
+    #[test]
+    fn instances_that_write_the_world_keep_their_order_on_gpu() -> Result<()> {
+        let firms = 70;
+        let mut world = world(1, firms)?;
+        let mut opening = world.empty::<Firm, FirmMirror>();
+        (0..firms).for_each(|firm| opening.set_wage(firm, firm as u32));
+        world.upload::<Firm>(&opening.cells);
+        world.device.meter.start(Metering::Launches);
+        Chain::on(&world).items(raise_wages).launch(
+            [(2, 1), (3, 5), (7, 11)]
+                .map(|(rate, bonus)| Instance::of::<Raise>(firms, RaiseLaunch { rate, bonus })),
+        );
+        let launches = world.device.meter.costs();
+        assert_eq!(launches.values().map(|cost| cost.launches).sum::<u64>(), 3);
+        world.check()?;
+        let raised = world.download::<Firm, FirmMirror>()?;
+        (0..firms).for_each(|firm| {
+            assert_eq!(raised.wage(firm), ((firm as u32 * 2 + 1) * 3 + 5) * 7 + 11);
+        });
         Ok(())
     }
 

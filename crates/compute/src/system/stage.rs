@@ -11,9 +11,10 @@ use super::{
 use crate::Device;
 use cubecl::{
     ir::{
-        AddressSpace,
+        AddressSpace, AddressType,
         dialect::{general::FreeOp, memory::DeclareVariableOp},
         prelude::{OneResultInterface, Op, Value, visit_all_ops_of_type},
+        settings::{ExecutionMode, KernelSettings},
     },
     prelude::*,
     unexpanded,
@@ -34,6 +35,12 @@ pub(super) struct Seating {
     pub fusing: Fusing,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fit {
+    Launched,
+    Crowded,
+}
+
 impl Stage {
     pub fn new(systems: impl IntoIterator<Item = SystemHandle>) -> Self {
         Self {
@@ -49,27 +56,46 @@ impl Stage {
         groups: usize,
         seating: Seating,
         pace: Pace,
-    ) {
+    ) -> Fit {
+        let client = &device.client;
         let width = seating.width;
         let label = self.label();
         let stage = Self {
             seating: Some(seating),
             ..self
         };
-        device.meter.measure(
-            device,
-            || label,
-            groups,
-            || {
-                walk_instances::launch(
-                    &device.client,
-                    group_count(device, groups, width),
-                    CubeDim::new_1d(width),
-                    stage,
-                    pace,
-                )
-            },
+        let mut settings = KernelSettings::new(
+            CubeDim::new_1d(width).into(),
+            ExecutionMode::Checked,
+            AddressType::U32,
         );
+        let mut launcher = KernelLauncher::new(settings.clone());
+        launcher.with_scope(|scope| scope.device_properties(client.properties_shared()));
+        let plan = StageInput::register(stage, &mut launcher);
+        settings.narrow_bindings = launcher.settings.narrow_bindings;
+        match plan.buffers() <= client.properties().hardware.max_bindings as usize {
+            true => {
+                let kernel = walk_instances::WalkInstances::new(
+                    settings,
+                    client.properties_shared(),
+                    client.target_properties_shared(),
+                    plan,
+                    pace,
+                );
+                let count = group_count(device, groups, width);
+                device.meter.measure(
+                    device,
+                    || label,
+                    groups,
+                    || launcher.launch(count, kernel, client),
+                );
+                Fit::Launched
+            }
+            false => {
+                launcher.discard();
+                Fit::Crowded
+            }
+        }
     }
 
     pub fn bind(mut self, argument: BoundArgument) -> Self {
@@ -203,6 +229,17 @@ pub struct StagePlan {
     systems: Vec<SystemHandle>,
 }
 
+impl StagePlan {
+    fn buffers(&self) -> usize {
+        self.seating.iter().len()
+            + self
+                .arguments
+                .iter()
+                .map(CompiledArgument::buffers)
+                .sum::<usize>()
+    }
+}
+
 struct Seat {
     roster: RosterExpand,
     members: MembersExpand,
@@ -284,7 +321,17 @@ impl StageInputExpand {
     }
 
     pub(super) fn __expand_settle_method(&self, scope: &Scope) {
-        self.seat().frame.settle(scope);
+        let frame = &self.seat().frame;
+        assert!(
+            !frame.writes_shared(scope),
+            "instances of {} write a buffer that other instances use",
+            self.systems
+                .iter()
+                .map(SystemHandle::label)
+                .collect::<Vec<_>>()
+                .join(" + ")
+        );
+        frame.settle(scope);
     }
 
     pub(super) fn __expand_release_shared_method(&self, scope: &Scope) {

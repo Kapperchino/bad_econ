@@ -1,19 +1,12 @@
 use super::{
     AsBufferArg, Binding, BoundArgument, ConfigId, FrameArg, FrameContents, ProgramBuilder,
     ProgramHost, Stage, System,
-    argument::{CompiledArgument, FrameShape},
-    program::{Gathering, Linked, Planned, RosterLaunch, Work},
-    stage::Seating,
+    argument::{CompiledArgument, FrameShape, SharedSlots, scratch_settings},
+    program::{Footing, Gathering, Linked, Planned, RosterLaunch, Work},
+    stage::{Fit, Seating},
 };
 use crate::storage::layout::WORD_BYTES;
-use cubecl::{
-    ir::{
-        AddressType,
-        settings::{ExecutionMode, KernelSettings},
-    },
-    prelude::*,
-    server::BufferBinding,
-};
+use cubecl::{prelude::*, server::BufferBinding};
 use std::ops::Range;
 
 struct InstanceArgument {
@@ -62,21 +55,19 @@ struct ProbedArgument {
     config: ConfigId,
     compiled: CompiledArgument,
     contents: FrameContents,
+    shared: SharedSlots,
 }
 
 impl ProbedArgument {
     fn of(instance: InstanceArgument) -> Self {
-        let mut launcher = KernelLauncher::new(KernelSettings::new(
-            CubeDim::new_single().into(),
-            ExecutionMode::Checked,
-            AddressType::U32,
-        ));
+        let mut launcher = KernelLauncher::new(scratch_settings());
         let compiled = instance.argument.register(&mut launcher);
         launcher.discard();
         Self {
             config: instance.config,
             compiled,
             contents: instance.contents,
+            shared: SharedSlots::default(),
         }
     }
 
@@ -90,11 +81,12 @@ impl ProbedArgument {
                 .all(|(own, other)| own.memory.id() == other.memory.id())
     }
 
-    fn shape(&self, start: usize) -> FrameShape {
+    fn shape(&self, start: usize, shared: SharedSlots) -> FrameShape {
         FrameShape {
             start,
             scalars: self.contents.scalars.len(),
             buffers: self.contents.buffers.len(),
+            shared,
         }
     }
 
@@ -202,12 +194,148 @@ impl Probed {
     }
 }
 
+struct Holding {
+    instance: usize,
+    argument: usize,
+    buffer: usize,
+    memory: usize,
+    range: Range<u64>,
+}
+
+impl Holding {
+    fn all(instances: &[Probed]) -> Vec<Self> {
+        let buffers = |argument: usize| {
+            instances
+                .iter()
+                .map(|probed| probed.arguments[argument].contents.buffers.len())
+                .max()
+                .unwrap_or(0)
+        };
+        let slots = (0..instances[0].arguments.len())
+            .flat_map(|argument| (0..buffers(argument)).map(move |buffer| (argument, buffer)));
+        let mut holdings = slots
+            .flat_map(|(argument, buffer)| {
+                instances
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(instance, probed)| {
+                        let binding = probed.arguments[argument].contents.buffers.get(buffer)?;
+                        Some(Self {
+                            instance,
+                            argument,
+                            buffer,
+                            memory: binding.memory.id().value,
+                            range: binding.range(),
+                        })
+                    })
+            })
+            .filter(|holding| !holding.range.is_empty())
+            .collect::<Vec<_>>();
+        holdings.sort_by_key(|holding| (holding.memory, holding.range.start));
+        holdings
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Users {
+    One(usize),
+    Several,
+}
+
+struct Region {
+    memory: usize,
+    end: u64,
+    users: Users,
+    holdings: Range<usize>,
+}
+
+impl Region {
+    fn of(at: usize, holding: &Holding) -> Self {
+        Self {
+            memory: holding.memory,
+            end: holding.range.end,
+            users: Users::One(holding.instance),
+            holdings: at..at + 1,
+        }
+    }
+
+    fn meets(&self, holding: &Holding) -> bool {
+        self.memory == holding.memory && holding.range.start < self.end
+    }
+
+    fn join(&mut self, holding: &Holding) {
+        self.end = self.end.max(holding.range.end);
+        self.holdings.end += 1;
+        self.users = match self.users == Users::One(holding.instance) {
+            true => self.users,
+            false => Users::Several,
+        };
+    }
+
+    fn all(holdings: &[Holding]) -> Vec<Self> {
+        holdings
+            .iter()
+            .enumerate()
+            .fold(Vec::<Self>::new(), |mut regions, (at, holding)| {
+                match regions.last_mut() {
+                    Some(region) if region.meets(holding) => region.join(holding),
+                    _ => regions.push(Self::of(at, holding)),
+                }
+                regions
+            })
+    }
+}
+
 struct Batch {
     instances: Vec<Probed>,
 }
 
 impl Batch {
+    fn alone(instance: Probed) -> Self {
+        Self {
+            instances: vec![instance],
+        }
+    }
+
+    fn gathered(instances: Vec<Probed>) -> Vec<Self> {
+        match instances.len() {
+            0 | 1 => instances.into_iter().map(Self::alone).collect(),
+            _ => Self::merged(instances),
+        }
+    }
+
+    fn merged(mut instances: Vec<Probed>) -> Vec<Self> {
+        let holdings = Holding::all(&instances);
+        Region::all(&holdings)
+            .into_iter()
+            .filter(|region| region.users == Users::Several)
+            .flat_map(|region| &holdings[region.holdings])
+            .for_each(|holding| {
+                instances[holding.instance].arguments[holding.argument]
+                    .shared
+                    .insert(holding.buffer);
+            });
+        instances
+            .into_iter()
+            .fold(Vec::<Self>::new(), |mut batches, probed| {
+                match batches
+                    .iter_mut()
+                    .find(|batch| batch.instances[0].shares(&probed))
+                {
+                    Some(batch) => batch.instances.push(probed),
+                    None => batches.push(Self::alone(probed)),
+                }
+                batches
+            })
+    }
+
     fn framings(&self) -> Vec<Framing> {
+        let shared = |argument: usize| {
+            self.instances
+                .iter()
+                .map(|instance| instance.arguments[argument].shared)
+                .fold(SharedSlots::default(), SharedSlots::joined)
+        };
         let span = |argument: usize, buffer: usize| {
             self.instances
                 .iter()
@@ -220,7 +348,7 @@ impl Batch {
             .iter()
             .enumerate()
             .scan(0, |start, (at, argument)| {
-                let shape = argument.shape(*start);
+                let shape = argument.shape(*start, shared(at));
                 *start = shape.end();
                 Some(Framing {
                     shape,
@@ -242,11 +370,27 @@ impl Batch {
         let builder = ProgramBuilder::counted(device, links, &counts);
         match self.instances.as_slice() {
             [alone] => builder.build().run(host, &alone.bindings()),
-            _ => self.launch_framed(host, builder.planned()),
+            _ => self.launch_framed(host, links, builder.planned()),
         }
     }
 
-    fn launch_framed(&self, host: &impl ProgramHost, planned: Planned) {
+    fn launch_in_turn(&self, host: &impl ProgramHost, links: &[Linked], steps: &[usize]) {
+        let links = steps
+            .iter()
+            .map(|&step| links[step].clone())
+            .collect::<Vec<_>>();
+        self.instances.iter().for_each(|instance| {
+            let counts = steps
+                .iter()
+                .map(|&step| instance.counts[step])
+                .collect::<Vec<_>>();
+            ProgramBuilder::counted(host.device(), &links, &[&counts])
+                .build()
+                .run(host, &instance.bindings());
+        });
+    }
+
+    fn launch_framed(&self, host: &impl ProgramHost, links: &[Linked], planned: Planned) {
         let device = host.device();
         let Planned { launches, table } = planned;
         let framings = self.framings();
@@ -281,13 +425,18 @@ impl Batch {
                 .filter(|(argument, _)| launch.takes(argument.config))
                 .map(|(argument, framing)| argument.framed(framing))
                 .collect::<Vec<_>>();
+            let mut fit = Fit::Launched;
             host.host(&launch.casts, |standing| {
-                framed
+                fit = framed
                     .into_iter()
                     .chain(standing)
                     .fold(Stage::new(launch.systems), Stage::bind)
                     .launch_instances(device, launch.groups, seating, launch.pace);
             });
+            match fit {
+                Fit::Launched => {}
+                Fit::Crowded => self.launch_in_turn(host, links, &launch.links),
+            }
         });
     }
 }
@@ -323,22 +472,24 @@ impl<'a, H: ProgramHost> Chain<'a, H> {
         self.link(system, Work::Crews)
     }
 
+    fn footing(&self) -> Footing {
+        match self
+            .links
+            .iter()
+            .any(|link| link.footing() == Footing::World)
+        {
+            true => Footing::World,
+            false => Footing::OwnBuffers,
+        }
+    }
+
     pub fn launch(&self, instances: impl IntoIterator<Item = Instance>) {
-        instances
-            .into_iter()
-            .map(Probed::of)
-            .fold(Vec::<Batch>::new(), |mut batches, probed| {
-                match batches
-                    .iter_mut()
-                    .find(|batch| batch.instances[0].shares(&probed))
-                {
-                    Some(batch) => batch.instances.push(probed),
-                    None => batches.push(Batch {
-                        instances: vec![probed],
-                    }),
-                }
-                batches
-            })
+        let instances = instances.into_iter().map(Probed::of);
+        let batches = match self.footing() {
+            Footing::World => instances.map(Batch::alone).collect(),
+            Footing::OwnBuffers => Batch::gathered(instances.collect()),
+        };
+        batches
             .iter()
             .for_each(|batch| batch.launch(self.host, &self.links));
     }
@@ -583,6 +734,208 @@ mod tests {
             .values()
             .map(|cost| cost.launches)
             .sum()
+    }
+
+    #[derive(CubeType, CubeLaunch, FrameArg)]
+    struct Row {
+        first: Words,
+        second: Words,
+        third: Words,
+        fourth: Words,
+        fifth: Words,
+        sixth: Words,
+    }
+
+    #[cube]
+    impl Row {
+        fn total(&self, at: u32) -> u32 {
+            self.first.get(at)
+                + self.second.get(at)
+                + self.third.get(at)
+                + self.fourth.get(at)
+                + self.fifth.get(at)
+                + self.sixth.get(at)
+        }
+    }
+
+    #[derive(CubeType, CubeLaunch, FrameArg)]
+    struct CrowdInput {
+        rows: u32,
+        left: Row,
+        middle: Row,
+        right: Row,
+        back: Row,
+        out: Row,
+    }
+
+    #[system(threads)]
+    fn total_crowd(input: Config<CrowdInput>, members: Members) {
+        let mut input = input.value;
+        let row = members.item;
+        if row < input.rows {
+            let total = input.left.total(row)
+                + input.middle.total(row)
+                + input.right.total(row)
+                + input.back.total(row);
+            input.out.first.set(row, total + input.out.sixth.get(row));
+        }
+    }
+
+    const CROWD_ROWS: usize = 5;
+    const CROWD_BUFFERS: usize = 30;
+
+    struct Crowd {
+        buffers: Vec<CubeTensor>,
+    }
+
+    impl Crowd {
+        fn new(device: &Device, seed: u32) -> Self {
+            Self {
+                buffers: (0..CROWD_BUFFERS as u32)
+                    .map(|buffer| device.tensor(&[seed + buffer; CROWD_ROWS]))
+                    .collect(),
+            }
+        }
+
+        fn row(&self, row: usize) -> RowLaunch {
+            let word = |at: usize| self.buffers[6 * row + at].buffer_arg();
+            RowLaunch {
+                first: word(0),
+                second: word(1),
+                third: word(2),
+                fourth: word(3),
+                fifth: word(4),
+                sixth: word(5),
+            }
+        }
+
+        fn instance(&self) -> Instance {
+            Instance::of::<CrowdInput>(
+                CROWD_ROWS,
+                CrowdInputLaunch {
+                    rows: CROWD_ROWS as u32,
+                    left: self.row(0),
+                    middle: self.row(1),
+                    right: self.row(2),
+                    back: self.row(3),
+                    out: self.row(4),
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn instances_run_apart_when_their_buffers_do_not_fit_together_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let crowd = Crowd::new(&device, 7);
+        let links = Chain::on(&device).items(total_crowd).links;
+        let batch = Batch {
+            instances: (0..3).map(|_| Probed::of(crowd.instance())).collect(),
+        };
+        device.meter.start(Metering::Launches);
+        batch.launch(&device, &links);
+        assert_eq!(metered(&device), 3);
+        assert_eq!(
+            device.read(&crowd.buffers[24])?,
+            [24 * 7 + 276 + 7 + 29; CROWD_ROWS]
+        );
+        Ok(())
+    }
+
+    fn add_to(device: &Device, outputs: [&CubeTensor; 2]) {
+        let words = device.tensor(&[1, 2, 3, 4]);
+        Chain::on(device)
+            .items(price_lot)
+            .launch(outputs.map(|output| {
+                Instance::of::<LotInput>(
+                    4,
+                    LotInputLaunch {
+                        prices: words.buffer_arg(),
+                        stock: words.buffer_arg(),
+                        output: output.buffer_arg(),
+                        perks: PerksLaunch {
+                            bonus: 0,
+                            shared: words.buffer_arg(),
+                        },
+                        rows: 4,
+                        rate: 1,
+                        rule: Rule::Add,
+                    },
+                )
+            }));
+    }
+
+    #[derive(CubeType, CubeLaunch, FrameArg)]
+    struct SpareInput {
+        rows: u32,
+        source: Words,
+        spare: ComptimeOption<Words>,
+        #[cube(comptime)]
+        rule: Rule,
+    }
+
+    #[system(threads)]
+    fn fill_spare(input: Config<SpareInput>, members: Members) {
+        let mut input = input.value;
+        let row = members.item;
+        if row < input.rows {
+            let value = input.source.get(row);
+            match comptime!(input.rule) {
+                Rule::Add => input.source.set(row, value + 1),
+                Rule::Multiply => input.spare.as_mut().unwrap().set(row, value),
+            }
+        }
+    }
+
+    #[test]
+    fn instances_may_not_write_an_optional_buffer_they_share_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let spare = device.tensor(&[0; 4]);
+        let sources = [0, 1, 2].map(|seed| device.tensor(&[seed; 4]));
+        let instance = |source: &CubeTensor, spare: Option<&CubeTensor>| {
+            Instance::of::<SpareInput>(
+                4,
+                SpareInputLaunch {
+                    rows: 4,
+                    source: source.buffer_arg(),
+                    rule: spare.map_or(Rule::Add, |_| Rule::Multiply),
+                    spare: spare.map(AsBufferArg::buffer_arg).into(),
+                },
+            )
+        };
+        let spares = [(); 2].map(|()| device.tensor(&[5; 4]));
+        Chain::on(&device).items(fill_spare).launch([
+            instance(&sources[0], None),
+            instance(&sources[1], Some(&spares[0])),
+            instance(&sources[2], Some(&spares[1])),
+        ]);
+        assert_eq!(device.read(&sources[0])?, [1; 4]);
+        assert_eq!(device.read(&spares[0])?, [1; 4]);
+        assert_eq!(device.read(&spares[1])?, [2; 4]);
+        let strip = device.tensor(&[3; 8]);
+        Chain::on(&device).items(fill_spare).launch([
+            instance(&sources[0], None),
+            instance(&word_slice(&strip, 0, 4), Some(&spare)),
+            instance(&word_slice(&strip, 4, 4), Some(&spare)),
+        ]);
+        assert!(device.read(&spare).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn instances_may_read_but_not_write_a_buffer_they_share_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let output = device.tensor(&[0; 8]);
+        let halves = [0, 4].map(|start| word_slice(&output, start, 4));
+        add_to(&device, halves.each_ref());
+        assert_eq!(device.read(&output)?, [7, 10, 13, 16, 7, 10, 13, 16]);
+        add_to(&device, [&halves[0], &halves[0]]);
+        let refused = device.read(&output).expect_err("a shared output");
+        assert!(
+            format!("{refused:?}").contains("write a buffer that other instances use"),
+            "{refused:?}"
+        );
+        Ok(())
     }
 
     #[test]

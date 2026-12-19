@@ -1,12 +1,20 @@
-use crate::storage::tiles::{Words, WordsExpand};
+use crate::{
+    memo::Memo,
+    storage::tiles::{Words, WordsExpand},
+};
 use cubecl::{
     ir::{
-        AddressSpace,
+        AddressSpace, AddressType,
         dialect::{
             general::{BufferLenOp, ReadScalarOp},
             vector::CompositeConstructOp,
         },
-        prelude::{OneResultInterface, Op, Operation, Typed, Value, visit_all_ops_of_type},
+        interfaces::side_effects::{MemoryEffect, MemoryEffectsOp, MemoryLocation, MemoryScope},
+        prelude::{
+            OneResultInterface, Op, Operation, Typed, Value, visit_all_ops_of_type,
+            visit_all_ops_with_interface,
+        },
+        settings::{ExecutionMode, KernelSettings},
         types::PointerType,
     },
     prelude::*,
@@ -35,6 +43,60 @@ impl ArgumentKey {
     }
 }
 
+#[derive(Default)]
+struct QuickHasher(u64);
+
+impl Hasher for QuickHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.chunks(size_of::<u64>()).for_each(|chunk| {
+            let mut word = [0; size_of::<u64>()];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        });
+    }
+
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(u64::from(word));
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub(super) fn scratch_settings() -> KernelSettings {
+    KernelSettings::new(
+        CubeDim::new_single().into(),
+        ExecutionMode::Checked,
+        AddressType::U32,
+    )
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct SharedSlots(u32);
+
+impl SharedSlots {
+    pub fn insert(&mut self, buffer: usize) {
+        self.0 |= 1 << buffer;
+    }
+
+    pub fn joined(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn holds(self, buffer: usize) -> bool {
+        self.0 >> buffer & 1 == 1
+    }
+}
+
 struct Redirected {
     read: Value,
     word: Value,
@@ -44,6 +106,7 @@ pub(super) struct Frame {
     table: WordsExpand,
     row: NativeExpand<u32>,
     redirected: RefCell<Vec<Redirected>>,
+    shared: RefCell<HashSet<usize>>,
 }
 
 #[cube]
@@ -68,7 +131,21 @@ impl Frame {
             row: frame_row::expand(scope, first, part, stride),
             table,
             redirected: RefCell::default(),
+            shared: RefCell::default(),
         }
+    }
+
+    pub fn writes_shared(&self, scope: &Scope) -> bool {
+        let shared = self.shared.borrow();
+        written(scope).into_iter().any(|location| match location {
+            MemoryLocation::Pointer(pointer, _) => {
+                buffer_position(scope, pointer).is_some_and(|at| shared.contains(&at))
+            }
+            MemoryLocation::Scope(scopes) => {
+                scopes.contains(MemoryScope::Global) && !shared.is_empty()
+            }
+            MemoryLocation::All => !shared.is_empty(),
+        })
     }
 
     pub fn settle(&self, scope: &Scope) {
@@ -117,6 +194,7 @@ trait ErasedArgument: fmt::Debug + Send + Sync {
     fn matches(&self, other: &dyn ErasedArgument) -> bool;
     fn digest(&self, state: &mut dyn Hasher);
     fn value(&self) -> &dyn Any;
+    fn buffers(&self) -> usize;
 }
 
 struct Registered<P: LaunchArg> {
@@ -148,6 +226,18 @@ impl<P: LaunchArg> ErasedArgument for Registered<P> {
     fn value(&self) -> &dyn Any {
         &self.argument
     }
+
+    fn buffers(&self) -> usize {
+        static COUNTS: Memo<u64, usize> = Memo::new();
+        let mut state = QuickHasher::default();
+        type_name::<P>().hash(&mut state);
+        self.argument.hash(&mut state);
+        *COUNTS.get(state.finish(), || {
+            let mut builder = KernelBuilder::new(scratch_settings());
+            P::expand(&self.argument, &mut builder);
+            operations::<BufferLenOp>(&builder.scope).len()
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,6 +245,7 @@ pub(super) struct FrameShape {
     pub start: usize,
     pub scalars: usize,
     pub buffers: usize,
+    pub shared: SharedSlots,
 }
 
 impl FrameShape {
@@ -211,6 +302,23 @@ impl Reads {
     }
 }
 
+fn written(scope: &Scope) -> Vec<MemoryLocation> {
+    let mut effects = Vec::new();
+    visit_all_ops_with_interface::<dyn MemoryEffectsOp, Vec<MemoryEffect>>(
+        scope.ctx(),
+        &mut effects,
+        scope.state().entry_func.get_operation(),
+        |ctx, effects, operation| effects.extend(operation.memory_effects(ctx)),
+    );
+    effects
+        .into_iter()
+        .filter_map(|effect| match effect {
+            MemoryEffect::Write(location) => Some(location),
+            _ => None,
+        })
+        .collect()
+}
+
 fn buffer_position(scope: &Scope, value: Value) -> Option<usize> {
     match value
         .get_type(scope.ctx())
@@ -253,6 +361,11 @@ impl Framed {
         });
         lengths.sort_by_key(|length| length.buffer_idx(ctx).0);
         let first = lengths.first().map_or(0, |length| length.buffer_idx(ctx).0);
+        frame.shared.borrow_mut().extend(
+            (0..self.shape.buffers)
+                .filter(|&buffer| self.shape.shared.holds(buffer))
+                .map(|buffer| first + buffer),
+        );
         lengths
             .iter()
             .zip(&row.windows)
@@ -299,6 +412,10 @@ impl ErasedArgument for Framed {
     fn value(&self) -> &dyn Any {
         self
     }
+
+    fn buffers(&self) -> usize {
+        self.shape.buffers
+    }
 }
 
 type Register = dyn FnOnce(&mut KernelLauncher) -> Arc<dyn ErasedArgument> + Send + Sync;
@@ -342,6 +459,10 @@ pub(super) struct CompiledArgument {
 }
 
 impl CompiledArgument {
+    pub fn buffers(&self) -> usize {
+        self.argument.buffers()
+    }
+
     pub fn bound(
         &self,
         register: impl FnOnce(&mut KernelLauncher) + Send + Sync + 'static,
