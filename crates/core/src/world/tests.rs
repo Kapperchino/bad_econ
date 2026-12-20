@@ -8,12 +8,13 @@ use crate::{
     pipeline::{Allocating, KeyWidth, Pipeline},
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
     record, relation,
-    schedule::{Cadence, ConflictRule, HostStage, Schedule, StageAccess, tiled},
+    schedule::{Cadence, ConflictRule, HostStage, Schedule, Series, StageAccess, tiled},
     stream::{Emit, FieldSpan, Granted, Records},
     system,
     system::{Clock, Config, Constant, Draw, Purpose, Res, ResMut, Resource, System, Transient},
     table,
     table::{ColumnMarker, Link, Ref, TableName, Unique},
+    tally::{Columns, Enter, Fill, Post, Roll as Rolled, Shares, Sheet, Sums, Tally},
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -1561,4 +1562,93 @@ fn only_a_mutable_raw_view_writes_on_gpu() -> Result<()> {
         .is_err()
     );
     Ok(())
+}
+
+struct Visits;
+struct Queue;
+struct Register;
+
+impl Tally for Visits {
+    type By = Firm;
+}
+
+impl Rolled for Queue {}
+
+impl Sheet for Register {
+    const COLUMNS: usize = 2;
+}
+
+#[system(over = Household)]
+fn call_in(
+    id: RowId,
+    mut visits: Post<Visits>,
+    mut queue: Enter<Queue>,
+    mut register: Fill<Register>,
+) {
+    if !id.row.is_multiple_of(3) {
+        visits.post(id.row % comptime!(FIRMS as u32), id.row, 1u32);
+    }
+    queue.enter(ticks(id.row + 1, 0));
+    register.fill(1u32, ticks(id.row, 0));
+}
+
+#[system(over = Firm)]
+#[access(writes(price, output))]
+fn count_visits(id: RowId, mut row: FirmRow, visits: Sums<Visits>, register: Columns<Register>) {
+    row.set_price(visits.first(id.row) + register.total(0u32).extract(0usize));
+    row.set_output(visits.second(id.row) + register.total(1u32).extract(0usize));
+}
+
+#[system(over = Household)]
+#[access(writes(staff))]
+fn serve_queue(id: RowId, mut row: HouseholdRow, queue: Shares<Queue>) {
+    row.set_staff(queue.share(id.row, ticks(7777, 0)).extract(0usize));
+}
+
+#[test]
+fn a_series_hands_totals_from_one_system_to_the_next_on_gpu() -> Result<()> {
+    let mut world = scheduled(|world| {
+        world.schedule().stage(
+            "visit",
+            Series::of(call_in).then(count_visits).then(serve_queue),
+        );
+    })?;
+    world.open()?;
+    (0..2).try_for_each(|_| world.advance().map(|_| ()))?;
+    let firms = world.download::<Firm, FirmMirror>()?;
+    let visitors =
+        |firm: usize| (0..HOUSEHOLDS).filter(move |row| row % 3 != 0 && row % FIRMS == firm);
+    let registered = (0..HOUSEHOLDS).sum::<usize>();
+    (0..FIRMS).for_each(|firm| {
+        assert_eq!(firms.price(firm) as usize, visitors(firm).sum::<usize>());
+        assert_eq!(
+            firms.output(firm) as usize,
+            visitors(firm).count() + registered
+        );
+    });
+    let households = world.download::<Household, HouseholdMirror>()?;
+    let total = HOUSEHOLDS * (HOUSEHOLDS + 1) / 2;
+    let through = |rows: usize| rows * (rows + 1) / 2 * 7777 / total;
+    (0..HOUSEHOLDS).for_each(|row| {
+        assert_eq!(
+            households.staff(row) as usize,
+            through(row + 1) - through(row),
+            "row {row}"
+        );
+    });
+    Ok(())
+}
+
+#[test]
+fn a_series_refuses_totals_that_nothing_posted_first() {
+    let late = refusal(scheduled(|world| {
+        world
+            .schedule()
+            .stage("visit", Series::of(count_visits).then(call_in));
+    }));
+    assert!(
+        late.starts_with("count_visits reads the tally")
+            && late.ends_with("which no earlier pass of visit posts"),
+        "{late}"
+    );
 }

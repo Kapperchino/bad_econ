@@ -3,7 +3,7 @@ use bad_econ_core::{
     Ticks,
     policy::{Conserved, Daily, Quantity, Reset},
     table,
-    table::{ColumnId, ColumnMarker, Extents, Key, KeyCount, Table},
+    table::{ColumnId, ColumnMarker, Extents, Key, KeyCount, Table, TableName},
 };
 use bad_econ_domain::{
     BASE_FIELDS, Field, Good, GoodAccount, LayoutColumn, RetailAccount, RetailHistory, StateLayout,
@@ -46,6 +46,18 @@ impl Key for RailBlock {
 
 impl Key for Brokerage {
     const COUNT: KeyCount = KeyCount::Named(BROKERAGES);
+}
+
+pub struct OpeningHousehold;
+
+impl TableName for OpeningHousehold {
+    const NAME: &'static str = "OpeningHousehold";
+}
+
+pub struct LaterActor;
+
+impl TableName for LaterActor {
+    const NAME: &'static str = "LaterActor";
 }
 
 #[table]

@@ -107,6 +107,41 @@ pub struct Touch {
     pub reach: Reach,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Gathering {
+    ByKey(&'static str),
+    Running,
+    Columns(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TallyId {
+    pub name: &'static str,
+    pub gathering: Gathering,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TallyUse {
+    Posts(TallyId),
+    Reads(TallyId),
+}
+
+impl TallyUse {
+    pub fn posted(self) -> Option<TallyId> {
+        match self {
+            Self::Posts(id) => Some(id),
+            Self::Reads(_) => None,
+        }
+    }
+
+    pub fn read(self) -> Option<TallyId> {
+        match self {
+            Self::Posts(_) => None,
+            Self::Reads(id) => Some(id),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FilterTouch {
     pub name: &'static str,

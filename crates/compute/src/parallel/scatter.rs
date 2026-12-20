@@ -92,6 +92,7 @@ pub struct ScatterSize {
     pub keys: usize,
 }
 
+#[derive(Clone)]
 pub struct ScatterGroups {
     pub buffer: CubeTensor,
     items: usize,

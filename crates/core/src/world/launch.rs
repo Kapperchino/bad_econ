@@ -3,6 +3,7 @@ use crate::{
     fault::{Faults, FaultsLaunch},
     filter::ActiveSet,
     index::IndexStore,
+    schedule::{StageLaunch, StageTiling},
     stream::{Counts, StreamStore, Words},
     system::{
         ClockInput, ClockInputLaunch, ConfigId, Extent, FilterTouch, LaneMode, Lanes,
@@ -242,6 +243,25 @@ impl World {
 
     pub fn launch_over(&self, instances: &[SystemInstance], streams: &StreamSet) {
         self.launch_bound(instances, streams, self.own_configs(instances));
+    }
+
+    pub fn launch_stage(&self, launch: StageLaunch<'_>) {
+        let StageLaunch {
+            systems,
+            configs,
+            tiling,
+            totals,
+        } = launch;
+        let streams = StreamSet::none(self);
+        totals.passing(self, systems, |passed| {
+            let configs = configs.into_iter().chain(passed).collect();
+            match tiling {
+                StageTiling::Extent => self.launch_bound(systems, &streams, configs),
+                StageTiling::Stated(tiling) => {
+                    self.launch_with(systems, &streams, tiling, configs);
+                }
+            }
+        });
     }
 
     pub fn launch_bound(

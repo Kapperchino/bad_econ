@@ -11,6 +11,7 @@ pub mod schedule;
 pub mod stream;
 pub mod system;
 pub mod table;
+pub mod tally;
 pub mod world;
 
 pub use bad_econ_compute::storage::words::Ticks;

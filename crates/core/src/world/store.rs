@@ -45,6 +45,13 @@ pub struct TableShape {
 }
 
 impl TableShape {
+    pub fn rows<T: TableName>() -> Self {
+        Self {
+            schema: Arc::new(TableSchema::rows::<T>()),
+            layout: TableLayout::new([]),
+        }
+    }
+
     pub fn of<T: Table>(extents: &Extents) -> Self {
         let schema = Arc::new(T::schema());
         Self {

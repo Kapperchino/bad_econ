@@ -1,14 +1,22 @@
 use crate::{
     rules::{Chance, LaborRules, MILLION},
-    workers::density,
+    workers::{Mood, Toll, UnionRoll, density},
 };
-use bad_econ_compute::parallel::scatter::ScatterSlots;
-use bad_econ_core::{system, system::Config};
+use bad_econ_core::{
+    system,
+    system::{Config, ResMut, Resource, RowId, Transient},
+    tally::{Post, Sums, Tally},
+};
 use bad_econ_domain::{
     codes::word_codes,
     labor::{Dispute, EmployerTactic},
 };
-use bad_econ_world::{firms::shift_minutes, host::Books, *};
+use bad_econ_world::{
+    firms::shift_minutes,
+    host::Books,
+    tables::{LaterActor, OpeningHousehold},
+    *,
+};
 use burn_wgpu::CubeTensor;
 
 const COOLING_DAYS: u32 = 30;
@@ -48,9 +56,13 @@ impl Verdicts {
     pub const WORDS: usize = 1 + TICK_WORDS;
 }
 
-impl VerdictsLaunch {
-    pub fn over(words: &CubeTensor) -> Self {
-        Self::new(words.buffer_arg())
+impl Resource for Verdicts {
+    const NAME: &'static str = "verdicts";
+}
+
+impl Transient for Verdicts {
+    fn bind(buffer: &CubeTensor) -> VerdictsLaunch {
+        VerdictsLaunch::new(buffer.buffer_arg())
     }
 }
 
@@ -84,16 +96,16 @@ struct Local {
 
 #[cube]
 impl Local {
-    fn tallied(input: &DisputeInput, firm: u32, row: u32) -> Self {
-        let workforce = input.roll.get(2 * row);
-        let members = input.roll.get(2 * row + 1);
+    fn tallied(roll: &Sums<UnionRoll>, mood: &Sums<Mood>, firm: u32, row: u32) -> Self {
+        let workforce = roll.first(row);
+        let members = roll.second(row);
         Local {
             firm,
             workforce,
             members,
             density: density(members, workforce),
-            grievance: input.mood.get(2 * row) / max(members, 1),
-            endurance: input.mood.get(2 * row + 1) / max(members, 1),
+            grievance: mood.first(row) / max(members, 1),
+            endurance: mood.second(row) / max(members, 1),
         }
     }
 
@@ -272,178 +284,168 @@ impl Terms {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(crate) struct DisputeInput {
-    pub rules: LaborRules,
-    pub roll: Words,
-    pub mood: Words,
+#[system(over = LaterActor)]
+pub(crate) fn settle_disputes(
+    id: RowId,
+    mut books: Books,
+    rules: Config<LaborRules>,
+    roll: Sums<UnionRoll>,
+    mood: Sums<Mood>,
+) {
+    let config = &books.config;
+    let firm = books.later(id.row);
+    let mut ledger = Ledger::new(&books.words, config);
+    let rules = rules.value;
+    let local = Local::tallied(&roll, &mood, firm, id.row);
+    let owner = Owner::of(config, &rules, books.actors.owner(firm));
+    let stakes = Stakes::weigh(&ledger, &rules, &local, &owner);
+    ledger.set_number(Field::Workforce, firm, local.workforce);
+    ledger.set_number(Field::UnionMembers, firm, local.members);
+    match local.development(&ledger, &rules, &stakes).bits() {
+        Development::WALKOUT => Terms {
+            dispute: Code::<Dispute>::of(Dispute::Strike),
+            days: 0,
+            wage: stakes.ask,
+        }
+        .sign(&mut ledger, firm),
+        Development::SETTLEMENT => Terms {
+            dispute: Code::<Dispute>::of(Dispute::Agreement),
+            days: rules.agreement_days,
+            wage: stakes.ask,
+        }
+        .sign(&mut ledger, firm),
+        Development::COLLAPSE => Terms {
+            dispute: Code::<Dispute>::of(Dispute::Defeat),
+            days: comptime!(COOLING_DAYS),
+            wage: 0,
+        }
+        .sign(&mut ledger, firm),
+        Development::EXPIRY => Terms {
+            dispute: Code::<Dispute>::of(Dispute::Peace),
+            days: 0,
+            wage: 0,
+        }
+        .sign(&mut ledger, firm),
+        _ => {
+            let days = ledger.number(Field::DisputeDays, firm);
+            let struck = Workplace::at(&ledger, firm).struck();
+            ledger.set_number(
+                Field::DisputeDays,
+                firm,
+                select(struck, days + 1, max(days, 1) - 1),
+            );
+        }
+    }
+    let tactic = local.tactic(&ledger, &rules, &stakes, &owner);
+    ledger.set_code(firm, tactic);
 }
 
-#[system(threads)]
-pub(crate) fn settle_disputes(mut books: Books, input: Config<DisputeInput>, members: Members) {
+pub(crate) struct Hangings;
+
+impl Tally for Hangings {
+    type By = OpeningHousehold;
+}
+
+#[system(over = LaterActor)]
+pub(crate) fn hold_inquests(
+    id: RowId,
+    mut books: Books,
+    rules: Config<LaborRules>,
+    toll: Sums<Toll>,
+    mut verdicts: ResMut<Verdicts>,
+    mut hangings: Post<Hangings>,
+) {
     let config = &books.config;
-    let firm = config.first_firm + members.item;
-    if firm < config.actors {
-        let mut ledger = Ledger::new(&books.words, config);
-        let rules = input.value.rules;
-        let local = Local::tallied(&input.value, firm, members.item);
-        let owner = Owner::of(config, &rules, books.actors.owner(firm));
-        let stakes = Stakes::weigh(&ledger, &rules, &local, &owner);
-        ledger.set_number(Field::Workforce, firm, local.workforce);
-        ledger.set_number(Field::UnionMembers, firm, local.members);
-        match local.development(&ledger, &rules, &stakes).bits() {
-            Development::WALKOUT => Terms {
-                dispute: Code::<Dispute>::of(Dispute::Strike),
-                days: 0,
-                wage: stakes.ask,
-            }
-            .sign(&mut ledger, firm),
-            Development::SETTLEMENT => Terms {
+    let row = id.row;
+    let firm = books.later(row);
+    let mut ledger = Ledger::new(&books.words, config);
+    let rules = rules.value;
+    let victims = toll.first(row);
+    let moved = ticks(toll.second(row), 0);
+    let workplace = Workplace::at(&ledger, firm);
+    let held = ledger.value(Field::StrikeFund, firm);
+    let fund = select(
+        workplace.struck(),
+        minus(held, moved),
+        plus(held, moved).value,
+    );
+    let union = ledger.number(Field::UnionMembers, firm);
+    let seized = select(union == 0, fund, zero());
+    let cash = plus(ledger.value(Field::Cash, firm), seized).value;
+    ledger.set(Field::StrikeFund, firm, minus(fund, seized));
+    let notoriety = ledger.number(Field::Notoriety, firm);
+    let intimidation = ledger.number(Field::Intimidation, firm);
+    let exposure = rules.exposure(
+        config,
+        density(union, ledger.number(Field::Workforce, firm)),
+        notoriety,
+    );
+    let solved = rules.happens(
+        config,
+        firm,
+        exposure * (MILLION / POLICY_SCALE),
+        Chance::Inquest,
+    );
+    let verdict = Code::<Verdict>::select(
+        victims == 0,
+        Code::<Verdict>::of(Verdict::Nobody),
+        Code::<Verdict>::select(
+            solved,
+            Code::<Verdict>::of(Verdict::Hanged),
+            Code::<Verdict>::of(Verdict::Unsolved),
+        ),
+    );
+    let mut compensation = zero();
+    match verdict.bits() {
+        Verdict::HANGED => {
+            let pay = ledger.number(Field::Wage, firm) * shift_minutes(&ledger, firm);
+            compensation = minimum(
+                times32(pay, rules.compensation_days),
+                divide(cash, max(victims, 1)),
+            );
+            let terms = Terms {
                 dispute: Code::<Dispute>::of(Dispute::Agreement),
                 days: rules.agreement_days,
-                wage: stakes.ask,
-            }
-            .sign(&mut ledger, firm),
-            Development::COLLAPSE => Terms {
-                dispute: Code::<Dispute>::of(Dispute::Defeat),
-                days: comptime!(COOLING_DAYS),
-                wage: 0,
-            }
-            .sign(&mut ledger, firm),
-            Development::EXPIRY => Terms {
-                dispute: Code::<Dispute>::of(Dispute::Peace),
-                days: 0,
-                wage: 0,
-            }
-            .sign(&mut ledger, firm),
-            _ => {
-                let days = ledger.number(Field::DisputeDays, firm);
-                let struck = Workplace::at(&ledger, firm).struck();
-                ledger.set_number(
-                    Field::DisputeDays,
-                    firm,
-                    select(struck, days + 1, max(days, 1) - 1),
-                );
-            }
+                wage: demanded_wage(&ledger, &rules, firm),
+            };
+            terms.sign(&mut ledger, firm);
+            ledger.set_code(firm, Code::<EmployerTactic>::of(EmployerTactic::Tolerate));
+            ledger.set_number(Field::Intimidation, firm, 0);
+            ledger.set_number(Field::Notoriety, firm, POLICY_SCALE);
         }
-        let tactic = local.tactic(&ledger, &rules, &stakes, &owner);
-        ledger.set_code(firm, tactic);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(crate) struct InquestInput {
-    pub rules: LaborRules,
-    pub toll: Words,
-    pub verdicts: Verdicts,
-    pub hangings: Words,
-    pub firms: u32,
-}
-
-#[system(threads)]
-pub(crate) fn hold_inquests(mut books: Books, mut input: Config<InquestInput>, members: Members) {
-    let config = &books.config;
-    let row = members.item;
-    let firm = config.first_firm + row;
-    if firm < config.actors {
-        let mut ledger = Ledger::new(&books.words, config);
-        let rules = input.value.rules;
-        let victims = input.value.toll.get(2 * row);
-        let moved = ticks(input.value.toll.get(2 * row + 1), 0);
-        let workplace = Workplace::at(&ledger, firm);
-        let held = ledger.value(Field::StrikeFund, firm);
-        let fund = select(
-            workplace.struck(),
-            minus(held, moved),
-            plus(held, moved).value,
-        );
-        let union = ledger.number(Field::UnionMembers, firm);
-        let seized = select(union == 0, fund, zero());
-        let cash = plus(ledger.value(Field::Cash, firm), seized).value;
-        ledger.set(Field::StrikeFund, firm, minus(fund, seized));
-        let notoriety = ledger.number(Field::Notoriety, firm);
-        let intimidation = ledger.number(Field::Intimidation, firm);
-        let exposure = rules.exposure(
-            config,
-            density(union, ledger.number(Field::Workforce, firm)),
-            notoriety,
-        );
-        let solved = rules.happens(
-            config,
-            firm,
-            exposure * (MILLION / POLICY_SCALE),
-            Chance::Inquest,
-        );
-        let verdict = Code::<Verdict>::select(
-            victims == 0,
-            Code::<Verdict>::of(Verdict::Nobody),
-            Code::<Verdict>::select(
-                solved,
-                Code::<Verdict>::of(Verdict::Hanged),
-                Code::<Verdict>::of(Verdict::Unsolved),
-            ),
-        );
-        let mut compensation = zero();
-        match verdict.bits() {
-            Verdict::HANGED => {
-                let pay = ledger.number(Field::Wage, firm) * shift_minutes(&ledger, firm);
-                compensation = minimum(
-                    times32(pay, rules.compensation_days),
-                    divide(cash, max(victims, 1)),
-                );
-                let terms = Terms {
-                    dispute: Code::<Dispute>::of(Dispute::Agreement),
-                    days: rules.agreement_days,
-                    wage: demanded_wage(&ledger, &rules, firm),
-                };
-                terms.sign(&mut ledger, firm);
-                ledger.set_code(firm, Code::<EmployerTactic>::of(EmployerTactic::Tolerate));
-                ledger.set_number(Field::Intimidation, firm, 0);
-                ledger.set_number(Field::Notoriety, firm, POLICY_SCALE);
-            }
-            Verdict::UNSOLVED => {
-                ledger.set_number(
-                    Field::Intimidation,
-                    firm,
-                    min(intimidation + TERROR, POLICY_SCALE),
-                );
-                ledger.set_number(Field::Notoriety, firm, min(notoriety + RUMOR, POLICY_SCALE));
-            }
-            _ => {
-                let pressure = select(
-                    workplace.tactic.is(EmployerTactic::Tolerate),
-                    0,
-                    comptime!(PRESSURE),
-                );
-                ledger.set_number(
-                    Field::Intimidation,
-                    firm,
-                    (intimidation * (PRESSURE_MEMORY - 1) + pressure) / PRESSURE_MEMORY,
-                );
-                ledger.set_number(
-                    Field::Notoriety,
-                    firm,
-                    max(notoriety, RUMOR_FADES) - RUMOR_FADES,
-                );
-            }
-        }
-        ledger.set(
-            Field::Cash,
-            firm,
-            minus(cash, times(compensation, victims).value),
-        );
-        input.value.verdicts.pronounce(row, verdict, compensation);
-        let slots = ScatterSlots::new(input.value.firms);
-        if verdict.is(Verdict::Hanged) {
-            slots.store(
-                &mut input.value.hangings,
-                row,
-                books.actors.owner(firm),
-                1u32,
-                0u32,
+        Verdict::UNSOLVED => {
+            ledger.set_number(
+                Field::Intimidation,
+                firm,
+                min(intimidation + TERROR, POLICY_SCALE),
             );
-        } else {
-            slots.clear(&mut input.value.hangings, row);
+            ledger.set_number(Field::Notoriety, firm, min(notoriety + RUMOR, POLICY_SCALE));
         }
+        _ => {
+            let pressure = select(
+                workplace.tactic.is(EmployerTactic::Tolerate),
+                0,
+                comptime!(PRESSURE),
+            );
+            ledger.set_number(
+                Field::Intimidation,
+                firm,
+                (intimidation * (PRESSURE_MEMORY - 1) + pressure) / PRESSURE_MEMORY,
+            );
+            ledger.set_number(
+                Field::Notoriety,
+                firm,
+                max(notoriety, RUMOR_FADES) - RUMOR_FADES,
+            );
+        }
+    }
+    ledger.set(
+        Field::Cash,
+        firm,
+        minus(cash, times(compensation, victims).value),
+    );
+    verdicts.value.pronounce(row, verdict, compensation);
+    if verdict.is(Verdict::Hanged) {
+        hangings.post(books.actors.owner(firm), 1u32, 0u32);
     }
 }

@@ -101,6 +101,15 @@ pub struct TableSchema {
 }
 
 impl TableSchema {
+    pub fn rows<T: TableName>() -> Self {
+        Self {
+            name: T::NAME,
+            spare_percent: 0,
+            relation: None,
+            columns: Vec::new(),
+        }
+    }
+
     pub fn touches(&self) -> Vec<Touch> {
         self.columns
             .iter()

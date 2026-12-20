@@ -9,14 +9,15 @@ use bad_econ_core::{
     operator::{Fare, Ladder, PriceOrder, Sharing, Supply, TradeBook, TradeRows, Want},
     stream::{RecordLoad, StreamStore},
     system,
-    system::{Clock, Config},
+    system::{Clock, Config, RowId},
+    tally::{Post, Tally},
 };
 use bad_econ_domain::{codes::word_codes, landlords::COMMUTE_LIMIT_MINUTES};
 use bad_econ_world::{
     configuration::Configuration,
     host::{Books, Control, EconomyHost},
+    tables::{Actor, LaterActor},
 };
-use burn_wgpu::CubeTensor;
 
 const TURN_BITS: u32 = 16;
 const HIGHEST_RENT: u32 = u32::MAX / 2;
@@ -37,21 +38,6 @@ pub fn let_homes(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
         0 => Ok(()),
         _ => Lettings::new(host).run(host, seed),
     }
-}
-
-pub fn collect_rents(host: &EconomyHost<'_>) -> CubeTensor {
-    let device = host.device();
-    let config = host.config();
-    let actors = config.actors as usize;
-    let rents = ScatterGroups::new(device, actors, landlord_keys(config));
-    host.dispatch(
-        gather_rents,
-        Tiling::items(actors),
-        RentInputLaunch {
-            rents: rents.buffer.buffer_arg(),
-        },
-    );
-    rents.sums(device)
 }
 
 fn landlord_keys(config: &Configuration) -> usize {
@@ -577,38 +563,30 @@ fn close_lettings(
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct RentInput {
-    rents: Words,
+pub(super) struct Rents;
+
+impl Tally for Rents {
+    type By = LaterActor;
 }
 
-#[system(threads)]
-fn gather_rents(mut books: Books, mut input: Config<RentInput>, members: Members) {
-    let row = members.item;
+#[system(over = Actor)]
+pub(super) fn gather_rents(id: RowId, mut books: Books, mut rents: Post<Rents>) {
+    let row = id.row;
     let config = &books.config;
-    if row < config.actors {
-        let economy = EconomyView::of(&books);
-        let occupants = rental_units(&economy, row);
-        let mut ledger = Ledger::new(&books.words, config);
-        let landlord = ledger.number(Field::Landlord, row);
-        let household = economy.actors.kind(row).is_household();
-        let tenant = household && landlord > 0;
-        if household {
-            let housed = ledger.number(Field::HousingAvailable, row);
-            ledger.set_number(Field::HousingAvailable, row, min(housed, occupants));
-        }
-        let slots = ScatterSlots::new(config.actors);
-        if tenant {
-            slots.store(
-                &mut input.value.rents,
-                row,
+    let economy = EconomyView::of(&books);
+    let occupants = rental_units(&economy, row);
+    let mut ledger = Ledger::new(&books.words, config);
+    let landlord = ledger.number(Field::Landlord, row);
+    if economy.actors.kind(row).is_household() {
+        let housed = ledger.number(Field::HousingAvailable, row);
+        ledger.set_number(Field::HousingAvailable, row, min(housed, occupants));
+        if landlord > 0 {
+            rents.post(
                 landlord_key(config, landlord - 1),
                 ledger.number(Field::RentPending, row),
                 0u32,
             );
             ledger.set_number(Field::RentPending, row, 0);
-        } else {
-            slots.clear(&mut input.value.rents, row);
         }
     }
 }

@@ -1,18 +1,19 @@
-use super::lettings;
+use super::lettings::{self, Rents, gather_rents};
 use crate::*;
 use bad_econ_compute::{
     Device,
     storage::rows::{RecordView, word_layout},
 };
 use bad_econ_core::{
-    schedule::{Gating, HostStage, Schedule, tiled},
+    schedule::{Gating, HostStage, Schedule, Series, tiled},
     system,
-    system::Config,
+    system::Res,
+    tally::Sums,
 };
 use bad_econ_domain::property::{CONSTRUCTION_WORK_PER_PLOT, REPAIR_CYCLE_DAYS};
 use bad_econ_world::{
     configuration::Configuration,
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     service::ServiceBook,
     subsystem::{Hosted, Placed, Slot},
 };
@@ -54,37 +55,20 @@ fn register_premises(mut books: Books, members: Members) {
 fn settle_rentals(
     mut books: Books,
     mut control: Control,
-    input: Config<SettleInput>,
+    tables: Res<MarketTables>,
+    rents: Sums<Rents>,
     members: Members,
 ) {
     if members.group < books.config.rental_businesses {
         let mut economy = EconomyView::of(&books);
         RentalGroup::new(&books.config, members.group).settle(
-            &input.value,
+            tables.get(),
+            &rents,
             &mut control.words,
             &mut economy,
             &members,
         );
     }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct SettleInput {
-    tables: MarketTables,
-    rents: Words,
-}
-
-pub fn settle_rents(host: &EconomyHost<'_>) {
-    let rents = lettings::collect_rents(host);
-    let config = host.config();
-    host.dispatch(
-        settle_rentals,
-        group_per_business(host.device(), config),
-        SettleInputLaunch {
-            tables: config.tables(),
-            rents: rents.buffer_arg(),
-        },
-    );
 }
 
 fn letting<C: Hosted>(context: &C) -> Gating {
@@ -148,10 +132,7 @@ pub fn schedule_settlement<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "settle_rentals",
-            HostStage::open(|context: &mut C| {
-                settle_rents(&context.world().hosted()?);
-                Ok(())
-            }),
+            Series::of(gather_rents).then(tiled(settle_rentals, businesses(group_per_business))),
         )
         .within(Phase::AccountsDecisions, Slot::Main)
         .when(letting);
@@ -302,7 +283,7 @@ impl RentalGroup {
 
     fn receipts(
         &self,
-        input: &SettleInput,
+        rents: &Sums<Rents>,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
         members: &Members,
@@ -330,20 +311,21 @@ impl RentalGroup {
         let mut cash = TickTree::new(receipts, members);
         WorkgroupTree::reduce::<TickTree>(&mut cash, members);
         cash.faults.record(control);
-        let homes = input.rents.get(2 * (self.firm - config.first_firm));
+        let homes = rents.first(self.firm - config.first_firm);
         plus(cash.values[0], ticks(homes, 0)).record(control)
     }
 
     pub fn settle(
         &self,
-        input: &SettleInput,
+        tables: &MarketTables,
+        rents: &Sums<Rents>,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
         members: &Members,
     ) {
-        let collected = self.receipts(input, control, economy, members);
+        let collected = self.receipts(rents, control, economy, members);
         if members.unit == 0 {
-            self.close(&input.tables, control, economy, collected);
+            self.close(tables, control, economy, collected);
         }
     }
 

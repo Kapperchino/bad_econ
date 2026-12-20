@@ -1,4 +1,4 @@
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_compute::{gpu::random::mix, system::Constant};
 use bad_econ_domain::{Statute, labor::LaborRelations, legislation::SETTING_SCALE};
 use bad_econ_world::{configuration::scalar_launch, *};
 
@@ -36,6 +36,8 @@ scalar_launch! {
         pub compensation_days: u32,
     }
 }
+
+impl Constant for LaborRules {}
 
 impl LaborRules {
     pub fn new(policy: &LaborRelations, day: u32) -> Self {

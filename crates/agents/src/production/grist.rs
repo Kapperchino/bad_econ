@@ -1,13 +1,14 @@
 use crate::*;
-use bad_econ_compute::parallel::scatter::{ScatterGroups, ScatterSlots};
 use bad_econ_core::{
-    schedule::{Gating, HostStage, Schedule},
+    schedule::{Gating, Schedule, Series},
     system,
-    system::Config,
+    system::RowId,
+    tally::{Post, Sums, Tally},
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     subsystem::{Hosted, Placed, Slot},
+    tables::{Actor, LaterActor},
 };
 
 const GRAIN_PER_FLOUR: u32 = 5;
@@ -98,172 +99,101 @@ impl GristOrder {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct RequestInput {
-    requests: Words,
+struct Requested;
+struct Exchanged;
+struct Tolled;
+
+impl Tally for Requested {
+    type By = LaterActor;
 }
 
-#[system(threads)]
-fn request_grist(
-    books: Books,
-    mut control: Control,
-    mut input: Config<RequestInput>,
-    members: Members,
-) {
-    let row = members.item;
+impl Tally for Exchanged {
+    type By = LaterActor;
+}
+
+impl Tally for Tolled {
+    type By = LaterActor;
+}
+
+#[system(over = Actor)]
+fn request_grist(id: RowId, books: Books, mut control: Control, mut requested: Post<Requested>) {
     let config = &books.config;
-    if row < config.actors {
-        let ledger = Ledger::new(&books.words, config);
-        let order = GristOrder::new(&ledger, &mut control.words, row);
-        let slots = ScatterSlots::new(config.actors);
-        if order.flour > 0 {
-            slots.store(
-                &mut input.value.requests,
-                row,
-                order.key(config),
-                order.flour,
-                0u32,
-            );
-        } else {
-            slots.clear(&mut input.value.requests, row);
-        }
+    let ledger = Ledger::new(&books.words, config);
+    let order = GristOrder::new(&ledger, &mut control.words, id.row);
+    if order.flour > 0 {
+        requested.post(order.key(config), order.flour, 0u32);
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct ServeInput {
-    requests: Words,
-    exchanged: Words,
-    tolls: Words,
-}
-
-#[system(threads)]
+#[system(over = Actor)]
 fn serve_grist(
+    id: RowId,
     mut books: Books,
     mut control: Control,
-    mut input: Config<ServeInput>,
-    members: Members,
+    requested: Sums<Requested>,
+    mut exchanged: Post<Exchanged>,
+    mut tolled: Post<Tolled>,
 ) {
-    let row = members.item;
+    let row = id.row;
     let config = &books.config;
-    if row < config.actors {
-        let mut ledger = Ledger::new(&books.words, config);
-        let order = GristOrder::new(&ledger, &mut control.words, row);
-        let slots = ScatterSlots::new(config.actors);
-        if order.flour > 0 {
-            let key = order.key(config);
-            let requested = max(input.value.requests.get(2 * key), order.flour);
-            let stock = minimum(
-                ledger.good_value(GoodAccount::Inventory, good_word(Good::Flour), order.mill),
-                ticks(requested, 0),
-            )
-            .extract(LOW_WORD);
-            let flour = u32::cast_from(
-                u64::cast_from(order.flour) * u64::cast_from(stock) / u64::cast_from(requested),
-            );
-            let grain = grain_for(flour);
-            let fee = flour * order.toll;
-            ledger.set(
-                Field::Cash,
-                row,
-                minus(ledger.value(Field::Cash, row), ticks(fee, 0)),
-            );
-            ledger.set(
-                Field::Grain,
-                row,
-                minus(ledger.value(Field::Grain, row), ticks(grain, 0)),
-            );
-            ledger.increase(&mut control.words, Field::Flour, row, ticks(flour, 0));
-            ledger.increase(&mut control.words, Field::Purchased, row, ticks(flour, 0));
-            slots.store(&mut input.value.exchanged, row, key, flour, grain);
-            slots.store(&mut input.value.tolls, row, key, fee, order.flour - flour);
-        } else {
-            slots.clear(&mut input.value.exchanged, row);
-            slots.clear(&mut input.value.tolls, row);
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct SettleInput {
-    exchanged: Words,
-    tolls: Words,
-}
-
-#[system(threads)]
-fn settle_grist(
-    mut books: Books,
-    mut control: Control,
-    input: Config<SettleInput>,
-    members: Members,
-) {
-    let config = &books.config;
-    let mill = config.first_firm + members.item;
-    if mill < config.actors {
-        let key = 2 * members.item;
-        let flour = ticks(input.value.exchanged.get(key), 0);
-        let mut ledger = Ledger::new(&books.words, config);
+    let mut ledger = Ledger::new(&books.words, config);
+    let order = GristOrder::new(&ledger, &mut control.words, row);
+    if order.flour > 0 {
+        let key = order.key(config);
+        let requested = max(requested.first(key), order.flour);
+        let stock = minimum(
+            ledger.good_value(GoodAccount::Inventory, good_word(Good::Flour), order.mill),
+            ticks(requested, 0),
+        )
+        .extract(LOW_WORD);
+        let flour = u32::cast_from(
+            u64::cast_from(order.flour) * u64::cast_from(stock) / u64::cast_from(requested),
+        );
+        let grain = grain_for(flour);
+        let fee = flour * order.toll;
         ledger.set(
-            Field::Flour,
-            mill,
-            minus(ledger.value(Field::Flour, mill), flour),
-        );
-        ledger.increase(
-            &mut control.words,
-            Field::Grain,
-            mill,
-            ticks(input.value.exchanged.get(key + 1), 0),
-        );
-        ledger.increase(
-            &mut control.words,
             Field::Cash,
-            mill,
-            ticks(input.value.tolls.get(key), 0),
+            row,
+            minus(ledger.value(Field::Cash, row), ticks(fee, 0)),
         );
-        ledger.increase(&mut control.words, Field::Sales, mill, flour);
-        ledger.increase(
-            &mut control.words,
-            Field::Unfilled,
-            mill,
-            ticks(input.value.tolls.get(key + 1), 0),
+        ledger.set(
+            Field::Grain,
+            row,
+            minus(ledger.value(Field::Grain, row), ticks(grain, 0)),
         );
+        ledger.increase(&mut control.words, Field::Flour, row, ticks(flour, 0));
+        ledger.increase(&mut control.words, Field::Purchased, row, ticks(flour, 0));
+        exchanged.post(key, flour, grain);
+        tolled.post(key, fee, order.flour - flour);
     }
 }
 
-pub fn exchange_grist(host: &EconomyHost<'_>) {
-    let device = host.device();
-    let config = host.config();
-    let actors = config.actors as usize;
-    let mills = (config.actors - config.first_firm).max(1) as usize;
-    let per_actor = || Tiling::items(actors);
-    let requests = ScatterGroups::new(device, actors, mills);
-    host.dispatch(
-        request_grist,
-        per_actor(),
-        RequestInputLaunch {
-            requests: requests.buffer.buffer_arg(),
-        },
+#[system(over = LaterActor)]
+fn settle_grist(
+    id: RowId,
+    mut books: Books,
+    mut control: Control,
+    exchanged: Sums<Exchanged>,
+    tolled: Sums<Tolled>,
+) {
+    let mill = books.later(id.row);
+    let control = &mut control.words;
+    let flour = ticks(exchanged.first(id.row), 0);
+    let grain = ticks(exchanged.second(id.row), 0);
+    let mut ledger = Ledger::new(&books.words, &books.config);
+    ledger.set(
+        Field::Flour,
+        mill,
+        minus(ledger.value(Field::Flour, mill), flour),
     );
-    let requested = requests.sums(device);
-    let exchanged = ScatterGroups::new(device, actors, mills);
-    let tolls = ScatterGroups::new(device, actors, mills);
-    host.dispatch(
-        serve_grist,
-        per_actor(),
-        ServeInputLaunch {
-            requests: requested.buffer_arg(),
-            exchanged: exchanged.buffer.buffer_arg(),
-            tolls: tolls.buffer.buffer_arg(),
-        },
-    );
-    let [exchanged, tolls] = [exchanged, tolls].map(|groups| groups.sums(device));
-    host.dispatch(
-        settle_grist,
-        Tiling::items(mills),
-        SettleInputLaunch {
-            exchanged: exchanged.buffer_arg(),
-            tolls: tolls.buffer_arg(),
-        },
+    ledger.increase(control, Field::Grain, mill, grain);
+    ledger.increase(control, Field::Cash, mill, ticks(tolled.first(id.row), 0));
+    ledger.increase(control, Field::Sales, mill, flour);
+    ledger.increase(
+        control,
+        Field::Unfilled,
+        mill,
+        ticks(tolled.second(id.row), 0),
     );
 }
 
@@ -278,10 +208,9 @@ pub fn schedule_grist<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "exchange_grist",
-            HostStage::open(|context: &mut C| {
-                exchange_grist(&context.world().hosted()?);
-                Ok(())
-            }),
+            Series::of(request_grist)
+                .then(serve_grist)
+                .then(settle_grist),
         )
         .within(Phase::WorkPayment, Slot::Main)
         .when(farming);

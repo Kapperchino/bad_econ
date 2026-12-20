@@ -4,15 +4,18 @@ use super::{
     treasury::rateable,
 };
 use crate::{households::daily_capacity, *};
-use bad_econ_compute::parallel::reduction::sum_tick_columns;
-use bad_econ_core::{system, system::Config};
+use bad_econ_core::{
+    system,
+    system::RowId,
+    tally::{Columns, Fill, Sheet},
+};
 use bad_econ_domain::codes::word_codes;
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     legislation::wage_floor,
     policy::MAXIMUM_WAGE,
+    tables::Actor,
 };
-use burn_wgpu::CubeTensor;
 
 word_codes! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,69 +31,62 @@ word_codes! {
     }
 }
 
-const RETURNS: usize = Return::ALL.len();
+pub struct Parish;
 
-#[derive(CubeType, CubeLaunch)]
-struct ReturnSheet {
-    entries: Words,
+impl Sheet for Parish {
+    const COLUMNS: usize = Return::ALL.len();
+}
+
+#[system(over = Actor)]
+pub fn survey_parish(id: RowId, books: Books, mut control: Control, mut returns: Fill<Parish>) {
+    let row = id.row;
+    let config = &books.config;
+    let ledger = Ledger::new(&books.words, config);
+    let control = &mut control.words;
+    let wages = Earner { household: row }.private_wages(&ledger);
+    let capacity = daily_capacity(config, ledger.number(Field::Fatigue, row));
+    let duty = times32(
+        ledger.number(Field::MedicalOfficers, row),
+        practice_day(config, capacity),
+    );
+    let means = rateable(&ledger, control, row);
+    returns.fill(column(Return::Patients), care_needed(&ledger, control, row));
+    returns.fill(column(Return::Duty), duty);
+    returns.fill(column(Return::Wages), wages);
+    returns.fill(column(Return::Hours), ledger.value(Field::Hours, row));
+    returns.fill(
+        column(Return::Receipts),
+        income_tax(&ledger, control, wages),
+    );
+    returns.fill(column(Return::Funds), ledger.value(Field::PublicFunds, row));
+    returns.fill(
+        column(Return::Means),
+        select(row < config.first_firm, zero(), means),
+    );
+    returns.fill(
+        column(Return::Claims),
+        ledger.value(Field::PublicClaims, row),
+    );
 }
 
 #[cube]
-impl ReturnSheet {
-    fn enter(&mut self, row: u32, #[comptime] entry: Return, amount: Ticks) {
-        self.entries.set_amount(
-            (row * comptime!(RETURNS as u32) + comptime!(entry as u32))
-                * comptime!(TICK_WORDS as u32),
-            amount,
-        );
-    }
+fn column(#[comptime] entry: Return) -> u32 {
+    u32::new(comptime!(i64::from(entry as u32)))
 }
 
-#[system(threads)]
-fn survey_parish(
-    books: Books,
-    mut control: Control,
-    mut input: Config<ReturnSheet>,
-    members: Members,
-) {
-    let config = &books.config;
-    let row = members.item;
-    if row < config.actors {
-        let ledger = Ledger::new(&books.words, config);
-        let control = &mut control.words;
-        let sheet = &mut input.value;
-        let wages = Earner { household: row }.private_wages(&ledger);
-        let capacity = daily_capacity(config, ledger.number(Field::Fatigue, row));
-        let duty = times32(
-            ledger.number(Field::MedicalOfficers, row),
-            practice_day(config, capacity),
-        );
-        let means = rateable(&ledger, control, row);
-        sheet.enter(row, Return::Patients, care_needed(&ledger, control, row));
-        sheet.enter(row, Return::Duty, duty);
-        sheet.enter(row, Return::Wages, wages);
-        sheet.enter(row, Return::Hours, ledger.value(Field::Hours, row));
-        sheet.enter(row, Return::Receipts, income_tax(&ledger, control, wages));
-        sheet.enter(row, Return::Funds, ledger.value(Field::PublicFunds, row));
-        sheet.enter(
-            row,
-            Return::Means,
-            select(row < config.first_firm, zero(), means),
-        );
-        sheet.enter(row, Return::Claims, ledger.value(Field::PublicClaims, row));
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType)]
 pub struct Census {
-    totals: Words,
+    returns: Columns<Parish>,
 }
 
 #[cube]
 impl Census {
+    pub fn of(returns: Columns<Parish>) -> Census {
+        Census { returns }
+    }
+
     pub fn total(&self, #[comptime] entry: Return) -> Ticks {
-        self.totals
-            .amount(comptime!(entry as u32 * TICK_WORDS as u32))
+        self.returns.total(column(entry))
     }
 
     pub fn going_wage(&self, config: &EconomyConfig) -> u32 {
@@ -103,27 +99,5 @@ impl Census {
             select(hours == 0, config.starting_wage, u32::cast_from(paid)),
             wage_floor(config),
         )
-    }
-}
-
-impl Census {
-    pub fn take(host: &EconomyHost<'_>) -> CubeTensor {
-        let device = host.device();
-        let rows = host.config().actors as usize;
-        let entries = device.empty(rows * RETURNS * TICK_WORDS);
-        host.dispatch(
-            survey_parish,
-            Tiling::items(rows),
-            ReturnSheetLaunch {
-                entries: entries.buffer_arg(),
-            },
-        );
-        sum_tick_columns(device, &entries, [rows, RETURNS], host.control())
-    }
-
-    pub fn launch(totals: &CubeTensor) -> CensusLaunch {
-        CensusLaunch {
-            totals: totals.buffer_arg(),
-        }
     }
 }

@@ -3,14 +3,15 @@ mod graph;
 mod scratch;
 
 pub use bad_econ_compute::system::AccessScope;
-pub use compile::{CompiledSchedule, CompiledStep};
+pub use compile::CompiledSchedule;
 pub use graph::{ConflictRule, Edge, EdgeReason, Shared, StageAccess};
 
 use crate::{
     pipeline::{CompiledPipeline, Pipeline},
     stream::Record,
     system::{ConfigId, Extent, Form, Lanes, System, SystemInstance, SystemSpec},
-    world::{StreamSet, World},
+    tally::Totals,
+    world::World,
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -51,6 +52,7 @@ pub struct StageLaunch<'a> {
     pub systems: &'a [SystemInstance],
     pub configs: Vec<BoundArgument>,
     pub tiling: StageTiling,
+    pub totals: &'a Totals,
 }
 
 pub trait Context {
@@ -75,13 +77,7 @@ impl Context for World {
             .into_iter()
             .chain(self.own_configs(launch.systems))
             .collect();
-        let streams = StreamSet::none(self);
-        match launch.tiling {
-            StageTiling::Extent => self.launch_bound(launch.systems, &streams, configs),
-            StageTiling::Stated(tiling) => {
-                self.launch_with(launch.systems, &streams, tiling, configs)
-            }
-        }
+        self.launch_stage(StageLaunch { configs, ..launch });
         Ok(())
     }
 
@@ -102,12 +98,40 @@ struct TransientSource<C> {
 
 type ConfigSource<C> = Box<dyn Fn(&mut C) -> Result<BoundArgument> + Send + Sync>;
 
+pub struct Pass<C> {
+    spec: SystemSpec,
+    instantiate: Instantiate,
+    tiling: Option<TilingSource<C>>,
+}
+
+impl<C> Pass<C> {
+    fn of<S: System>(system: S, tiling: Option<TilingSource<C>>) -> Self {
+        Self {
+            spec: system.spec(),
+            instantiate: Box::new(move |world| world.instance(system.clone())),
+            tiling,
+        }
+    }
+
+    fn tiling(&self, context: &C) -> StageTiling {
+        self.tiling.as_ref().map_or(StageTiling::Extent, |tiling| {
+            StageTiling::Stated(tiling(context))
+        })
+    }
+
+    fn fusable(&self) -> Option<(Extent, Option<&'static str>)> {
+        let spec = &self.spec;
+        match (spec.form, spec.lanes) {
+            (Form::Rows, Lanes::Single) => {
+                Some((spec.extent, spec.filter.as_ref().map(|filter| filter.name)))
+            }
+            _ => None,
+        }
+    }
+}
+
 pub enum Node<C> {
-    System {
-        spec: SystemSpec,
-        instantiate: Instantiate,
-        tiling: Option<TilingSource<C>>,
-    },
+    Passes(Vec<Pass<C>>),
     Pipeline {
         access: StageAccess,
         plan: CompiledPipeline,
@@ -121,32 +145,22 @@ pub enum Node<C> {
 impl<C> Node<C> {
     fn access(&self) -> StageAccess {
         match self {
-            Self::System { spec, .. } => StageAccess::of([spec]),
+            Self::Passes(passes) => StageAccess::of(passes.iter().map(|pass| &pass.spec)),
             Self::Pipeline { access, .. } | Self::Host { access, .. } => access.clone(),
         }
     }
 
-    fn tiling(&self, context: &C) -> StageTiling {
+    fn passes(&self) -> &[Pass<C>] {
         match self {
-            Self::System {
-                tiling: Some(tiling),
-                ..
-            } => StageTiling::Stated(tiling(context)),
-            Self::System { tiling: None, .. } | Self::Pipeline { .. } | Self::Host { .. } => {
-                StageTiling::Extent
-            }
+            Self::Passes(passes) => passes,
+            Self::Pipeline { .. } | Self::Host { .. } => &[],
         }
     }
 
     fn fusable(&self) -> Option<(Extent, Option<&'static str>)> {
-        match self {
-            Self::System { spec, .. } => match (spec.form, spec.lanes) {
-                (Form::Rows, Lanes::Single) => {
-                    Some((spec.extent, spec.filter.as_ref().map(|filter| filter.name)))
-                }
-                _ => None,
-            },
-            Self::Pipeline { .. } | Self::Host { .. } => None,
+        match self.passes() {
+            [pass] => pass.fusable(),
+            _ => None,
         }
     }
 }
@@ -155,13 +169,42 @@ pub trait IntoNode<C> {
     fn into_node(self) -> Node<C>;
 }
 
+pub trait IntoPass<C> {
+    fn into_pass(self) -> Pass<C>;
+}
+
+impl<C, S: System> IntoPass<C> for S {
+    fn into_pass(self) -> Pass<C> {
+        Pass::of(self, None)
+    }
+}
+
 impl<C, S: System> IntoNode<C> for S {
     fn into_node(self) -> Node<C> {
-        Node::System {
-            spec: self.spec(),
-            instantiate: Box::new(move |world| world.instance(self.clone())),
-            tiling: None,
+        Node::Passes(vec![self.into_pass()])
+    }
+}
+
+pub struct Series<C> {
+    passes: Vec<Pass<C>>,
+}
+
+impl<C> Series<C> {
+    pub fn of(first: impl IntoPass<C>) -> Self {
+        Self {
+            passes: vec![first.into_pass()],
         }
+    }
+
+    pub fn then(mut self, next: impl IntoPass<C>) -> Self {
+        self.passes.push(next.into_pass());
+        self
+    }
+}
+
+impl<C> IntoNode<C> for Series<C> {
+    fn into_node(self) -> Node<C> {
+        Node::Passes(self.passes)
     }
 }
 
@@ -180,14 +223,15 @@ pub fn tiled<C, S: System>(
     }
 }
 
+impl<C, S: System> IntoPass<C> for TiledSystem<C, S> {
+    fn into_pass(self) -> Pass<C> {
+        Pass::of(self.system, Some(self.tiling))
+    }
+}
+
 impl<C, S: System> IntoNode<C> for TiledSystem<C, S> {
     fn into_node(self) -> Node<C> {
-        let system = self.system;
-        Node::System {
-            spec: system.spec(),
-            instantiate: Box::new(move |world| world.instance(system.clone())),
-            tiling: Some(self.tiling),
-        }
+        Node::Passes(vec![self.into_pass()])
     }
 }
 

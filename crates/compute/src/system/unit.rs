@@ -1,6 +1,6 @@
 use super::{
-    Arguments, LaneMode, Lanes, Members, ResourceTouch, StreamBindings, System, SystemSpec, View,
-    declared,
+    Arguments, LaneMode, Lanes, Members, ResourceTouch, StreamBindings, System, SystemSpec,
+    TallyUse, View, declared,
 };
 use crate::capabilities::SIMDGROUP_WIDTH;
 use cubecl::prelude::*;
@@ -62,6 +62,10 @@ pub trait SystemParam: CubeType {
     }
 
     fn looks() -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    fn tallies() -> Vec<TallyUse> {
         Vec::new()
     }
 

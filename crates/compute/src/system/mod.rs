@@ -15,8 +15,8 @@ mod tiling;
 mod unit;
 
 pub use access::{
-    AccessScope, ColumnId, Domain, Fault, FaultId, FilterTouch, Grasp, IndexId, KeyCount, Reach,
-    Touch, View,
+    AccessScope, ColumnId, Domain, Fault, FaultId, FilterTouch, Gathering, Grasp, IndexId,
+    KeyCount, Reach, TallyId, TallyUse, Touch, View,
 };
 pub use argument::{ArgumentKey, Arguments, BoundArgument};
 pub use bad_econ_macros::FrameArg;
@@ -98,6 +98,7 @@ pub struct SystemSpec {
     pub configs: Vec<ConfigId>,
     pub resources: Vec<ResourceTouch>,
     pub tables: Vec<&'static str>,
+    pub tallies: Vec<TallyUse>,
 }
 
 impl SystemSpec {

@@ -3,7 +3,7 @@ use crate::{
     configuration::{Configuration, EconomyConfig},
     parameters::EconomyParameters,
     state::ActorTable,
-    tables::{self, Actor, Firm},
+    tables::{self, Actor, Firm, LaterActor, OpeningHousehold},
 };
 use bad_econ_compute::Device;
 use bad_econ_compute::memo::Memo;
@@ -22,6 +22,7 @@ use bad_econ_core::{
     schedule::{StageLaunch, StageTiling},
     system::{ConfigId, Moment, System, SystemParam, Unit},
     table::{Extents, Storage, TableName},
+    tally::Totals,
     world::{Derived, HostedShape, Hosting, StreamSet, TableShape, TableStore, World as CoreWorld},
 };
 use burn_wgpu::CubeTensor;
@@ -97,6 +98,10 @@ impl Books {
     pub fn firm(&self, row: u32) -> u32 {
         self.config.shape().first_firm + row
     }
+
+    pub fn later(&self, row: u32) -> u32 {
+        self.config.first_firm + row
+    }
 }
 
 impl SystemParam for Books {
@@ -153,6 +158,8 @@ pub fn control(sharing: Sharing) -> ResourceTouch {
 }
 
 struct HostedLedger {
+    opening: TableShape,
+    later: TableShape,
     actor: TableShape,
     firm: TableShape,
     shape: HostedShape,
@@ -176,6 +183,8 @@ impl HostedLedger {
                 fault_kinds(),
                 [&actor.layout, &firm.layout],
             ),
+            opening: TableShape::rows::<OpeningHousehold>(),
+            later: TableShape::rows::<LaterActor>(),
             actor,
             firm,
         }
@@ -240,6 +249,7 @@ impl<'a> DeviceEconomy<'a> {
             fields: self.config.fields,
         });
         let actors = self.config.actors as usize;
+        let households = self.config.first_firm as usize;
         let table = |hosted: &TableShape, base, stride, rows| TableStore {
             schema: hosted.schema.clone(),
             layout: hosted.layout.clone(),
@@ -261,6 +271,8 @@ impl<'a> DeviceEconomy<'a> {
                 },
                 shape: &ledger.shape,
                 tables: vec![
+                    table(&ledger.opening, 0, shape.stride, households),
+                    table(&ledger.later, 0, shape.stride, actors - households),
                     table(&ledger.actor, 0, shape.stride, actors),
                     table(
                         &ledger.firm,
@@ -352,18 +364,12 @@ impl EconomyHost<'_> {
             systems: instances,
             configs,
             tiling: StageTiling::Extent,
+            totals: &Totals::default(),
         });
     }
 
     pub fn launch_stage(&self, launch: StageLaunch<'_>) {
-        let arguments = launch.configs.into_iter().chain(self.shared()).collect();
-        let streams = StreamSet::none(&self.core);
-        match launch.tiling {
-            StageTiling::Extent => self.core.launch_bound(launch.systems, &streams, arguments),
-            StageTiling::Stated(tiling) => {
-                self.core
-                    .launch_with(launch.systems, &streams, tiling, arguments)
-            }
-        }
+        let configs = launch.configs.into_iter().chain(self.shared()).collect();
+        self.core.launch_stage(StageLaunch { configs, ..launch });
     }
 }

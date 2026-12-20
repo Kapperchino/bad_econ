@@ -1,22 +1,23 @@
 use super::{
-    census::{Census, Return},
+    census::{Census, Parish, Return, survey_parish},
     earner::Earner,
-    roll::{Roll, RollBook},
 };
 use crate::*;
 use bad_econ_core::{
-    schedule::{Gating, HostStage, Schedule},
+    schedule::{Gating, Schedule, Series},
     system,
-    system::Config,
+    system::RowId,
+    tally::{Columns, Enter, Roll, Shares},
 };
 use bad_econ_domain::{
     legislation::{CARE_MINUTES_PER_HEAD, SETTING_SCALE},
     shifts::Trade,
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     legislation::workday_limit,
     subsystem::{Hosted, Placed, Slot},
+    tables::OpeningHousehold,
 };
 
 #[cube]
@@ -79,83 +80,50 @@ impl Establishment {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct AppointmentInput {
-    census: Census,
-    entries: Words,
-    applicants: Roll,
-    staff: Roll,
-}
+struct Applicants;
+struct Staff;
 
-#[system(threads)]
-fn call_applicants(books: Books, input: Config<AppointmentInput>, members: Members) {
-    let config = &books.config;
-    let household = members.item;
-    let mut input = input.value;
-    if household < config.first_firm {
-        let ledger = Ledger::new(&books.words, config);
-        let applicants = Earner { household }.applicants(&ledger, input.census.going_wage(config));
-        input
-            .applicants
-            .enter(&mut input.entries, household, ticks(applicants, 0));
-        input.staff.enter(
-            &mut input.entries,
-            household,
-            ledger.value(Field::MedicalOfficers, household),
-        );
-    }
-}
+impl Roll for Applicants {}
+impl Roll for Staff {}
 
-#[system(threads)]
-fn appoint_officers(
-    mut books: Books,
-    mut control: Control,
-    input: Config<AppointmentInput>,
-    members: Members,
+#[system(over = OpeningHousehold)]
+fn call_applicants(
+    id: RowId,
+    books: Books,
+    returns: Columns<Parish>,
+    mut applicants: Enter<Applicants>,
+    mut staff: Enter<Staff>,
 ) {
     let config = &books.config;
-    let household = members.item;
-    let input = input.value;
-    if household < config.first_firm {
-        let mut ledger = Ledger::new(&books.words, config);
-        let posts = Establishment::review(&input.census, config, &mut control.words);
-        let hired = input.applicants.share(
-            &input.entries,
-            household,
-            minimum(posts.vacancies, input.applicants.total(&input.entries)),
-        );
-        let dismissed = input.staff.share(
-            &input.entries,
-            household,
-            minimum(posts.dismissals, input.staff.total(&input.entries)),
-        );
-        let officers = plus(ledger.value(Field::MedicalOfficers, household), hired).value;
-        ledger.set(
-            Field::MedicalOfficers,
-            household,
-            minus(officers, dismissed),
-        );
-    }
+    let household = id.row;
+    let ledger = Ledger::new(&books.words, config);
+    let wage = Census::of(returns).going_wage(config);
+    let willing = Earner { household }.applicants(&ledger, wage);
+    applicants.enter(ticks(willing, 0));
+    staff.enter(ledger.value(Field::MedicalOfficers, household));
 }
 
-fn appoint(host: &EconomyHost<'_>) {
-    let device = host.device();
-    let households = host.config().first_firm as usize;
-    let census = Census::take(host);
-    let book = RollBook::new(device, [households; 2]);
-    let [applicants, staff] = book.rolls;
-    let input = || AppointmentInputLaunch {
-        census: Census::launch(&census),
-        entries: book.entries.buffer_arg(),
-        applicants: applicants.launch(),
-        staff: staff.launch(),
-    };
-    let tiling = || Tiling::items(households);
-    host.dispatch(call_applicants, tiling(), input());
-    book.rolls
-        .into_iter()
-        .for_each(|roll| book.accumulate(device, roll));
-    host.dispatch(appoint_officers, tiling(), input());
+#[system(over = OpeningHousehold)]
+fn appoint_officers(
+    id: RowId,
+    mut books: Books,
+    mut control: Control,
+    returns: Columns<Parish>,
+    applicants: Shares<Applicants>,
+    staff: Shares<Staff>,
+) {
+    let config = &books.config;
+    let household = id.row;
+    let mut ledger = Ledger::new(&books.words, config);
+    let posts = Establishment::review(&Census::of(returns), config, &mut control.words);
+    let hired = applicants.share(household, minimum(posts.vacancies, applicants.total()));
+    let dismissed = staff.share(household, minimum(posts.dismissals, staff.total()));
+    let officers = plus(ledger.value(Field::MedicalOfficers, household), hired).value;
+    ledger.set(
+        Field::MedicalOfficers,
+        household,
+        minus(officers, dismissed),
+    );
 }
 
 fn public_medicine<C: Hosted>(context: &C) -> Gating {
@@ -175,10 +143,9 @@ pub fn schedule_appointments<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "appoint_officers",
-            HostStage::open(|context: &mut C| {
-                appoint(&context.world().hosted()?);
-                Ok(())
-            }),
+            Series::of(survey_parish)
+                .then(call_applicants)
+                .then(appoint_officers),
         )
         .within(Phase::Opening, Slot::Prepare)
         .when(public_medicine);

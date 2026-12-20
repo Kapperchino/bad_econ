@@ -424,6 +424,8 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     looks: [#(<#owned as ::bad_econ_compute::system::SystemParam>::looks()),*].concat(),
                     tables: [#(<#owned as ::bad_econ_compute::system::SystemParam>::TABLES),*]
                         .concat(),
+                    tallies: [#(<#owned as ::bad_econ_compute::system::SystemParam>::tallies()),*]
+                        .concat(),
                     configs: vec![#(::bad_econ_compute::system::ConfigId::of::<#configs>()),*],
                     resources: [#(<#owned as ::bad_econ_compute::system::SystemParam>::resources()),*]
                         .concat(),
