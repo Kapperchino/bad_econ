@@ -1,62 +1,106 @@
 pub(super) mod commit;
 pub(super) mod entries;
 pub(super) mod growth;
-pub(super) mod metadata;
 pub(super) mod settlement;
-pub(super) mod spatial;
 mod staging;
 mod systems;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(super) mod transitions;
 use anyhow::{Context, Result};
-use bad_econ_compute::{Device, parallel::columns::WordPatch};
-use bad_econ_core::stream::StreamStore;
-use bad_econ_domain::{ActorRows, Field, Identity, Position, Scenario, State};
+use bad_econ_compute::Device;
+use bad_econ_core::{
+    operator::{RowChanges, RowRevision},
+    stream::StreamStore,
+    table::TableName,
+    world::TableStore,
+};
+use bad_econ_domain::{
+    ActorRows, Field, Identity, Position, Scenario, State, company::Company, enterprise::Ownership,
+};
 pub(crate) use bad_econ_economy::registry::{records, request};
-use bad_econ_economy::{shape::LedgerShape, world::World};
-use bad_econ_enterprise::HouseholdIndex;
-use bad_econ_world::host::{EconomyHost, LedgerTables};
-use burn_wgpu::CubeTensor;
-use metadata::ActorProfiles;
+use bad_econ_economy::world::World;
+use bad_econ_enterprise::{HouseholdIndex, companies, management, ownership};
+use bad_econ_world::{
+    profiles::ProfileSource,
+    tables::{Actor, ProfileMirror},
+};
+use growth::joined;
 use records::{PendingRecord, Petitions};
 use request::{Request, RequestKind};
 use settlement::SettlementBatch;
-use spatial::{SpatialChange, SpatialMigration};
 use std::collections::BTreeMap;
 use systems::{apply_petitions, count_arrivals};
 
 #[derive(Clone, Copy)]
 pub(crate) struct RegistrySource<'a> {
-    pub device: &'a Device,
-    pub scenario: &'a Scenario,
+    pub world: &'a World,
     pub metadata: &'a State,
-    pub state: &'a CubeTensor,
-    pub shape: LedgerShape,
 }
 
 impl<'a> RegistrySource<'a> {
     pub fn of(world: &'a World) -> Self {
         Self {
-            device: &world.device,
-            scenario: &world.scenario,
+            world,
             metadata: &world.metadata,
-            state: &world.economy.state,
-            shape: world.economy.config.shape(),
         }
     }
 
-    fn ledger(&self) -> LedgerTables {
-        LedgerTables::of(self.state, self.shape, self.metadata.actors.len())
+    fn actors(&self) -> &'a TableStore {
+        self.world.table(Actor::NAME)
     }
 
-    fn profiles(&self, words: &'a CubeTensor) -> ActorProfiles<'a> {
-        ActorProfiles {
-            device: self.device,
-            scenario: self.scenario,
-            words,
+    fn profiles<'b>(&self, actors: &'b ActorRows) -> ProfileSource<'b>
+    where
+        'a: 'b,
+    {
+        ProfileSource {
+            scenario: &self.world.scenario,
+            actors,
         }
     }
+
+    fn revision<'b>(
+        &self,
+        profiles: &'b TableStore,
+        changes: ProfileChanges<'_>,
+    ) -> RowRevision<'b> {
+        let ProfileChanges {
+            previous,
+            current,
+            rows,
+        } = changes;
+        RowChanges {
+            table: profiles,
+            rows: current.len(),
+            changed: rows,
+        }
+        .revision::<ProfileMirror>(
+            |profiles, rows| self.profiles(previous).place(profiles, rows),
+            |profiles, rows| self.profiles(current).describe(profiles, rows),
+        )
+    }
+}
+
+pub(crate) fn holdings(
+    device: &Device,
+    actors: &ActorRows,
+    sites: &[Company],
+    issued: &[Ownership],
+) -> Result<Vec<TableStore>> {
+    std::thread::scope(|scope| {
+        let shares = scope.spawn(|| ownership::shares(device, actors.identities(), issued));
+        let roster = companies::roster(device, actors, sites);
+        let holdings = management::holdings(device, actors);
+        let shares = joined(shares)?;
+        Ok(roster.into_iter().chain(holdings).chain([shares]).collect())
+    })
+}
+
+struct ProfileChanges<'a> {
+    previous: &'a ActorRows,
+    current: &'a ActorRows,
+    rows: Vec<usize>,
 }
 
 struct Departure {
@@ -166,33 +210,6 @@ pub(crate) enum RegistryTransition {
     Migration,
 }
 
-pub(super) struct RegistryBuffers {
-    pub actors: CubeTensor,
-    pub spatial: CubeTensor,
-}
-
-pub(super) struct PlannedBuffers {
-    profiles: Option<Vec<WordPatch>>,
-    spatial: Option<SpatialChange>,
-}
-
-impl PlannedBuffers {
-    pub fn apply(self, world: &World) -> RegistryBuffers {
-        RegistryBuffers {
-            spatial: match self.spatial {
-                Some(change) => change.apply(&world.device, &world.economy.spatial),
-                None => world.economy.spatial.clone(),
-            },
-            actors: match self.profiles {
-                Some(patches) => RegistrySource::of(world)
-                    .profiles(&world.economy.actors)
-                    .patched(&patches),
-                None => world.economy.actors.clone(),
-            },
-        }
-    }
-}
-
 pub(crate) struct RegistryPlan {
     pub transition: RegistryTransition,
     pub actors: Option<ActorRows>,
@@ -291,54 +308,25 @@ impl RegistryPlan {
         )
     }
 
-    fn buffers(&self, source: RegistrySource<'_>, profiles: &CubeTensor) -> PlannedBuffers {
-        let rows = self.actors.as_ref().unwrap_or(&source.metadata.actors);
-        PlannedBuffers {
-            spatial: match self.transition {
-                RegistryTransition::Migration => Some(self.spatial_change(source, rows)),
-                RegistryTransition::Unchanged | RegistryTransition::Capacity => None,
-            },
-            profiles: self.profile_patches(source, profiles, rows),
-        }
+    fn changed_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        self.changes.iter().map(|record| record.actor as usize)
     }
 
-    fn profile_patches(
+    fn revision<'a>(
         &self,
-        source: RegistrySource<'_>,
-        profiles: &CubeTensor,
-        rows: &ActorRows,
-    ) -> Option<Vec<WordPatch>> {
-        match self.transition {
-            RegistryTransition::Unchanged => None,
-            RegistryTransition::Capacity | RegistryTransition::Migration => {
-                let changed = self.changes.iter().map(|record| record.actor as usize);
-                Some(source.profiles(profiles).patches(rows, changed))
-            }
-        }
-    }
-
-    fn patch_actors(&self, world: &World, buffer: &CubeTensor, rows: &ActorRows) -> CubeTensor {
-        let source = RegistrySource::of(world);
-        match self.profile_patches(source, buffer, rows) {
-            Some(patches) => source.profiles(buffer).patched(&patches),
-            None => buffer.clone(),
-        }
-    }
-
-    fn spatial_change(&self, source: RegistrySource<'_>, current: &ActorRows) -> SpatialChange {
-        SpatialChange::of(
-            source.scenario,
-            SpatialMigration {
-                previous: &source.metadata.actors,
-                current,
-                arrivals: &self.arrivals().collect::<Vec<_>>(),
-            },
-        )
-    }
-
-    fn migrate_spatial(&self, world: &World, current: &ActorRows) -> CubeTensor {
-        self.spatial_change(RegistrySource::of(world), current)
-            .apply(&world.device, &world.economy.spatial)
+        source: RegistrySource<'a>,
+        profiles: &'a TableStore,
+    ) -> Option<RowRevision<'a>> {
+        self.actors.as_ref().map(|current| {
+            source.revision(
+                profiles,
+                ProfileChanges {
+                    previous: &source.metadata.actors,
+                    current,
+                    rows: self.changed_rows().collect(),
+                },
+            )
+        })
     }
 }
 
@@ -415,8 +403,9 @@ impl PlannedRegistry {
     }
 }
 
-pub(super) fn apply(host: &EconomyHost<'_>, petitions: StreamStore) {
-    host.play()
+pub(super) fn apply(world: &World, petitions: StreamStore) {
+    world
+        .play()
         .hand_over::<Petitions>(petitions)
         .run(count_arrivals)
         .run(apply_petitions);

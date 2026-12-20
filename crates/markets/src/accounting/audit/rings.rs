@@ -2,68 +2,22 @@ use super::{
     ledgers::{TransitTotal, goods_in_transit},
     *,
 };
-use bad_econ_compute::{
-    gpu::snapshot::{RingMaskState, SNAPSHOT_BLOCK_WORDS, reset_ring_mask},
-    storage::tiles::Words,
-    system::{AsBufferArg, FrameArg, Res, ResMut, Resource},
-};
 use bad_econ_core::{
-    play::Play,
     table,
-    table::{At, Extents, Ref, Storage, TableName},
-    world::TableShape,
+    table::{At, Ref},
+    world::{Footprint, World as CoreWorld},
 };
-use bad_econ_world::tables::EachGood;
+use bad_econ_world::tables::{EachGood, Rings, actor};
 
 pub enum RingValidation<'a> {
     All,
     Occupied,
     Unchanged,
-    Selected(&'a CubeTensor),
+    Selected(&'a TableStore),
     Changed {
-        entries: &'a CubeTensor,
-        settlements: &'a CubeTensor,
+        entries: &'a TableStore,
+        settlements: &'a TableStore,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum RingTracking {
-    Untracked,
-    Observed,
-}
-
-#[derive(CubeType, CubeLaunch, FrameArg)]
-struct RingMarks {
-    blocks: Words,
-    #[cube(comptime)]
-    tracking: RingTracking,
-}
-
-impl Resource for RingMarks {
-    const NAME: &'static str = "ring_marks";
-}
-
-impl RingMarks {
-    fn launch(device: &Device, mask: Option<&CubeTensor>) -> RingMarksLaunch {
-        RingMarksLaunch {
-            blocks: mask.map_or_else(|| device.blank().buffer_arg(), CubeTensor::buffer_arg),
-            tracking: match mask {
-                Some(_) => RingTracking::Observed,
-                None => RingTracking::Untracked,
-            },
-        }
-    }
-}
-
-#[cube]
-impl RingMarks {
-    fn mark(&mut self, cell: u32, amount: Ticks) {
-        if comptime!(self.tracking == RingTracking::Observed) && !equal(amount, zero()) {
-            let word = cell * comptime!(TICK_WORDS as u32);
-            self.blocks
-                .set(word / comptime!(SNAPSHOT_BLOCK_WORDS as u32), 1u32);
-        }
-    }
 }
 
 #[table]
@@ -72,65 +26,43 @@ pub struct Suspect {
 }
 
 impl Suspect {
-    fn listed(actors: &CubeTensor) -> TableStore {
-        TableStore::within(
-            &TableShape::of::<Self>(&Extents::default()),
-            actors.clone(),
-            Storage { owner: Self::NAME },
-            0,
-            actors.meta.num_elements(),
-        )
+    pub fn listed(device: &Device, actors: &[u32]) -> TableStore {
+        TableStore::filled::<Self, SuspectMirror, _>(device, actors, |suspects, row, &actor| {
+            suspects.set_actor(row, actor);
+        })
     }
 }
 
 impl RingValidation<'_> {
-    pub(super) fn check<'h>(
-        &self,
-        host: EconomyHost<'h>,
-        mask: Option<&CubeTensor>,
-    ) -> EconomyHost<'h> {
+    pub(super) fn check(&self, world: &CoreWorld) {
         match self {
             Self::All => {
-                restart(&host, mask);
-                marking(&host, mask).run(track_rings).run(audit_rings);
-                host
+                world.retrace::<Rings>();
+                world.play().run(track_rings).run(audit_rings);
             }
             Self::Occupied => {
-                restart(&host, mask);
-                marking(&host, mask).run(audit_occupied_rings);
-                host
+                world.retrace::<Rings>();
+                world.play().run(audit_occupied_rings);
             }
-            Self::Unchanged => host,
-            Self::Selected(actors) => check_suspects(host, actors, mask),
+            Self::Unchanged => (),
+            Self::Selected(actors) => check_suspects(world, actors),
             Self::Changed {
                 entries,
                 settlements,
-            } => check_suspects(check_suspects(host, entries, mask), settlements, mask),
+            } => {
+                check_suspects(world, entries);
+                check_suspects(world, settlements);
+            }
         }
     }
 }
 
-fn restart(host: &EconomyHost<'_>, mask: Option<&CubeTensor>) {
-    mask.into_iter()
-        .for_each(|mask| reset_ring_mask(host.device(), mask, RingMaskState::Empty));
-}
-
-fn marking<'p, 'h>(
-    host: &'p EconomyHost<'h>,
-    mask: Option<&'p CubeTensor>,
-) -> Play<'p, EconomyHost<'h>> {
-    host.play()
-        .supply::<RingMarks>(move || RingMarks::launch(host.device(), mask))
-}
-
-fn check_suspects<'h>(
-    host: EconomyHost<'h>,
-    actors: &CubeTensor,
-    mask: Option<&CubeTensor>,
-) -> EconomyHost<'h> {
-    let host = host.adopting([Suspect::listed(actors)]);
-    marking(&host, mask).run(track_suspects).run(audit_suspects);
-    host
+fn check_suspects(world: &CoreWorld, suspects: &TableStore) {
+    world
+        .beside([suspects.clone()])
+        .play()
+        .run(track_suspects)
+        .run(audit_suspects);
 }
 
 #[derive(CubeType)]
@@ -141,21 +73,27 @@ struct Ring {
 
 #[cube]
 impl Ring {
-    fn add_booked(&self, ledger: &Ledger<'_>, total: &mut TransitTotal, marks: &mut RingMarks) {
+    fn add_booked(
+        &self,
+        ledger: &Ledger<'_>,
+        total: &mut TransitTotal,
+        marks: &mut Footprint<Rings>,
+    ) {
         let config = ledger.config;
         for slot in 0u32..config.ring {
             let shipped = LedgerField::shipment(config, self.good, slot);
             let awaiting = LedgerField::awaiting(config, self.good, slot);
             let amount = ledger.value_at(shipped, self.actor);
             let waiting = ledger.value_at(awaiting, self.actor);
-            marks.mark(shipped.cell(self.actor), amount);
-            marks.mark(awaiting.cell(self.actor), waiting);
+            let key = self.good * config.ring + slot;
+            marks.mark::<actor::shipments>(self.actor, key, !equal(amount, zero()));
+            marks.mark::<actor::awaiting_cartage>(self.actor, key, !equal(waiting, zero()));
             total.add(amount);
             total.add(waiting);
         }
     }
 
-    fn audit(&self, books: &Books, control: &mut [u32], marks: &mut RingMarks) {
+    fn audit(&self, books: &Books, control: &mut [u32], marks: &mut Footprint<Rings>) {
         let ledger = EconomyView::of(books).ledger;
         let mut total = TransitTotal::new();
         self.add_booked(&ledger, &mut total, marks);
@@ -166,12 +104,12 @@ impl Ring {
         &self,
         books: &Books,
         control: &mut [u32],
-        marks: &mut RingMarks,
-        tables: &MarketTables,
+        marks: &mut Footprint<Rings>,
+        rings: &RingGoods,
     ) {
         let ledger = EconomyView::of(books).ledger;
         let mut total = TransitTotal::new();
-        if tables.ring_occupied(self.actor, self.good) {
+        if rings.holds(self.actor, self.good) {
             self.add_booked(&ledger, &mut total, marks);
         }
         total.check(goods_in_transit(&ledger, self.good, self.actor), control);
@@ -179,19 +117,19 @@ impl Ring {
 }
 
 #[cube]
-fn track(books: &Books, tables: &mut MarketTables, actor: u32) {
+fn track(books: &Books, rings: &RingGoods, actor: u32) {
     let ledger = EconomyView::of(books).ledger;
     let mut goods = 0u32;
     for good in 0u32..Good::COUNT as u32 {
         let held = goods_in_transit(&ledger, good, actor);
         goods |= u32::cast_from(!equal(held, zero())) << good;
     }
-    tables.mark_ring_goods(actor, goods);
+    rings.mark(actor, goods);
 }
 
 #[system(over = Actor)]
-fn track_rings(actor: RowId, books: Books, mut tables: ResMut<MarketTables>) {
-    track(&books, &mut tables.value, actor.row);
+fn track_rings(actor: RowId, books: Books, mut rings: RingGoods) {
+    track(&books, &rings, actor.row);
 }
 
 #[system(over = Actor, per = EachGood)]
@@ -200,13 +138,13 @@ fn audit_rings(
     good: At<EachGood>,
     books: Books,
     mut control: Control,
-    mut marks: ResMut<RingMarks>,
+    mut marks: Footprint<Rings>,
 ) {
     Ring {
         actor: actor.row,
         good: good.index(),
     }
-    .audit(&books, &mut control.words, &mut marks.value);
+    .audit(&books, &mut control.words, &mut marks);
 }
 
 #[system(over = Actor, per = EachGood)]
@@ -215,19 +153,19 @@ fn audit_occupied_rings(
     good: At<EachGood>,
     books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
-    mut marks: ResMut<RingMarks>,
+    rings: RingGoods,
+    mut marks: Footprint<Rings>,
 ) {
     Ring {
         actor: actor.row,
         good: good.index(),
     }
-    .audit_occupied(&books, &mut control.words, &mut marks.value, tables.get());
+    .audit_occupied(&books, &mut control.words, &mut marks, &rings);
 }
 
 #[system(over = Suspect)]
-fn track_suspects(suspect: SuspectRow, books: Books, mut tables: ResMut<MarketTables>) {
-    track(&books, &mut tables.value, suspect.actor().row());
+fn track_suspects(suspect: SuspectRow, books: Books, mut rings: RingGoods) {
+    track(&books, &rings, suspect.actor().row());
 }
 
 #[system(over = Suspect, per = EachGood)]
@@ -236,11 +174,11 @@ fn audit_suspects(
     good: At<EachGood>,
     books: Books,
     mut control: Control,
-    mut marks: ResMut<RingMarks>,
+    mut marks: Footprint<Rings>,
 ) {
     Ring {
         actor: suspect.actor().row(),
         good: good.index(),
     }
-    .audit(&books, &mut control.words, &mut marks.value);
+    .audit(&books, &mut control.words, &mut marks);
 }

@@ -1,5 +1,5 @@
-use crate::configuration::scalar_launch;
 use crate::policy::POLICY_SCALE;
+use bad_econ_core::parameters;
 use bad_econ_domain::ScenarioConfig;
 use cubecl::prelude::*;
 
@@ -14,16 +14,14 @@ pub enum FatigueRule {
     Policy,
 }
 
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy)]
-    pub struct FatigueConfig => FatigueConfigLaunch {
-        #[cube(comptime)]
-        pub rule: FatigueRule,
-        pub work: u32,
-        pub recovery: u32,
-        pub response: u32,
-        pub rest_minutes: u32,
-    }
+#[parameters]
+pub struct FatigueConfig {
+    #[cube(comptime)]
+    rule: FatigueRule,
+    work: u32,
+    recovery: u32,
+    response: u32,
+    rest_minutes: u32,
 }
 
 impl FatigueConfig {

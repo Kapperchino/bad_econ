@@ -1,66 +1,8 @@
 use anyhow::{Context, Result};
+use bad_econ_compute::MemoryBudget;
 use bad_econ_compute::testing as support;
-use bad_econ_compute::{
-    MemoryBudget,
-    storage::tiles::Words,
-    system,
-    system::{AsBufferArg, Config, Members, Tiling, dispatch},
-};
 use bad_econ_domain::*;
 use bad_econ_simulation::{MemoryEstimate, Simulation};
-use cubecl::prelude::*;
-
-#[derive(CubeType, CubeLaunch)]
-struct ProbeInput {
-    buffer: Words,
-    positions: Words,
-    count: u32,
-    seed: u32,
-}
-
-#[system(threads)]
-fn buffer_probes(input: Config<ProbeInput>, members: Members) {
-    let mut input = input.value;
-    if members.item < input.count {
-        let position = input.positions.get(members.item);
-        input.buffer.set(position, position ^ input.seed);
-    }
-}
-
-#[test]
-#[ignore = "allocates the reported 3.46 GB buffer; requires sufficient GPU memory"]
-fn gpu_buffer_larger_than_two_gib_preserves_distant_writes() -> Result<()> {
-    let device = support::device(64)?;
-    let words = 3_458_240_000 / size_of::<u32>();
-    let boundary = (1usize << 31) / size_of::<u32>();
-    let positions =
-        [0, boundary - 1, boundary, boundary + 1, words - 1].map(|position| position as u32);
-    eprintln!("{}: {} bytes", device.name, words * size_of::<u32>());
-    assert!(device.memory_budget.bytes() >= (words * size_of::<u32>()) as u64);
-    let buffer = device.empty(words);
-    let probes = device.tensor(&positions);
-    for seed in [0x923a5ce1, 0x6dc5a31e] {
-        dispatch(
-            &device,
-            buffer_probes,
-            Tiling::items(positions.len()),
-            ProbeInputLaunch {
-                buffer: buffer.buffer_arg(),
-                positions: probes.buffer_arg(),
-                count: positions.len() as u32,
-                seed,
-            },
-        );
-        for position in positions {
-            assert_eq!(
-                device.read_range(&buffer, position as usize, 1)?,
-                vec![position ^ seed],
-                "word {position}"
-            );
-        }
-    }
-    Ok(())
-}
 
 #[test]
 fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {

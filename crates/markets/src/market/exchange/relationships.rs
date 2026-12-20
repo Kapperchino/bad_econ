@@ -1,10 +1,32 @@
 use super::*;
-use bad_econ_core::system::Group;
-use bad_econ_domain::commerce::*;
+use bad_econ_core::{
+    system::Group,
+    table::{Reads, Ref, Traced, Unique},
+};
+use bad_econ_domain::commerce::{PORTFOLIO_SLOTS, RELATIONSHIPS_PER_GOOD};
+use bad_econ_world::{
+    commerce::portfolios::contact_of,
+    tables::{Contact, Contacts, contact},
+};
 
-#[cube]
-pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
-    (buyer - config.first_firm) as usize * comptime!(PORTFOLIO_WORDS)
+pub trait ReadsContacts:
+    Reads<contact::key>
+    + Reads<contact::last_trade>
+    + Reads<contact::peer>
+    + Reads<contact::volume>
+    + Reads<contact::weight>
+    + 'static
+{
+}
+
+impl<A> ReadsContacts for A where
+    A: Reads<contact::key>
+        + Reads<contact::last_trade>
+        + Reads<contact::peer>
+        + Reads<contact::volume>
+        + Reads<contact::weight>
+        + 'static
+{
 }
 
 #[derive(Clone, Copy)]
@@ -36,14 +58,15 @@ impl Trade {
     pub fn remember(
         &self,
         config: &EconomyConfig,
-        tables: &mut MarketTables,
+        tables: &MarketTables,
+        contacts: &Contacts,
         parameters: &EconomyParameters,
         #[comptime] connection: Connection,
         group: &Group,
     ) -> bool {
         let key = Connection::code(parameters.traded_good(), connection);
-        let mut contacts = AddressBook::open(config, tables, self.buyer, parameters.day, group);
-        contacts.record(config, tables, self, key)
+        let mut book = AddressBook::open(config, contacts, self.buyer, parameters.day, group);
+        book.record(config, tables, contacts, self, key)
     }
 }
 
@@ -58,7 +81,7 @@ struct Relationship {
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-struct Contact {
+struct Entry {
     key: u32,
     peer: u32,
     last_trade: u32,
@@ -67,14 +90,8 @@ struct Contact {
 }
 
 #[cube]
-impl Contact {
-    fn at(config: &EconomyConfig, buyer: u32, slot: u32) -> usize {
-        portfolio(config, buyer)
-            + comptime!(PORTFOLIO_HEADER)
-            + slot as usize * comptime!(RELATIONSHIP_WORDS)
-    }
-
-    fn hold(&mut self, next: &Contact) {
+impl Entry {
+    fn hold(&mut self, next: &Entry) {
         self.key = next.key;
         self.peer = next.peer;
         self.last_trade = next.last_trade;
@@ -82,26 +99,24 @@ impl Contact {
         self.weight = next.weight;
     }
 
-    fn load(tables: &MarketTables, at: usize) -> Contact {
-        let book = &tables.commercial().portfolios;
-        Contact {
-            key: book[at],
-            peer: book[at + 1],
-            last_trade: book[at + 2],
-            volume: ticks(book[at + 3], book[at + 4]),
-            weight: ticks(book[at + 5], book[at + 6]),
+    fn load<A: ReadsContacts>(contacts: &Contacts<A>, at: Ref<Contact>) -> Entry {
+        let contact = contacts.at(at);
+        Entry {
+            key: contact.key(),
+            peer: contact.peer(),
+            last_trade: contact.last_trade(),
+            volume: contact.volume(),
+            weight: contact.weight(),
         }
     }
 
-    fn store(&self, tables: &mut MarketTables, at: usize) {
-        let book = &mut tables.commercial_mut().portfolios;
-        book[at] = self.key;
-        book[at + 1] = self.peer;
-        book[at + 2] = self.last_trade;
-        book[at + 3] = self.volume.extract(LOW_WORD);
-        book[at + 4] = self.volume.extract(HIGH_WORD);
-        book[at + 5] = self.weight.extract(LOW_WORD);
-        book[at + 6] = self.weight.extract(HIGH_WORD);
+    fn store(&self, contacts: &Contacts, at: Ref<Contact>) {
+        let mut contact = contacts.claim(Unique::<Contact>::assume(at));
+        contact.set_key(self.key);
+        contact.set_peer(self.peer);
+        contact.set_last_trade(self.last_trade);
+        contact.set_volume(self.volume);
+        contact.set_weight(self.weight);
     }
 
     fn current(&self, config: &EconomyConfig, buyer: u32, day: u32) -> bool {
@@ -162,9 +177,9 @@ fn decayed(amount: Ticks, age: u32) -> Ticks {
 }
 
 #[cube]
-pub(super) fn knows_supplier(
+pub(super) fn knows_supplier<A: ReadsContacts>(
     config: &EconomyConfig,
-    tables: &MarketTables,
+    contacts: &Contacts<A>,
     buyer: u32,
     seller: u32,
     parameters: &EconomyParameters,
@@ -172,9 +187,9 @@ pub(super) fn knows_supplier(
     let good = parameters.traded_good();
     let mut known = false;
     for slot in 0..comptime!(PORTFOLIO_SLOTS as u32) {
-        let at = Contact::at(config, buyer, slot);
-        if tables.commercial().portfolios[at] == good {
-            let contact = Contact::load(tables, at);
+        let at = contact_of(config, buyer, slot);
+        if contacts.at(at).key() == good {
+            let contact = Entry::load::<A>(contacts, at);
             known =
                 known || (contact.peer == seller && contact.current(config, buyer, parameters.day));
         }
@@ -220,7 +235,7 @@ impl Weakest {
 pub(crate) struct AddressBook {
     buyer: u32,
     day: u32,
-    first: Contact,
+    first: Entry,
     group: Group,
 }
 
@@ -228,7 +243,7 @@ pub(crate) struct AddressBook {
 impl AddressBook {
     pub fn open(
         config: &EconomyConfig,
-        tables: &MarketTables,
+        contacts: &Contacts,
         buyer: u32,
         day: u32,
         group: &Group,
@@ -236,7 +251,7 @@ impl AddressBook {
         AddressBook {
             buyer,
             day,
-            first: Contact::load(tables, Contact::at(config, buyer, group.lane())),
+            first: Entry::load::<Traced>(contacts, contact_of(config, buyer, group.lane())),
             group: group.clone(),
         }
     }
@@ -245,12 +260,12 @@ impl AddressBook {
         self.group.lane() + at * self.group.width()
     }
 
-    fn contact(&self, config: &EconomyConfig, tables: &MarketTables, at: u32) -> Contact {
+    fn contact(&self, config: &EconomyConfig, contacts: &Contacts, at: u32) -> Entry {
         let mut contact = self.first.clone();
         if at > 0 {
-            contact.hold(&Contact::load(
-                tables,
-                Contact::at(config, self.buyer, self.slot(at)),
+            contact.hold(&Entry::load::<Traced>(
+                contacts,
+                contact_of(config, self.buyer, self.slot(at)),
             ));
         }
         contact
@@ -260,7 +275,7 @@ impl AddressBook {
         &self,
         config: &EconomyConfig,
         tables: &MarketTables,
-        contact: &Contact,
+        contact: &Entry,
     ) -> Relationship {
         contact.standing(config, tables, self.buyer, self.day)
     }
@@ -268,7 +283,8 @@ impl AddressBook {
     pub fn record(
         &mut self,
         config: &EconomyConfig,
-        tables: &mut MarketTables,
+        tables: &MarketTables,
+        contacts: &Contacts,
         trade: &Trade,
         key: u32,
     ) -> bool {
@@ -278,7 +294,7 @@ impl AddressBook {
         let mut returning = 0u32;
         let mut weakest = Weakest::none();
         for at in 0..held {
-            let contact = self.contact(config, tables, at);
+            let contact = self.contact(config, contacts, at);
             if contact.key == key {
                 let relation = self.standing(config, tables, &contact);
                 if relation.code == key {
@@ -297,7 +313,7 @@ impl AddressBook {
         if known == 0 && same < comptime!(RELATIONSHIPS_PER_GOOD) {
             weakest.forget();
             for at in 0..held {
-                let contact = self.contact(config, tables, at);
+                let contact = self.contact(config, contacts, at);
                 let mut importance = zero();
                 if contact.key > 0 {
                     importance = self.standing(config, tables, &contact).importance;
@@ -312,19 +328,19 @@ impl AddressBook {
             let mut volume = zero();
             let mut importance = zero();
             if known > 0 {
-                let contact = self.contact(config, tables, target / self.group.width());
+                let contact = self.contact(config, contacts, target / self.group.width());
                 let relation = self.standing(config, tables, &contact);
                 volume = relation.volume;
                 importance = relation.importance;
             }
-            let contact = Contact {
+            let contact = Entry {
                 key,
                 peer: trade.peer,
                 last_trade: self.day,
                 volume: saturating_sum(volume, trade.quantity),
                 weight: saturating_sum(importance, trade.value),
             };
-            contact.store(tables, Contact::at(config, self.buyer, target));
+            contact.store(contacts, contact_of(config, self.buyer, target));
             if target < self.group.width() {
                 self.first.hold(&contact);
             }

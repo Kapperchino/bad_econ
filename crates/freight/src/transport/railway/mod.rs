@@ -8,18 +8,18 @@ use bad_econ_compute::storage::codes::{Code, code_word};
 use bad_econ_core::{
     system,
     system::{Clock, Group, RowId},
+    table::{Link, Ref},
 };
 use bad_econ_domain::enterprise::EnterpriseState;
-use bad_econ_domain::railway::{MAINTENANCE_TRACK_UNITS, RailCapacityField, RouteStorage};
+use bad_econ_domain::railway::{MAINTENANCE_TRACK_UNITS, RailCapacityField};
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::{Actor, Carrier, CarrierRow, Carriers, RailQuote, RailRegion, RailRoute},
+    host::{Books, Control},
+    tables::{Actors, Profile, Profiles},
+    transport::rail::{
+        Carrier, CarrierRow, Carriers, RailQuote, RailQuoteRow, RailRoutes, RailTerms, Station,
+        Stations, Stop, StopRow, Stops, Terminal, TerminalRow, TrackRights, Tracks,
+    },
 };
-use burn_wgpu::CubeTensor;
-
-fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
-    (tensor.meta.num_elements() >= words).then(|| tensor.clone())
-}
 
 pub mod freight;
 
@@ -35,15 +35,12 @@ pub mod routing;
 
 use layout::*;
 use operations::{close, dormant_demand, fuel_burned, infrastructure, record_use};
-use rail_network::RouteRow;
+use rail_network::{RailMap, RouteTree, StopsAt, Survey};
 use regional::RegionalCapacity;
 
 pub use bad_econ_world::transport::RouteAvailability;
-pub use bad_econ_world::transport::rail::{
-    CompanyBuffers, CompanyRecord, CompanyRecords, Network, RailNetwork, RailNetworkLaunch,
-    RailService, RailTopology, RouteCacheState,
-};
-pub use network::{build, build_with_stations, operating_counts, updated};
+pub use bad_econ_world::transport::rail::{Network, RailRegion, RouteCacheState};
+pub use network::{build, updated};
 pub use operations::demand;
 pub use railways::Railways;
 pub use routing::{FreightRequest, FreightRoute};
@@ -59,10 +56,17 @@ pub enum RailStage {
 }
 
 #[system(over = Carrier)]
-fn operate_railways(carrier: CarrierRow, mut books: Books, mut control: Control, clock: Clock) {
+fn operate_railways(
+    carrier: CarrierRow,
+    tracks: Tracks,
+    mut books: Books,
+    mut control: Control,
+    clock: Clock,
+) {
     let mut economy = EconomyView::of(&books);
     infrastructure(
         &mut economy,
+        &tracks,
         &mut control.words,
         carrier.id().row(),
         clock.day() % comptime!(MAINTENANCE_TRACK_UNITS),
@@ -70,55 +74,64 @@ fn operate_railways(carrier: CarrierRow, mut books: Books, mut control: Control,
 }
 
 #[system(over = RailRegion)]
-fn record_dormant_demand(region: RowId, mut books: Books) {
-    dormant_demand(&mut Ledger::new(&books.words, &books.config), region.row);
+fn record_dormant_demand(region: RowId, terms: RailTerms, mut books: Books) {
+    let mut ledger = Ledger::new(&books.words, &books.config);
+    dormant_demand(&mut ledger, &terms, region.row);
 }
 
-#[system(over = Actor)]
-fn locate_nearest_stations(id: RowId, mut books: Books) {
-    rail_network::refresh_access(&mut books.config.transport.rail, &books.actors, id.row);
+#[system(over = Terminal)]
+fn locate_nearest_stations(mut terminal: TerminalRow, profiles: Profiles, stations: Stations) {
+    let profile = profiles.at(Ref::<Profile>::new(terminal.id().row()));
+    let x = profile.x();
+    let y = profile.y();
+    if terminal.beyond_x() != x + 1 || terminal.y() != y {
+        let station = rail_network::nearest_station(&stations, x, y);
+        terminal.set_station(Ref::<Station>::new(station));
+        terminal.set_distance(rail_network::station_distance(&stations, x, y, station));
+        terminal.set_beyond_x(x + 1);
+        terminal.set_y(y);
+    }
 }
 
 #[system(over = Carrier, lanes = Search)]
-fn flag_dirty_carriers(mut carrier: CarrierRow, carriers: Carriers, books: Books, group: Group) {
-    let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
-    let affected = rail_network::track_changed(
-        &books.config.transport.rail,
-        &levels,
-        &carriers,
-        carrier.id().row(),
-        &group,
-    );
+fn flag_dirty_carriers(
+    mut carrier: CarrierRow,
+    carriers: Carriers,
+    rights: TrackRights,
+    actors: Actors,
+    group: Group,
+) {
+    let unknown = carrier.routes().is(RouteCacheState::Unknown);
+    let own = carrier.id().row();
+    let changed = rail_network::track_changed(&carriers, &rights, &actors, own, &group);
     if group.leader() {
         carrier.set_routes(Code::<RouteCacheState>::select(
-            affected,
+            unknown || changed,
             Code::<RouteCacheState>::of(RouteCacheState::Dirty),
             Code::<RouteCacheState>::of(RouteCacheState::Clean),
         ));
     }
 }
 
-#[system(over = RailRoute, lanes = Search)]
-fn draw_carrier_routes(route: RowId, mut books: Books, carriers: Carriers, group: Group) {
-    let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
-    let route = RouteRow::of(&books.config.transport.rail, route.row);
-    if route.dirty(&carriers) {
-        route.draw(&mut books.config.transport.rail, &levels, &group);
+#[system(over = Stop, lanes = Search)]
+fn draw_carrier_routes(stop: StopRow, survey: Survey, mut routes: RailRoutes, group: Group) {
+    let tree = RouteTree::of(&routes, &stop, survey.terms.stations);
+    if tree.dirty(&survey.carriers) {
+        tree.draw(&survey, &group);
     }
 }
 
-#[system(over = RailRoute, lanes = Search)]
-fn price_carrier_routes(route: RowId, mut books: Books, carriers: Carriers, group: Group) {
-    let route = RouteRow::of(&books.config.transport.rail, route.row);
-    if route.dirty(&carriers) {
-        route.price(&mut books.config.transport.rail, &group);
+#[system(over = Stop, lanes = Search)]
+fn price_carrier_routes(stop: StopRow, map: RailMap, mut routes: RailRoutes, group: Group) {
+    let tree = RouteTree::of(&routes, &stop, map.terms.stations);
+    if tree.dirty(&map.carriers) {
+        tree.price(&map, &group);
     }
 }
 
 #[system(over = Carrier)]
-fn note_operating_track(mut carrier: CarrierRow, books: Books) {
-    let levels = LedgerColumn::new(&books.words, &books.config, Field::RailOperating);
-    let operating = levels.number(carrier.firm().row());
+fn note_operating_track(mut carrier: CarrierRow, actors: Actors) {
+    let operating = rail_network::operating_track(&actors, carrier.firm());
     carrier.set_operating(operating);
     if carrier.routes().is(RouteCacheState::Dirty) {
         carrier.set_quotes(Code::<RouteCacheState>::of(RouteCacheState::Dirty));
@@ -126,16 +139,52 @@ fn note_operating_track(mut carrier: CarrierRow, books: Books) {
 }
 
 #[system(over = RailQuote)]
-fn quote_rail_routes(quote: RowId, mut books: Books, carriers: Carriers) {
-    let ring = books.config.ring;
-    let speed = books.config.shipment_speed;
-    rail_network::refresh_quotes(
-        &mut books.config.transport.rail,
-        &carriers,
-        ring,
-        speed,
-        quote.row,
-    );
+fn quote_rail_routes(
+    mut quote: RailQuoteRow,
+    carriers: Carriers,
+    stops: Stops,
+    served: StopsAt,
+    routes: RailRoutes,
+    terms: RailTerms,
+) {
+    let row = quote.id().row();
+    let limit = row % terms.ring;
+    let pair = row / terms.ring;
+    let origin = pair / terms.stations;
+    let destination = pair % terms.stations;
+    if rail_network::requoted(&carriers, &stops, &served, origin) {
+        let mut selected = FreightRoute {
+            days: u32::MAX,
+            fee: u32::MAX,
+            origin,
+            destination,
+            stop: ROAD,
+            foreign_distance: u32::MAX,
+        };
+        for at in 0..served.count(origin) {
+            let stop = served.nth(origin, at).row();
+            let route = routing::route_to(&routes, &terms, stop, destination);
+            let path = FreightRoute {
+                days: travel_days(route.distance(), terms.speed),
+                fee: route.fee(),
+                origin,
+                destination,
+                stop,
+                foreign_distance: route.foreign(),
+            };
+            if route.edge().is_some() && path.days <= limit && path.preferred_to(&selected) {
+                selected.replace(&path);
+            }
+        }
+        quote.set_stop(Link::<Stop>::stored(select(
+            selected.railed(),
+            selected.stop + 1,
+            0,
+        )));
+        quote.set_days(selected.days);
+        quote.set_fee(selected.fee);
+        quote.set_foreign(selected.foreign_distance);
+    }
 }
 
 #[system(over = Carrier)]
@@ -144,9 +193,10 @@ fn complete_rail_quotes(mut carrier: CarrierRow) {
 }
 
 #[system(over = Carrier)]
-fn close_railways(carrier: CarrierRow, mut books: Books, mut control: Control) {
+fn close_railways(carrier: CarrierRow, tracks: Tracks, mut books: Books, mut control: Control) {
     close(
         &mut Ledger::new(&books.words, &books.config),
+        &tracks,
         &mut control.words,
         carrier.id().row(),
     );
@@ -159,43 +209,35 @@ enum Track {
 }
 
 impl Track {
-    fn of(topology: &RailTopology) -> Self {
-        match (topology.company_count, topology.nodes) {
-            (0, _) => Self::Unfounded,
-            (_, 0) => Self::Planned,
-            _ => Self::Laid,
+    fn of(network: Option<&Network>) -> Self {
+        match network.map(|network| network.layout.stations) {
+            None => Self::Unfounded,
+            Some(0) => Self::Planned,
+            Some(_) => Self::Laid,
         }
     }
 }
 
-pub fn launch(host: &EconomyHost<'_>, stage: RailStage) {
-    match (Track::of(&host.config().transport.rail.topology), stage) {
+pub fn run(world: &World, stage: RailStage) {
+    let day = world.play();
+    match (Track::of(world.config().transport.rail.as_ref()), stage) {
         (Track::Unfounded, _)
-        | (Track::Planned, RailStage::Access | RailStage::Routes | RailStage::Quotes) => (),
-        (_, RailStage::Infrastructure) => host.run(operate_railways),
-        (_, RailStage::DormantDemand) => host.run(record_dormant_demand),
-        (_, RailStage::Access) => host.run(locate_nearest_stations),
-        (_, RailStage::Routes) => {
-            host.run(flag_dirty_carriers);
-            host.run(draw_carrier_routes);
-            host.run(price_carrier_routes);
-            host.run(note_operating_track);
-        }
-        (_, RailStage::Quotes) => {
-            host.run(quote_rail_routes);
-            host.run(complete_rail_quotes);
-        }
-        (_, RailStage::Close) => host.run(close_railways),
-    }
+        | (Track::Planned, RailStage::Access | RailStage::Routes | RailStage::Quotes) => &day,
+        (_, RailStage::Infrastructure) => day.run(operate_railways),
+        (_, RailStage::DormantDemand) => day.run(record_dormant_demand),
+        (_, RailStage::Access) => day.run(locate_nearest_stations),
+        (_, RailStage::Routes) => day
+            .run(flag_dirty_carriers)
+            .run(draw_carrier_routes)
+            .run(price_carrier_routes)
+            .run(note_operating_track),
+        (_, RailStage::Quotes) => day.run(quote_rail_routes).run(complete_rail_quotes),
+        (_, RailStage::Close) => day.run(close_railways),
+    };
 }
 
-pub fn run(world: &World, stage: RailStage) -> Result<()> {
-    launch(&world.hosted()?, stage);
-    Ok(())
-}
-
-pub fn refresh_quotes(world: &World) -> Result<()> {
+pub fn refresh_quotes(world: &World) {
     [RailStage::Access, RailStage::Routes, RailStage::Quotes]
         .into_iter()
-        .try_for_each(|stage| run(world, stage))
+        .for_each(|stage| run(world, stage));
 }

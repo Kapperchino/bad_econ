@@ -1,209 +1,216 @@
 use super::RouteAvailability;
-use crate::configuration::launch_copy;
-#[cfg(test)]
-use crate::tables::Carrier;
-#[cfg(test)]
-use bad_econ_compute::Device;
-use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_compute::storage::tiles::Words;
-use bad_econ_compute::system::AsBufferArg;
-use bad_econ_core::world::TableStore;
+use crate::tables::Actor;
+use bad_econ_compute::{Device, storage::codes::Code};
+use bad_econ_core::{
+    bundle,
+    index::Partition,
+    parameters, table,
+    table::Ref,
+    world::{Store, TableStore},
+};
 use bad_econ_domain::Identity;
 use bad_econ_domain::codes::word_codes;
-use bad_econ_domain::railway::RouteStorage;
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum RailService {
-    Absent,
-    Operating,
-}
-
-pub const RAIL_BUFFERS: usize = 11;
-
-#[derive(CubeType, CubeLaunch)]
-pub struct RailNetwork {
-    #[cube(comptime)]
-    pub service: RailService,
-    #[cube(comptime)]
-    pub indexing: RouteStorage,
-    pub route_nodes: u32,
-    pub nodes: u32,
-    pub route_index: u32,
-    pub route_rows: u32,
-    pub company_count: u32,
-    pub segment_count: u32,
-    pub speed_multiplier: u32,
-    pub length_unit: u32,
-    pub stations: Words,
-    pub access: Words,
-    pub companies: Words,
-    pub station_companies: Words,
-    pub access_rights: Words,
-    pub segments: Words,
-    pub materials: Words,
-    pub routes: Words,
-    pub quotes: Words,
-    pub regions: Words,
-    pub segment_regions: Words,
-    pub region_count: u32,
-    pub region_base: u32,
-    pub region_blocks: u32,
-    pub initial_actors: u32,
-    pub units_per_level: u32,
-}
-
-#[derive(Clone)]
-pub struct RailTopology {
-    pub indexing: RouteStorage,
-    pub nodes: u32,
-    pub route_index: u32,
-    pub route_rows: u32,
-    pub company_count: u32,
-    pub segment_count: u32,
-    pub speed_multiplier: u32,
-    pub length_unit: u32,
-    pub stations: CubeTensor,
-    pub station_companies: CubeTensor,
-    pub segments: CubeTensor,
-    pub materials: CubeTensor,
-    pub routes: CubeTensor,
-    pub quotes: CubeTensor,
-    pub regions: CubeTensor,
-    pub segment_regions: CubeTensor,
-    pub region_count: u32,
-    pub region_base: u32,
-    pub region_blocks: u32,
-    pub initial_actors: u32,
-    pub units_per_level: u32,
-}
-
-pub struct Network {
-    pub availability: RouteAvailability,
-    pub firms: u32,
-    pub topology: RailTopology,
-    pub companies: CompanyBuffers,
-    pub access: CubeTensor,
-}
-
-pub struct CompanyBuffers {
-    pub companies: CubeTensor,
-    pub access_rights: CubeTensor,
-    pub carriers: TableStore,
-    pub records: CompanyRecords,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CompanyRecords {
-    pub companies: Vec<CompanyRecord>,
-    pub identities: Vec<Identity>,
-}
-
-word_layout!(#[derive(Debug, PartialEq, Eq)] pub struct CompanyRecord {
-    firm: u32 => FIRM,
-    freight_rate: u32 => FREIGHT_RATE,
-    access_fee: u32 => ACCESS_FEE,
-    founder: u32 => FOUNDER,
-});
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteCacheState { Unknown = 0, Dirty = 1, Clean = 2 }
 }
 
-impl RailTopology {
-    pub fn quote_rows(&self, ring: u32) -> u32 {
-        self.nodes * self.nodes * ring
+#[table]
+pub struct Carrier {
+    firm: Ref<Actor>,
+    founder: Ref<Actor>,
+    freight_rate: u32,
+    access_fee: u32,
+    operating: u32,
+    routes: Code<RouteCacheState>,
+    quotes: Code<RouteCacheState>,
+}
+
+#[table]
+pub struct TrackRight {
+    granted: bool,
+}
+
+#[table]
+pub struct Station {
+    x: u32,
+    y: u32,
+}
+
+#[table]
+pub struct Segment {
+    from: Ref<Station>,
+    to: Ref<Station>,
+    owner: Ref<Carrier>,
+    length: u32,
+    ordinal: u32,
+    first_crossing: u32,
+    crossings: u32,
+}
+
+#[table]
+pub struct RailRegion {
+    owner: Ref<Carrier>,
+    region: u32,
+    first_segment: u32,
+}
+
+#[table]
+pub struct Crossing {
+    region: Ref<RailRegion>,
+}
+
+#[table]
+pub struct Stop {
+    station: Ref<Station>,
+    carrier: Ref<Carrier>,
+}
+
+#[table]
+pub struct Junction {
+    station: Ref<Station>,
+    segment: Ref<Segment>,
+}
+
+#[table]
+pub struct TrackMaterial {
+    good: u32,
+    construction: u32,
+    maintenance: u32,
+}
+
+#[table]
+pub struct RailRoute {
+    distance: u32,
+    foreign: u32,
+    edge: Option<Ref<Segment>>,
+    fee: u32,
+    visits: u32,
+}
+
+#[table]
+pub struct RailQuote {
+    stop: Option<Ref<Stop>>,
+    days: u32,
+    fee: u32,
+    foreign: u32,
+}
+
+#[table]
+pub struct Terminal {
+    station: Ref<Station>,
+    distance: u32,
+    beyond_x: u32,
+    y: u32,
+}
+
+#[parameters]
+pub struct RailTerms {
+    pub open: u32,
+    pub stations: u32,
+    pub ring: u32,
+    pub speed: u32,
+    pub length_unit: u32,
+    pub units_per_level: u32,
+    pub fuel: u32,
+    pub first_block: u32,
+    pub blocks: u32,
+    pub block_rows: u32,
+}
+
+#[bundle]
+pub struct Timetable {
+    pub terminals: Terminals,
+    pub quotes: RailQuotes,
+    pub terms: RailTerms,
+}
+
+#[cube]
+impl Timetable {
+    pub fn serves(&self) -> bool {
+        self.terms.open > 0 && self.terms.stations > 0
+    }
+
+    pub fn terminal(&self, actor: u32) -> TerminalView {
+        self.terminals.at(Ref::<Terminal>::new(actor))
+    }
+
+    pub fn quote(&self, origin: u32, destination: u32, limit: u32) -> RailQuoteView {
+        let pair = origin * self.terms.stations + destination;
+        self.quotes
+            .at(Ref::<RailQuote>::new(pair * self.terms.ring + limit))
     }
 }
 
+#[bundle]
+pub struct Tracks {
+    pub carriers: Carriers,
+    pub segments: Segments,
+    pub regions: RailRegions,
+    pub materials: TrackMaterials,
+    pub laid: Partition<segment::owner>,
+    pub held: Partition<rail_region::owner>,
+    pub terms: RailTerms,
+}
+
+#[cube]
+impl Tracks {
+    pub fn firm(&self, carrier: u32) -> u32 {
+        self.carriers.at(Ref::<Carrier>::new(carrier)).firm().row()
+    }
+}
+
+pub type Timetables = ComptimeOption<Timetable>;
+pub type Networks = ComptimeOption<Tracks>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompanyRecord {
+    pub firm: u32,
+    pub founder: u32,
+    pub freight_rate: u32,
+    pub access_fee: u32,
+    pub identity: Identity,
+}
+
+#[derive(Clone)]
+pub struct Companies {
+    pub records: Vec<CompanyRecord>,
+    pub carriers: TableStore,
+    pub rights: TableStore,
+}
+
+#[derive(Clone)]
+pub struct Network {
+    pub availability: RouteAvailability,
+    pub companies: Companies,
+    pub tracks: Store,
+    pub routes: TableStore,
+    pub quotes: TableStore,
+    pub layout: RailTerms,
+}
+
 impl Network {
-    #[cfg(test)]
-    pub fn absent(device: &Device) -> Self {
-        let empty = || device.blank();
-        Network {
-            availability: RouteAvailability::Dormant,
-            firms: 0,
-            topology: RailTopology {
-                indexing: RouteStorage::Dense,
-                nodes: 0,
-                route_index: 0,
-                route_rows: 0,
-                company_count: 0,
-                segment_count: 0,
-                speed_multiplier: 1,
-                length_unit: 1,
-                stations: empty(),
-                station_companies: empty(),
-                segments: empty(),
-                materials: empty(),
-                routes: empty(),
-                quotes: empty(),
-                regions: empty(),
-                segment_regions: empty(),
-                region_count: 0,
-                region_base: 0,
-                region_blocks: 0,
-                initial_actors: 0,
-                units_per_level: 1,
+    pub fn terms(&self) -> RailTerms {
+        RailTerms {
+            open: match self.availability {
+                RouteAvailability::Available => 1,
+                RouteAvailability::Dormant => 0,
             },
-            companies: CompanyBuffers {
-                companies: empty(),
-                access_rights: empty(),
-                carriers: TableStore::vacant::<Carrier>(device),
-                records: CompanyRecords {
-                    companies: Vec::new(),
-                    identities: Vec::new(),
-                },
-            },
-            access: empty(),
+            ..self.layout
         }
     }
 
-    pub fn replace_route_availability(
-        &mut self,
-        availability: RouteAvailability,
-    ) -> RouteAvailability {
-        std::mem::replace(&mut self.availability, availability)
+    pub fn geography(&self) -> impl Iterator<Item = &TableStore> {
+        self.tracks.tables().iter().chain([&self.companies.rights])
     }
 
-    pub fn launch(&self) -> RailNetworkLaunch {
-        let topology = &self.topology;
-        launch_copy!(topology => RailNetworkLaunch {
-            indexing,
-            nodes,
-            route_index,
-            route_rows,
-            company_count,
-            segment_count,
-            speed_multiplier,
-            length_unit,
-            region_count,
-            region_base,
-            region_blocks,
-            initial_actors,
-            units_per_level,
-        };
-            service: match topology.company_count {
-                0 => RailService::Absent,
-                _ => RailService::Operating,
-            },
-            route_nodes: match self.availability {
-                RouteAvailability::Available => topology.nodes,
-                RouteAvailability::Dormant => 0,
-            },
-            stations: topology.stations.buffer_arg(),
-            access: self.access.buffer_arg(),
-            companies: self.companies.companies.buffer_arg(),
-            station_companies: topology.station_companies.buffer_arg(),
-            access_rights: self.companies.access_rights.buffer_arg(),
-            segments: topology.segments.buffer_arg(),
-            materials: topology.materials.buffer_arg(),
-            routes: topology.routes.buffer_arg(),
-            quotes: topology.quotes.buffer_arg(),
-            regions: topology.regions.buffer_arg(),
-            segment_regions: topology.segment_regions.buffer_arg(),
-        )
+    pub fn service(&self) -> [&TableStore; 3] {
+        [&self.companies.carriers, &self.routes, &self.quotes]
+    }
+
+    pub fn terminals(device: &Device, actors: usize) -> TableStore {
+        TableStore::cleared::<Terminal>(device, actors)
     }
 }

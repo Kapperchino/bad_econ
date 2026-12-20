@@ -11,10 +11,7 @@ use crate::{
     transport::{TradeBooking, TransportRuntime},
 };
 use anyhow::Result;
-use bad_econ_compute::{
-    gpu::control::ControlWords,
-    storage::flags::{ControlLayout, FaultFlags},
-};
+use bad_econ_compute::gpu::control::ControlWords;
 use bad_econ_core::stream::StreamStore;
 use bad_econ_domain::{Market, Phase, PhaseEvidence};
 
@@ -31,16 +28,9 @@ impl<'a> MarketClearing<'a> {
 
     pub(crate) fn market_result(&mut self, evidence: &mut PhaseEvidence) -> Result<()> {
         let world = &self.markets.world;
-        let counters = ControlWords::record(&world.device, &world.economy.control)?.layout()?;
-        self.record_market_result(counters, evidence)
-    }
-
-    pub(super) fn record_market_result(
-        &mut self,
-        counters: ControlLayout,
-        evidence: &mut PhaseEvidence,
-    ) -> Result<()> {
-        FaultFlags::gather(&counters.faults)?.into_result()?;
+        let control = world.device.read(&world.faults)?;
+        world.check_words(&control)?;
+        let counters = ControlWords::from(control).layout()?;
         evidence.frontier_depth = evidence.frontier_depth.max(counters.progress as usize);
         evidence.events += counters.completed as usize;
         Ok(())
@@ -65,7 +55,7 @@ impl<'a> MarketClearing<'a> {
         };
         let turn = MarketTurn::standard(Market::Labor, Phase::Commitment, round);
         labor::hire(
-            &self.markets.world.hosted()?,
+            self.markets.world,
             recruitment,
             self.markets.context().turn_parameters(turn)?,
             trace,
@@ -75,11 +65,8 @@ impl<'a> MarketClearing<'a> {
     pub(crate) fn pay_wages(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
         let turn = MarketTurn::standard(Market::Payroll, Phase::WorkPayment, MatchingRound::LAST);
         let parameters = self.markets.context().turn_parameters(turn)?;
-        let decisions = payroll::pay_wages(
-            &self.markets.world.hosted()?,
-            parameters.settlement_rotation,
-            trace,
-        )?;
+        let decisions =
+            payroll::pay_wages(self.markets.world, parameters.settlement_rotation, trace)?;
         evidence.decisions.extend(decisions.into_values());
         Ok(())
     }

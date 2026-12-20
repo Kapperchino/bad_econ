@@ -1,52 +1,51 @@
 use super::policy::DISCOVERY_CANDIDATES;
-use crate::commerce::{
-    self as exchange,
-    bids::{self, MAILBOX_START},
-    directory::BrokerDirectory,
-};
+use crate::commerce::{bids, directory::BrokerDirectory};
 use crate::fatigue::FatigueConfig;
 use crate::legislation::Statutes;
 use crate::service::Service;
 use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
-use crate::transport::{Transport, TransportNetworks, TransportTables, rail::RAIL_BUFFERS};
+use crate::transport::{Transport, TransportNetworks, rail::Network};
 use crate::{
     bargaining::BargainingConfig,
     labor::LaborOrganization,
-    recovery::CopyDirection,
+    spatial::SpatialGrid,
     tables::{
-        Carter, CarterMirror, GrainFarm, GrainFarmMirror, Landlord, LandlordMirror, Tenant,
+        BidTray, Carter, CarterMirror, GoodPrice, GoodPriceMirror, GoodPrices, GrainFarm,
+        GrainFarmMirror, Landlord, LandlordMirror, MarketTerm, MarketTermMirror, PricePoint,
+        PricePointMirror, PricePoints, Region, RegionMirror, RingMark, RingMarks, Tenant,
         TenantMirror,
     },
     towns::{TownIndex, TownMap},
 };
 use bad_econ_compute::capabilities::{Backend, PlaneProfile};
-use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     Device,
-    gpu::tensor,
     storage::{layout::WORD_BITS, tiles::Words},
-    system::{AsBufferArg, Resource},
+    system::Resource,
 };
-use bad_econ_core::world::TableStore;
+use bad_econ_core::{
+    bundle,
+    operator::resize_rows,
+    parameters,
+    parameters::Parameters,
+    table::{Ref, Table, Unique},
+    world::TableStore,
+};
 use bad_econ_domain::{
     ActorKind, ActorRows, Economy, Good, Legislation, MillModel, RetailAccount, Scenario, State,
     StoreNetwork, UnitSizing, Vehicle,
     arithmetic::PRICE_TABLE,
     calendar::{self, DAYS_PER_YEAR, Weather},
-    commerce::PORTFOLIO_WORDS,
     enterprise::{CommercialNetworks, HouseholdProduction},
     food::{FoodIncome, FoodPolicy, WheatHusbandry},
     landlords::{RentalChanges, RentalPlan, RentalRegistry},
     railway,
 };
-use burn_wgpu::CubeTensor;
-use bytemuck::Zeroable;
 use cubecl::prelude::*;
+use std::{ops::Deref, sync::Arc};
 
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
-const TOOLS_QUOTE_WORD: usize = Good::COUNT;
-const OPENING_PRICE_WORDS: usize = (TOOLS_QUOTE_WORD + 1).next_multiple_of(4);
+const TOOLS_QUOTE_ROW: u32 = Good::COUNT as u32;
 pub const HARVEST_CALENDAR_START: usize = Good::COUNT;
 pub const STORAGE_TABLE_START: usize =
     HARVEST_CALENDAR_START + bad_econ_domain::calendar::DAYS_PER_YEAR as usize;
@@ -56,34 +55,11 @@ pub const CART_FREIGHT_TABLE_START: usize = SERVICE_QUOTES_END;
 pub const WAGON_FREIGHT_TABLE_START: usize = CART_FREIGHT_TABLE_START + Good::COUNT;
 pub const FREIGHT_TABLE_END: usize = WAGON_FREIGHT_TABLE_START + Good::COUNT;
 
-#[macro_export]
-macro_rules! scalar_launch {
-    (
-        $(#[$meta:meta])*
-        $vis:vis struct $record:ident => $launch:ident {
-            $($(#[$field_meta:meta])* $field_vis:vis $field:ident: $ty:ty),+ $(,)?
-        }
-    ) => {
-        $(#[$meta])*
-        $vis struct $record {
-            $($(#[$field_meta])* $field_vis $field: $ty),+
-        }
-        impl $record {
-            pub fn launch(self) -> $launch {
-                $launch { $($field: self.$field),+ }
-            }
-        }
-    };
-}
-pub use crate::scalar_launch;
-
 macro_rules! launch_copy {
     ($source:expr => $launch:ident { $($field:ident),* $(,)? }; $($custom:ident: $value:expr),* $(,)?) => {
         $launch { $($field: $source.$field,)* $($custom: $value,)* }
     };
 }
-
-pub(crate) use launch_copy;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum HouseholdMembers {
@@ -109,43 +85,22 @@ pub enum PayrollTax {
     Withheld,
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum RingOccupancy {
-    Untracked,
-    Tracked,
+#[parameters]
+#[derive(Default)]
+pub struct TaxBracket {
+    low: u32,
+    high: u32,
+    rate: u32,
 }
-
-#[derive(Clone, Copy)]
-struct PortfolioLayout {
-    firms: usize,
-}
-impl PortfolioLayout {
-    fn firm_words(self) -> usize {
-        self.firms * PORTFOLIO_WORDS
-    }
-
-    fn words(self) -> usize {
-        exchange::portfolio_firms(self.firms) * PORTFOLIO_WORDS
-    }
-}
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-    pub struct TaxBracket => TaxBracketLaunch {
-        pub low: u32,
-        pub high: u32,
-        pub rate: u32,
-    }
-}
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-    pub struct HomeProductionTerms => HomeProductionTermsLaunch {
-        pub baking_minutes: u32,
-        pub cultivation_minutes: u32,
-        pub harvest_start: u32,
-        pub harvest_days: u32,
-        pub annual_yield_per_plot: u32,
-        pub grain_price: u32,
-    }
+#[parameters]
+#[derive(Default)]
+pub struct HomeProductionTerms {
+    baking_minutes: u32,
+    cultivation_minutes: u32,
+    harvest_start: u32,
+    harvest_days: u32,
+    annual_yield_per_plot: u32,
+    grain_price: u32,
 }
 impl HomeProductionTerms {
     fn new(value: HouseholdProduction, grain_price: u32) -> Self {
@@ -186,19 +141,17 @@ pub enum FoodRationing {
     Tiered,
 }
 
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy)]
-    pub struct FoodConfig => FoodConfigLaunch {
-        #[cube(comptime)]
-        pub rationing: FoodRationing,
-        #[cube(comptime)]
-        pub income: FoodIncome,
-        pub medium_salary: u32,
-        pub rich_salary: u32,
-        pub wheat_kg_per_hectare: u32,
-        #[cube(comptime)]
-        pub commercial_wheat: WheatHusbandry,
-    }
+#[parameters]
+pub struct FoodConfig {
+    #[cube(comptime)]
+    rationing: FoodRationing,
+    #[cube(comptime)]
+    income: FoodIncome,
+    medium_salary: u32,
+    rich_salary: u32,
+    wheat_kg_per_hectare: u32,
+    #[cube(comptime)]
+    commercial_wheat: WheatHusbandry,
 }
 
 impl FoodConfig {
@@ -234,54 +187,46 @@ impl FoodConfig {
     }
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
-#[expand(derive(Clone))]
-pub struct CommercialTables {
-    pub portfolios: Box<[u32]>,
-    pub brokers: Box<[u32]>,
-}
-
-#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
-#[expand(derive(Clone))]
+#[bundle]
 pub struct MarketTables {
-    pub price_table: Box<[u32]>,
-    opening: Box<[u32]>,
-    #[cube(comptime)]
-    pub ring_occupancy: RingOccupancy,
-    commercial: ComptimeOption<CommercialTables>,
+    points: PricePoints,
+    prices: GoodPrices,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
-pub struct PlanningTables {
-    pub market: MarketTables,
+#[bundle]
+pub struct RingGoods {
+    marks: ComptimeOption<RingMarks>,
 }
 
-impl EconomyConfig {
-    pub const BUFFERS: usize = RAIL_BUFFERS + 2;
+impl Resource for EconomyTerms {
+    const NAME: &'static str = "economy_terms";
+    const BINDINGS: usize = 0;
 }
 
-const MARKET_TABLES: &str = "market_tables";
-const MARKET_BUFFERS: usize = 2;
-const COMMERCIAL_BUFFERS: usize = 2;
-
-impl Resource for MarketTables {
-    const NAME: &'static str = MARKET_TABLES;
-    const BINDINGS: usize = MARKET_BUFFERS;
+#[derive(CubeType)]
+pub struct EconomyConfig {
+    pub market_table: Words,
+    terms: EconomyTerms,
 }
 
-impl Resource for PlanningTables {
-    const NAME: &'static str = MARKET_TABLES;
-    const BINDINGS: usize = MARKET_BUFFERS + COMMERCIAL_BUFFERS;
+impl Deref for EconomyConfig {
+    type Target = EconomyTerms;
+
+    fn deref(&self) -> &EconomyTerms {
+        &self.terms
+    }
 }
 
-impl<'a> From<&'a mut MarketTablesExpand> for &'a MarketTablesExpand {
-    fn from(tables: &'a mut MarketTablesExpand) -> Self {
-        tables
+impl Deref for EconomyConfigExpand {
+    type Target = EconomyTermsExpand;
+
+    fn deref(&self) -> &EconomyTermsExpand {
+        &self.terms
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub struct EconomyConfig {
+pub struct EconomyTerms {
     pub heating_per_person: u32,
     pub actors: u32,
     pub state_stride: u32,
@@ -303,7 +248,6 @@ pub struct EconomyConfig {
     pub checkout_seed: u32,
     pub commute_speed: u32,
     pub shipment_speed: u32,
-    pub transport: TransportTables,
     pub household_need: u32,
     pub food: FoodConfig,
     #[cube(comptime)]
@@ -311,7 +255,6 @@ pub struct EconomyConfig {
     #[cube(comptime)]
     pub household_members: HouseholdMembers,
     pub home: HomeProductionTerms,
-    pub market_table: Words,
     #[cube(comptime)]
     pub commercial_networks: CommercialNetworks,
     pub work_cap: u32,
@@ -345,7 +288,6 @@ pub struct EconomyConfig {
     pub tax_brackets: Sequence<TaxBracket>,
     #[cube(comptime)]
     pub property: PropertyModel,
-    pub property_regions: Words,
     pub rental_businesses: u32,
     pub small_business_expansion: u32,
     pub industrial_expansion: u32,
@@ -393,20 +335,12 @@ pub struct RentalTables {
 impl RentalTables {
     fn new(device: &Device, rentals: &RentalRegistry) -> Self {
         Self {
-            landlords: TableStore::vacant::<Landlord>(device),
-            tenants: TableStore::vacant::<Tenant>(device),
-        }
-        .updated(device, rentals)
-    }
-
-    fn updated(&self, device: &Device, rentals: &RentalRegistry) -> Self {
-        Self {
-            landlords: self.landlords.refilled::<LandlordMirror, _>(
+            landlords: TableStore::filled::<Landlord, LandlordMirror, _>(
                 device,
                 &rentals.accounts,
                 |landlords, row, account| landlords.set_firm(row, account.landlord as u32),
             ),
-            tenants: self.tenants.rewritten::<TenantMirror>(
+            tenants: TableStore::written::<Tenant, TenantMirror>(
                 device,
                 rentals.tenancies().count(),
                 |tenants| {
@@ -424,64 +358,76 @@ struct ConfigurationTables {
     transport: TransportNetworks,
     modes: &'static dyn Transport,
     cartage: CartageAccounts,
-    market_opening: MarketOpening,
-    price_table: CubeTensor,
-    portfolios: CubeTensor,
-    broker_table: CubeTensor,
+    prices: TableStore,
+    ring_marks: RingRoll,
+    price_table: TableStore,
+    brokers: TableStore,
     broker_directory: BrokerDirectory,
     towns: TownIndex,
 }
 
 #[cube]
 impl MarketTables {
-    pub fn commercial(&self) -> &CommercialTables {
-        self.commercial.as_ref().unwrap()
-    }
-
-    pub fn commercial_mut(&mut self) -> &mut CommercialTables {
-        self.commercial.as_mut().unwrap()
+    pub fn multiplier(&self, index: u32) -> u32 {
+        self.points.at(Ref::<PricePoint>::new(index)).value()
     }
 
     pub fn opening_price(&self, good: u32) -> u32 {
-        self.opening[good as usize]
+        self.prices.at(Ref::<GoodPrice>::new(good)).price()
     }
 
     pub fn tools_quote(&self) -> u32 {
-        self.opening[comptime!(TOOLS_QUOTE_WORD)]
+        self.opening_price(comptime!(TOOLS_QUOTE_ROW))
+    }
+}
+
+#[cube]
+pub fn post_tools_quote(prices: &GoodPrices, price: u32) {
+    let row = Ref::<GoodPrice>::new(comptime!(TOOLS_QUOTE_ROW));
+    let mut quote = prices.claim(Unique::<GoodPrice>::assume(row));
+    quote.set_price(price);
+}
+
+#[cube]
+impl RingGoods {
+    pub fn holds(&self, actor: u32, good: u32) -> bool {
+        self.of(actor) & (1u32 << good) != 0
     }
 
-    pub fn set_tools_quote(&mut self, price: u32) {
-        self.opening[comptime!(TOOLS_QUOTE_WORD)] = price;
-    }
-
-    pub fn ring_occupied(&self, actor: u32, good: u32) -> bool {
-        self.ring_goods(actor) & (1u32 << good) != 0
-    }
-
-    pub fn ring_goods(&self, actor: u32) -> u32 {
-        match comptime!(self.ring_occupancy) {
-            RingOccupancy::Tracked => self.opening[comptime!(OPENING_PRICE_WORDS) + actor as usize],
-            RingOccupancy::Untracked => u32::new(comptime!((1i64 << Good::COUNT) - 1)),
+    pub fn of(&self, actor: u32) -> u32 {
+        let mut goods = u32::new(comptime!((1i64 << Good::COUNT) - 1));
+        #[comptime]
+        match &self.marks {
+            ComptimeOption::Some(marks) => goods = marks.at(Ref::<RingMark>::new(actor)).goods(),
+            ComptimeOption::None => (),
         }
+        goods
     }
 
-    pub fn mark_ring_occupancy(&mut self, actor: u32, good: u32) {
-        self.mark_ring_goods(actor, 1u32 << good);
-    }
-
-    pub fn mark_ring_goods(&mut self, actor: u32, goods: u32) {
-        if comptime!(self.ring_occupancy == RingOccupancy::Tracked) {
-            let at = comptime!(OPENING_PRICE_WORDS) + actor as usize;
-            let held = self.opening[at];
-            if held & goods != goods {
-                self.opening[at] = held | goods;
+    pub fn mark(&self, actor: u32, goods: u32) {
+        #[comptime]
+        match &self.marks {
+            ComptimeOption::Some(marks) => {
+                let mut mark = marks.claim(Unique::<RingMark>::assume(Ref::<RingMark>::new(actor)));
+                let held = mark.goods();
+                if held & goods != goods {
+                    mark.set_goods(held | goods);
+                }
             }
+            ComptimeOption::None => (),
         }
     }
 }
 
 #[cube]
 impl EconomyConfig {
+    pub fn new(market_table: &Words, terms: EconomyTerms) -> EconomyConfig {
+        EconomyConfig {
+            market_table: market_table.clone(),
+            terms,
+        }
+    }
+
     pub fn shape(&self) -> StoredShape {
         StoredShape {
             stride: self.state_stride,
@@ -498,56 +444,93 @@ impl EconomyConfig {
 }
 
 #[derive(Clone)]
-enum MarketOpening {
-    Prices(CubeTensor),
-    TrackedRings(CubeTensor),
+enum RingRoll {
+    Untracked,
+    Tracked(TableStore),
 }
 
-impl MarketOpening {
-    fn new(device: &Device, scenario: &Scenario) -> Self {
-        let mut prices = [0; OPENING_PRICE_WORDS];
-        for (price, good) in prices.iter_mut().zip(Good::ALL) {
-            *price = scenario.initial_price(good);
-        }
-        prices[TOOLS_QUOTE_WORD] = u32::MAX;
-        Self::Prices(device.tensor(&prices))
-    }
-
-    fn buffer(&self) -> &CubeTensor {
+impl RingRoll {
+    fn table(&self) -> Option<&TableStore> {
         match self {
-            Self::Prices(buffer) | Self::TrackedRings(buffer) => buffer,
+            Self::Untracked => None,
+            Self::Tracked(marks) => Some(marks),
         }
     }
 
-    fn occupancy(&self) -> RingOccupancy {
+    fn grown(&self, device: &Device, rows: usize) -> Self {
         match self {
-            Self::Prices(_) => RingOccupancy::Untracked,
-            Self::TrackedRings(_) => RingOccupancy::Tracked,
-        }
-    }
-
-    fn track_rings(&mut self, device: &Device, stride: u32) {
-        let grown = device.empty(OPENING_PRICE_WORDS + (stride as usize).next_multiple_of(4));
-        device.clear(&grown);
-        tensor::copy_contiguous(device, self.buffer(), &grown);
-        *self = Self::TrackedRings(grown);
-    }
-
-    fn grow(&mut self, device: &Device, stride: u32) {
-        match self {
-            Self::TrackedRings(buffer)
-                if buffer.meta.num_elements() < OPENING_PRICE_WORDS + stride as usize =>
-            {
-                self.track_rings(device, stride);
+            Self::Tracked(marks) if marks.rows < rows => {
+                Self::Tracked(resize_rows(device, marks, rows))
             }
-            _ => (),
+            _ => self.clone(),
         }
     }
 }
 
+fn opening_prices(device: &Device, scenario: &Scenario) -> TableStore {
+    let prices = Good::ALL
+        .map(|good| scenario.initial_price(good))
+        .into_iter()
+        .chain([u32::MAX])
+        .collect::<Vec<_>>();
+    TableStore::filled::<GoodPrice, GoodPriceMirror, _>(device, prices, |prices, row, price| {
+        prices.set_price(row, price);
+    })
+}
+
+fn market_terms(
+    device: &Device,
+    scenario: &Scenario,
+    harvests: impl IntoIterator<Item = u32>,
+) -> TableStore {
+    let config = scenario.config();
+    let mut terms = Good::ALL.map(Good::consumption_interval).to_vec();
+    terms.extend(harvests);
+    terms.resize(STORAGE_TABLE_START, 0);
+    terms.extend(Good::ALL.map(Good::storage_decilitres));
+    terms.extend(Service::ALL.map(|service| match service {
+        Service::Construction => scenario.initial_price(Good::Construction),
+        Service::Haulage => railway::Carting::of(config.shifts).nominal_fare(config.wage),
+    }));
+    terms.extend(Good::ALL.map(|good| Vehicle::Cart.freight_grams(good)));
+    terms.extend(Good::ALL.map(|good| Vehicle::Wagon.freight_grams(good)));
+    TableStore::filled::<MarketTerm, MarketTermMirror, _>(device, terms, |terms, row, term| {
+        terms.set_value(row, term);
+    })
+}
+
+fn price_points(device: &Device) -> TableStore {
+    TableStore::filled::<PricePoint, PricePointMirror, _>(
+        device,
+        PRICE_TABLE,
+        |points, row, point| points.set_value(row, point),
+    )
+}
+
+fn property_regions(device: &Device, scenario: &Scenario, actors: &ActorRows) -> TableStore {
+    let regions = scenario
+        .config()
+        .property
+        .iter()
+        .flat_map(|property| &property.regions)
+        .collect::<Vec<_>>();
+    TableStore::filled::<Region, RegionMirror, _>(device, regions, |regions, row, region| {
+        let landowner = actors
+            .row_of(region.landowner)
+            .expect("validated landowner");
+        regions.set_lower_x(row, region.lower.x);
+        regions.set_lower_y(row, region.lower.y);
+        regions.set_upper_x(row, region.upper.x);
+        regions.set_upper_y(row, region.upper.y);
+        regions.set_plots(row, region.plots);
+        regions.set_landowner(row, landowner.word());
+    })
+}
+
+#[derive(Clone)]
 pub struct Configuration {
     pub heating_per_person: u32,
-    rentals: RentalRegistry,
+    rentals: Arc<RentalRegistry>,
     pub actors: u32,
     pub state_stride: u32,
     pub fields: u32,
@@ -572,8 +555,10 @@ pub struct Configuration {
     pub economy: Economy,
     pub household_members: HouseholdMembers,
     pub home: HomeProductionTerms,
-    market_opening: MarketOpening,
-    pub market_table: CubeTensor,
+    prices: TableStore,
+    ring_marks: RingRoll,
+    trays: TableStore,
+    pub market_terms: TableStore,
     pub commercial_networks: CommercialNetworks,
     pub work_cap: u32,
     pub reserved_minutes: u32,
@@ -584,7 +569,9 @@ pub struct Configuration {
     pub delivery_penalty: u32,
     pub reserve_low: u32,
     pub reserve_high: u32,
-    pub spatial_side: u32,
+    pub trading: SpatialGrid,
+    pub land: SpatialGrid,
+    pub shops: u32,
     pub fatigue: FatigueConfig,
     pub wage_increment: u32,
     pub starting_wage: u32,
@@ -598,15 +585,14 @@ pub struct Configuration {
     pub firm_rent: u32,
     pub legislation: Legislation,
     pub bargaining: BargainingConfig,
-    pub price_table: CubeTensor,
-    pub portfolios: CubeTensor,
-    pub broker_table: CubeTensor,
+    pub price_table: TableStore,
+    pub brokers: TableStore,
     pub broker_directory: BrokerDirectory,
     pub home_production: HomeProduction,
     pub labor: LaborOrganization,
     pub tax_brackets: Vec<TaxBracket>,
     pub property: PropertyModel,
-    pub property_regions: CubeTensor,
+    regions: TableStore,
     pub grain_farms: TableStore,
     pub dealers: TableStore,
     providers: TableStore,
@@ -618,88 +604,21 @@ pub struct Configuration {
     pub industrial_expansion: u32,
 }
 impl Configuration {
-    fn portfolio_size(networks: CommercialNetworks, firms: usize) -> usize {
-        match networks {
+    pub fn trading_firms(&self) -> usize {
+        match self.commercial_networks {
             CommercialNetworks::Disabled => 0,
             CommercialNetworks::Relationships
             | CommercialNetworks::Information
-            | CommercialNetworks::Enabled => PortfolioLayout { firms }.words(),
-        }
-    }
-
-    pub fn commercial_buffer(&self, direction: CopyDirection) -> Option<CubeTensor> {
-        let size = self.portfolios.meta.num_elements() / 2;
-        (size > 0).then(|| {
-            tensor::word_slice(
-                &self.portfolios,
-                match direction {
-                    CopyDirection::Save => 0,
-                    CopyDirection::Restore => size,
-                },
-                size,
-            )
-        })
-    }
-
-    pub fn commercial_history(
-        &self,
-        device: &Device,
-        direction: CopyDirection,
-    ) -> anyhow::Result<Vec<u32>> {
-        let layout = PortfolioLayout {
-            firms: (self.actors - self.first_firm) as usize,
-        };
-        let mut words = self
-            .commercial_buffer(direction)
-            .map(|buffer| device.read(&buffer))
-            .transpose()?
-            .unwrap_or_default();
-        words.truncate(layout.firm_words());
-        Ok(words)
-    }
-
-    fn create_portfolios(device: &Device, size: usize, state: &State, firms: usize) -> CubeTensor {
-        let layout = PortfolioLayout { firms };
-        let mut words = vec![0; (2 * size).max(1)];
-        if size > 0 {
-            let count = state.commercial_history.len().min(layout.firm_words());
-            for offset in [0, size] {
-                words[offset..offset + count].copy_from_slice(&state.commercial_history[..count]);
-            }
-        }
-        device.tensor(&words)
-    }
-
-    fn grown_portfolios(&self, device: &Device, size: usize) -> CubeTensor {
-        let old = self.portfolios.meta.num_elements() / 2;
-        match old == size {
-            true => self.portfolios.clone(),
-            false => {
-                let grown = device.empty((2 * size).max(1));
-                device.clear(&grown);
-                let kept = old.min(size);
-                (0..2).filter(|_| kept > 0).for_each(|version| {
-                    tensor::copy_contiguous(
-                        device,
-                        &tensor::word_slice(&self.portfolios, version * old, kept),
-                        &tensor::word_slice(&grown, version * size, kept),
-                    )
-                });
-                grown
-            }
+            | CommercialNetworks::Enabled => (self.actors - self.first_firm) as usize,
         }
     }
 
     pub fn price_table_words() -> usize {
-        PRICE_TABLE.len()
+        PricePoint::schema().capacity(PRICE_TABLE.len())
     }
 
-    pub fn market_table_words(actors: usize) -> usize {
-        MAILBOX_START + 2 * actors
-    }
-
-    fn price_buffer(device: &Device) -> CubeTensor {
-        device.tensor(&PRICE_TABLE)
+    pub fn market_table_words() -> usize {
+        MarketTerm::schema().capacity(FREIGHT_TABLE_END)
     }
 
     pub fn new(
@@ -715,7 +634,6 @@ impl Configuration {
             scenario.config().map_size,
             scenario.config().commercial_networks,
         );
-        let firms = state.actors.len() - scenario.population_rows();
         Self::from_tables(
             device,
             scenario,
@@ -725,15 +643,10 @@ impl Configuration {
                 transport: networks,
                 modes,
                 cartage: CartageAccounts::new(device, state),
-                market_opening: MarketOpening::new(device, scenario),
-                price_table: Self::price_buffer(device),
-                portfolios: Self::create_portfolios(
-                    device,
-                    Self::portfolio_size(scenario.config().commercial_networks, firms),
-                    state,
-                    firms,
-                ),
-                broker_table: directory.buffer(device),
+                prices: opening_prices(device, scenario),
+                ring_marks: RingRoll::Untracked,
+                price_table: price_points(device),
+                brokers: directory.table(device),
                 broker_directory: directory,
                 towns: TownIndex::new(device, TownMap::of(scenario.config().map_size, state)),
             },
@@ -753,11 +666,8 @@ impl Configuration {
     }
 
     pub fn enable_ring_occupancy(&mut self, device: &Device) {
-        self.market_opening.track_rings(device, self.state_stride);
-    }
-
-    pub fn ring_occupancy(&self) -> RingOccupancy {
-        self.market_opening.occupancy()
+        let rows = self.state_stride as usize;
+        self.ring_marks = RingRoll::Tracked(TableStore::cleared::<RingMark>(device, rows));
     }
 
     pub fn shape(&self) -> LedgerShape {
@@ -772,7 +682,7 @@ impl Configuration {
     }
 
     pub fn set_state_stride(&mut self, device: &Device, stride: u32) {
-        self.market_opening.grow(device, stride);
+        self.ring_marks = self.ring_marks.grown(device, stride as usize);
         self.state_stride = stride;
     }
 
@@ -843,8 +753,6 @@ impl Configuration {
         };
         let rentals = self.rentals.updated(scenario, previous, state, changes);
         let networks = self.modes.updated(&self.transport, device, scenario, state);
-        let firms = state.actors.len() - scenario.population_rows();
-        let config = scenario.config();
         let updated = Self::from_tables(
             device,
             scenario,
@@ -854,15 +762,12 @@ impl Configuration {
                 transport: networks,
                 modes: self.modes,
                 cartage,
-                market_opening: self.market_opening.clone(),
+                prices: self.prices.clone(),
+                ring_marks: self.ring_marks.clone(),
                 price_table: self.price_table.clone(),
-                portfolios: self.grown_portfolios(
-                    device,
-                    Self::portfolio_size(config.commercial_networks, firms),
-                ),
-                broker_table: match directory == self.broker_directory {
-                    true => self.broker_table.clone(),
-                    false => directory.buffer(device),
+                brokers: match directory == self.broker_directory {
+                    true => self.brokers.clone(),
+                    false => directory.table(device),
                 },
                 broker_directory: directory,
                 towns: self.towns.clone(),
@@ -884,16 +789,22 @@ impl Configuration {
             &self.rental_tables.landlords,
             &self.rental_tables.tenants,
             &self.grain_farms,
-            &self.transport.rail.companies.carriers,
             &self.dealers,
             &self.providers,
+            &self.brokers,
+            &self.regions,
+            &self.trays,
+            &self.price_table,
+            &self.towns.grounds,
         ]
         .into_iter()
+        .chain(self.ring_marks.table())
+        .chain(self.transport.rail.iter().flat_map(Network::geography))
         .cloned()
     }
 
-    pub fn regions(&self) -> usize {
-        self.property_regions.meta.num_elements() / PropertyRegionRecord::WORDS
+    pub fn quotes(&self) -> [TableStore; 2] {
+        [self.prices.clone(), self.market_terms.clone()]
     }
 
     pub fn relocate_brokers(&mut self, device: &Device, state: &State) {
@@ -901,7 +812,7 @@ impl Configuration {
             .broker_directory
             .updated(&state.actors, self.map_size, &[]);
         if directory != self.broker_directory {
-            self.broker_table = directory.buffer(device);
+            self.brokers = directory.table(device);
             self.broker_directory = directory;
         }
     }
@@ -911,19 +822,21 @@ impl Configuration {
         scenario: &Scenario,
         actors: &ActorRows,
         changes: impl IntoIterator<Item = usize>,
-    ) -> RentalPlan {
-        self.rentals.plan(scenario, actors, changes)
-    }
-
-    pub fn update_rentals(&mut self, device: &Device, plan: RentalPlan) {
-        match plan {
-            RentalPlan::Current => (),
+    ) -> Option<RentalRegistry> {
+        match self.rentals.plan(scenario, actors, changes) {
+            RentalPlan::Current => None,
             plan => {
-                self.rentals.apply(plan);
-                self.rental_tables = self.rental_tables.updated(device, &self.rentals);
-                self.rental_businesses = self.rentals.accounts.len() as u32;
+                let mut rentals = RentalRegistry::clone(&self.rentals);
+                rentals.apply(plan);
+                Some(rentals)
             }
         }
+    }
+
+    pub fn let_by(&mut self, device: &Device, rentals: RentalRegistry) {
+        self.rental_tables = RentalTables::new(device, &rentals);
+        self.rental_businesses = rentals.accounts.len() as u32;
+        self.rentals = Arc::new(rentals);
     }
 
     fn from_tables(
@@ -935,10 +848,10 @@ impl Configuration {
             transport,
             modes,
             cartage,
-            market_opening,
+            prices,
+            ring_marks,
             price_table,
-            portfolios,
-            broker_table,
+            brokers,
             broker_directory,
             towns,
         }: ConfigurationTables,
@@ -957,7 +870,7 @@ impl Configuration {
             cartage,
             rental_tables: RentalTables::new(device, &rentals),
             rental_businesses: rentals.accounts.len() as u32,
-            rentals,
+            rentals: Arc::new(rentals),
             actors: state.actors.len() as u32,
             state_stride: state.actors.len() as u32,
             fields: scenario.fields() as u32,
@@ -1015,29 +928,7 @@ impl Configuration {
                     .collect::<Vec<_>>(),
                 |farms, row, actor| farms.set_actor(row, actor as u32),
             ),
-            property_regions: device.tensor(bytemuck::cast_slice(
-                &config.property.as_ref().map_or_else(
-                    || vec![PropertyRegionRecord::zeroed()],
-                    |property| {
-                        property
-                            .regions
-                            .iter()
-                            .map(|region| PropertyRegionRecord {
-                                lower_x: region.lower.x,
-                                lower_y: region.lower.y,
-                                upper_x: region.upper.x,
-                                upper_y: region.upper.y,
-                                plots: region.plots,
-                                landowner: state
-                                    .actors
-                                    .row_of(region.landowner)
-                                    .expect("validated landowner")
-                                    .word(),
-                            })
-                            .collect()
-                    },
-                ),
-            )),
+            regions: property_regions(device, scenario, &state.actors),
             home_production: match config.household_production {
                 HouseholdProduction::Unavailable => HomeProduction::Unavailable,
                 HouseholdProduction::Available { .. } => HomeProduction::Available,
@@ -1046,25 +937,12 @@ impl Configuration {
                 None => LaborOrganization::Individual,
                 Some(_) => LaborOrganization::Unions,
             },
-            market_opening,
+            prices,
+            ring_marks,
+            trays: TableStore::cleared::<BidTray>(device, state.actors.len()),
             commercial_networks: config.commercial_networks,
             broker_directory,
-            market_table: {
-                let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
-                prefix.extend(harvest_calendar);
-                prefix.resize(STORAGE_TABLE_START, 0);
-                prefix.extend(Good::ALL.map(Good::storage_decilitres));
-                prefix.extend(Service::ALL.map(|service| match service {
-                    Service::Construction => scenario.initial_price(Good::Construction),
-                    Service::Haulage => {
-                        railway::Carting::of(config.shifts).nominal_fare(config.wage)
-                    }
-                }));
-                prefix.extend(Good::ALL.map(|good| Vehicle::Cart.freight_grams(good)));
-                prefix.extend(Good::ALL.map(|good| Vehicle::Wagon.freight_grams(good)));
-                prefix.resize(Self::market_table_words(state.actors.len()), 0);
-                device.tensor(&prefix)
-            },
+            market_terms: market_terms(device, scenario, harvest_calendar),
             work_cap: config.work_cap,
             reserved_minutes: config.reserved_minutes,
             forecast_weight: config.forecast_weight.get(),
@@ -1074,7 +952,9 @@ impl Configuration {
             delivery_penalty: config.delivery_penalty,
             reserve_low: config.reserve as u32,
             reserve_high: (config.reserve >> WORD_BITS) as u32,
-            spatial_side: config.map_size.div_ceil(config.search_radius),
+            trading: SpatialGrid::market(config),
+            land: SpatialGrid::query(config),
+            shops: state.actors.firms() as u32,
             fatigue: FatigueConfig::new(config),
             wage_increment: config.behavior.wage_increment,
             starting_wage: config.wage,
@@ -1110,43 +990,11 @@ impl Configuration {
                 })
                 .unwrap_or_default(),
             price_table,
-            portfolios,
-            broker_table,
+            brokers,
         }
     }
-    pub fn tables(&self) -> MarketTablesLaunch {
-        MarketTablesLaunch {
-            price_table: self.price_table.buffer_arg(),
-            opening: self.market_opening.buffer().buffer_arg(),
-            ring_occupancy: self.market_opening.occupancy(),
-            commercial: None.into(),
-        }
-    }
-
-    pub fn commercial_tables(&self) -> MarketTablesLaunch {
-        MarketTablesLaunch {
-            commercial: Some(CommercialTablesLaunch {
-                portfolios: self.portfolios.buffer_arg(),
-                brokers: self.broker_table.buffer_arg(),
-            })
-            .into(),
-            ..self.tables()
-        }
-    }
-
-    pub fn planning_tables(&self) -> PlanningTablesLaunch {
-        PlanningTablesLaunch {
-            market: match self.commercial_networks {
-                CommercialNetworks::Enabled => self.commercial_tables(),
-                CommercialNetworks::Disabled
-                | CommercialNetworks::Relationships
-                | CommercialNetworks::Information => self.tables(),
-            },
-        }
-    }
-
-    pub fn launch(&self) -> EconomyConfigLaunch {
-        launch_copy!(self => EconomyConfigLaunch {
+    pub fn launch(&self) -> EconomyTermsLaunch {
+        launch_copy!(self => EconomyTermsLaunch {
             heating_per_person,
             small_business_expansion,
             industrial_expansion,
@@ -1181,7 +1029,6 @@ impl Configuration {
             delivery_penalty,
             reserve_low,
             reserve_high,
-            spatial_side,
             wage_increment,
             starting_wage,
             cart_minutes,
@@ -1195,13 +1042,11 @@ impl Configuration {
             home_production,
             labor,
         };
-            property_regions: self.property_regions.buffer_arg(),
-            brokers: self.broker_directory.len() as u32,
-            transport: self.transport.launch(),
+            spatial_side: self.trading.side,
+            brokers: self.brokers.rows as u32,
             home: self.home.launch(),
             food: self.food.launch(),
             fatigue: self.fatigue.launch(),
-            market_table: self.market_table.buffer_arg(),
             bargaining: self.bargaining.launch(),
             statutes: Statutes::launch(&self.legislation),
             tax_brackets: self
@@ -1212,14 +1057,3 @@ impl Configuration {
         )
     }
 }
-
-word_layout!(
-    pub struct PropertyRegionRecord {
-        lower_x: u32 => LOWER_X,
-        lower_y: u32 => LOWER_Y,
-        upper_x: u32 => UPPER_X,
-        upper_y: u32 => UPPER_Y,
-        plots: u32 => PLOTS,
-        landowner: u32 => LANDOWNER,
-    }
-);

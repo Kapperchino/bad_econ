@@ -7,10 +7,7 @@ mod tests {
         Population, Position, Row, Scenario, Technique,
         enterprise::{CommercialNetworks, MerchantSite},
     };
-    use bad_econ_economy::market::{
-        producer_bids::{self, SellerDirectory},
-        stall::Ground,
-    };
+    use bad_econ_economy::market::producer_bids::{self, SellerDirectory};
 
     #[test]
     fn a_dealer_buys_from_the_producer_on_its_own_spot_on_gpu() -> Result<()> {
@@ -68,16 +65,12 @@ mod tests {
             .context()
             .first_round_parameters(Phase::ProvisionPurchase, Market::Input(Good::Tools))?;
         producer_bids::collect(
-            simulation.world.hosted()?,
-            Ground {
-                spatial: &simulation.world.economy.spatial,
-                feedback: &simulation.subsystems.economy.feedback,
-            },
+            &simulation.world,
             &parameters,
             SellerDirectory::Firms,
             bad_econ_economy::transport::NetworkActivity::Dormant,
         )?;
-        simulation.world.faults().check()?;
+        simulation.world.check()?;
         let closing = simulation.download()?;
         let stock = Field::inventory(Good::Tools);
         let sold = opening.get(stock, seller) - closing.get(stock, seller);

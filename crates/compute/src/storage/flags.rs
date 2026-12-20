@@ -127,7 +127,7 @@ mod tests {
     use super::*;
     use crate::system::Members;
     use crate::{
-        gpu::{control::ControlBuffer, device::TEST_WORKGROUP},
+        gpu::{control::ControlWords, device::TEST_WORKGROUP},
         system,
         system::{AsBufferArg, Config, Tiling, dispatch},
     };
@@ -172,13 +172,13 @@ mod tests {
     #[test]
     fn a_clear_stays_between_the_faults_raised_around_it() -> Result<()> {
         let device = crate::testing::device(TEST_WORKGROUP)?;
-        let control = ControlBuffer::new(&device);
+        let control = device.tensor(&[0; CONTROL_WORDS]);
         let tiling = || Tiling::over(TEST_WORKGROUP as usize, TEST_WORKGROUP);
         let input = || FlagInputLaunch {
-            control: control.tensor().buffer_arg(),
+            control: control.buffer_arg(),
         };
         let raised = || -> Result<FaultFlags> {
-            FaultFlags::gather(&control.read(&device)?.layout()?.faults)
+            FaultFlags::gather(&ControlWords::record(&device, &control)?.layout()?.faults)
         };
         dispatch(&device, raise_overflow, tiling(), input());
         dispatch(&device, raise_underflow, tiling(), input());
@@ -187,7 +187,7 @@ mod tests {
             FaultFlags::ARITHMETIC_OVERFLOW | FaultFlags::TRANSIT_UNDERFLOW
         );
         dispatch(&device, raise_overflow, tiling(), input());
-        control.clear(&device);
+        device.clear(&control);
         dispatch(&device, raise_underflow, tiling(), input());
         assert_eq!(raised()?, FaultFlags::TRANSIT_UNDERFLOW);
         Ok(())
@@ -196,16 +196,16 @@ mod tests {
     #[test]
     fn concurrent_flag_sets_survive_gpu_readback() -> Result<()> {
         let device = crate::testing::device(TEST_WORKGROUP)?;
-        let control = ControlBuffer::new(&device);
+        let control = device.tensor(&[0; CONTROL_WORDS]);
         dispatch(
             &device,
             concurrent_flags,
             Tiling::over(8 * TEST_WORKGROUP as usize, TEST_WORKGROUP),
             FlagInputLaunch {
-                control: control.tensor().buffer_arg(),
+                control: control.buffer_arg(),
             },
         );
-        let result = control.read(&device)?.layout()?;
+        let result = ControlWords::record(&device, &control)?.layout()?;
         assert_eq!(FaultFlags::gather(&result.faults)?, FaultFlags::all());
         assert_eq!(result.progress, 0);
         assert_eq!(result.completed, 0);

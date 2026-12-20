@@ -55,12 +55,6 @@ pub const SEGMENTS_PER_CREW: u32 = 4;
 pub const MAINTENANCE_TRACK_UNITS: u32 = 1000;
 pub const FUEL_UNITS: u32 = 1000;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum RouteStorage {
-    Dense,
-    Indexed,
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RailMaterials {
@@ -335,15 +329,6 @@ impl RailwayConfig {
             .context(
                 "invalid railway companies, track endpoints, rates, materials, or network bounds",
             )
-    }
-
-    pub fn route_storage(&self, stations: usize) -> RouteStorage {
-        let dense = self.companies.len() * stations;
-        if dense >= 4096 && self.segments.len() * 4 < dense {
-            RouteStorage::Indexed
-        } else {
-            RouteStorage::Dense
-        }
     }
 
     pub fn route_origins(&self) -> usize {

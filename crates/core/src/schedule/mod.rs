@@ -16,11 +16,8 @@ use crate::{
     world::World,
 };
 use anyhow::Result;
-use bad_econ_compute::{
-    Device,
-    system::{
-        BoundArgument, Constant, FaultId, Resource, ResourceId, ResourceTouch, Tiling, Transient,
-    },
+use bad_econ_compute::system::{
+    BoundArgument, Constant, FaultId, Resource, ResourceId, ResourceTouch, Tiling, Transient,
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::LaunchArg;
@@ -59,34 +56,13 @@ pub struct StageLaunch<'a> {
     pub totals: &'a Totals,
 }
 
-pub trait Context {
-    fn day(&self) -> u32;
-    fn device(&self) -> &Device;
-    fn launch(&self, launch: StageLaunch<'_>) -> Result<()>;
-    fn run_pipeline(&self, pipeline: &CompiledPipeline) -> Result<()>;
+pub trait Driver {
+    fn world(&self) -> &World;
 }
 
-impl Context for World {
-    fn day(&self) -> u32 {
-        self.moment.day
-    }
-
-    fn device(&self) -> &Device {
-        &self.device
-    }
-
-    fn launch(&self, launch: StageLaunch<'_>) -> Result<()> {
-        let configs = launch
-            .configs
-            .into_iter()
-            .chain(self.own_configs(launch.systems))
-            .collect();
-        self.launch_stage(StageLaunch { configs, ..launch });
-        Ok(())
-    }
-
-    fn run_pipeline(&self, pipeline: &CompiledPipeline) -> Result<()> {
-        pipeline.run(self).map(|_| ())
+impl Driver for World {
+    fn world(&self) -> &World {
+        self
     }
 }
 

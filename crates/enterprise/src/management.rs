@@ -1,4 +1,3 @@
-use crate::companies::CompanyRoster;
 use bad_econ_compute::{
     Device,
     storage::{codes::code_word, layout::LOW_WORD, words::*},
@@ -32,54 +31,34 @@ struct Holding {
     firm: u32,
 }
 
-#[derive(Clone)]
-pub struct EnterpriseManagement {
-    owners: TableStore,
-    firms: TableStore,
-    companies: CompanyRoster,
-}
-
-impl EnterpriseManagement {
-    pub fn new(device: &Device, actors: &ActorRows, companies: CompanyRoster) -> Self {
-        let holder = |firm: usize| {
-            let Row(owner) = actors.at(firm).owner;
-            owner as u32
-        };
-        let mut owners = actors.firm_indices().map(holder).collect::<Vec<_>>();
-        owners.sort_unstable();
-        owners.dedup();
-        let holdings = actors
-            .firm_indices()
-            .map(|firm| Holding {
-                owner: owners.partition_point(|&owner| owner < holder(firm)) as u32,
-                firm: firm as u32,
-            })
-            .collect::<Vec<_>>();
-        Self {
-            owners: TableStore::filled::<Owner, OwnerMirror, _>(
-                device,
-                &owners,
-                |owners, row, &household| owners.set_household(row, household),
-            ),
-            firms: TableStore::filled::<OwnedFirm, OwnedFirmMirror, _>(
-                device,
-                &holdings,
-                |firms, row, holding| {
-                    firms.set_owner(row, holding.owner);
-                    firms.set_firm(row, holding.firm);
-                },
-            ),
-            companies,
-        }
-    }
-
-    pub fn companies(&self) -> &CompanyRoster {
-        &self.companies
-    }
-
-    pub fn tables(&self) -> [TableStore; 2] {
-        [self.owners.clone(), self.firms.clone()]
-    }
+pub fn holdings(device: &Device, actors: &ActorRows) -> [TableStore; 2] {
+    let holder = |firm: usize| {
+        let Row(owner) = actors.at(firm).owner;
+        owner as u32
+    };
+    let mut owners = actors.firm_indices().map(holder).collect::<Vec<_>>();
+    owners.sort_unstable();
+    owners.dedup();
+    let holdings = actors
+        .firm_indices()
+        .map(|firm| Holding {
+            owner: owners.partition_point(|&owner| owner < holder(firm)) as u32,
+            firm: firm as u32,
+        })
+        .collect::<Vec<_>>();
+    [
+        TableStore::filled::<Owner, OwnerMirror, _>(device, &owners, |owners, row, &household| {
+            owners.set_household(row, household);
+        }),
+        TableStore::filled::<OwnedFirm, OwnedFirmMirror, _>(
+            device,
+            &holdings,
+            |firms, row, holding| {
+                firms.set_owner(row, holding.owner);
+                firms.set_firm(row, holding.firm);
+            },
+        ),
+    ]
 }
 
 #[system(over = Owner)]

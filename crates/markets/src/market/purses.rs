@@ -1,8 +1,10 @@
 use super::{
     assignment::Buyers,
-    demand::{ConsumerQuotes, PurchaseRequest},
+    demand::{ConsumerQuotes, PurchaseRequest, Sources},
     earmarks,
-    search::quotes::{self, QUOTE_MASK_WORDS, QuoteSource, ShopIndex, ShopIndexLaunch},
+    search::quotes::{
+        self, QUOTE_MASK_WORDS, QuoteSource, ShopQuote, ShopQuoteRow, ShopQuotes, Shops,
+    },
     stall::{Booth, Stall},
 };
 use crate::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
@@ -13,14 +15,14 @@ use bad_econ_core::{
     parameters,
     play::Play,
     system,
-    system::{Config, Res, ResMut, RowId},
+    system::Config,
     table,
     table::{At, ColumnMarker, Extents, Key, KeyCount, Ref, Table},
-    world::TableStore,
+    world::{TableStore, World as CoreWorld},
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::LaterActor,
+    host::{Books, Control},
+    tables::BidTrays,
 };
 use burn_wgpu::CubeTensor;
 use std::sync::Arc;
@@ -125,6 +127,7 @@ struct Splitting {
 pub struct Purses {
     budgets: TableStore,
     errands: TableStore,
+    quotes: TableStore,
     shares: CubeTensor,
     floors: CubeTensor,
     reserves: CubeTensor,
@@ -134,7 +137,13 @@ pub struct Purses {
 }
 
 impl Purses {
-    pub fn new(device: &Device, buyers: BuyerRows, tiers: Vec<u32>, unspent: Unspent) -> Self {
+    pub fn new(
+        device: &Device,
+        config: &Configuration,
+        buyers: BuyerRows,
+        tiers: Vec<u32>,
+        unspent: Unspent,
+    ) -> Self {
         let budgets = TableStore::unwritten(
             device,
             Arc::new(Budget::schema()),
@@ -152,13 +161,15 @@ impl Purses {
                 tiers.iter().copied(),
                 |errands, row, tier| errands.set_tier(row, tier),
             ),
+            quotes: shop_quotes(device, config),
             tiers,
             unspent,
         }
     }
 
     pub fn fill(&self, booths: &[Booth<'_>], budgeting: Budgeting) {
-        let source = |booth: &Booth<'_>| price_source(booth.host.config(), booth.parameters.market);
+        let source =
+            |booth: &Booth<'_>| price_source(booth.world.config(), booth.parameters.market);
         let (posted, indexed) = booths
             .iter()
             .partition::<Vec<_>, _>(|booth| source(booth) == QuoteSource::FromLedger);
@@ -182,8 +193,12 @@ impl Purses {
         });
     }
 
-    pub fn tables(&self) -> [TableStore; 2] {
-        [self.budgets.clone(), self.errands.clone()]
+    pub fn tables(&self) -> [TableStore; 3] {
+        [
+            self.budgets.clone(),
+            self.errands.clone(),
+            self.quotes.clone(),
+        ]
     }
 
     pub fn tiers(&self) -> &[u32] {
@@ -206,7 +221,7 @@ impl Purses {
 
 fn price_source(config: &Configuration, market: MarketFlag) -> QuoteSource {
     let words = config.actors as usize / BuyerRows::firms(config).count.max(1);
-    match (market, config.spatial_side, words) {
+    match (market, config.trading.side, words) {
         (MarketFlag::Consumer(ConsumerMarket::Fuel | ConsumerMarket::Luxury), 1, words)
             if words >= 2 + QUOTE_MASK_WORDS as usize =>
         {
@@ -219,57 +234,46 @@ fn price_source(config: &Configuration, market: MarketFlag) -> QuoteSource {
     }
 }
 
-fn pricing_day<'a>(
-    host: &'a EconomyHost<'a>,
-    spatial: &'a CubeTensor,
-    parameters: EconomyParameters,
-) -> Play<'a, EconomyHost<'a>> {
-    host.play()
-        .supply::<EconomyParameters>(move || parameters.launch())
-        .supply::<ShopIndex>(|| ShopIndexLaunch {
-            words: spatial.buffer_arg(),
-        })
+pub fn shop_quotes(device: &Device, config: &Configuration) -> TableStore {
+    TableStore::unwritten(
+        device,
+        Arc::new(ShopQuote::schema()),
+        &Extents::default(),
+        config.shops as usize,
+    )
 }
 
-pub fn index_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &EconomyParameters) {
-    pricing_day(host, spatial, *parameters).run(index_shop_prices);
+pub fn index_prices(world: &CoreWorld, parameters: &EconomyParameters) {
+    world
+        .play()
+        .supply::<EconomyParameters>(|| parameters.launch())
+        .run(index_shop_prices);
 }
 
-pub fn mask_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &EconomyParameters) {
-    pricing_day(host, spatial, *parameters).run(mask_shop_prices);
+pub fn mask_prices(world: &CoreWorld) {
+    world.play().run(mask_shop_prices);
 }
 
-#[system(over = LaterActor)]
+#[system(over = ShopQuote)]
 fn index_shop_prices(
-    id: RowId,
+    mut quote: ShopQuoteRow,
+    firms: FirmsByCell,
     books: Books,
-    tables: Res<MarketTables>,
+    tables: MarketTables,
     terms: Config<EconomyParameters>,
-    mut index: ResMut<ShopIndex>,
 ) {
     quotes::index_offer_price(
-        tables.get(),
+        &tables,
         &EconomyView::of(&books),
-        &mut index.value.words,
+        &firms,
         &terms.value,
-        id.row,
+        &mut quote,
     );
 }
 
-#[system(over = LaterActor)]
-fn mask_shop_prices(
-    id: RowId,
-    books: Books,
-    terms: Config<EconomyParameters>,
-    mut index: ResMut<ShopIndex>,
-) {
-    let firms = SpatialView::single_cell(&index.value.words, &books.config).firm_count();
-    quotes::index_quote_masks(
-        &mut index.value.words,
-        firms,
-        comptime!(terms.value.market),
-        id.row,
-    );
+#[system(over = ShopQuote)]
+fn mask_shop_prices(mut quote: ShopQuoteRow, quotes: ShopQuotes) {
+    quotes::index_quote_masks(&quotes, &mut quote);
 }
 
 #[cube]
@@ -282,8 +286,11 @@ fn estimate_costs(
     mut budget: BudgetRow,
     books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
-    index: Res<ShopIndex>,
+    tables: MarketTables,
+    firms: FirmsByCell,
+    quotes: ShopQuotes,
+    trays: BidTrays,
+    networks: routing::Networks,
     stall: Stall,
     quoting: Quoting,
     terms: Config<EconomyParameters>,
@@ -296,10 +303,10 @@ fn estimate_costs(
     let mut power = zero();
     if joins(&books.actors, buyer, comptime!(stall.side)) {
         let mut economy = EconomyView::of(&books);
+        let shops = Shops::new(&firms, &quotes, &trays);
         let order = PurchaseRequest::with_quotes(
-            tables.get(),
+            &Sources::new(&tables, &shops, &networks),
             &mut economy,
-            &index.get().words,
             &mut control.words,
             &terms.value,
             buyer,
@@ -312,7 +319,7 @@ fn estimate_costs(
         needed = minimum(order.needed, order.wanted);
         if order.search {
             let expected = expected_cost(
-                tables.get(),
+                &tables,
                 &economy,
                 &mut control.words,
                 &terms.value,

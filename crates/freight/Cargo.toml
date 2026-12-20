@@ -17,8 +17,6 @@ bad_econ_core.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_world.workspace = true
 anyhow.workspace = true
-burn-wgpu.workspace = true
-bytemuck.workspace = true
 cubecl.workspace = true
 
 [dev-dependencies]

@@ -2,7 +2,7 @@ use super::{
     assignment::{Assignment, BuyerTerms, Buyers, Shelves, Wants},
     distribution,
     eligibility::Stock,
-    feedback::{Feedback, StapleRequests},
+    feedback::{Refusals, StapleRequests, turn_away},
     posting::Deals,
     purses::Budget,
     stall::{Booth, Seller, Stall, whole},
@@ -17,14 +17,14 @@ use bad_econ_core::{
     record,
     stream::StreamStore,
     system,
-    system::{Config, Res, ResMut, RowId},
+    system::{Config, Res, RowId},
     table,
     table::Ref,
     tally::{Pooled, Post, Sums, Tally},
     world::TableStore,
 };
 use bad_econ_domain::{codes::word_codes, enterprise::FoodAccess};
-use bad_econ_world::host::{Books, Control, EconomyHost};
+use bad_econ_world::host::{Books, Control};
 
 const COMPARED_SHOPS: u32 = 8;
 const SHELF_WINDOW: u32 = 128;
@@ -120,16 +120,16 @@ impl<'a> Shortfall<'a> {
         match shortfalls {
             [] => {}
             [Self { booth, .. }, ..] => {
-                let device = booth.host.device();
+                let device = &booth.world.device;
                 let missed = reporting.pool::<Missed>(device);
                 let turned_away = refusing.pool::<TurnedAway>(device);
                 let first_seller = Self::first_seller(shortfalls);
-                let host = booth.host.beside([
-                    Seller::rows(device, booth.host.config(), first_seller),
+                let stage = booth.beside([
+                    Seller::rows(device, booth.world.config(), first_seller),
                     Self::shortages(device, shortfalls, &missed, &turned_away),
                 ]);
-                booth
-                    .reporting(&host)
+                stage
+                    .play()
                     .tune(Reporting { first_seller })
                     .hand_over_sums(&missed)
                     .hand_over_sums(&turned_away)
@@ -187,13 +187,13 @@ impl<'a> Shortfall<'a> {
     fn staples(&self) -> StapleRequests {
         staples(
             self.booth.stall.side,
-            self.booth.host.config().store_network,
+            self.booth.world.config().store_network,
             self.booth.parameters.market,
         )
     }
 
-    fn day(&self) -> Play<'_, EconomyHost<'a>> {
-        let device = self.booth.host.device();
+    fn day(&self) -> Play<'_> {
+        let device = &self.booth.world.device;
         let day = self
             .booth
             .day()
@@ -209,7 +209,7 @@ impl<'a> Shortfall<'a> {
 fn arrange_displays(
     id: RowId,
     books: Books,
-    tables: Res<MarketTables>,
+    tables: MarketTables,
     stall: Stall,
     terms: Config<EconomyParameters>,
     shelves: Listed<Shelves>,
@@ -219,7 +219,7 @@ fn arrange_displays(
         let shelf = shelves.at(id.row);
         let seller = stall.first_seller + id.row;
         let stock = Stock::new(
-            tables.get(),
+            &tables,
             &EconomyView::of(&books),
             seller,
             terms.value.traded_good(),
@@ -238,7 +238,7 @@ fn arrange_displays(
 fn count_turned_away(
     id: RowId,
     books: Books,
-    tables: Res<MarketTables>,
+    tables: MarketTables,
     stall: Stall,
     terms: Config<EconomyParameters>,
     wants: Listed<Wants>,
@@ -249,7 +249,7 @@ fn count_turned_away(
     let deals = deals.trades();
     let deal = deals.trade(row);
     let shelf = Stock::new(
-        tables.get(),
+        &tables,
         &EconomyView::of(&books),
         deal.offer,
         terms.value.traded_good(),
@@ -466,7 +466,8 @@ fn report_unmet(
     shortages: Shortages,
     missed: Sums<Missed>,
     turned_away: Sums<TurnedAway>,
-    mut feedback: ResMut<Feedback>,
+    mut refusals: Refusals,
+    mut control: Control,
 ) {
     let seller = reporting.first_seller + id.row;
     for row in 0..shortages.count() {
@@ -474,17 +475,14 @@ fn report_unmet(
         if seller >= shortage.first_seller() {
             let shelf = seller - shortage.first_seller();
             let refused = shortage.turned_away();
-            feedback
-                .value
-                .turn_away(seller, missed.first(shortage.missed() + shelf));
+            turn_away(&refusals, seller, missed.first(shortage.missed() + shelf));
             if refused != comptime!(UNOBSERVED) {
-                feedback
-                    .value
-                    .turn_away(seller, turned_away.first(refused + shelf));
+                turn_away(&refusals, seller, turned_away.first(refused + shelf));
             }
             distribution::record(
                 &mut EconomyView::of(&books),
-                &mut feedback.value.words,
+                &refusals,
+                &mut control.words,
                 shortage.good(),
                 seller,
             );

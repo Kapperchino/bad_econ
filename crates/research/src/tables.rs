@@ -1,9 +1,8 @@
-use bad_econ_compute::{
-    storage::{codes::Code, tiles::Words},
-    system::{AsBufferArg, Resource},
-};
+use bad_econ_compute::storage::codes::Code;
 use bad_econ_core::{
-    Ticks, parameters, table,
+    Ticks,
+    lookup::Numbers,
+    parameters, table,
     table::{Ref, Unique},
 };
 use bad_econ_domain::{
@@ -12,7 +11,6 @@ use bad_econ_domain::{
     research::{AdoptionPolicy, Consent},
 };
 use bad_econ_world::tables::{Actor, EachGood};
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 word_codes! {
@@ -177,57 +175,21 @@ pub struct WorkdayRule {
     limit: u32,
 }
 
-macro_rules! shared_words {
-    ($($resource:ident, $launch:ident => $name:literal),+ $(,)?) => {
-        $(
-            #[derive(CubeType, CubeLaunch, Clone)]
-            #[expand(derive(Clone))]
-            pub struct $resource {
-                words: Words,
-            }
-
-            impl Resource for $resource {
-                const NAME: &'static str = $name;
-
-                fn standing() -> Option<Self::CompilationArg> {
-                    Some(Self::CompilationArg {
-                        words: Words::standing(),
-                    })
-                }
-            }
-
-            impl $resource {
-                pub fn launch(words: &CubeTensor) -> $launch {
-                    $launch::new(words.buffer_arg())
-                }
-            }
-        )+
-    };
+#[table]
+pub struct Hazard {
+    chance: u32,
 }
 
-shared_words!(
-    HazardTable, HazardTableLaunch => "research_hazards",
-    DiscoverySamples, DiscoverySamplesLaunch => "discovery_samples",
-    StrikeSamples, StrikeSamplesLaunch => "strike_samples",
-);
+#[derive(Clone)]
+pub struct Discoveries;
 
-#[cube]
-impl HazardTable {
-    pub fn words(&self) -> Words {
-        self.words.clone()
-    }
+#[derive(Clone)]
+pub struct Walkouts;
+
+impl Numbers for Discoveries {
+    type Number = f32;
 }
 
-#[cube]
-impl DiscoverySamples {
-    pub fn value(&self, project: u32) -> f32 {
-        f32::reinterpret(self.words.get(project))
-    }
-}
-
-#[cube]
-impl StrikeSamples {
-    pub fn value(&self, strike: u32) -> f32 {
-        f32::reinterpret(self.words.get(strike))
-    }
+impl Numbers for Walkouts {
+    type Number = f32;
 }

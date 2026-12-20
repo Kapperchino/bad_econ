@@ -4,7 +4,7 @@ use crate::{
     parameters::Parameters,
     schedule::{StageLaunch, StageTiling},
     stream::{FieldMarker, FieldSpan, StreamStore},
-    system::{ConfigId, Echoing, Extent, Lanes, System, SystemSpec, Walk},
+    system::{ConfigId, Echoing, Extent, Lanes, Sharing, System, SystemSpec, Walk},
     table::{LinksTo, TableName},
     tally::{Cue, Passing, Pooled, Sheet, Tally, Totals},
     world::World,
@@ -13,44 +13,29 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     parallel::group::key_bits,
-    system::{Cast, Chain, Footing, FrameArg, Instance, InstanceArgument, KeyCount, ProgramHost},
+    system::{Cast, Chain, Footing, FrameArg, Instance, InstanceArgument, KeyCount},
 };
 use burn_wgpu::CubeTensor;
 use std::{cell::RefCell, collections::BTreeMap};
 
-pub trait Theatre: ProgramHost {
-    fn world(&self) -> &World;
-    fn launch_stage(&self, launch: StageLaunch<'_>);
-}
-
-impl Theatre for World {
-    fn world(&self) -> &World {
-        self
-    }
-
-    fn launch_stage(&self, launch: StageLaunch<'_>) {
-        World::launch_stage(self, launch);
-    }
-}
-
 type Source<'a> = Box<dyn Fn() -> InstanceArgument + 'a>;
 
-pub struct Play<'a, T> {
-    theatre: &'a T,
+pub struct Play<'a> {
+    world: &'a World,
     totals: Totals,
     sources: RefCell<BTreeMap<ConfigId, Source<'a>>>,
 }
 
-impl<'a, T: Theatre> Play<'a, T> {
-    pub fn new(theatre: &'a T) -> Self {
+impl<'a> Play<'a> {
+    pub fn new(world: &'a World) -> Self {
         Self {
-            theatre,
+            world,
             totals: Totals::default(),
             sources: RefCell::default(),
         }
     }
 
-    pub fn together<'p>(plays: impl IntoIterator<Item = &'p Self>) -> Plays<'p, 'a, T> {
+    pub fn together<'p>(plays: impl IntoIterator<Item = &'p Self>) -> Plays<'p, 'a> {
         Plays {
             plays: plays.into_iter().collect(),
         }
@@ -79,6 +64,15 @@ impl<'a, T: Theatre> Play<'a, T> {
         self.supply::<P>(move || parameters.launch())
     }
 
+    fn lends(&self, source: ConfigId) -> bool {
+        self.sources.borrow().contains_key(&source)
+    }
+
+    fn lends_like(&self, other: &Self, spec: &SystemSpec) -> bool {
+        spec.sources()
+            .all(|source| self.lends(source) == other.lends(source))
+    }
+
     fn sourced(&self, spec: &SystemSpec) -> Vec<InstanceArgument> {
         let sources = self.sources.borrow();
         spec.sources()
@@ -88,13 +82,13 @@ impl<'a, T: Theatre> Play<'a, T> {
     }
 
     pub fn run<S: System>(&self, system: S) -> &Self {
-        let instance = self.theatre.world().instance(system);
+        let instance = self.world.instance(system);
         let configs = self
             .sourced(&instance.spec)
             .into_iter()
             .map(|argument| argument.argument)
             .collect();
-        self.theatre.launch_stage(StageLaunch {
+        self.world.launch_stage(StageLaunch {
             systems: &[instance],
             configs,
             tiling: StageTiling::Extent,
@@ -106,7 +100,7 @@ impl<'a, T: Theatre> Play<'a, T> {
     pub fn list_many<L: List>(&self, system: impl System) -> Result<StreamStore> {
         self.totals.make_room::<L>(0);
         self.run(system.clone());
-        match self.totals.added::<L>(&self.theatre.world().device)? {
+        match self.totals.added::<L>(&self.world.device)? {
             0 => (),
             rows => {
                 self.totals.make_room::<L>(rows);
@@ -134,7 +128,7 @@ impl<'a, T: Theatre> Play<'a, T> {
         L: List,
         By: FieldMarker<Record = L::Row, Value: LinksTo<Target: TableName>>,
     {
-        let world = self.theatre.world();
+        let world = self.world;
         let keys = world.table(<By::Value as LinksTo>::Target::NAME).rows;
         let lined = line_up::<L::Row>(
             &world.device,
@@ -162,8 +156,14 @@ enum Billing {
     InTurn,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ownership {
+    Play,
+    World,
+}
+
 impl Billing {
-    fn of(spec: &SystemSpec) -> Self {
+    fn of(spec: &SystemSpec, lent: impl Fn(ConfigId) -> Ownership) -> Self {
         let walked = match (spec.extent, spec.lanes) {
             (
                 Extent::Rows {
@@ -176,23 +176,28 @@ impl Billing {
             _ => false,
         };
         let plain = spec.gifts.is_empty() && spec.echoing() == Echoing::Silent;
-        match walked && plain {
+        let alone = spec
+            .resources
+            .iter()
+            .filter(|touch| touch.sharing == Sharing::Write)
+            .all(|touch| touch.source.map(&lent) == Some(Ownership::Play));
+        match walked && plain && alone {
             true => Self::AtOnce,
             false => Self::InTurn,
         }
     }
 }
 
-struct Scene<'p, T> {
-    theatre: &'p T,
+struct Scene<'p, 'a> {
+    opening: &'p Play<'a>,
     instances: Vec<Instance>,
 }
 
-pub struct Plays<'p, 'a, T> {
-    plays: Vec<&'p Play<'a, T>>,
+pub struct Plays<'p, 'a> {
+    plays: Vec<&'p Play<'a>>,
 }
 
-impl<'p, 'a, T: Theatre> Plays<'p, 'a, T> {
+impl<'p, 'a> Plays<'p, 'a> {
     pub fn run<S: System>(&self, system: S) -> &Self {
         match Footing::of(&SystemSpec::shared(&system)) {
             Footing::OwnBuffers => self.run_apart(system),
@@ -201,7 +206,12 @@ impl<'p, 'a, T: Theatre> Plays<'p, 'a, T> {
     }
 
     pub fn run_apart<S: System>(&self, system: S) -> &Self {
-        match (Billing::of(&SystemSpec::shared(&system)), self.plays.len()) {
+        let lent = |source: ConfigId| match self.plays.iter().all(|play| play.lends(source)) {
+            true => Ownership::Play,
+            false => Ownership::World,
+        };
+        let billing = Billing::of(&SystemSpec::shared(&system), lent);
+        match (billing, self.plays.len()) {
             (Billing::AtOnce, 2..) => self.run_at_once(system),
             _ => self.run_in_turn(system),
         }
@@ -220,7 +230,7 @@ impl<'p, 'a, T: Theatre> Plays<'p, 'a, T> {
             .plays
             .iter()
             .map(|play| Cue {
-                world: play.theatre.world(),
+                world: play.world,
                 totals: &play.totals,
             })
             .collect::<Vec<_>>();
@@ -228,7 +238,7 @@ impl<'p, 'a, T: Theatre> Plays<'p, 'a, T> {
         self.scenes(&cast, &cues, &passing)
             .into_iter()
             .for_each(|scene| {
-                Chain::on(scene.theatre)
+                Chain::on(scene.opening.world)
                     .rows(system.clone())
                     .launch_at_once(scene.instances);
             });
@@ -236,21 +246,22 @@ impl<'p, 'a, T: Theatre> Plays<'p, 'a, T> {
         self
     }
 
-    fn scenes(&self, cast: &Cast, cues: &[Cue<'_>], passing: &Passing<'_>) -> Vec<Scene<'p, T>> {
+    fn scenes(&self, cast: &Cast, cues: &[Cue<'_>], passing: &Passing<'_>) -> Vec<Scene<'p, 'a>> {
         let spec = cast.spec.as_ref();
         self.plays.iter().zip(cues).enumerate().fold(
-            Vec::<Scene<'p, T>>::new(),
+            Vec::<Scene<'p, 'a>>::new(),
             |mut scenes, (at, (play, cue))| {
                 let instance = Instance::counting([cue.items(spec)])
                     .holding(play.sourced(spec))
                     .holding(passing.arguments(at, [spec]));
-                let staged = |scene: &&mut Scene<'p, T>| {
-                    scene.theatre.world().shares_tables(cue.world, cast)
+                let staged = |scene: &&mut Scene<'p, 'a>| {
+                    let opening = scene.opening;
+                    opening.lends_like(play, spec) && opening.world.shares_stage(cue.world, cast)
                 };
                 match scenes.iter_mut().find(staged) {
                     Some(scene) => scene.instances.push(instance),
                     None => scenes.push(Scene {
-                        theatre: play.theatre,
+                        opening: play,
                         instances: vec![instance],
                     }),
                 }
@@ -278,7 +289,7 @@ impl<'p, 'a, T: Theatre> Plays<'p, 'a, T> {
         match self.plays.as_slice() {
             [] => self,
             [first, ..] => {
-                let device = &first.theatre.world().device;
+                let device = &first.world.device;
                 self.hand_over::<Packed<L>>(pack::<L::Row>(device, &self.list::<L>()))
             }
         }
@@ -414,7 +425,7 @@ mod tests {
 
     fn paid_for_every_evening(
         device: &Device,
-        pool: impl Fn(&[Play<'_, World>]) -> Pooled<Bills>,
+        pool: impl Fn(&[Play<'_>]) -> Pooled<Bills>,
     ) -> Result<(Vec<u32>, Vec<u32>)> {
         let worlds = restaurants(device);
         let pooled = pool(&evenings(&worlds));
@@ -463,8 +474,7 @@ mod tests {
         })?;
         assert_eq!(together, expected);
         assert_eq!(in_turn, expected);
-        let nothing =
-            paid_for_every_evening(&device, |_| Play::<World>::together([]).pool(&device))?;
+        let nothing = paid_for_every_evening(&device, |_| Play::together([]).pool(&device))?;
         assert_eq!(nothing, (vec![0; COOKS], vec![0; COOKS]));
         Ok(())
     }
@@ -535,7 +545,7 @@ mod tests {
         })
     }
 
-    fn evenings(worlds: &[World]) -> Vec<Play<'_, World>> {
+    fn evenings(worlds: &[World]) -> Vec<Play<'_>> {
         worlds
             .iter()
             .zip(PRICES)
@@ -551,7 +561,7 @@ mod tests {
     }
 
     impl Takings {
-        fn of(worlds: &[World], plays: &[Play<'_, World>]) -> Result<Self> {
+        fn of(worlds: &[World], plays: &[Play<'_>]) -> Result<Self> {
             let device = &worlds[0].device;
             let cooks = CookMirror::from(worlds[0].table(Cook::NAME).download(device)?);
             let packed = Play::together(plays)

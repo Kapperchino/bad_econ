@@ -4,6 +4,7 @@ use bad_econ_compute::{
     gpu::random::mix,
     storage::{codes::code_word, words::*},
 };
+use bad_econ_core::lookup::Lookup;
 use bad_econ_domain::{
     Economy, Field,
     demography::{ADOLESCENCE_DAYS, DAYS_PER_YEAR, PROBABILITY_SCALE, WORKFORCE_DITHER},
@@ -89,14 +90,14 @@ pub(super) fn advance(
     ledger: &mut Ledger<'_>,
     actors: &ActorTable,
     policy: &PolicyTables,
-    samples: &Samples,
+    samples: &Lookup<Fates>,
     control: &mut [u32],
     row: u32,
 ) {
     let config = ledger.config;
     let living = ledger.number(Field::LivingMembers, row);
     if living > 0 {
-        let seed = u32::cast_from(samples.value(row) * DRAW_SCALE);
+        let seed = u32::cast_from(samples.at(row) * DRAW_SCALE);
         let food = ledger.number(Field::NutritionNeed, row);
         let eaten = consumed_food(&*ledger, row, control);
         let deficit = deficit_per_mille(food, eaten);

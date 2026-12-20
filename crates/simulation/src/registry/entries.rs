@@ -1,19 +1,15 @@
-use super::growth::StateStride;
 use super::request::{Request, RequestWord};
 use super::staging::{StagedRows, accounts};
 use super::*;
-use bad_econ_compute::{
-    parallel::columns::{Places, patch_words},
-    storage::layout::TICK_WORDS,
-};
-use bad_econ_core::operator::RowCopy;
+use bad_econ_compute::{parallel::columns::WordPatch, storage::layout::TICK_WORDS};
 use bad_econ_domain::{
     BASE_FIELDS, NextIdentity, Row,
     enterprise::{CommercialNetworks, EnterpriseModel},
 };
-use bad_econ_economy::{buffers::state_capacity, registry::HouseholdFormation};
+use bad_econ_economy::{
+    accounting::audit::Suspect, registry::HouseholdFormation, shape::state_capacity,
+};
 use bad_econ_enterprise::{MarketQuery, MerchantMarkets};
-use bad_econ_world::world::LedgerColumns;
 use std::collections::BTreeSet;
 
 pub(crate) fn registry_stride(scenario: &Scenario, actors: &ActorRows, spare_bytes: u64) -> usize {
@@ -108,7 +104,7 @@ pub(crate) struct EntryBatch {
     pub metadata: State,
     pub formations: Vec<HouseholdFormation>,
     pub brokers: Vec<u32>,
-    pub changed: CubeTensor,
+    pub changed: TableStore,
     rows: Vec<u32>,
     values: Vec<u64>,
 }
@@ -120,13 +116,9 @@ impl EntryBatch {
         plan: &mut RegistryPlan,
         next_identity: NextIdentity,
     ) -> Result<Self> {
-        let RegistrySource {
-            device,
-            scenario,
-            metadata,
-            state,
-            shape,
-        } = source;
+        let RegistrySource { world, metadata } = source;
+        let World { scenario, core, .. } = world;
+        let device = &core.device;
         let selected = entries
             .entries
             .iter()
@@ -173,11 +165,7 @@ impl EntryBatch {
             },
         );
         let markets = MerchantMarkets::read(
-            &mut LedgerColumns {
-                device,
-                state,
-                shape,
-            },
+            &mut &*world,
             &metadata.actors,
             scenario,
             &MarketQuery::of(&compact, &compact_requests),
@@ -267,47 +255,15 @@ impl EntryBatch {
                 .collect(),
             metadata: grown,
             formations,
-            changed: device.tensor(&rows),
+            changed: Suspect::listed(device, &rows),
             rows,
             values,
         })
     }
 
-    pub(super) fn grow(&self, source: RegistrySource<'_>, stride: StateStride) -> CubeTensor {
-        let grown = match stride {
-            StateStride::Retained(_) => source.state.clone(),
-            StateStride::Grown(rows) => widened(source, rows),
-        };
-        let ledger = LedgerTables::of(
-            &grown,
-            source.shape.with_stride(stride.rows()),
-            self.metadata.actors.len(),
-        );
-        let patches = accounts(&ledger.actors, self.rows.clone())
+    pub(super) fn patches(&self, actors: &TableStore) -> Vec<WordPatch> {
+        accounts(actors, self.rows.clone())
             .written(&self.values)
-            .collect::<Vec<_>>();
-        patch_words(source.device, &grown, &patches);
-        grown
+            .collect()
     }
-}
-
-fn widened(source: RegistrySource<'_>, stride: usize) -> CubeTensor {
-    let shape = source.shape.with_stride(stride);
-    let grown = source.device.state_buffer(shape.words());
-    let held = source.ledger();
-    let wider = LedgerTables::of(&grown, shape, stride);
-    [(&held.actors, &wider.actors), (&held.firms, &wider.firms)]
-        .into_iter()
-        .for_each(|(source_table, target)| {
-            RowCopy {
-                source: source_table,
-                target,
-                rows: target.stride,
-                places: Places::Padded {
-                    held: source_table.rows,
-                },
-            }
-            .run(source.device);
-        });
-    grown
 }

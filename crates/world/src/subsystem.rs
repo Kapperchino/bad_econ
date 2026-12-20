@@ -1,11 +1,7 @@
-use super::{recovery::CopyDirection, world::World};
+use super::world::World;
 use anyhow::Result;
-
-use bad_econ_core::{
-    schedule::{Context, HostStage, StageHandle},
-    world::TableStore,
-};
-use bad_econ_domain::{Phase, PhaseEvidence, State};
+use bad_econ_core::schedule::{Driver, HostStage, StageHandle};
+use bad_econ_domain::{Phase, PhaseEvidence, ledger::Decision};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Trace {
@@ -63,58 +59,17 @@ pub struct Turn<'a, R> {
     pub evidence: &'a mut PhaseEvidence,
 }
 
-pub trait Hosted: Context + 'static {
-    fn world(&self) -> &World;
+pub trait Hosted: Driver + 'static {
+    fn economy(&self) -> &World;
+    fn note(&mut self, decisions: Vec<Decision>);
 }
 
 pub trait Hosts<R>: Hosted {
     fn turn(&mut self) -> Turn<'_, R>;
 }
 
-pub fn hosted_stage<C: Hosts<R>, R: 'static>(
-    run: impl Fn(&World, &mut R) -> Result<()> + Send + Sync + 'static,
-) -> HostStage<C> {
-    HostStage::open(move |context: &mut C| {
-        let turn = context.turn();
-        run(turn.world, turn.runtime)
-    })
-}
-
 pub fn recorded_stage<C: Hosts<R>, R: 'static>(
     run: impl Fn(Turn<'_, R>) -> Result<()> + Send + Sync + 'static,
 ) -> HostStage<C> {
     HostStage::open(move |context: &mut C| run(context.turn()))
-}
-
-pub trait Subsystem {
-    fn tables(&self, _world: &World) -> Vec<TableStore> {
-        Vec::new()
-    }
-
-    fn preserve(&self, _world: &World, _direction: CopyDirection) -> Result<()> {
-        Ok(())
-    }
-
-    fn record(&self, _world: &World, _direction: CopyDirection, _state: &mut State) -> Result<()> {
-        Ok(())
-    }
-}
-
-impl<T: Subsystem> Subsystem for Option<T> {
-    fn tables(&self, world: &World) -> Vec<TableStore> {
-        self.iter()
-            .flat_map(|subsystem| subsystem.tables(world))
-            .collect()
-    }
-
-    fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
-        self.as_ref()
-            .map_or(Ok(()), |subsystem| subsystem.preserve(world, direction))
-    }
-
-    fn record(&self, world: &World, direction: CopyDirection, state: &mut State) -> Result<()> {
-        self.as_ref().map_or(Ok(()), |subsystem| {
-            subsystem.record(world, direction, state)
-        })
-    }
 }

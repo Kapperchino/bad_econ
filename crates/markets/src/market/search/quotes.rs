@@ -1,15 +1,9 @@
 use super::*;
-use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_core::system::{FrameArg, Resource};
-
-#[derive(CubeType, CubeLaunch, FrameArg)]
-pub struct ShopIndex {
-    pub words: Words,
-}
-
-impl Resource for ShopIndex {
-    const NAME: &'static str = "shop_index";
-}
+use bad_econ_core::{
+    table,
+    table::{At, Key, KeyCount, Ref},
+};
+use bad_econ_world::tables::BidTrays;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum QuoteSource {
@@ -20,100 +14,93 @@ pub enum QuoteSource {
 
 pub const QUOTE_MASK_WORDS: u32 = HOUSEHOLD_SEARCH_SAMPLES.div_ceil(32);
 
-word_layout!(
-    pub struct QuotePair {
-        primary: u32 => PRIMARY,
-        secondary: u32 => SECONDARY,
-    }
-);
+pub struct MaskWord;
+
+impl Key for MaskWord {
+    const COUNT: KeyCount = KeyCount::Fixed(QUOTE_MASK_WORDS);
+}
+
+#[table]
+pub struct ShopQuote {
+    primary: u32,
+    secondary: u32,
+    mask: Indexed<MaskWord, u32>,
+}
 
 #[derive(CubeType)]
-pub struct FirmQuotes {
-    masks: u32,
+pub struct Shops<'a> {
+    pub firms: &'a FirmsByCell,
+    pub quotes: &'a ShopQuotes,
+    pub trays: &'a BidTrays,
 }
 
 #[cube]
-impl FirmQuotes {
-    pub fn new(firms: u32) -> Self {
-        FirmQuotes {
-            masks: comptime!(QuotePair::WORDS as u32) * firms,
+impl<'a> Shops<'a> {
+    pub fn new(firms: &'a FirmsByCell, quotes: &'a ShopQuotes, trays: &'a BidTrays) -> Self {
+        Shops::<'a> {
+            firms,
+            quotes,
+            trays,
         }
     }
 
-    pub fn offer(&self, member: u32) -> u32 {
-        comptime!(QuotePair::WORDS as u32) * member
+    pub fn quote(&self, place: u32) -> ShopQuoteView {
+        self.quotes.at(Ref::<ShopQuote>::new(place))
     }
-
-    fn mask(&self, rotation: u32, word: u32) -> u32 {
-        self.masks + rotation * QUOTE_MASK_WORDS + word
-    }
-}
-
-#[cube]
-pub(crate) fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
-    let segments = SpatialSegments::new(cells, config.actors);
-    SegmentCells::new(segments.segment(SpatialSegment::Firms), cells)
 }
 
 #[cube]
 pub(crate) fn index_offer_price(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
-    spatial: &mut Words,
+    firms: &FirmsByCell,
     parameters: &EconomyParameters,
-    member: u32,
+    quote: &mut ShopQuoteRow,
 ) {
-    let config = economy.ledger.config;
-    let cells = SpatialGrid::trading(config).cell_count();
-    let segment = firm_cells(config, cells);
-    let firms = spatial.get(segment.total());
-    if member < firms {
-        let seller = spatial.get(segment.member(member));
-        let quote = FirmQuotes::new(firms).offer(member);
-        match comptime!(parameters.market) {
-            MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-                spatial.set(
-                    offset_word(quote, QuotePair::PRIMARY),
-                    pricing::offer_price(tables, economy, seller, good_word(Good::Coal)),
-                );
-                spatial.set(
-                    offset_word(quote, QuotePair::SECONDARY),
-                    pricing::offer_price(tables, economy, seller, good_word(Good::Wood)),
-                );
-            }
-            _ => spatial.set(
-                offset_word(quote, QuotePair::PRIMARY),
-                pricing::offer_price(tables, economy, seller, parameters.traded_good()),
-            ),
+    let seller = firms.listed(quote.id().row()).row();
+    match comptime!(parameters.market) {
+        MarketFlag::Consumer(ConsumerMarket::Fuel) => {
+            quote.set_primary(pricing::offer_price(
+                tables,
+                economy,
+                seller,
+                good_word(Good::Coal),
+            ));
+            quote.set_secondary(pricing::offer_price(
+                tables,
+                economy,
+                seller,
+                good_word(Good::Wood),
+            ));
+        }
+        _ => {
+            quote.set_primary(pricing::offer_price(
+                tables,
+                economy,
+                seller,
+                parameters.traded_good(),
+            ));
+            quote.set_secondary(0u32);
         }
     }
 }
 
 #[cube]
-pub(crate) fn index_quote_masks(
-    spatial: &mut Words,
-    firms: u32,
-    #[comptime] market: MarketFlag,
-    rotation: u32,
-) {
-    let quotes = FirmQuotes::new(firms);
-    if rotation < firms {
-        let samples = min(firms, HOUSEHOLD_SEARCH_SAMPLES);
-        for word in 0..QUOTE_MASK_WORDS {
-            let mut mask = 0u32;
-            for sample in word * 32..min(word * 32 + 32, samples) {
-                let offset = quote_sample_offset(firms, sample);
-                let shifted = rotation + offset;
-                let member = select(shifted < firms, shifted, shifted - firms);
-                let quote = quotes.offer(member);
-                let mut available = spatial.get(offset_word(quote, QuotePair::PRIMARY));
-                if comptime!(matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))) {
-                    available |= spatial.get(offset_word(quote, QuotePair::SECONDARY));
-                }
-                mask |= u32::cast_from(available > 0) << (sample % 32);
-            }
-            spatial.set(quotes.mask(rotation, word), mask);
+pub(crate) fn index_quote_masks(quotes: &ShopQuotes, quote: &mut ShopQuoteRow) {
+    let firms = quotes.count();
+    let rotation = quote.id().row();
+    let samples = min(firms, HOUSEHOLD_SEARCH_SAMPLES);
+    for word in 0..QUOTE_MASK_WORDS {
+        let mut mask = 0u32;
+        for sample in word * 32..min(word * 32 + 32, samples) {
+            let offset = quote_sample_offset(firms, sample);
+            let shifted = rotation + offset;
+            let member = select(shifted < firms, shifted, shifted - firms);
+            let offered = quotes.at(Ref::<ShopQuote>::new(member));
+            let available = offered.primary() | offered.secondary();
+            mask |= u32::cast_from(available > 0) << (sample % 32);
         }
+        quote.set_mask(At::<MaskWord>::new(word), mask);
     }
 }
 
@@ -158,15 +145,15 @@ impl QuoteSamples {
         }
     }
 
-    pub fn next(&self, spatial: &Words, start: u32, #[comptime] source: QuoteSource) -> u32 {
+    pub fn next(&self, quotes: &ShopQuotes, start: u32, #[comptime] source: QuoteSource) -> u32 {
         let mut next = start;
         if comptime!(source == QuoteSource::Masked) && self.offset_fits {
-            let quotes = FirmQuotes::new(self.length);
+            let masks = quotes.at(Ref::<ShopQuote>::new(self.rotation));
             let samples = self.count();
             let mut word = start / 32;
             let mut bits = 0u32;
             while bits == 0 && word * 32 < samples {
-                bits = spatial.get(quotes.mask(self.rotation, word));
+                bits = masks.mask(At::<MaskWord>::new(word));
                 if word == start / 32 {
                     bits &= u32::MAX << (start % 32);
                 }

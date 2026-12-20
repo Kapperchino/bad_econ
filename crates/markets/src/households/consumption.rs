@@ -1,5 +1,5 @@
 pub use crate::households::{HeatingDemand, consumers};
-use crate::market::search::quotes::{FirmQuotes, QuoteSamples, QuoteSource};
+use crate::market::search::quotes::{QuoteSamples, QuoteSource, Shops};
 use crate::{
     market::{demand::ConsumerQuotes, purses::PurseRule},
     *,
@@ -41,25 +41,24 @@ pub(crate) fn input_coverage(config: &EconomyConfig, output: u32) -> u32 {
 }
 
 #[derive(CubeType)]
-pub(crate) struct HouseholdPurchase<'a, 'b> {
+pub(crate) struct HouseholdPurchase<'a, 'b, 'c> {
     economy: &'a EconomyView<'b>,
-    spatial: &'a Words,
+    shops: &'a Shops<'c>,
     parameters: &'a EconomyParameters,
     household: u32,
 }
 
 #[cube]
-impl<'a, 'b> HouseholdPurchase<'a, 'b> {
+impl<'a, 'b, 'c> HouseholdPurchase<'a, 'b, 'c> {
     pub fn new(
         economy: &'a EconomyView<'b>,
-        spatial: &'a Words,
-
+        shops: &'a Shops<'c>,
         parameters: &'a EconomyParameters,
         household: u32,
     ) -> Self {
-        HouseholdPurchase::<'a, 'b> {
+        HouseholdPurchase::<'a, 'b, 'c> {
             economy,
-            spatial,
+            shops,
             parameters,
             household,
         }
@@ -155,7 +154,6 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
     ) -> DurableTarget {
         let household = self.household;
         let parameters = self.parameters;
-        let spatial = self.spatial;
         let economy = self.economy;
         let config = economy.ledger.config;
         let members = consumers(&economy.ledger, household);
@@ -164,8 +162,10 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             price: 0u32,
         };
         if scaled_luxury(config, good) {
-            let quote = pricing::ReplacementMarket::new(spatial, parameters.day, Group::alone())
-                .quote(tables, control, economy, household, good, comptime!(quotes));
+            let roads = routing::Timetables::new_None();
+            let market =
+                pricing::ReplacementMarket::new(self.shops, &roads, parameters.day, Group::alone());
+            let quote = market.quote(tables, control, economy, household, good, comptime!(quotes));
             let price = select(quote > 0, quote, comptime!(PRICE_LIMIT));
             let interval = config.market_table.get(good - 1);
             let allowance = times(
@@ -187,26 +187,28 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
     ) -> PreferredFuel {
         let household = self.household;
         let parameters = self.parameters;
-        let spatial = self.spatial;
+        let shops = self.shops;
         let economy = self.economy;
         let config = economy.ledger.config;
-        let sites = SpatialView::new(spatial, config);
-        let length = sites.firm_count();
-        let firms = sites.firms();
+        let length = shops.firms.total();
         let samples = QuoteSamples::new(length, parameters.day + household);
         let cash = economy.ledger.value(Field::Cash, household);
         let mut selected = PreferredFuel { good, price: 0u32 };
         let mut best = u32::new(comptime!(i64::from(u32::MAX)));
-        let mut sample = samples.next(spatial, 0, comptime!(quotes));
+        let mut sample = samples.next(shops.quotes, 0, comptime!(quotes));
         while sample < samples.count() {
-            let rotated = samples.member(sample);
-            let seller = firms.get(rotated);
+            let place = samples.member(sample);
+            let seller = shops.firms.listed(place).row();
             #[unroll]
             for output in [Good::Coal as u32, Good::Wood as u32] {
                 let price = match comptime!(quotes) {
                     QuoteSource::Indexed | QuoteSource::Masked => {
-                        WordWindow::at(spatial, FirmQuotes::new(length).offer(rotated))
-                            .get(u32::cast_from(output == Good::Wood as u32))
+                        let quote = shops.quote(place);
+                        select(
+                            output == Good::Wood as u32,
+                            quote.secondary(),
+                            quote.primary(),
+                        )
                     }
                     QuoteSource::FromLedger => {
                         pricing::offer_price(tables, economy, seller, output)
@@ -226,7 +228,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                     }
                 }
             }
-            sample = samples.next(spatial, sample + 1, comptime!(quotes));
+            sample = samples.next(shops.quotes, sample + 1, comptime!(quotes));
         }
         selected
     }

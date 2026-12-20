@@ -3,7 +3,6 @@ use bad_econ_domain::Good;
 use bad_econ_domain::Scenario;
 use bad_econ_domain::enterprise::CommercialNetworks;
 use bad_econ_economy::configuration::*;
-use bad_econ_economy::recovery::CopyDirection;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -16,6 +15,7 @@ pub(crate) mod tests {
     #[test]
     fn empty_ring_tracking_preserves_new_bookings_and_dense_audits_on_gpu() -> Result<()> {
         use crate::Simulation;
+        use bad_econ_core::world::Version;
         use bad_econ_domain::{FirmSeed, HouseholdSeed, PerGood, Population, Technique};
         use bad_econ_economy::accounting::audit::RingValidation;
 
@@ -55,68 +55,68 @@ pub(crate) mod tests {
         });
         let scenario = Scenario::new(config)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
-        assert_eq!(simulation.world.economy.config.state_stride % 32, 0);
+        assert_eq!(simulation.world.config().state_stride % 32, 0);
         assert_eq!(simulation.snapshot.transit, PerGood::default());
-        simulation
-            .world
-            .economy
-            .config
-            .enable_ring_occupancy(&device);
+        let mut config = simulation.world.config().clone();
+        config.enable_ring_occupancy(&device);
+        simulation.world.reconfigure(config);
         simulation.advance()?;
         let tracked = simulation
             .observer()
             .observe_rings(RingValidation::Occupied)?;
-        let tracked_mask = device.read(
-            simulation
-                .world
-                .recovery
-                .snapshot_copy
-                .ring_mask()
-                .expect("ring mask"),
-        )?;
+        simulation.world.save()?;
+        let world = &simulation.world;
+        assert_eq!(
+            world.ledger(Version::Audited)?,
+            world.ledger(Version::Live)?
+        );
         assert!(tracked.transit[Good::Flour] > 0);
         assert_eq!(tracked.transit[Good::Bread], 0);
         assert_eq!(simulation.observe()?, tracked);
-        assert_eq!(
-            device.read(
-                simulation
-                    .world
-                    .recovery
-                    .snapshot_copy
-                    .ring_mask()
-                    .expect("ring mask")
-            )?,
-            tracked_mask
-        );
         Ok(())
     }
 
     #[test]
-    fn grown_portfolios_keep_firm_rows_when_population_rows_change_on_gpu() -> Result<()> {
+    fn grown_portfolios_keep_firm_rows_on_gpu() -> Result<()> {
+        use bad_econ_core::world::Version;
         use bad_econ_domain::commerce::PORTFOLIO_WORDS;
+        use bad_econ_world::{
+            commerce::portfolios,
+            world::{Opening, World},
+        };
         let device = bad_econ_compute::testing::device(64)?;
         let mut config = Scenario::baseline(4, 42, Experiment::Baseline)?
             .config()
             .clone();
         config.commercial_networks = CommercialNetworks::Relationships;
-        let before = Scenario::new(config.clone())?;
-        config.households += 2;
-        let after = Scenario::new(config)?;
-        let mut state = before.initial()?;
-        let firm_words = (state.actors.len() - before.population_rows()) * PORTFOLIO_WORDS;
-        state.commercial_history = (1..=firm_words).map(|word| word as u32).collect();
-        let cached = Configuration::new(&device, &before, &state, &bad_econ_routing::Transports);
-        let grown = after.initial()?;
-        assert_eq!(
-            grown.actors.len() - after.population_rows(),
-            state.actors.len() - before.population_rows()
-        );
-        let updated = cached.updated(&device, &after, &state.actors, &grown);
-        assert_eq!(
-            updated.commercial_history(&device, CopyDirection::Save)?,
-            state.commercial_history
-        );
-        Ok(())
+        let scenario = Scenario::new(config)?;
+        let mut state = scenario.initial()?;
+        let firms = state.actors.len() - scenario.population_rows();
+        let mut history = (1..=(firms * PORTFOLIO_WORDS) as u32).collect::<Vec<_>>();
+        state.commercial_history.clone_from(&history);
+        let opening = Opening {
+            config: Configuration::new(&device, &scenario, &state, &bad_econ_routing::Transports),
+            scenario,
+            state,
+            balances: Vec::new(),
+        };
+        let mut world = World::new(&device, opening)?;
+        world.save()?;
+        [3, 70].into_iter().try_for_each(|entries| {
+            world.grow(portfolios::growth(firms + entries));
+            let mut grown = history.clone();
+            grown.resize((firms + entries) * PORTFOLIO_WORDS, 0);
+            assert_eq!(portfolios::history(&world, Version::Live)?, grown);
+            assert_eq!(portfolios::history(&world, Version::Audited)?, history);
+            world.rewind()?;
+            assert_eq!(portfolios::history(&world, Version::Live)?, history);
+            world.grow(portfolios::growth(firms + entries));
+            world.save()?;
+            history.clone_from(&grown);
+            world.rewind()?;
+            assert_eq!(portfolios::history(&world, Version::Live)?, grown);
+            anyhow::Ok(())
+        })
     }
 
     enum RentalChange {
@@ -144,8 +144,6 @@ pub(crate) mod tests {
             RentalChange::Capacity,
         ] {
             let previous = state.actors.clone();
-            let previous_accounts = cached.rental_tables.tenants.clone();
-            let previous_businesses = cached.rental_businesses;
             let housing = state
                 .actors
                 .iter()
@@ -202,25 +200,15 @@ pub(crate) mod tests {
             };
             match previous.len() == state.actors.len() {
                 true => {
-                    let plan = cached.plan_rentals(&scenario, &state.actors, [changed]);
-                    cached.update_rentals(&device, plan);
+                    if let Some(rentals) = cached.plan_rentals(&scenario, &state.actors, [changed])
+                    {
+                        cached.let_by(&device, rentals);
+                    }
                 }
                 false => cached = cached.updated(&device, &scenario, &previous, &state),
             }
             let rebuilt =
                 Configuration::new(&device, &scenario, &state, &bad_econ_routing::Transports);
-            if (previous.len(), previous_accounts.rows, previous_businesses)
-                == (
-                    state.actors.len(),
-                    rebuilt.rental_tables.tenants.rows,
-                    rebuilt.rental_businesses,
-                )
-            {
-                assert!(bad_econ_compute::gpu::tensor::same_buffer(
-                    &previous_accounts.buffer,
-                    &cached.rental_tables.tenants.buffer,
-                ));
-            }
             assert_eq!(cached.rental_businesses, rebuilt.rental_businesses);
             let cached = [
                 &cached.rental_tables.landlords,

@@ -11,13 +11,14 @@ use bad_econ_core::{
     play::Play,
     stream::StreamStore,
     system,
-    system::{Config, Res, RowId},
+    system::{Config, RowId},
 };
 use bad_econ_domain::labor::UnionStanding;
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     tables::{Actor, LaterActor},
     towns::HomeTowns,
+    world::World,
 };
 
 const PAY_BITS: u32 = 20;
@@ -88,8 +89,9 @@ impl List for Hires {
     type Row = Trade;
 }
 
-pub fn offer_jobs(host: &EconomyHost<'_>, day: &Play<'_, EconomyHost<'_>>) -> Result<()> {
-    let config = host.config();
+pub fn offer_jobs(world: &World, day: &Play<'_>) -> Result<()> {
+    let device = &world.device;
+    let config = world.config();
     day.run(list_seekers).run(list_vacancies);
     let seekers = day.list::<Seekers>();
     let hired = Ladder {
@@ -104,10 +106,10 @@ pub fn offer_jobs(host: &EconomyHost<'_>, day: &Play<'_, EconomyHost<'_>>) -> Re
             reach: config.search_radius,
         },
     }
-    .run(host.device(), &seekers, &[&day.list::<Vacancies>()])?;
-    let hires = TradeBook::listed(host.device(), &hired.trades, seekers.capacity);
+    .run(device, &seekers, &[&day.list::<Vacancies>()])?;
+    let hires = TradeBook::listed(device, &hired.trades, seekers.capacity);
     match hires.capacity {
-        0 => day.hand_over::<Applications>(StreamStore::vacant::<Application>(host.device())),
+        0 => day.hand_over::<Applications>(StreamStore::vacant::<Application>(device)),
         _ => day.hand_over::<Hires>(hires).run(apply_for_jobs),
     };
     Ok(())
@@ -118,7 +120,7 @@ fn list_seekers(
     id: RowId,
     books: Books,
     mut control: Control,
-    towns: Res<HomeTowns>,
+    towns: HomeTowns,
     terms: Config<EconomyParameters>,
     mut seekers: Listing<Seekers>,
 ) {
@@ -127,7 +129,7 @@ fn list_seekers(
     if seeks_work(&economy, &mut control.words, &terms.value, worker) {
         seekers.list(Want {
             owner: worker,
-            home: towns.get().of(&books.actors, worker),
+            home: towns.of(&books.actors, worker),
             node: 0u32,
             rank: mix(worker ^ mix(terms.value.settlement_rotation))
                 >> comptime!(u32::BITS - LOTTERY_BITS),
@@ -164,7 +166,7 @@ fn advertised_pay(ledger: &Ledger<'_>, firm: u32) -> u32 {
 fn list_vacancies(
     id: RowId,
     books: Books,
-    towns: Res<HomeTowns>,
+    towns: HomeTowns,
     terms: Config<EconomyParameters>,
     mut vacancies: Listing<Vacancies>,
 ) {
@@ -177,7 +179,7 @@ fn list_vacancies(
         vacancies.list(Supply {
             owner: id.row,
             kind: gate(&ledger, firm),
-            home: towns.get().of(&books.actors, firm),
+            home: towns.of(&books.actors, firm),
             node: 0u32,
             rank: asked << comptime!(TURN_BITS)
                 | mix(firm ^ mix(terms.value.settlement_rotation))

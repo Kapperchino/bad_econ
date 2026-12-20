@@ -11,13 +11,9 @@ use workers::*;
 
 pub fn schedule<C: Hosted>(schedule: &mut Schedule<C>, policy: LaborRelations) {
     schedule
-        .config::<LaborRules>(move |context: &mut C| {
-            let day = context.world().clock.kernel_day()?;
-            Ok(LaborRules::new(&policy, day).launch())
-        })
-        .transient::<Verdicts>(|context| {
-            let config = &context.world().economy.config;
-            (config.actors - config.first_firm) as usize * Verdicts::WORDS
+        .tune(move |context: &mut C| {
+            let day = context.economy().moment.day;
+            Ok(LaborRules::new(&policy, day))
         })
         .stage(
             "labor_relations",

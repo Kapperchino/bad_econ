@@ -16,13 +16,14 @@ use bad_econ_core::{
     play::Play,
     stream::StreamStore,
     system,
-    system::{Config, Res, ResMut, RowId},
+    system::{Config, ResMut, RowId},
     table::At,
 };
 use bad_econ_domain::{Economy, Market, codes::word_codes, enterprise::EnterpriseModel};
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     towns::HomeTowns,
+    world::World,
 };
 
 const LIMITLESS: u32 = u32::MAX / 2;
@@ -357,10 +358,10 @@ impl Joint<'_> {
     fn rules(&self) -> Option<Rules> {
         self.booths
             .first()
-            .map(|booth| Rules::of(booth.host.config(), booth.stall.side, booth.pitch().homes))
+            .map(|booth| Rules::of(booth.world.config(), booth.stall.side, booth.pitch().homes))
     }
 
-    fn days(&self) -> Vec<Play<'_, EconomyHost<'_>>> {
+    fn days(&self) -> Vec<Play<'_>> {
         self.booths
             .iter()
             .enumerate()
@@ -380,7 +381,7 @@ struct Listings {
 }
 
 impl Listings {
-    fn of(day: &Play<'_, EconomyHost<'_>>) -> Self {
+    fn of(day: &Play<'_>) -> Self {
         Self {
             wants: day.list::<Wants>(),
             stock: day.list::<Counters>(),
@@ -408,9 +409,9 @@ pub struct Assignment {
 }
 
 impl Assignment {
-    pub fn side_by_side(host: &EconomyHost<'_>, joints: &[Joint<'_>]) -> Result<Vec<Vec<Self>>> {
-        let device = host.device();
-        let config = host.config();
+    pub fn side_by_side(world: &World, joints: &[Joint<'_>]) -> Result<Vec<Vec<Self>>> {
+        let device = &world.device;
+        let config = world.config();
         let days = joints.iter().map(Joint::days).collect::<Vec<_>>();
         Play::together(days.iter().flatten())
             .run(list_buyers)
@@ -502,7 +503,7 @@ fn list_buyers(
     budget: BudgetRow,
     books: Books,
     mut control: Control,
-    towns: Res<HomeTowns>,
+    towns: HomeTowns,
     stall: Stall,
     pitch: Pitch,
     terms: Config<EconomyParameters>,
@@ -524,14 +525,7 @@ fn list_buyers(
         let regular = select(shop > 0, shop - 1, buyer);
         wants.list(Want {
             owner: row,
-            home: home(
-                &pitch,
-                towns.get(),
-                &books.actors,
-                &terms.value,
-                buyer,
-                regular,
-            ),
+            home: home(&pitch, &towns, &books.actors, &terms.value, buyer, regular),
             node: 0u32,
             rank: buying.keenness << comptime!(TURN_BITS) | place_in_line(buyer, &terms.value),
             access: buying.access,
@@ -577,8 +571,8 @@ impl Shop {
 fn list_shops(
     id: RowId,
     books: Books,
-    tables: Res<MarketTables>,
-    towns: Res<HomeTowns>,
+    tables: MarketTables,
+    towns: HomeTowns,
     stall: Stall,
     pitch: Pitch,
     terms: Config<EconomyParameters>,
@@ -587,7 +581,7 @@ fn list_shops(
     mut shelves: Listing<Shelves>,
 ) {
     let seller = stall.first_seller + id.row;
-    let tables = tables.get();
+    let tables = &tables;
     let economy = EconomyView::of(&books);
     if discoverable(tables, &economy, &terms.value, seller) {
         let good = terms.value.traded_good();
@@ -604,14 +598,7 @@ fn list_shops(
                 row: id.row,
                 seller,
                 kind,
-                home: home(
-                    &pitch,
-                    towns.get(),
-                    &books.actors,
-                    &terms.value,
-                    seller,
-                    seller,
-                ),
+                home: home(&pitch, &towns, &books.actors, &terms.value, seller, seller),
                 quote: stock.quote,
             };
             shelves.list(shop.offer(&books.actors, &terms.value, stock.available));

@@ -1,48 +1,7 @@
 use crate::regions;
 use anyhow::{Context, Result};
-use bad_econ_compute::storage::rows::{row_layout, tick_layout};
-use bad_econ_domain::{ActorRows, Good, Scenario, labor::Dispute, ledger::TickLayout};
-
-row_layout!(pub ActorMetadataRows, ActorLayout {
-    x: u32 => X,
-    y: u32 => Y,
-    kind: u32 => KIND,
-    owner: u32 => OWNER,
-    capacity: u32 => CAPACITY,
-    geographic_capacity: u32 => GEOGRAPHIC_CAPACITY,
-    entrepreneurial_interest: u32 => ENTREPRENEURIAL_INTEREST,
-    expansion_draw: u32 => EXPANSION_DRAW,
-});
-impl ActorMetadataRows {
-    pub fn from_actors(scenario: &Scenario, actors: &ActorRows) -> Self {
-        (0..actors.len())
-            .map(|row| ActorLayout::new(scenario, actors, row))
-            .collect()
-    }
-}
-
-impl ActorLayout {
-    pub fn new(scenario: &Scenario, actors: &ActorRows, row: usize) -> Self {
-        let actor = actors.at(row);
-        Self {
-            x: actor.position.x,
-            y: actor.position.y,
-            kind: actor.kind.into(),
-            owner: actor.owner.word(),
-            capacity: actor.capacity,
-            geographic_capacity: scenario.geographic_capacity(&actor),
-            expansion_draw: bad_econ_domain::enterprise::ExpansionPolicy::draw(
-                scenario.config().seed,
-                actors.at(actor.owner.0).identity,
-            ),
-            entrepreneurial_interest: scenario
-                .config()
-                .entrepreneurship
-                .interest(scenario.config().seed, actor.identity)
-                as u32,
-        }
-    }
-}
+use bad_econ_compute::storage::rows::tick_layout;
+use bad_econ_domain::{Good, labor::Dispute, ledger::TickLayout};
 
 tick_layout!(
     pub struct SummaryLayout {

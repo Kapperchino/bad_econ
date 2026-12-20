@@ -1,7 +1,7 @@
 use crate::modes;
 use bad_econ_cartage::route_fare;
 use bad_econ_world::state::EconomyView;
-use bad_econ_world::transport::{Delivery, Route};
+use bad_econ_world::transport::{Delivery, Route, Timetables};
 use cubecl::prelude::*;
 
 #[derive(CubeType)]
@@ -12,9 +12,9 @@ pub struct Shipment {
 
 #[cube]
 impl Shipment {
-    pub fn new(economy: &EconomyView<'_>, delivery: &Delivery) -> Self {
+    pub fn new(economy: &EconomyView<'_>, timetables: &Timetables, delivery: &Delivery) -> Self {
         let config = economy.ledger.config;
-        let route = modes::route(config, delivery);
+        let route = modes::route(config, timetables, delivery);
         Shipment {
             fare: route_fare(config, delivery.good, delivery.trip, &route),
             route,

@@ -1,23 +1,21 @@
-use super::{TableStore, World, launch::StreamSet};
+use super::{Growth, Store, TableStore, World, launch::StreamSet};
 use crate::{
     fault::{DanglingReference, FaultId, Faults, FaultsLaunch},
+    operator::RowCopy,
     pipeline::{CompiledPipeline, Instantiate, Pipeline, instantiate},
     stream::{Counts, FieldSpan, Record, RecordLoad, Words},
     system,
     system::{StreamBinding, StreamBindings, System},
-    table::{Column, ColumnId, ColumnLoad, ColumnSpan, Link, LinkSchema, Ref, Removal, TableName},
+    table::{Column, ColumnLoad, ColumnSpan, Link, LinkSchema, Ref, Removal, TableName},
 };
 use anyhow::Result;
 use bad_econ_compute::{
-    parallel::{ScanHierarchy, scan},
+    parallel::{ScanHierarchy, columns::Places, scan},
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(CubeType)]
 pub struct Despawn<T: TableName> {
@@ -83,12 +81,6 @@ impl<T: TableName> Record for Despawn<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Population {
-    Unchanged,
-    Changed,
-}
-
 pub(super) enum Change {
     Remove,
     Found(Instantiate),
@@ -97,18 +89,15 @@ pub(super) enum Change {
 pub struct LifecycleStage {
     table: &'static str,
     plan: CompiledPipeline,
-    pub(super) written: BTreeSet<ColumnId>,
     faults: Vec<FaultId>,
     change: Change,
 }
 
 impl LifecycleStage {
     pub(super) fn removal<T: TableName>(pipeline: Pipeline<Despawn<T>>) -> Self {
-        let access = pipeline.access();
         Self {
             table: T::NAME,
-            written: access.written(),
-            faults: access.faults,
+            faults: pipeline.access().faults,
             plan: pipeline.finish(),
             change: Change::Remove,
         }
@@ -118,16 +107,9 @@ impl LifecycleStage {
         pipeline: Pipeline<R>,
         system: S,
     ) -> Self {
-        let access = pipeline.access();
-        let spec = system.spec();
         Self {
             table: T::NAME,
-            written: access
-                .written()
-                .into_iter()
-                .chain(spec.writes.iter().map(|touch| touch.column))
-                .collect(),
-            faults: [access.faults, spec.faults].concat(),
+            faults: [pipeline.access().faults, system.spec().faults].concat(),
             plan: pipeline.finish(),
             change: Change::Found(instantiate(system)),
         }
@@ -184,7 +166,9 @@ struct MoveInput {
     target: Words,
     fates: Words,
     places: Words,
+    source_base: u32,
     source_stride: u32,
+    target_base: u32,
     target_stride: u32,
     rows: u32,
     #[cube(comptime)]
@@ -203,9 +187,15 @@ fn move_rows(input: Config<MoveInput>, members: Members) {
             #[unroll]
             for word in 0..comptime!(input.span.words) {
                 target.set(
-                    column * input.target_stride + place * comptime!(input.span.words) + word,
+                    input.target_base
+                        + column * input.target_stride
+                        + place * comptime!(input.span.words)
+                        + word,
                     input.source.get(
-                        column * input.source_stride + row * comptime!(input.span.words) + word,
+                        input.source_base
+                            + column * input.source_stride
+                            + row * comptime!(input.span.words)
+                            + word,
                     ),
                 );
             }
@@ -220,6 +210,7 @@ struct RelinkInput {
     places: Words,
     drops: Words,
     faults: Faults,
+    base: u32,
     stride: u32,
     rows: u32,
     #[cube(comptime)]
@@ -235,7 +226,7 @@ fn relink_rows(input: Config<RelinkInput>, members: Members) {
     let item = members.item;
     let row = item % input.rows;
     let key = item / input.rows;
-    let at = (comptime!(input.span.start) + key) * input.stride + row;
+    let at = input.base + (comptime!(input.span.start) + key) * input.stride + row;
     let bias = comptime!(input.link.bias);
     if key < keys && input.table.get(at) >= bias {
         let linked = input.table.get(at) - bias;
@@ -331,42 +322,65 @@ impl World {
         );
     }
 
-    fn resized(&self, name: &str, fates: &Fates, rows: usize) -> TableStore {
-        let table = self.table(name);
-        let mut resized = table.sized(&self.device, rows);
-        table.layout.spans().iter().for_each(|&span| {
-            dispatch(&self.device, move_rows, Tiling::items(table.rows), {
+    fn move_survivors(&self, source: &TableStore, target: &TableStore, fates: &Fates) {
+        source.layout.spans().iter().for_each(|&span| {
+            dispatch(&self.device, move_rows, Tiling::items(source.rows), {
                 MoveInputLaunch {
-                    source: table.owned().buffer_arg(),
-                    target: resized.buffer.buffer_arg(),
+                    source: source.buffer.buffer_arg(),
+                    target: target.buffer.buffer_arg(),
                     fates: fates.marks.buffer_arg(),
                     places: fates.places.buffer_arg(),
-                    source_stride: table.stride as u32,
-                    target_stride: resized.stride as u32,
-                    rows: table.rows as u32,
+                    source_base: source.base as u32,
+                    source_stride: source.stride as u32,
+                    target_base: target.base as u32,
+                    target_stride: target.stride as u32,
+                    rows: source.rows as u32,
                     span,
                 }
             });
         });
-        resized.rows = rows;
-        resized
+    }
+
+    fn thinned(&self, name: &str, fates: &Fates) -> Store {
+        let store = self.store(self.table(name).storage.owner);
+        let next = store.relaid(&self.device, |table| match table.schema.name == name {
+            true => table.schema.capacity(fates.survivors),
+            false => table.stride,
+        });
+        next.buffer()
+            .iter()
+            .for_each(|buffer| self.device.clear(buffer));
+        let pairs = store.tables().iter().zip(next.tables());
+        pairs.for_each(|(source, target)| match source.schema.name == name {
+            true => self.move_survivors(source, target, fates),
+            false => RowCopy {
+                source,
+                target,
+                rows: source.rows,
+                places: Places::After(0),
+            }
+            .run(&self.device),
+        });
+        next
     }
 
     fn relink(&self, removed: &'static str, fates: &Fates, marks: &mut Marks) {
         let linked = self
             .tables
-            .iter()
-            .filter(|(_, table)| table.rows > 0)
-            .flat_map(|(&name, table)| {
-                table.schema.columns.iter().filter_map(move |column| {
-                    column.link.map(|link| (name, table, column.id, link))
-                })
+            .values()
+            .filter(|table| table.rows > 0)
+            .flat_map(|table| {
+                table
+                    .schema
+                    .columns
+                    .iter()
+                    .filter_map(move |column| column.link.map(|link| (table, column.id, link)))
             })
             .filter(|(.., link)| link.target == removed);
-        linked.for_each(|(name, table, column, link)| {
-            let drops = match (link.removal, name == removed) {
+        linked.for_each(|(table, column, link)| {
+            let drops = match (link.removal, table.schema.name == removed) {
                 (Removal::Drop, false) => marks
-                    .entry(name)
+                    .entry(table.schema.name)
                     .or_insert_with(|| self.row_marks(table.rows))
                     .clone(),
                 _ => self.device.empty(table.rows),
@@ -376,44 +390,20 @@ impl World {
                 relink_rows,
                 Tiling::items(table.rows * table.layout.span(column).keys() as usize),
                 RelinkInputLaunch {
-                    table: table.owned().buffer_arg(),
+                    table: table.buffer.buffer_arg(),
                     fates: fates.marks.buffer_arg(),
                     places: fates.places.buffer_arg(),
                     drops: drops.buffer_arg(),
                     faults: FaultsLaunch::bound(self.faults.buffer_arg(), self.fault_kinds.clone()),
+                    base: table.base as u32,
                     stride: table.stride as u32,
                     rows: table.rows as u32,
                     span: table.layout.span(column),
                     link,
                 },
             );
+            self.wrote(&BTreeSet::from([column]));
         });
-    }
-
-    fn replace(&mut self, name: &'static str, table: TableStore) {
-        let previous = self.tables.insert(name, Arc::new(table));
-        previous.into_iter().for_each(|previous| {
-            self.retired.entry(name).or_insert(previous);
-        });
-        self.forget_derived();
-    }
-
-    fn duplicate_linked(&mut self, removed: &'static str) {
-        let linked = self
-            .tables
-            .iter()
-            .filter(|(_, table)| {
-                table
-                    .schema
-                    .columns
-                    .iter()
-                    .any(|column| column.link.is_some_and(|link| link.target == removed))
-            })
-            .map(|(&name, table)| (name, table.duplicate(&self.device)))
-            .collect::<Vec<_>>();
-        linked
-            .into_iter()
-            .for_each(|(name, table)| self.replace(name, table));
     }
 
     fn remove_marked(&mut self, name: &'static str, marks: &mut Marks) -> Result<()> {
@@ -423,10 +413,12 @@ impl World {
         match fates.survivors == rows {
             true => {}
             false => {
-                self.duplicate_linked(name);
                 self.relink(name, &fates, marks);
-                let resized = self.resized(name, &fates, fates.survivors);
-                self.replace(name, resized);
+                let thinned = self.thinned(name, &fates);
+                self.replace(thinned);
+                let survivors = self.table(name).with_rows(fates.survivors);
+                self.adopt([survivors]);
+                self.forget_derived();
             }
         }
         Ok(())
@@ -456,32 +448,6 @@ impl World {
         );
     }
 
-    fn append(&mut self, name: &'static str, founded: usize) {
-        let table = self.table(name);
-        let rows = table.rows;
-        self.clear_rows(table, table.layout.spans().into(), rows..rows + founded);
-        let appended = table.with_rows(rows + founded);
-        self.replace(name, appended);
-    }
-
-    fn enlarge(&mut self, name: &'static str, founded: usize) {
-        let rows = self.table(name).rows;
-        let marks = self.row_marks(rows);
-        let places = self
-            .device
-            .tensor(&(1..=rows.max(1) as u32).collect::<Vec<_>>());
-        let enlarged = self.resized(
-            name,
-            &Fates {
-                marks,
-                places,
-                survivors: rows,
-            },
-            rows + founded,
-        );
-        self.replace(name, enlarged);
-    }
-
     fn found(
         &mut self,
         name: &'static str,
@@ -490,12 +456,9 @@ impl World {
         streams: &StreamSet,
         stream: usize,
     ) {
-        let TableStore { rows, stride, .. } = *self.table(name);
-        match rows + founded <= stride {
-            true => self.append(name, founded),
-            false => self.enlarge(name, founded),
-        }
-        self.stamp(name, rows..rows + founded);
+        let rows = self.table(name).rows;
+        self.grow([Growth::named(name, rows + founded)]);
+        self.forget_derived();
         let store = &streams.stores[stream];
         let mut based = streams.clone();
         based.stores[stream].base = rows;
@@ -532,7 +495,7 @@ impl World {
         }
     }
 
-    fn apply(&mut self, stages: &[LifecycleStage]) -> Result<Population> {
+    fn apply(&mut self, stages: &[LifecycleStage]) -> Result<()> {
         let planned = stages
             .iter()
             .map(|stage| stage.plan.run(self))
@@ -554,26 +517,13 @@ impl World {
             .iter()
             .filter(|((stage, _), _)| matches!(stage.change, Change::Remove))
             .for_each(|((stage, streams), _)| self.mark(stage, streams, &mut marks));
-        self.remove(marks)?;
-        Ok(match pending.is_empty() {
-            true => Population::Unchanged,
-            false => Population::Changed,
-        })
+        self.remove(marks)
     }
 
-    pub(super) fn commit(&mut self) -> Result<Population> {
+    pub(super) fn commit(&mut self) -> Result<()> {
         let stages = std::mem::take(&mut self.lifecycle);
         let outcome = self.apply(&stages);
         self.lifecycle = stages;
         outcome
-    }
-
-    pub(super) fn rewind(&mut self) {
-        let retired = std::mem::take(&mut self.retired);
-        self.tables.extend(retired);
-        self.identities = self.audited_identities.clone();
-        self.copy_audited(super::day::Direction::Restore);
-        self.device.clear(&self.faults);
-        self.forget_derived();
     }
 }

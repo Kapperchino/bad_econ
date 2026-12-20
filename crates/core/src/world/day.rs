@@ -1,21 +1,14 @@
-use super::{World, lifecycle::Population, totals::ColumnTotals};
+use super::{World, totals::ColumnTotals};
 use crate::{
     policy::QuantityColumns,
     schedule::{CompiledSchedule, Pace},
-    system,
-    table::{ColumnId, ColumnSpan},
+    table::ColumnId,
 };
 use anyhow::{Context, Result, anyhow};
 use bad_econ_compute::{
     gpu::device::WordRange,
-    storage::{
-        layout::{TICK_WORDS, decode},
-        tiles::Words,
-    },
-    system::{AsBufferArg, Config, Members, Tiling, dispatch},
+    storage::layout::{TICK_WORDS, decode},
 };
-use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,59 +81,7 @@ impl DaySums {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct TransferInput {
-    source: Words,
-    target: Words,
-    start: u32,
-    words: u32,
-}
-
-#[system(threads)]
-fn transfer_words(input: Config<TransferInput>, members: Members) {
-    let input = input.value;
-    let mut target = input.target;
-    let item = members.item;
-    if item < input.words {
-        target.set(input.start + item, input.source.get(input.start + item));
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Direction {
-    Save,
-    Restore,
-}
-
 impl World {
-    fn transfer(&self, source: &CubeTensor, target: &CubeTensor, span: ColumnSpan, stride: usize) {
-        let words = span.row_words() as usize * stride;
-        dispatch(&self.device, transfer_words, Tiling::items(words), {
-            TransferInputLaunch {
-                source: source.buffer_arg(),
-                target: target.buffer_arg(),
-                start: (span.start as usize * stride) as u32,
-                words: words as u32,
-            }
-        });
-    }
-
-    pub(super) fn copy_audited(&self, direction: Direction) {
-        self.audited.iter().for_each(|(&name, audited)| {
-            let table = self.table(name);
-            let (source, target) = match direction {
-                Direction::Save => (table.owned(), audited),
-                Direction::Restore => (audited, table.owned()),
-            };
-            table
-                .layout
-                .spans()
-                .iter()
-                .filter(|span| self.changed.contains(&span.column))
-                .for_each(|&span| self.transfer(source, target, span, table.stride));
-        });
-    }
-
     fn tally(&self, columns: impl IntoIterator<Item = ColumnId>) -> Tally {
         Tally {
             day: self.moment.day,
@@ -229,38 +170,8 @@ impl World {
             })
     }
 
-    fn rebase(&mut self, renewed: &BTreeSet<&'static str>) {
-        let changed = std::mem::take(&mut self.changed);
-        self.changed = self
-            .tables
-            .iter()
-            .flat_map(|(name, table)| {
-                let spans = table.layout.spans().iter().map(|span| span.column);
-                spans.filter(|column| renewed.contains(name) || changed.contains(column))
-            })
-            .collect();
-        let mut audited = std::mem::take(&mut self.audited);
-        self.audited = self
-            .tables
-            .iter()
-            .map(|(&name, table)| {
-                let kept = audited
-                    .remove(name)
-                    .filter(|buffer| buffer.meta.num_elements() == table.words());
-                (
-                    name,
-                    kept.unwrap_or_else(|| self.device.empty(table.words())),
-                )
-            })
-            .collect();
-        self.copy_audited(Direction::Save);
-        self.changed = changed;
-        self.audited_identities = self.identities.clone();
-    }
-
     pub fn open(&mut self) -> Result<()> {
-        self.stamp_unidentified();
-        self.rebase(&self.tables.keys().copied().collect());
+        self.save();
         self.report = DayReport {
             day: self.moment.day,
             totals: self.totals()?,
@@ -278,21 +189,17 @@ impl World {
         let outcome = schedule
             .run(self)
             .and_then(|()| self.commit())
-            .and_then(|lifecycle| {
+            .and_then(|()| {
                 self.check()?;
                 let tally = self.tally(self.policies.tallied());
-                self.settle(&[tally]).map(|report| (lifecycle, report))
+                self.settle(&[tally])
             });
         self.schedule = Some(schedule);
         match outcome {
-            Ok((lifecycle, report)) => {
-                let renewed = std::mem::take(&mut self.retired).into_keys().collect();
+            Ok(report) => {
                 self.report = report;
                 self.moment.day += 1;
-                match lifecycle {
-                    Population::Unchanged => self.copy_audited(Direction::Save),
-                    Population::Changed => self.rebase(&renewed),
-                }
+                self.save();
                 Ok(&self.report)
             }
             Err(error) => {
@@ -332,7 +239,6 @@ impl World {
     }
 
     fn stride(&mut self, days: u32) -> Result<()> {
-        let opening = self.moment;
         let schedule = self
             .schedule
             .take()
@@ -342,12 +248,11 @@ impl World {
         match outcome {
             Ok(report) => {
                 self.report = report;
-                self.copy_audited(Direction::Save);
+                self.save();
                 Ok(())
             }
             Err(_) => {
                 self.rewind();
-                self.moment = opening;
                 self.each_day(days)
             }
         }

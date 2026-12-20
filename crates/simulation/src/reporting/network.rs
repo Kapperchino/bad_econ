@@ -1,33 +1,9 @@
-use crate::{Simulation, World};
+use crate::Simulation;
 use anyhow::Result;
 use bad_econ_compute::gpu::device::WordRange;
-use bad_econ_domain::ColumnIndex;
-use bad_econ_domain::network::{
-    ColumnReader, Geometry, NetworkProbe, NetworkSample, Observation, PortfolioReader,
-};
+use bad_econ_domain::network::{Geometry, NetworkProbe, NetworkSample, Observation};
 use bad_econ_domain::railway::Carting;
-use bad_econ_economy::recovery::CopyDirection;
 use bad_econ_world::service::{Service, quote_word};
-use std::ops::Range;
-
-struct DeviceColumns<'a> {
-    world: &'a World,
-}
-
-impl ColumnReader for DeviceColumns<'_> {
-    fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
-        self.world.read_column(column, rows)
-    }
-}
-
-impl PortfolioReader for DeviceColumns<'_> {
-    fn portfolios(&mut self) -> Result<Vec<u32>> {
-        self.world
-            .economy
-            .config
-            .commercial_history(&self.world.device, CopyDirection::Save)
-    }
-}
 
 pub struct NetworkReport {
     probe: NetworkProbe,
@@ -48,9 +24,7 @@ impl NetworkReport {
     pub fn observation(&self, simulation: &Simulation) -> Result<Observation> {
         let day = u32::try_from(simulation.snapshot.day)?;
         Observation::read(
-            &mut DeviceColumns {
-                world: &simulation.world,
-            },
+            &mut &simulation.world,
             &simulation.world.metadata.actors,
             simulation.scenario().layout(),
             geometry(simulation)?,
@@ -61,11 +35,11 @@ impl NetworkReport {
 }
 
 pub fn geometry(simulation: &Simulation) -> Result<Geometry> {
-    let config = &simulation.world.economy.config;
+    let config = simulation.world.config();
     let nominal =
         Carting::of(simulation.world.scenario.config().shifts).nominal_fare(config.starting_wage);
     let [going] = simulation.world.device.read_ranges([WordRange {
-        tensor: &config.market_table,
+        tensor: &config.market_terms.buffer,
         start: quote_word(Service::Haulage),
         words: 1,
     }])?;

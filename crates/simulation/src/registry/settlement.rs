@@ -1,5 +1,5 @@
 use super::{
-    Lineage, RegistrySource, World,
+    Lineage, ProfileChanges, RegistrySource,
     records::PendingRecord,
     request::{Request, RequestKind, RequestWord},
     staged_state,
@@ -7,23 +7,20 @@ use super::{
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::{
-    parallel::{
-        columns::{WordPatch, patch_words},
-        sparse::resident_zeros,
-    },
+    parallel::{columns::WordPatch, sparse::resident_zeros},
     storage::layout::NO_ACTOR,
 };
-use bad_econ_core::{operator::RowMask, stream::StreamStore};
+use bad_econ_core::{operator::RowMask, stream::StreamStore, world::TableStore};
 use bad_econ_domain::{
     Actor, ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, company::Company,
     enterprise::Ownership,
 };
+use bad_econ_economy::accounting::audit::Suspect;
 use bad_econ_enterprise::HouseholdIndex;
-use bad_econ_world::host::EconomyHost;
-use burn_wgpu::CubeTensor;
+use bad_econ_world::{tables::Actor as ActorTable, world::World};
 use std::{
     cell::OnceCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
 };
 mod moves;
 
@@ -31,7 +28,7 @@ pub(crate) struct SettlementBatch {
     pub issues: Vec<ShareIssue>,
     pub companies: Option<Vec<Company>>,
     pub owners: Vec<OwnerChange>,
-    pub settled: CubeTensor,
+    pub settled: TableStore,
     changes: Vec<WordPatch>,
     moves: moves::IndependentMoves,
 }
@@ -162,28 +159,28 @@ impl SettlementBatch {
     pub fn new(
         source: RegistrySource<'_>,
         requests: &[PendingRecord],
-        day: u64,
         lineage: Lineage<'_>,
         living: &RowMask,
     ) -> Result<Option<Self>> {
         Self::required(requests)
-            .then(|| Self::prepare(source, requests, day, lineage, living))
+            .then(|| Self::prepare(source, requests, lineage, living))
             .transpose()
     }
 
     fn prepare(
         source: RegistrySource<'_>,
         requests: &[PendingRecord],
-        day: u64,
         lineage: Lineage<'_>,
         living: &RowMask,
     ) -> Result<Self> {
-        let RegistrySource {
-            device,
+        let RegistrySource { world, metadata } = source;
+        let World {
             scenario,
-            metadata,
+            clock,
+            core,
             ..
-        } = source;
+        } = world;
+        let device = &core.device;
         let requested = |kind: RequestKind| requests.iter().any(|record| record.request.is(kind));
         let context = SettlementContext {
             scenario,
@@ -195,10 +192,16 @@ impl SettlementBatch {
         let selection = SettlementSelection::requested(&context, requests)?
             .with_inherited_firms(metadata)
             .with_companies(metadata);
+        let settled = selection
+            .firms
+            .iter()
+            .map(|&firm| metadata.actors.at(firm).identity)
+            .collect::<HashSet<_>>();
         let owned = metadata
             .ownership
             .iter()
             .enumerate()
+            .filter(|(_, ownership)| settled.contains(&ownership.firm))
             .map(|(position, ownership)| (ownership.firm, position))
             .collect::<BTreeMap<_, _>>();
         let issued = IssuedShares::new(metadata, &owned, &selection.firms)?;
@@ -239,7 +242,7 @@ impl SettlementBatch {
         let held = awaited.read(device)?;
         held.lay(&mut values);
         let mut compact = State {
-            day,
+            day: clock.day,
             ownership: issued.ownership,
             companies: metadata.companies.clone(),
             ..staged_state(metadata, actors, deliveries.spread(values))
@@ -279,7 +282,8 @@ impl SettlementBatch {
             companies,
             issues,
             owners,
-            settled: device.tensor(
+            settled: Suspect::listed(
+                device,
                 &selected
                     .rows
                     .iter()
@@ -299,31 +303,38 @@ impl SettlementBatch {
         }
     }
 
+    pub fn reowned(
+        &self,
+        source: RegistrySource<'_>,
+        profiles: &TableStore,
+        actors: &ActorRows,
+    ) -> TableStore {
+        source
+            .revision(
+                profiles,
+                ProfileChanges {
+                    previous: actors,
+                    current: actors,
+                    rows: self.owners.iter().map(|change| change.firm).collect(),
+                },
+            )
+            .run(&source.world.device)
+    }
+
     pub fn reorganizes(&self) -> bool {
         !self.owners.is_empty() || self.companies.is_some()
     }
 
-    pub fn patch_owners(&self, world: &World, buffer: CubeTensor, rows: &ActorRows) -> CubeTensor {
-        match self.owners.as_slice() {
-            [] => buffer,
-            owners => {
-                let profiles = RegistrySource::of(world).profiles(&buffer);
-                let firms = owners.iter().map(|change| change.firm);
-                profiles.patched(&profiles.patches(rows, firms))
-            }
-        }
-    }
-
-    pub fn update_shares(&mut self, metadata: &mut State) {
-        if let Some(companies) = self.companies.take() {
-            metadata.companies = companies;
+    pub fn exchange_shares(&mut self, metadata: &mut State) {
+        if let Some(companies) = &mut self.companies {
+            std::mem::swap(&mut metadata.companies, companies);
         }
         for ShareIssue {
             position,
             ownership,
-        } in self.issues.drain(..)
+        } in &mut self.issues
         {
-            metadata.ownership[position] = ownership;
+            std::mem::swap(&mut metadata.ownership[*position], ownership);
         }
     }
 
@@ -336,9 +347,9 @@ impl SettlementBatch {
             })
     }
 
-    pub fn apply(&self, host: EconomyHost<'_>, petitions: StreamStore) {
-        patch_words(host.device(), host.economy().state, &self.changes);
-        self.moves.apply(host, petitions);
+    pub fn apply(&self, world: &World, petitions: StreamStore) {
+        world.amend::<ActorTable>(&self.changes);
+        self.moves.apply(world, petitions);
     }
 }
 

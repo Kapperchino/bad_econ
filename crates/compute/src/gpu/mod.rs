@@ -1,4 +1,4 @@
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 pub mod batch;
 pub mod capabilities;
 pub(super) mod clear;

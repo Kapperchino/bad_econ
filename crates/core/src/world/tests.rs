@@ -308,9 +308,48 @@ fn days_conserve_quantities_and_repeat_exactly_on_gpu() -> Result<()> {
     Ok(())
 }
 
+fn one_ledger() -> WorldBuilder {
+    let mut builder = economy();
+    builder
+        .stored_in::<Shareholding>("ledger")
+        .stored_in::<Household>("ledger")
+        .stored_in::<Firm>("ledger");
+    builder
+}
+
+#[test]
+fn tables_in_one_store_live_through_the_same_days_on_gpu() -> Result<()> {
+    let lived = |mut builder: WorldBuilder| -> Result<(Vec<String>, String)> {
+        builder
+            .schedule()
+            .stage("starve", starve)
+            .after("count_colleagues");
+        let mut world = open(builder)?;
+        let days = (0..2)
+            .map(|_| {
+                world.advance()?;
+                world.digest()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        assert!(world.advance().is_err());
+        assert_eq!(Some(&world.digest()?), days.last());
+        let mut resumed = open(economy())?;
+        resumed.restore(&world.checkpoint()?)?;
+        resumed.advance()?;
+        Ok((days, resumed.digest()?))
+    };
+    assert_eq!(lived(one_ledger())?, lived(economy())?);
+    Ok(())
+}
+
 #[test]
 fn commits_add_and_remove_rows_and_rewrite_links_on_gpu() -> Result<()> {
-    let mut world = open(economy())?;
+    commits_change_rows(economy())?;
+    commits_change_rows(one_ledger())
+}
+
+fn commits_change_rows(builder: WorldBuilder) -> Result<()> {
+    let mut world = open(builder)?;
     let mut firms = world.download::<Firm, FirmMirror>()?;
     [3, 10].into_iter().for_each(|closed| {
         firms.set_output(closed, 0);
@@ -444,7 +483,7 @@ fn a_new_module_joins_the_audit_without_touching_others_on_gpu() -> Result<()> {
         schedule.contains("eat after market: declared"),
         "{schedule}"
     );
-    let savings = world.tables["Household"].download(&world.device)?;
+    let savings = world.table("Household").download(&world.device)?;
     let saved = (0..HOUSEHOLDS).map(|row| savings.get::<debts::savings>(row, [0, 0]));
     assert!(saved.sum::<u64>() > 0);
     Ok(())

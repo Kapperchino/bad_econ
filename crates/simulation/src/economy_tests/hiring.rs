@@ -95,7 +95,7 @@ mod tests {
             .context()
             .first_round_parameters(Phase::Commitment, Market::Labor)?;
         let decisions = labor::hire(
-            &simulation.world.hosted()?,
+            &simulation.world,
             Recruitment::Retained,
             EconomyParameters {
                 settlement_rotation: start as u32,
@@ -111,10 +111,11 @@ mod tests {
         for members in [HouseholdMembers::Single, HouseholdMembers::Multiple] {
             let scenario = Scenario::baseline(WORKERS as u32, 42, Experiment::Baseline)?;
             let mut simulation = Simulation::new(scenario, device(64)?)?;
-            let config = &mut simulation.world.economy.config;
-            config.household_members = members;
-            config.search_radius = u32::MAX;
-            let commute_speed = u64::from(config.commute_speed);
+            simulation.world.configure(|config| {
+                config.household_members = members;
+                config.search_radius = u32::MAX;
+            });
+            let commute_speed = u64::from(simulation.world.config().commute_speed);
             let opening = simulation.download()?;
             let trial = Workplace {
                 minutes: 1_000,

@@ -2,7 +2,7 @@ use crate::*;
 use bad_econ_core::{
     schedule::Schedule,
     system,
-    system::{Group, Res, RowId},
+    system::{Group, RowId},
 };
 use bad_econ_domain::{RetailAccount, RetailHistory};
 use bad_econ_world::{
@@ -20,12 +20,19 @@ struct Carriage {
 
 #[cube]
 impl Carriage {
-    fn from(&self, books: &Books, ledger: &Ledger<'_>, works: u32) -> u32 {
+    fn from(
+        &self,
+        books: &Books,
+        timetables: &routing::Timetables,
+        ledger: &Ledger<'_>,
+        works: u32,
+    ) -> u32 {
         let config = &books.config;
         let trip = books.actors.distance(self.merchant, works);
         let road = cartage::trip_deposit(config, self.good, trip);
         let route = routing::route(
             config,
+            timetables,
             &routing::Delivery::new(self.merchant, works, trip, self.good),
         );
         let rail = select(
@@ -39,10 +46,16 @@ impl Carriage {
         select(supplies, min(road, rail), u32::MAX)
     }
 
-    fn cheapest(&self, books: &Books, ledger: &Ledger<'_>, group: &Group) -> u32 {
+    fn cheapest(
+        &self,
+        books: &Books,
+        timetables: &routing::Timetables,
+        ledger: &Ledger<'_>,
+        group: &Group,
+    ) -> u32 {
         let mut carriage = u32::MAX.runtime();
         for works in group.split(books.config.first_firm, self.sites) {
-            carriage = min(carriage, self.from(books, ledger, works));
+            carriage = min(carriage, self.from(books, timetables, ledger, works));
         }
         group.minimum(carriage)
     }
@@ -141,7 +154,8 @@ fn ship_exports(
     id: RowId,
     mut books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
+    tables: MarketTables,
+    timetables: routing::Timetables,
     group: Group,
 ) {
     let config = &books.config;
@@ -154,9 +168,9 @@ fn ship_exports(
         good,
         sites: select(buying, config.actors, config.first_firm),
     }
-    .cheapest(&books, &ledger, &group);
+    .cheapest(&books, &timetables, &ledger, &group);
     if buying && group.leader() && carriage < u32::MAX {
-        let works = tables.get().opening_price(good - 1);
+        let works = tables.opening_price(good - 1);
         let ceiling = asking_price(
             &ledger,
             merchant,

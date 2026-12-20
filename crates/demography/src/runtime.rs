@@ -1,14 +1,16 @@
 use super::census::{self, Births, Census, count_cohorts, count_residents};
 use super::*;
-use bad_econ_compute::{
-    gpu::tensor::{copy_contiguous, same_buffer},
-    storage::layout::decode,
+use bad_econ_compute::{gpu::tensor::same_buffer, storage::layout::decode};
+use bad_econ_core::{
+    lookup::{Lookup, LookupLaunch},
+    schedule::Schedule,
+    table::TableName,
+    world::{Version, World as CoreWorld},
 };
-use bad_econ_core::schedule::Schedule;
-use bad_econ_world::recovery::CopyDirection;
 use bad_econ_world::registry::HouseholdFormation;
-use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem};
+use bad_econ_world::subsystem::{Hosts, Placed, Slot};
 use bad_econ_world::world::World;
+use burn_wgpu::CubeTensor;
 
 struct Newborn {
     household: u32,
@@ -17,15 +19,18 @@ struct Newborn {
 
 #[derive(Clone)]
 pub struct DemographyRuntime {
-    pub residents: TableStore,
-    pub audited: TableStore,
-    pub snapshot: Arc<Mutex<PersonSnapshot>>,
-    pub residences: TableStore,
     pub(super) policy: Policy,
     pub model: PopulationModel,
     pub(super) members: Vec<u32>,
     pub(super) initial_population: u64,
     pub(super) seed: u64,
+}
+
+#[derive(Clone)]
+pub struct Populace {
+    pub runtime: DemographyRuntime,
+    pub residents: TableStore,
+    pub residences: TableStore,
 }
 
 fn settled(device: &Device, members: &[u32]) -> TableStore {
@@ -40,7 +45,7 @@ fn settled(device: &Device, members: &[u32]) -> TableStore {
 }
 
 impl DemographyRuntime {
-    pub fn new(device: &Device, scenario: &Scenario, state: &mut State) -> Result<Self> {
+    pub fn enrolled(device: &Device, scenario: &Scenario, state: &mut State) -> Result<Populace> {
         let rows = state
             .actors
             .iter()
@@ -64,90 +69,57 @@ impl DemographyRuntime {
                     members[person.household as usize] += 1;
                     members
                 });
-        let residents = RegisteredPerson::table(device, &people.records);
-        Ok(Self {
-            audited: residents.duplicate(device),
-            residents,
-            snapshot: Arc::new(Mutex::new(PersonSnapshot::Current)),
+        Ok(Populace {
+            residents: RegisteredPerson::table(device, &people.records),
             residences: settled(device, &members),
-            policy,
-            model: PopulationModel::of(scenario.config()),
-            members,
-            initial_population: state.initial_population,
-            seed: scenario.config().seed,
+            runtime: Self {
+                policy,
+                model: PopulationModel::of(scenario.config()),
+                members,
+                initial_population: state.initial_population,
+                seed: scenario.config().seed,
+            },
         })
     }
 
-    fn rehoused(
-        &self,
-        device: &Device,
-        residents: &TableStore,
-        members: Vec<u32>,
-        snapshot: PersonSnapshot,
-    ) -> Self {
-        let residents = sort_rows(device, residents, resident::household::ID, members.len());
-        Self {
-            audited: residents.duplicate(device),
-            residents,
-            snapshot: Arc::new(Mutex::new(snapshot)),
-            residences: settled(device, &members),
-            policy: self.policy.clone(),
-            model: self.model,
-            members,
-            initial_population: self.initial_population,
-            seed: self.seed,
+    pub fn populace(&self, world: &CoreWorld) -> Populace {
+        Populace {
+            runtime: self.clone(),
+            residents: world.table(Resident::NAME).clone(),
+            residences: world.table(Residence::NAME).clone(),
         }
-    }
-
-    pub fn tables(&self) -> [TableStore; 2] {
-        [self.residents.clone(), self.residences.clone()]
-    }
-
-    fn admit(&self, device: &Device, people: usize, households: usize) -> Result<()> {
-        let words = people * (2 * self.residents.layout.row_words() + PERSON_DRAWS)
-            + households * self.residences.layout.row_words();
-        device.admit(
-            "person registry capacity exhausted",
-            (words * WORD_BYTES) as u64,
-        )?;
-        u32::try_from(people)
-            .map(drop)
-            .context("person registry capacity exhausted: too many people")
     }
 
     fn parameters(&self, legislation: &Legislation) -> DemographyParameters {
         self.policy.parameters.enacting(legislation)
     }
 
-    fn practice(&self, legislation: &Legislation) -> PolicyTablesLaunch {
-        *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
-        PolicyTables::launch(&self.policy, legislation, self.model)
-    }
-
-    fn mortality(&self, device: &Device, day: u32) -> Result<SamplesLaunch> {
+    fn mortality(&self, world: &World) -> Result<LookupLaunch<Fates>> {
         let samples = bad_econ_compute::gpu::random::samples(
-            device,
+            &world.device,
             self.seed,
-            u64::from(day),
+            u64::from(world.moment.day),
             bad_econ_compute::gpu::random::Stream::Demography,
             self.model
-                .mortality_draws(self.residents.rows, self.members.len()),
+                .mortality_draws(world.rows::<Resident>(), self.members.len()),
         )?;
-        Ok(Samples::launch(&samples))
+        Ok(Lookup::over(&samples))
     }
 
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .resource::<PolicyTables>(|context: &mut C| {
+            .tune(|context: &mut C| {
                 let turn = context.turn();
-                Ok(turn
-                    .runtime
-                    .practice(&turn.world.economy.config.legislation))
+                Ok(turn.runtime.parameters(&turn.world.config().legislation))
             })
-            .resource::<Samples>(|context: &mut C| {
+            .tune(|context: &mut C| {
+                Ok(Population {
+                    model: context.turn().runtime.model,
+                })
+            })
+            .resource::<Lookup<Fates>>(|context: &mut C| {
                 let turn = context.turn();
-                let day = turn.world.clock.kernel_day()?;
-                turn.runtime.mortality(&turn.world.device, day)
+                turn.runtime.mortality(turn.world)
             })
             .stage("observe_households", observe_households)
             .within(Phase::Observation, Slot::Prepare)
@@ -165,44 +137,25 @@ impl DemographyRuntime {
         .within(Phase::PhysicalClose, Slot::Close);
     }
 
-    pub fn copy(&self, device: &Device, direction: CopyDirection) {
-        let mut snapshot = self.snapshot.lock().expect("person snapshot state");
-        let copied = |source: &TableStore, target: &TableStore| {
-            copy_contiguous(device, &source.buffer, &target.buffer);
-        };
-        match (direction, *snapshot) {
-            (CopyDirection::Save, PersonSnapshot::Dirty) => copied(&self.residents, &self.audited),
-            (CopyDirection::Restore, _) => copied(&self.audited, &self.residents),
-            (CopyDirection::Save, PersonSnapshot::Current) => (),
-        }
-        *snapshot = PersonSnapshot::Current;
-    }
-
-    pub fn download(
-        &self,
-        device: &Device,
-        state: &State,
-        direction: CopyDirection,
-    ) -> Result<Vec<Person>> {
-        let source = match direction {
-            CopyDirection::Save => &self.residents,
-            CopyDirection::Restore => &self.audited,
-        };
-        RegisteredPerson::download(device, source)?
+    pub fn people(&self, world: &World, version: Version) -> Result<Vec<Person>> {
+        let residents = match version {
+            Version::Live => world.read::<Resident>(),
+            Version::Audited => world.read_audited::<Resident>(),
+        }?;
+        RegisteredPerson::read(&residents)
             .iter()
-            .map(|person| person.person(&state.actors))
+            .map(|person| person.person(&world.metadata.actors))
             .collect()
     }
 
-    pub fn observation(&self, host: EconomyHost<'_>) -> Result<PopulationObservation> {
-        let device = host.device().clone();
-        self.observation_from_words(&device.read(&self.observation_totals(host))?)
+    pub fn observation_totals(&self, world: &World) -> CubeTensor {
+        self.count(world, world)
     }
 
-    pub fn observation_totals(&self, host: EconomyHost<'_>) -> CubeTensor {
-        let parameters = self.parameters(&host.config().legislation);
-        let host = host.adopting(self.tables());
-        let count = host.play().tune(parameters);
+    fn count(&self, world: &World, stage: &CoreWorld) -> CubeTensor {
+        let count = stage
+            .play()
+            .tune(self.parameters(&world.config().legislation));
         match self.model {
             PopulationModel::Cohorts => count.run(count_cohorts),
             PopulationModel::Individuals => count.run(count_residents),
@@ -210,23 +163,78 @@ impl DemographyRuntime {
         .sheet::<Census>()
     }
 
-    pub fn observation_from_words(&self, totals: &[u32]) -> Result<PopulationObservation> {
+    pub fn observation(&self, residents: usize, totals: &[u32]) -> Result<PopulationObservation> {
         let births = match self.model {
             PopulationModel::Cohorts => Births::Recorded,
             PopulationModel::Individuals => {
-                Births::Registered(self.residents.rows as u64 - self.initial_population)
+                Births::Registered(residents as u64 - self.initial_population)
             }
         };
         census::observation(totals, self.initial_population, births)
     }
+}
 
-    pub fn remap_workers_from(&self, host: EconomyHost<'_>, previous: &Self) {
+impl Populace {
+    pub fn settle(self, world: &mut CoreWorld) -> DemographyRuntime {
+        world.keep(self.residents);
+        let Policy { ages, trades, .. } = self.runtime.policy.clone();
+        world.adopt([self.residences, ages, trades]);
+        self.runtime
+    }
+
+    fn tables(&self) -> [TableStore; 2] {
+        [self.residents.clone(), self.residences.clone()]
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn people(&self, device: &Device, actors: &ActorRows) -> Result<Vec<Person>> {
+        let residents = ResidentMirror::from(self.residents.download(device)?);
+        RegisteredPerson::read(&residents)
+            .iter()
+            .map(|person| person.person(actors))
+            .collect()
+    }
+
+    fn rehoused(&self, device: &Device, residents: &TableStore, members: Vec<u32>) -> Self {
+        Self {
+            residents: sort_rows(device, residents, resident::household::ID, members.len()),
+            residences: settled(device, &members),
+            runtime: DemographyRuntime {
+                members,
+                ..self.runtime.clone()
+            },
+        }
+    }
+
+    fn admit(&self, device: &Device, people: usize, households: usize) -> Result<()> {
+        let words = people * (2 * self.residents.layout.row_words() + PERSON_DRAWS)
+            + households * self.residences.layout.row_words();
+        device.admit(
+            "person registry capacity exhausted",
+            (words * WORD_BYTES) as u64,
+        )?;
+        u32::try_from(people)
+            .map(drop)
+            .context("person registry capacity exhausted: too many people")
+    }
+
+    pub fn observe(&self, world: &World) -> Result<PopulationObservation> {
+        let totals = self.runtime.count(world, &world.beside(self.tables()));
+        self.runtime
+            .observation(self.residents.rows, &world.device.read(&totals)?)
+    }
+
+    pub fn remap_workers_from(&self, world: &World, previous: &Self) {
         if !same_buffer(&self.residents.buffer, &previous.residents.buffer) {
-            let parameters = self.parameters(&host.config().legislation);
-            let host = host.adopting(previous.tables());
-            let workers = host.play().run(name_workers).list::<Employees>();
-            let host = host.adopting(self.tables());
-            host.play()
+            let parameters = self.runtime.parameters(&world.config().legislation);
+            let workers = world
+                .beside(previous.tables())
+                .play()
+                .run(name_workers)
+                .list::<Employees>();
+            world
+                .beside(self.tables())
+                .play()
                 .tune(parameters)
                 .hand_over::<Employees>(workers)
                 .run(reseat_workers);
@@ -248,17 +256,12 @@ impl DemographyRuntime {
                 })
             })
             .collect::<Vec<_>>();
-        self.admit(
-            device,
-            self.residents.rows + newborns.len(),
-            self.members.len(),
-        )?;
-        let members = newborns
-            .iter()
-            .fold(self.members.clone(), |mut members, newborn| {
-                members[newborn.household as usize] += 1;
-                members
-            });
+        let held = &self.runtime.members;
+        self.admit(device, self.residents.rows + newborns.len(), held.len())?;
+        let members = newborns.iter().fold(held.clone(), |mut members, newborn| {
+            members[newborn.household as usize] += 1;
+            members
+        });
         let people = newborns
             .iter()
             .zip(next_identity.word()..)
@@ -271,56 +274,40 @@ impl DemographyRuntime {
             &self.residents,
             &RegisteredPerson::table(device, &people),
         );
-        let grown = self.rehoused(device, &joined, members, PersonSnapshot::Current);
+        let grown = self.rehoused(device, &joined, members);
         device.admit("person registry allocation", 0)?;
         Ok(grown)
     }
 
-    pub fn extend_firms(&mut self, device: &Device, count: usize) {
-        self.members.resize(count, 0);
+    pub fn with_firms(mut self, device: &Device, count: usize) -> Self {
+        self.runtime.members.resize(count, 0);
         self.residences = resize_rows(device, &self.residences, count);
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    pub fn birth_buffer(&self) -> CubeTensor {
-        let births = self
-            .residences
-            .layout
-            .span(bad_econ_world::tables::residence::birth::ID);
-        bad_econ_compute::gpu::tensor::word_slice(
-            &self.residences.buffer,
-            births.start as usize * self.residences.stride,
-            self.residences.rows,
-        )
+        self
     }
 
     pub fn form_households(
-        &self,
-        host: EconomyHost<'_>,
+        self,
+        world: &CoreWorld,
         formations: &[HouseholdFormation],
         actors: usize,
     ) -> Result<Self> {
-        match self.model {
-            PopulationModel::Cohorts => {
-                let mut grown = self.clone();
-                grown.extend_firms(host.device(), actors);
-                Ok(grown)
-            }
-            PopulationModel::Individuals => {
-                self.form_individual_households(host, formations, actors)
+        match (formations, self.runtime.model) {
+            ([], _) | (_, PopulationModel::Cohorts) => Ok(self.with_firms(&world.device, actors)),
+            (_, PopulationModel::Individuals) => {
+                self.form_individual_households(world, formations, actors)
             }
         }
     }
 
     fn form_individual_households(
         &self,
-        host: EconomyHost<'_>,
+        world: &CoreWorld,
         formations: &[HouseholdFormation],
         actors: usize,
     ) -> Result<Self> {
-        let device = host.device().clone();
-        self.admit(&device, self.residents.rows, actors)?;
-        let mut resized = self.members.clone();
+        let device = &world.device;
+        self.admit(device, self.residents.rows, actors)?;
+        let mut resized = self.runtime.members.clone();
         resized.resize(actors, 0);
         let members = formations
             .iter()
@@ -332,7 +319,7 @@ impl DemographyRuntime {
                 anyhow::Ok(members)
             })?;
         let departures = TableStore::filled::<Departure, DepartureMirror, _>(
-            &device,
+            device,
             formations,
             |departures, row, formation| {
                 departures.set_parent(row, formation.parent as u32);
@@ -340,30 +327,17 @@ impl DemographyRuntime {
                 departures.set_person(row, formation.person.0);
             },
         );
-        let moved = self.residents.duplicate(&device);
-        let host = host.adopting([moved.clone(), self.residences.clone(), departures]);
-        let departed = host.play().run(leave_home).sheet::<Departed>();
+        let moved = self.residents.duplicate(device);
+        let departed = world
+            .beside([moved.clone(), self.residences.clone(), departures])
+            .play()
+            .run(leave_home)
+            .sheet::<Departed>();
         match decode(&device.read(&departed)?) == [formations.len() as u64] {
-            true => Ok(self.rehoused(&device, &moved, members, PersonSnapshot::Dirty)),
+            true => Ok(self.rehoused(device, &moved, members)),
             false => Err(anyhow::anyhow!(
                 "household formation requires a living household member"
             )),
         }
-    }
-}
-
-impl Subsystem for DemographyRuntime {
-    fn tables(&self, _world: &World) -> Vec<TableStore> {
-        self.tables().into()
-    }
-
-    fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
-        self.copy(&world.device, direction);
-        Ok(())
-    }
-
-    fn record(&self, world: &World, direction: CopyDirection, state: &mut State) -> Result<()> {
-        state.people = self.download(&world.device, &world.metadata, direction)?;
-        Ok(())
     }
 }

@@ -1,9 +1,12 @@
 use crate::configuration::SERVICE_QUOTES_START;
 use crate::firms::PriceQuote;
-use crate::tables::{Provider, ProviderMirror};
+use crate::tables::{MarketTerm, MarketTerms, Provider, ProviderMirror};
 use crate::*;
 use bad_econ_compute::Device;
-use bad_econ_core::world::TableStore;
+use bad_econ_core::{
+    table::{Ref, Unique},
+    world::TableStore,
+};
 pub use bad_econ_domain::service::Service;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +51,10 @@ pub fn going_price(config: &EconomyConfig, #[comptime] service: Service) -> u32 
 }
 
 #[cube]
-pub fn post_going_price(table: &mut Words, #[comptime] service: Service, price: u32) {
-    table.set(quote_index(service), price);
+pub fn post_going_price(terms: &MarketTerms, #[comptime] service: Service, price: u32) {
+    let row = Ref::<MarketTerm>::new(quote_index(service));
+    let mut quote = terms.claim(Unique::<MarketTerm>::assume(row));
+    quote.set_value(price);
 }
 
 #[derive(CubeType)]
@@ -95,10 +100,6 @@ impl ServiceBook {
         provider: u32,
     ) {
         let index = self.price_index(ledger.config.price_response);
-        PriceQuote::load(&*ledger, provider).adjust(
-            ledger,
-            control,
-            tables.price_table[index as usize],
-        );
+        PriceQuote::load(&*ledger, provider).adjust(ledger, control, tables.multiplier(index));
     }
 }

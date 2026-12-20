@@ -23,7 +23,7 @@ impl<'a> MarketContext<'a> {
         round: MatchingRound,
         provisioning: Provisioning,
     ) -> Result<EconomyParameters> {
-        let day = self.markets.world.clock.kernel_day()?;
+        let day = self.markets.world.moment.day;
         match phase {
             Phase::Audit => (),
             _ => {
@@ -75,15 +75,14 @@ impl<'a> MarketContext<'a> {
 
     pub(crate) fn collect_producer_bids(&self, turn: MarketTurn) -> Result<Option<StreamStore>> {
         SellerDirectory::for_market(
-            self.markets.world.economy.config.commercial_networks,
+            self.markets.world.config().commercial_networks,
             turn.market,
-            self.markets.world.economy.config.home_production,
+            self.markets.world.config().home_production,
         )
         .map_or(Ok(None), |sellers| {
             let parameters = self.turn_parameters(turn)?;
             crate::market::producer_bids::collect(
-                self.markets.world.hosted()?,
-                super::joint::ground(self.markets),
+                self.markets.world,
                 &parameters,
                 sellers,
                 self.markets.runtime.network_activity,

@@ -5,6 +5,7 @@ pub mod filter;
 pub mod gift;
 pub mod index;
 pub mod list;
+pub mod lookup;
 pub mod memory;
 pub mod near;
 pub mod operator;
@@ -14,13 +15,18 @@ pub mod pipeline;
 pub mod play;
 pub mod policy;
 pub mod prelude;
+mod rekey;
 pub mod schedule;
 pub mod state;
 pub mod stream;
 pub mod system;
 pub mod table;
 pub mod tally;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod world;
 
 pub use bad_econ_compute::storage::words::Ticks;
-pub use bad_econ_macros::{extension, filter, parameters, record, relation, states, system, table};
+pub use bad_econ_macros::{
+    bundle, extension, filter, parameters, record, relation, states, system, table,
+};

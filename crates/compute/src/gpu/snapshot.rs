@@ -3,41 +3,74 @@ use crate::system::Members;
 use crate::{
     Device,
     capabilities::{PlaneOps, Platform, SIMDGROUP_WIDTH},
-    gpu::tensor::{copy_contiguous, word_slice},
+    gpu::{
+        device::WordRange,
+        tensor::{copy_contiguous, word_slice},
+    },
     storage::tiles::Words,
     system,
     system::{Config, Tiling, dispatch},
 };
-use anyhow::Result;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::ops::Range;
 const SNAPSHOT_LANES: u32 = 32;
-const LINE_WORDS: u32 = 4;
+pub const SNAPSHOT_LINE_WORDS: u32 = 4;
 const SNAPSHOT_PARTS: usize = 4;
 pub const SNAPSHOT_BLOCK_WORDS: usize =
-    SNAPSHOT_PARTS * SNAPSHOT_LANES as usize * LINE_WORDS as usize;
+    SNAPSHOT_PARTS * SNAPSHOT_LANES as usize * SNAPSHOT_LINE_WORDS as usize;
 
-#[derive(Clone, Copy)]
-pub enum RingMaskState {
-    Empty,
-    Unknown,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocks {
+    spans: Vec<Range<usize>>,
 }
 
-pub fn reset_ring_mask(device: &Device, mask: &CubeTensor, state: RingMaskState) {
-    device.fill(
-        mask,
-        match state {
-            RingMaskState::Empty => 0,
-            RingMaskState::Unknown => 1,
-        },
-    );
+fn joined(mut spans: Vec<Range<usize>>, next: Range<usize>) -> Vec<Range<usize>> {
+    match spans.last_mut() {
+        Some(last) if next.start <= last.end => last.end = last.end.max(next.end),
+        _ => spans.push(next),
+    }
+    spans
+}
+
+impl Blocks {
+    pub fn covering(spans: impl IntoIterator<Item = Range<usize>>, words: usize) -> Self {
+        let mut rounded = spans
+            .into_iter()
+            .filter(|span| !span.is_empty())
+            .map(|span| {
+                let start = span.start / SNAPSHOT_BLOCK_WORDS * SNAPSHOT_BLOCK_WORDS;
+                start..span.end.next_multiple_of(SNAPSHOT_BLOCK_WORDS).min(words)
+            })
+            .collect::<Vec<_>>();
+        rounded.sort_unstable_by_key(|span| span.start);
+        Self {
+            spans: rounded.into_iter().fold(Vec::new(), joined),
+        }
+    }
+
+    fn all(live: &CubeTensor) -> Self {
+        let words = live.meta.num_elements();
+        Self::covering(std::iter::once(0..words), words)
+    }
+
+    fn within(&self, held: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+        self.spans
+            .iter()
+            .map(move |span| span.start.max(held.start)..span.end.min(held.end))
+            .filter(|span| !span.is_empty())
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct AuditedBuffer {
     segments: Vec<CubeTensor>,
     capacity: usize,
+}
+
+struct HeldSegment<'a> {
+    words: &'a CubeTensor,
+    range: Range<usize>,
 }
 
 struct SnapshotSegment {
@@ -63,44 +96,50 @@ impl AuditedBuffer {
         next
     }
 
-    fn parts(&self, live: &CubeTensor) -> impl Iterator<Item = SnapshotSegment> {
+    fn held(&self) -> impl Iterator<Item = HeldSegment<'_>> {
         self.segments.iter().scan(0, |offset, segment| {
-            let words = segment
-                .meta
-                .num_elements()
-                .min(live.meta.num_elements() - *offset);
-            let part = SnapshotSegment {
-                offset: *offset,
-                live: word_slice(live, *offset, words),
-                audited: word_slice(segment, 0, words),
-            };
-            *offset += words;
-            Some(part)
+            let start = *offset;
+            *offset += segment.meta.num_elements();
+            Some(HeldSegment {
+                words: segment,
+                range: start..*offset,
+            })
         })
     }
 
-    pub fn read_ticks(&self, device: &Device, live: &CubeTensor) -> Result<Vec<u64>> {
-        let mut ticks = Vec::with_capacity(live.meta.num_elements() / 2);
-        for part in self.parts(live) {
-            device.read_ticks_into(&part.audited, &mut ticks)?;
-        }
-        Ok(ticks)
+    fn parts(&self, live: &CubeTensor, blocks: &Blocks) -> impl Iterator<Item = SnapshotSegment> {
+        self.held().flat_map(move |held| {
+            blocks.within(held.range.clone()).map(move |span| {
+                let offset = span.start;
+                SnapshotSegment {
+                    offset,
+                    live: word_slice(live, offset, span.len()),
+                    audited: word_slice(held.words, offset - held.range.start, span.len()),
+                }
+            })
+        })
+    }
+
+    pub fn pieces(&self, words: Range<usize>) -> impl Iterator<Item = WordRange<'_>> {
+        self.held().filter_map(move |held| {
+            let start = words.start.max(held.range.start);
+            let end = words.end.min(held.range.end);
+            (start < end).then(|| WordRange {
+                tensor: held.words,
+                start: start - held.range.start,
+                words: end - start,
+            })
+        })
     }
 
     pub fn restore(&self, device: &Device, live: &CubeTensor) {
-        for part in self.parts(live) {
-            copy_contiguous(device, &part.audited, &part.live);
-        }
+        self.restore_blocks(device, live, &Blocks::all(live));
     }
 
-    #[cfg(any(test, feature = "testing"))]
-    pub fn shares_prefix(&self, previous: &Self) -> bool {
-        self.segments.len() >= previous.segments.len()
-            && self
-                .segments
-                .iter()
-                .zip(&previous.segments)
-                .all(|(a, b)| crate::gpu::tensor::same_buffer(a, b))
+    pub fn restore_blocks(&self, device: &Device, live: &CubeTensor, blocks: &Blocks) {
+        for part in self.parts(live, blocks) {
+            copy_contiguous(device, &part.audited, &part.live);
+        }
     }
 }
 
@@ -120,7 +159,7 @@ impl SnapshotCopy {
     pub fn new(device: &Device, words: usize) -> Self {
         let blocks = words.div_ceil(SNAPSHOT_BLOCK_WORDS);
         match (
-            words >= 1024 && words.is_multiple_of(4),
+            words >= 1024 && words.is_multiple_of(SNAPSHOT_LINE_WORDS as usize),
             device.capabilities.plane_ops,
             device.capabilities.planes.min >= SIMDGROUP_WIDTH,
         ) {
@@ -137,26 +176,27 @@ impl SnapshotCopy {
         self.save_range(device, source, target, 0, 0, 0);
     }
 
-    pub fn save_state(
+    pub fn save_blocks(
         &self,
         device: &Device,
         source: &CubeTensor,
         target: &AuditedBuffer,
-        rings: Range<usize>,
+        blocks: &Blocks,
+        marked: Range<usize>,
     ) {
-        for part in target.parts(source) {
+        for part in target.parts(source, blocks) {
             self.save_range(
                 device,
                 &part.live,
                 &part.audited,
-                rings.start.saturating_sub(part.offset),
-                rings.end.saturating_sub(part.offset),
+                marked.start.saturating_sub(part.offset),
+                marked.end.saturating_sub(part.offset),
                 part.offset / SNAPSHOT_BLOCK_WORDS,
             );
         }
     }
 
-    pub fn ring_mask(&self) -> Option<&CubeTensor> {
+    pub fn marks(&self) -> Option<&CubeTensor> {
         match self {
             Self::Full => None,
             Self::Sparse(masks) => Some(&masks.current),
@@ -168,13 +208,13 @@ impl SnapshotCopy {
         device: &Device,
         source: &CubeTensor,
         target: &CubeTensor,
-        ring_start: usize,
-        ring_end: usize,
+        marked_start: usize,
+        marked_end: usize,
         group_offset: usize,
     ) {
         let total = source.meta.num_elements();
-        let first = ring_start.next_multiple_of(SNAPSHOT_BLOCK_WORDS);
-        let past = ring_end.min(total) / SNAPSHOT_BLOCK_WORDS * SNAPSHOT_BLOCK_WORDS;
+        let first = marked_start.next_multiple_of(SNAPSHOT_BLOCK_WORDS);
+        let past = marked_end.min(total) / SNAPSHOT_BLOCK_WORDS * SNAPSHOT_BLOCK_WORDS;
         let hardware = &device.client.properties().hardware;
         let workgroup = match (
             hardware.max_units_per_cube >= 1024,
@@ -203,12 +243,12 @@ impl SnapshotCopy {
                     }
                 }
                 let _blocks = masks.nonzero.meta.num_elements();
-                let units = groups.next_multiple_of(RING_WIDTH as usize);
+                let units = groups.next_multiple_of(MARKED_WIDTH as usize);
                 dispatch(
                     device,
-                    save_ring_blocks,
-                    Tiling::over(units, RING_WIDTH),
-                    RingBlockInputLaunch {
+                    save_marked_blocks,
+                    Tiling::over(units, MARKED_WIDTH),
+                    MarkedBlockInputLaunch {
                         source: word_slice(source, first, words).buffer_arg(),
                         target: word_slice(target, first, words).buffer_arg(),
                         previous: masks.nonzero.buffer_arg(),
@@ -225,8 +265,8 @@ impl SnapshotCopy {
                     target,
                     nonzero: &masks.nonzero,
                     current: &masks.current,
-                    ring_start,
-                    ring_end,
+                    marked_start,
+                    marked_end,
                     group_offset,
                 }
                 .launch(
@@ -240,15 +280,15 @@ impl SnapshotCopy {
     }
 }
 
-const RING_WIDTH: u32 = 256;
+const MARKED_WIDTH: u32 = 256;
 
 struct SparseSave<'a> {
     source: &'a CubeTensor,
     target: &'a CubeTensor,
     nonzero: &'a CubeTensor,
     current: &'a CubeTensor,
-    ring_start: usize,
-    ring_end: usize,
+    marked_start: usize,
+    marked_end: usize,
     group_offset: usize,
 }
 
@@ -267,12 +307,12 @@ impl SparseSave<'_> {
                 current: self.current.buffer_arg(),
                 words: words as u32,
                 groups: groups as u32,
-                ring_start: self.ring_start as u32,
-                ring_end: self.ring_end as u32,
+                marked_start: self.marked_start as u32,
+                marked_end: self.marked_end as u32,
                 group_offset: self.group_offset as u32,
 
-                range: match self.ring_start < self.ring_end {
-                    true => SnapshotRange::Ring,
+                range: match self.marked_start < self.marked_end {
+                    true => SnapshotRange::Marked,
                     false => SnapshotRange::Unobserved,
                 },
             },
@@ -282,7 +322,7 @@ impl SparseSave<'_> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum SnapshotRange {
-    Ring,
+    Marked,
     Unobserved,
 }
 
@@ -294,8 +334,8 @@ struct SnapshotInput {
     current: Words,
     words: u32,
     groups: u32,
-    ring_start: u32,
-    ring_end: u32,
+    marked_start: u32,
+    marked_end: u32,
     group_offset: u32,
     #[cube(comptime)]
     range: SnapshotRange,
@@ -312,7 +352,7 @@ struct SnapshotLine {
 #[cube]
 impl SnapshotLine {
     fn load(&mut self, words: &Words, line: u32) {
-        let base = line * LINE_WORDS;
+        let base = line * SNAPSHOT_LINE_WORDS;
         self.first = words.get(base);
         self.second = words.get(base + 1);
         self.third = words.get(base + 2);
@@ -333,7 +373,7 @@ impl SnapshotLine {
     }
 
     fn write(&self, words: &mut Words, line: u32) {
-        let base = line * LINE_WORDS;
+        let base = line * SNAPSHOT_LINE_WORDS;
         words.set(base, self.first);
         words.set(base + 1, self.second);
         words.set(base + 2, self.third);
@@ -344,11 +384,11 @@ impl SnapshotLine {
 #[cube]
 fn observed_zero(input: &SnapshotInput, block: u32, mask: u32) -> bool {
     match comptime!(input.range) {
-        SnapshotRange::Ring => {
+        SnapshotRange::Marked => {
             let width = comptime!(SNAPSHOT_BLOCK_WORDS as u32);
             let start = block * width;
-            start >= input.ring_start
-                && start + width <= input.ring_end
+            start >= input.marked_start
+                && start + width <= input.marked_end
                 && input.current.get(mask) == 0
         }
         SnapshotRange::Unobserved => false,
@@ -371,7 +411,7 @@ fn save_changed_blocks(input: Config<SnapshotInput>, members: Members) {
             for part in 0..comptime!(SNAPSHOT_PARTS as u32) {
                 let line =
                     (block * comptime!(SNAPSHOT_PARTS as u32) + part) * SNAPSHOT_LANES + lane;
-                if line * LINE_WORDS < input.words && (!zeroed || previous > 0) {
+                if line * SNAPSHOT_LINE_WORDS < input.words && (!zeroed || previous > 0) {
                     let mut value = SnapshotLine::empty();
                     if !zeroed {
                         value.load(&input.source, line);
@@ -392,7 +432,7 @@ fn save_changed_blocks(input: Config<SnapshotInput>, members: Members) {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct RingBlockInput {
+struct MarkedBlockInput {
     source: Words,
     target: Words,
     previous: Words,
@@ -402,15 +442,15 @@ struct RingBlockInput {
 }
 
 #[derive(CubeType, Clone, Copy)]
-struct RingBallot {
+struct BlockBallot {
     populated: u32,
     pending: u32,
 }
 
 #[cube]
-impl RingBallot {
-    fn cast(present: u32, changed: u32) -> RingBallot {
-        RingBallot {
+impl BlockBallot {
+    fn cast(present: u32, changed: u32) -> BlockBallot {
+        BlockBallot {
             populated: plane_ballot(present != 0).extract(0usize),
             pending: plane_ballot(changed != 0).extract(0usize),
         }
@@ -418,7 +458,7 @@ impl RingBallot {
 }
 
 #[system(threads)]
-fn save_ring_blocks(input: Config<RingBlockInput>, members: Members) {
+fn save_marked_blocks(input: Config<MarkedBlockInput>, members: Members) {
     let mut input = input.value;
     let source = input.source;
     let mut target = input.target;
@@ -434,7 +474,7 @@ fn save_ring_blocks(input: Config<RingBlockInput>, members: Members) {
         prior = previous.get(mask);
         previous.set(mask, present);
     }
-    let ballot = RingBallot::cast(present, present | prior);
+    let ballot = BlockBallot::cast(present, present | prior);
     let mut pending = ballot.pending;
     let first = block - lane;
     while pending != 0 {
@@ -457,6 +497,7 @@ fn save_ring_blocks(input: Config<RingBlockInput>, members: Members) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
 
     #[test]
     fn sparse_gpu_snapshot_preserves_transitions_and_restore() -> Result<()> {
@@ -508,13 +549,12 @@ mod tests {
     }
 
     #[test]
-    fn audited_zero_ring_blocks_preserve_snapshot_transitions_and_boundaries_on_gpu() -> Result<()>
-    {
+    fn marked_empty_blocks_preserve_snapshot_transitions_and_boundaries_on_gpu() -> Result<()> {
         let device = crate::testing::device(64)?;
         for count in [1024, 2052, 65_540] {
             let snapshot = SnapshotCopy::new(&device, count);
             let audited = device.tensor(&vec![u32::MAX; count]);
-            let mask = snapshot.ring_mask().expect("sparse snapshot mask");
+            let mask = snapshot.marks().expect("sparse snapshot mask");
             let start = SNAPSHOT_BLOCK_WORDS / 2;
             let end = count - SNAPSHOT_BLOCK_WORDS / 2;
             for populated in [0usize, 1, 2, 0, 1] {
@@ -535,11 +575,61 @@ mod tests {
                 device.write(mask, &observed);
                 snapshot.save_range(&device, &source, &audited, start, end, 0);
                 assert_eq!(device.read(&audited)?, values);
-                reset_ring_mask(&device, mask, RingMaskState::Unknown);
+                device.fill(mask, 1);
                 snapshot.save_range(&device, &source, &audited, start, end, 0);
                 assert_eq!(device.read(&audited)?, values);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn saving_and_restoring_spans_leaves_other_blocks_alone_on_gpu() -> Result<()> {
+        let device = crate::testing::device(64)?;
+        let words = 40 * SNAPSHOT_BLOCK_WORDS + 12;
+        let audited = AuditedBuffer::default()
+            .extended(&device, 7 * SNAPSHOT_BLOCK_WORDS)
+            .extended(&device, words);
+        let opening = (0..words as u32)
+            .map(|word| match word / 900 % 3 {
+                0 => word + 1,
+                _ => 0,
+            })
+            .collect::<Vec<_>>();
+        let changed = opening.iter().map(|word| word ^ 0x55).collect::<Vec<_>>();
+        let spans = [
+            30 * SNAPSHOT_BLOCK_WORDS + 4..words,
+            3000..4200,
+            100..100,
+            4096..4097,
+            700..900,
+        ];
+        let blocks = Blocks::covering(spans, words);
+        assert_eq!(
+            blocks.spans,
+            [512..1024, 2560..4608, 30 * SNAPSHOT_BLOCK_WORDS..words]
+        );
+        let inside = |word: usize| blocks.spans.iter().any(|span| span.contains(&word));
+        let chosen = |within: &[u32], beyond: &[u32]| {
+            (0..words)
+                .map(|word| match inside(word) {
+                    true => within[word],
+                    false => beyond[word],
+                })
+                .collect::<Vec<_>>()
+        };
+        let snapshot = SnapshotCopy::new(&device, words);
+        let live = device.tensor(&opening);
+        snapshot.save_blocks(&device, &live, &audited, &Blocks::all(&live), 0..0);
+        device.write(&live, &changed);
+        audited.restore_blocks(&device, &live, &blocks);
+        assert_eq!(device.read(&live)?, chosen(&opening, &changed));
+        device.write(&live, &changed);
+        snapshot.save_blocks(&device, &live, &audited, &blocks, 0..0);
+        audited.restore(&device, &live);
+        assert_eq!(device.read(&live)?, chosen(&changed, &opening));
+        let held = device.read_batch(audited.pieces(3000..words - 1))?.concat();
+        assert_eq!(held, chosen(&changed, &opening)[3000..words - 1]);
         Ok(())
     }
 
@@ -557,8 +647,8 @@ mod tests {
             target: &target,
             nonzero: &metadata,
             current: &current,
-            ring_start: 0,
-            ring_end: 0,
+            marked_start: 0,
+            marked_end: 0,
             group_offset: 0,
         }
         .launch(&device, 32, 64, 1);

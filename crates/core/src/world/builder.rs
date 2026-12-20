@@ -1,7 +1,8 @@
 use super::{
-    DayReport, Despawn,
+    Despawn, Hosting, Plot, Store, TableShape,
+    layered::Layered,
     lifecycle::LifecycleStage,
-    store::{ConfigArgument, TableStore, World},
+    store::{Supply, World},
 };
 use crate::{
     fault::{Fault, FaultId, FaultKinds},
@@ -38,7 +39,8 @@ pub struct WorldBuilder {
     rows: BTreeMap<&'static str, usize>,
     extents: Extents,
     faults: Vec<FaultId>,
-    configs: BTreeMap<ConfigId, ConfigArgument>,
+    supplies: Layered<ConfigId, Supply>,
+    owners: BTreeMap<&'static str, &'static str>,
     schedule: Schedule,
     lifecycle: Vec<LifecycleStage>,
     lattices: BTreeMap<&'static str, LatticeShape>,
@@ -98,6 +100,11 @@ impl WorldBuilder {
 
     pub fn rows<T: Table>(&mut self, rows: usize) -> &mut Self {
         self.rows.insert(T::NAME, rows);
+        self
+    }
+
+    pub fn stored_in<T: Table>(&mut self, store: &'static str) -> &mut Self {
+        self.owners.insert(T::NAME, store);
         self
     }
 
@@ -176,9 +183,9 @@ impl WorldBuilder {
     where
         C::RuntimeArg: 'static,
     {
-        self.configs.insert(
+        self.supplies.insert(
             ConfigId::of::<C>(),
-            Box::new(move || ConfigId::argument::<C>(argument())),
+            Supply::fixed(move || ConfigId::argument::<C>(argument())),
         );
         self
     }
@@ -212,75 +219,75 @@ impl WorldBuilder {
         Ok(extended)
     }
 
+    fn stores(&self, device: &Device, schemas: BTreeMap<&'static str, TableSchema>) -> Vec<Store> {
+        let plots = schemas.into_iter().fold(
+            BTreeMap::<&'static str, Vec<Plot>>::new(),
+            |mut plots, (name, schema)| {
+                let owner = self.owners.get(name).copied().unwrap_or(name);
+                let rows = self.rows.get(name).copied().unwrap_or(0);
+                let shape = TableShape {
+                    layout: schema.layout(&self.extents),
+                    schema: Arc::new(schema),
+                };
+                plots.entry(owner).or_default().push(Plot::new(shape, rows));
+                plots
+            },
+        );
+        plots
+            .into_iter()
+            .map(|(owner, plots)| {
+                let tables = Store::laid(device, owner, plots).into_tables();
+                let shaped =
+                    tables
+                        .into_iter()
+                        .map(|table| match self.lattices.get(table.schema.name) {
+                            Some(&shape) => table.laid_out(shape),
+                            None => table,
+                        });
+                Store::of(owner, shaped.collect())
+            })
+            .collect()
+    }
+
     pub fn build(mut self, device: Device, seed: u64) -> Result<World> {
         let schemas = self.schemas()?;
         let policies = PolicyPlan::of(schemas.values());
-        let opened = schemas
-            .values()
-            .flat_map(|schema| &schema.columns)
-            .filter(|column| column.opening == Opening::Supplied)
-            .map(|column| column.id)
+        let opened = policies.resets.iter().map(|reset| reset.column);
+        let opened = opened
             .chain(self.openings.iter().flat_map(|opening| {
                 let columns = schemas[opening.table].columns.iter();
                 columns.map(|column| column.id)
             }))
-            .chain(policies.resets.iter().map(|reset| reset.column))
             .collect::<BTreeSet<_>>();
-        let extents = self.extents;
-        let tables = schemas
-            .into_iter()
-            .map(|(name, schema)| {
-                let rows = self.rows.get(name).copied().unwrap_or(0);
-                let store = TableStore::new(&device, Arc::new(schema), &extents, rows);
-                let store = match self.lattices.get(name) {
-                    Some(&shape) => store.laid_out(shape),
-                    None => store,
-                };
-                (name, Arc::new(store))
-            })
-            .collect();
-        let policies_changed = policies.resets.iter().map(|reset| reset.column).collect();
+        let unopened = schemas
+            .values()
+            .flat_map(|schema| &schema.columns)
+            .filter(|column| column.opening != Opening::Supplied && !opened.contains(&column.id))
+            .map(|column| column.id)
+            .collect::<BTreeSet<_>>();
         let raised = self
             .schedule
             .faults()
             .into_iter()
             .chain(self.lifecycle.iter().flat_map(LifecycleStage::faults));
-        let fault_kinds = FaultKinds::new(self.faults.into_iter().chain(raised));
-        let faults = device.tensor(&vec![0; fault_kinds.words()]);
-        let mut world = World {
-            device,
+        let fault_kinds = FaultKinds::new(self.faults.iter().copied().chain(raised));
+        let mut world = World::hosted(Hosting {
+            faults: device.tensor(&vec![0; fault_kinds.words()]),
+            extents: self.extents.clone(),
+            fault_kinds,
             moment: Moment {
                 seed,
                 ..Moment::default()
             },
-            extents,
-            tables,
-            policies: Arc::new(policies),
-            fault_kinds,
-            faults,
-            configs: self.configs,
-            report: DayReport::default(),
-            opened: Arc::new(opened),
-            adopted: Vec::new(),
-            plans: Default::default(),
-            schedule: None,
-            lifecycle: self.lifecycle,
-            audited: BTreeMap::new(),
-            changed: policies_changed,
-            retired: BTreeMap::new(),
-            identities: BTreeMap::new(),
-            audited_identities: BTreeMap::new(),
-        };
-        let schedule = self.schedule.compile(&world)?;
-        world.changed.extend(&schedule.written);
-        let committed = world
-            .lifecycle
-            .iter()
-            .flat_map(|stage| &stage.written)
-            .copied()
-            .collect::<Vec<_>>();
-        world.changed.extend(committed);
-        world.schedule = Some(schedule);
+            device,
+        });
+        self.stores(&world.device, schemas)
+            .into_iter()
+            .for_each(|store| world.keep(store));
+        world.unopened = Arc::new(unopened);
+        world.supplies = self.supplies;
+        world.lifecycle = self.lifecycle;
+        world.schedule = Some(self.schedule.compile(&world)?);
         self.openings
             .into_iter()
             .for_each(|opening| (opening.fill)(&mut world));

@@ -1,5 +1,9 @@
-use super::*;
+use super::{rail_network::RailMap, *};
+use bad_econ_core::table::Ref;
 use bad_econ_domain::codes::word_codes;
+use bad_econ_world::transport::rail::{
+    Crossing, RailQuoteView, RailRoute, RailRouteView, RailRoutes, Timetable,
+};
 
 #[derive(CubeType, Clone, Copy)]
 pub struct FreightRoute {
@@ -7,7 +11,7 @@ pub struct FreightRoute {
     pub fee: u32,
     pub origin: u32,
     pub destination: u32,
-    pub carrier: u32,
+    pub stop: u32,
     pub foreign_distance: u32,
 }
 
@@ -18,14 +22,17 @@ impl FreightRoute {
         self.fee = path.fee;
         self.origin = path.origin;
         self.destination = path.destination;
-        self.carrier = path.carrier;
+        self.stop = path.stop;
         self.foreign_distance = path.foreign_distance;
     }
 
-    pub fn route(&self, network: &RailNetwork) -> Route {
+    pub fn railed(&self) -> bool {
+        self.stop != ROAD
+    }
+
+    pub fn route(&self) -> Route {
         Route {
-            mode: select(self.carrier < network.company_count, Mode::RAIL, Mode::ROAD),
-            operator: self.carrier,
+            mode: select(self.railed(), Mode::RAIL, Mode::ROAD),
             days: self.days,
             fee: self.fee,
         }
@@ -54,23 +61,24 @@ impl FreightRequest {
     pub fn new(
         actors: &ActorTable,
         config: &EconomyConfig,
+        timetable: &Timetable,
         buyer: u32,
         seller: u32,
         good: u32,
     ) -> Self {
-        let animal_days = travel_days(actors.distance(buyer, seller), config.shipment_speed);
+        let trip = actors.distance(buyer, seller);
         let mut origin = 0u32;
         let mut destination = 0u32;
         let mut access_days = 0u32;
-        if rail_network::has_routes(&config.transport.rail) {
-            let stations =
-                FreightRequest::between_stations(config, animal_days, buyer, seller, good);
-            origin = stations.origin;
-            destination = stations.destination;
-            access_days = stations.access_days;
+        if timetable.serves() {
+            let delivery = Delivery::new(buyer, seller, trip, good);
+            let request = FreightRequest::delivery(config, timetable, &delivery);
+            origin = request.origin;
+            destination = request.destination;
+            access_days = request.access_days;
         }
         FreightRequest {
-            animal_days,
+            animal_days: travel_days(trip, config.shipment_speed),
             good,
             origin,
             destination,
@@ -78,75 +86,53 @@ impl FreightRequest {
         }
     }
 
-    fn between_stations(
-        config: &EconomyConfig,
-        animal_days: u32,
-        buyer: u32,
-        seller: u32,
-        good: u32,
-    ) -> Self {
-        let network = &config.transport.rail;
+    pub fn delivery(config: &EconomyConfig, timetable: &Timetable, delivery: &Delivery) -> Self {
+        let sending = timetable.terminal(delivery.seller);
+        let receiving = timetable.terminal(delivery.buyer);
         FreightRequest {
-            animal_days,
-            good,
-            origin: rail_network::station_access(network, seller, StationAccess::STATION),
-            destination: rail_network::station_access(network, buyer, StationAccess::STATION),
+            animal_days: travel_days(delivery.trip, config.shipment_speed),
+            good: delivery.good,
+            origin: sending.station().row(),
+            destination: receiving.station().row(),
             access_days: ceildiv(
-                rail_network::station_access(network, seller, StationAccess::DISTANCE)
-                    + rail_network::station_access(network, buyer, StationAccess::DISTANCE),
+                sending.distance() + receiving.distance(),
                 config.shipment_speed,
             ),
         }
     }
 
-    pub fn delivery(config: &EconomyConfig, delivery: &Delivery) -> Self {
-        FreightRequest::between_stations(
-            config,
-            travel_days(delivery.trip, config.shipment_speed),
-            delivery.buyer,
-            delivery.seller,
-            delivery.good,
-        )
-    }
-
-    pub fn quoted(&self, config: &EconomyConfig) -> FreightRoute {
-        let network = &config.transport.rail;
+    pub fn quoted(&self, timetable: &Timetable) -> FreightRoute {
         let mut route = self.animal();
-        let i = self.quote_index(config);
-        let table = QuoteTable::new(network.nodes, config.ring);
-        let carrier = network.quotes.get(i);
-        if carrier < network.company_count {
-            route.days = self.access_days + network.quotes.get(table.days(i));
-            route.fee = network.quotes.get(table.fee(i));
+        let quote = self.quote(timetable);
+        if quote.stop().is_some() {
+            route.days = self.access_days + quote.days();
+            route.fee = quote.fee();
             route.origin = self.origin;
             route.destination = self.destination;
-            route.carrier = carrier;
-            route.foreign_distance = network.quotes.get(table.foreign(i));
+            route.stop = quote.stop().target().row();
+            route.foreign_distance = quote.foreign();
         }
         route
-    }
-
-    pub fn offer(&self, config: &EconomyConfig) -> Route {
-        self.quoted(config).route(&config.transport.rail)
     }
 
     pub(super) fn animal(&self) -> FreightRoute {
         FreightRoute::road(self.animal_days)
     }
 
-    pub fn candidate(&self, config: &EconomyConfig, company: u32) -> FreightRoute {
-        let network = &config.transport.rail;
+    pub fn candidate(
+        &self,
+        config: &EconomyConfig,
+        timetable: &Timetable,
+        routes: &RailRoutes,
+        stop: u32,
+    ) -> FreightRoute {
+        let terms = &timetable.terms;
         let mut result = self.animal();
-        if rail_network::has_routes(network) && company < network.company_count {
-            let base = rail_network::route_cell(network, company, self.origin, self.destination);
-            let carrier = network.routes.get(base + RouteCell::CARRIER as u32);
-            let fee = network.routes.get(base + RouteCell::FEE as u32);
-            let days = self.access_days
-                + travel_days(
-                    network.routes.get(base + RouteCell::DISTANCE as u32),
-                    config.shipment_speed * network.speed_multiplier,
-                );
-            let faster = carrier < network.company_count
+        if timetable.serves() && stop != ROAD {
+            let route = route_to(routes, terms, stop, self.destination);
+            let fee = route.fee();
+            let days = self.access_days + travel_days(route.distance(), terms.speed);
+            let faster = route.edge().is_some()
                 && days < self.animal_days
                 && lt(
                     cartage::rail_cost(config, self.good, fee),
@@ -156,31 +142,38 @@ impl FreightRequest {
             result.fee = select(faster, fee, 0);
             result.origin = self.origin;
             result.destination = self.destination;
-            result.carrier = select(faster, carrier, ROAD);
-            result.foreign_distance = select(
-                faster,
-                network.routes.get(base + RouteCell::FOREIGN as u32),
-                u32::MAX,
-            );
+            result.stop = select(faster, stop, ROAD);
+            result.foreign_distance = select(faster, route.foreign(), u32::MAX);
         }
         result
     }
 
-    fn quote_index(&self, config: &EconomyConfig) -> u32 {
+    fn quote(&self, timetable: &Timetable) -> RailQuoteView {
         let limit = min(
             max(self.animal_days, self.access_days + 1) - self.access_days - 1,
-            config.ring - 1,
+            timetable.terms.ring - 1,
         );
-        (self.origin * config.transport.rail.nodes + self.destination) * config.ring + limit
+        timetable.quote(self.origin, self.destination, limit)
     }
 
-    pub(super) fn quoted_carrier(&self, config: &EconomyConfig) -> u32 {
-        let mut company = u32::new(comptime!(i64::from(ROAD)));
-        if rail_network::has_routes(&config.transport.rail) {
-            company = config.transport.rail.quotes.get(self.quote_index(config));
+    pub(super) fn quoted_stop(&self, timetable: &Timetable) -> u32 {
+        let mut stop = u32::new(comptime!(i64::from(ROAD)));
+        if timetable.serves() {
+            let quoted = self.quote(timetable).stop();
+            stop = select(quoted.is_some(), quoted.target().row(), ROAD);
         }
-        company
+        stop
     }
+}
+
+#[cube]
+pub(super) fn route_to(
+    routes: &RailRoutes,
+    terms: &RailTerms,
+    stop: u32,
+    destination: u32,
+) -> RailRouteView {
+    routes.at(Ref::<RailRoute>::new(stop * terms.stations + destination))
 }
 
 #[derive(CubeType)]
@@ -233,8 +226,8 @@ impl TrackAccess {
         self.units = other.units;
     }
 
-    pub(super) fn fare(&self, network: &RailNetwork, carrier: u32) -> u32 {
-        rail_network::access_fare(network, self.owner, carrier, self.units)
+    pub(super) fn fare(&self, map: &RailMap, carrier: u32) -> u32 {
+        map.fare(self.owner, carrier, self.units)
     }
 }
 
@@ -242,7 +235,7 @@ impl TrackAccess {
 pub struct RouteWalk {
     node: u32,
     origin: u32,
-    carrier: u32,
+    stop: u32,
     steps: u32,
     start: u32,
     length: u32,
@@ -261,14 +254,14 @@ impl RouteWalk {
         RouteWalk {
             node: path.destination,
             origin: path.origin,
-            carrier: path.carrier,
+            stop: path.stop,
             steps: 0,
             start: 0,
             length: 0,
             reverse: false,
             entry: 0,
             stage: select(
-                path.carrier == ROAD,
+                path.stop == ROAD,
                 code_word::<WalkStep>(WalkStep::Closing),
                 code_word::<WalkStep>(WalkStep::Segment),
             ),
@@ -279,7 +272,7 @@ impl RouteWalk {
         }
     }
 
-    pub(super) fn step(&mut self, network: &RailNetwork) -> u32 {
+    pub(super) fn step(&mut self, map: &RailMap) -> u32 {
         let mut event = code_word::<RouteEvent>(RouteEvent::Pending);
         while event == RouteEvent::PENDING {
             let walking = self.stage == WalkStep::SEGMENT;
@@ -287,14 +280,14 @@ impl RouteWalk {
                 walking && self.entry < self.length,
                 code_word::<WalkStep>(WalkStep::Entry),
                 select(
-                    walking && !self.has_next(network),
+                    walking && !self.has_next(map),
                     code_word::<WalkStep>(WalkStep::Closing),
                     self.stage,
                 ),
             );
             match step {
-                WalkStep::ENTRY => event = self.enter(network),
-                WalkStep::SEGMENT => event = self.advance(network),
+                WalkStep::ENTRY => event = self.enter(map),
+                WalkStep::SEGMENT => event = self.advance(map),
                 WalkStep::CLOSING => event = self.close(),
                 _ => event = code_word::<RouteEvent>(RouteEvent::Done),
             }
@@ -302,24 +295,25 @@ impl RouteWalk {
         event
     }
 
-    pub fn next_region(&mut self, network: &RailNetwork) -> u32 {
-        let mut event = self.step(network);
+    pub fn next_region(&mut self, map: &RailMap) -> u32 {
+        let mut event = self.step(map);
         while event == RouteEvent::TOLL {
-            event = self.step(network);
+            event = self.step(map);
         }
         select(event == RouteEvent::REGION, self.record, max_word())
     }
 
-    fn has_next(&self, network: &RailNetwork) -> bool {
-        self.node != self.origin && self.steps < network.nodes
+    fn has_next(&self, map: &RailMap) -> bool {
+        self.node != self.origin && self.steps < map.terms.stations
     }
 
-    pub fn enter(&mut self, network: &RailNetwork) -> u32 {
+    pub fn enter(&mut self, map: &RailMap) -> u32 {
         let offset = select(self.reverse, self.length - self.entry - 1, self.entry);
-        let record = rail_network::segment_region(network, self.start + offset);
-        let region = rail_network::region(network, record, RegionRecord::REGION);
-        let entered = record != self.previous && record < network.region_count;
-        self.access.visit(region);
+        let crossing = map.crossings.at(Ref::<Crossing>::new(self.start + offset));
+        let region = crossing.region();
+        let record = region.row();
+        let entered = record != self.previous && record < map.regions.count();
+        self.access.visit(map.regions.at(region).region());
         self.record = record;
         self.previous = record;
         self.entry += 1;
@@ -330,15 +324,9 @@ impl RouteWalk {
         )
     }
 
-    fn advance(&mut self, network: &RailNetwork) -> u32 {
-        let edge = rail_network::route_word(
-            network,
-            self.carrier,
-            self.origin,
-            self.node,
-            RouteCell::EDGE,
-        );
-        let present = edge < network.segment_count;
+    fn advance(&mut self, map: &RailMap) -> u32 {
+        let edge = route_to(&map.routes, &map.terms, self.stop, self.node).edge();
+        let present = edge.is_some();
         let mut event = code_word::<RouteEvent>(RouteEvent::Pending);
         self.steps += 1;
         self.stage = select(
@@ -347,15 +335,14 @@ impl RouteWalk {
             code_word::<WalkStep>(WalkStep::Closing),
         );
         if present {
-            let owner = rail_network::segment(network, edge, SegmentRecord::OWNER);
-            self.reverse = rail_network::segment(network, edge, SegmentRecord::TO) == self.node;
-            self.node = select(
-                self.reverse,
-                rail_network::segment(network, edge, SegmentRecord::FROM),
-                rail_network::segment(network, edge, SegmentRecord::TO),
-            );
-            self.start = rail_network::segment(network, edge, SegmentRecord::REGIONS);
-            self.length = rail_network::segment(network, edge, SegmentRecord::REGION_COUNT);
+            let segment = map.segments.at(edge.target());
+            let owner = segment.owner().row();
+            let from = segment.from().row();
+            let to = segment.to().row();
+            self.reverse = to == self.node;
+            self.node = select(self.reverse, from, to);
+            self.start = segment.first_crossing();
+            self.length = segment.crossings();
             self.entry = 0;
             if owner != self.access.owner {
                 self.closed.take(&self.access);
@@ -382,44 +369,44 @@ impl FreightRoute {
         ))
     }
 
-    pub fn traverse(&self, network: &RailNetwork) -> RouteTraversal {
+    pub fn traverse(&self, map: &RailMap) -> RouteTraversal {
+        let carrier = map.carrier(self.stop);
         let mut walk = RouteWalk::new(self);
         let mut units = 0u32;
         let mut toll = 0u32;
-        let mut event = walk.step(network);
+        let mut event = walk.step(map);
         while event != RouteEvent::DONE {
             units += u32::cast_from(event == RouteEvent::REGION);
             if event == RouteEvent::TOLL {
-                toll += walk.closed.fare(network, self.carrier);
+                toll += walk.closed.fare(map, carrier);
             }
-            event = walk.step(network);
+            event = walk.step(map);
         }
         RouteTraversal {
-            fee: units * rail_network::company(network, self.carrier, CompanyRecord::FREIGHT_RATE)
-                + toll,
+            fee: units * map.freight_rate(carrier) + toll,
             visits: units,
             segments: walk.steps,
         }
     }
 
-    pub(super) fn units(&self, network: &RailNetwork) -> u32 {
+    pub(super) fn units(&self, map: &RailMap) -> u32 {
         let mut walk = RouteWalk::new(self);
-        let mut record = walk.next_region(network);
+        let mut record = walk.next_region(map);
         let mut total = 0u32;
-        while record < network.region_count {
+        while record < map.regions.count() {
             total += 1;
-            record = walk.next_region(network);
+            record = walk.next_region(map);
         }
         total
     }
 
-    pub fn visits(&self, network: &RailNetwork, target: u32) -> u32 {
+    pub fn visits(&self, map: &RailMap, target: u32) -> u32 {
         let mut walk = RouteWalk::new(self);
-        let mut record = walk.next_region(network);
+        let mut record = walk.next_region(map);
         let mut total = 0u32;
-        while record < network.region_count {
+        while record < map.regions.count() {
             total += u32::cast_from(record == target);
-            record = walk.next_region(network);
+            record = walk.next_region(map);
         }
         total
     }
@@ -430,7 +417,7 @@ impl FreightRoute {
             fee: 0,
             origin: 0,
             destination: 0,
-            carrier: ROAD,
+            stop: ROAD,
             foreign_distance: u32::MAX,
         }
     }

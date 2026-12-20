@@ -3,7 +3,8 @@ use crate::road::{carting_crews, fed_crews, feed_demand};
 use anyhow::Result;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
 use bad_econ_world::transport::{
-    Delivery, OperatorDemand, Route, TransportMode, TransportRuntime, travel_days,
+    Delivery, Networks, OperatorDemand, Route, Timetables, TransportMode, TransportRuntime,
+    travel_days,
 };
 use bad_econ_world::world::World;
 use bad_econ_world::*;
@@ -12,19 +13,24 @@ pub struct Roads;
 
 #[cube]
 impl TransportMode for Roads {
-    fn networked(_config: &EconomyConfig) -> bool {
+    fn networked(_timetables: &Timetables) -> bool {
         false
     }
 
-    fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route {
+    fn offer(config: &EconomyConfig, _timetables: &Timetables, delivery: &Delivery) -> Route {
         Route::road(travel_days(delivery.trip, config.shipment_speed))
     }
 
-    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand {
-        feed_demand(&*economy, actor, good)
+    fn demand(
+        economy: &EconomyView<'_>,
+        _networks: &Networks,
+        actor: u32,
+        good: u32,
+    ) -> OperatorDemand {
+        feed_demand(economy, actor, good)
     }
 
-    fn crews(economy: &EconomyView<'_>, firm: u32) -> u32 {
+    fn crews(economy: &EconomyView<'_>, _networks: &Networks, firm: u32) -> u32 {
         min(
             carting_crews(economy, firm),
             fed_crews(&economy.ledger, firm),
@@ -52,6 +58,6 @@ impl TransportMode for Roads {
 
 impl TransportRuntime for Roads {
     fn haul(world: &World) -> Result<()> {
-        haul(&world.hosted()?, world.scenario.config().seed as u32)
+        haul(world, world.scenario.config().seed as u32)
     }
 }

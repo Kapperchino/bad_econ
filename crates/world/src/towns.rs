@@ -1,22 +1,27 @@
-use crate::{spatial::SpatialGrid, state::ActorTable};
+use crate::{
+    spatial::SpatialGrid,
+    state::ActorTable,
+    tables::{Ground, GroundMirror, Grounds},
+};
 use bad_econ_compute::{
     Device,
-    storage::{
-        segments::{Member, Segmented},
-        tiles::Words,
-    },
-    system::{AsBufferArg, FrameArg, Resource},
+    storage::segments::{Member, Segmented},
 };
-use bad_econ_core::operator::{Level, Places};
+use bad_econ_core::{
+    bundle,
+    operator::{Level, Places},
+    parameters,
+    table::Ref,
+    world::TableStore,
+};
 use bad_econ_domain::{ActorRows, OccupiedGround, Position, State};
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 const HAMLET_ROWS: u32 = 32;
-const GROUND: u32 = 16;
+const PATCH: u32 = 16;
 const GROUND_SIDE: u32 = 1024;
 const WALK: u32 = 3;
 const UNMAPPED: u32 = u32::MAX;
@@ -267,7 +272,7 @@ pub struct TownMap {
 
 impl TownMap {
     fn grid(map_size: u32) -> SpatialGrid {
-        let tile = map_size.div_ceil(GROUND_SIDE).max(GROUND);
+        let tile = map_size.div_ceil(GROUND_SIDE).max(PATCH);
         SpatialGrid {
             side: map_size.div_ceil(tile),
             tile,
@@ -372,24 +377,32 @@ fn claimed(grid: SpatialGrid, towns: Vec<u32>, occupied: Vec<u32>) -> Vec<u32> {
 #[derive(Clone)]
 pub struct TownIndex {
     pub map: Arc<TownMap>,
-    pub towns: CubeTensor,
+    pub grounds: TableStore,
     pub markets: Vec<Level>,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
-pub struct HomeTowns {
-    towns: Words,
-    grid: SpatialGrid,
+#[parameters]
+pub struct TownGrid {
+    pub side: u32,
+    pub tile: u32,
 }
 
-impl Resource for HomeTowns {
-    const NAME: &'static str = "home_towns";
+#[bundle]
+pub struct HomeTowns {
+    grounds: Grounds,
+    grid: TownGrid,
 }
 
 #[cube]
 impl HomeTowns {
     pub fn around(&self, x: u32, y: u32) -> u32 {
-        self.towns.get(self.grid.cell_at(x, y))
+        let grid = SpatialGrid {
+            side: self.grid.side,
+            tile: self.grid.tile,
+        };
+        self.grounds
+            .at(Ref::<Ground>::new(grid.cell_at(x, y)))
+            .town()
     }
 
     pub fn of(&self, actors: &ActorTable, actor: u32) -> u32 {
@@ -398,11 +411,9 @@ impl HomeTowns {
 }
 
 impl TownIndex {
-    pub fn homes(&self) -> HomeTownsLaunch {
-        HomeTownsLaunch {
-            towns: self.towns.buffer_arg(),
-            grid: self.grid().launch(),
-        }
+    pub fn terms(&self) -> TownGrid {
+        let SpatialGrid { side, tile } = self.map.grid;
+        TownGrid { side, tile }
     }
 
     pub fn nationwide(&self) -> Vec<Level> {
@@ -426,7 +437,11 @@ impl TownIndex {
 
     pub fn new(device: &Device, map: TownMap) -> Self {
         Self {
-            towns: device.tensor(&map.town_of),
+            grounds: TableStore::filled::<Ground, GroundMirror, _>(
+                device,
+                &map.town_of,
+                |grounds, row, &town| grounds.set_town(row, town),
+            ),
             markets: std::iter::once(Level {
                 places: Places::Spots { side: map.map_size },
                 shortest_trip: 0,

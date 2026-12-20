@@ -6,8 +6,8 @@ use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
 use bad_econ_freight::Railways;
 use bad_econ_world::firms::{ShiftBudget, Workday};
 use bad_econ_world::transport::{
-    BookingPlan, Delivery, NetworkActivity, OperatorDemand, Route, TradeBooking, TransportMode,
-    TransportRuntime, TransportStage, travel_days,
+    BookingPlan, Delivery, NetworkActivity, Networks, OperatorDemand, Route, Timetables,
+    TradeBooking, TransportMode, TransportRuntime, TransportStage, travel_days,
 };
 use bad_econ_world::world::World;
 use bad_econ_world::*;
@@ -21,25 +21,30 @@ pub struct Both<A: TransportMode, B: TransportMode> {
 
 #[cube]
 impl<A: TransportMode, B: TransportMode> TransportMode for Both<A, B> {
-    fn networked(config: &EconomyConfig) -> bool {
-        A::networked(config) || B::networked(config)
+    fn networked(timetables: &Timetables) -> bool {
+        A::networked(timetables) || B::networked(timetables)
     }
 
-    fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route {
+    fn offer(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Route {
         let mut best = Route::road(travel_days(delivery.trip, config.shipment_speed));
-        consider::<A>(config, delivery, &mut best);
-        consider::<B>(config, delivery, &mut best);
+        consider::<A>(config, timetables, delivery, &mut best);
+        consider::<B>(config, timetables, delivery, &mut best);
         best
     }
 
-    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand {
-        let first = A::demand(economy, actor, good);
-        let second = B::demand(economy, actor, good);
+    fn demand(
+        economy: &EconomyView<'_>,
+        networks: &Networks,
+        actor: u32,
+        good: u32,
+    ) -> OperatorDemand {
+        let first = A::demand(economy, networks, actor, good);
+        let second = B::demand(economy, networks, actor, good);
         first.and(&second)
     }
 
-    fn crews(economy: &EconomyView<'_>, firm: u32) -> u32 {
-        A::crews(economy, firm) + B::crews(economy, firm)
+    fn crews(economy: &EconomyView<'_>, networks: &Networks, firm: u32) -> u32 {
+        A::crews(economy, networks, firm) + B::crews(economy, networks, firm)
     }
 
     fn workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
@@ -58,9 +63,9 @@ where
     A: TransportMode + TransportRuntime,
     B: TransportMode + TransportRuntime,
 {
-    fn run(world: &World, stage: TransportStage) -> Result<()> {
-        A::run(world, stage)?;
-        B::run(world, stage)
+    fn run(world: &World, stage: TransportStage) {
+        A::run(world, stage);
+        B::run(world, stage);
     }
 
     fn open_trade(world: &mut World) -> Result<NetworkActivity> {
@@ -68,9 +73,9 @@ where
         Ok(first.either(B::open_trade(world)?))
     }
 
-    fn close_trade(world: &mut World) -> Result<()> {
-        A::close_trade(world)?;
-        B::close_trade(world)
+    fn close_trade(world: &mut World) {
+        A::close_trade(world);
+        B::close_trade(world);
     }
 
     fn haul(world: &World) -> Result<()> {
@@ -93,9 +98,14 @@ where
 }
 
 #[cube]
-fn consider<M: TransportMode>(config: &EconomyConfig, delivery: &Delivery, best: &mut Route) {
-    if M::networked(config) {
-        let offer = M::offer(config, delivery);
+fn consider<M: TransportMode>(
+    config: &EconomyConfig,
+    timetables: &Timetables,
+    delivery: &Delivery,
+    best: &mut Route,
+) {
+    if M::networked(timetables) {
+        let offer = M::offer(config, timetables, delivery);
         let cheaper = (best.networked() && offer.fee < best.fee)
             || (!best.networked()
                 && lt(
@@ -109,13 +119,18 @@ fn consider<M: TransportMode>(config: &EconomyConfig, delivery: &Delivery, best:
 }
 
 #[cube]
-pub fn route(config: &EconomyConfig, delivery: &Delivery) -> Route {
-    Modes::offer(config, delivery)
+pub fn route(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Route {
+    Modes::offer(config, timetables, delivery)
 }
 
 #[cube]
-pub fn operator_demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand {
-    Modes::demand(economy, actor, good)
+pub fn operator_demand(
+    economy: &EconomyView<'_>,
+    networks: &Networks,
+    actor: u32,
+    good: u32,
+) -> OperatorDemand {
+    Modes::demand(economy, networks, actor, good)
 }
 
 #[cube]
@@ -129,9 +144,14 @@ pub fn operator_workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
 }
 
 #[cube]
-pub fn offer_crew_jobs(economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
+pub fn offer_crew_jobs(
+    economy: &mut EconomyView<'_>,
+    networks: &Networks,
+    control: &mut [u32],
+    firm: u32,
+) {
     let crews = min(
-        Modes::crews(&*economy, firm),
+        Modes::crews(&*economy, networks, firm),
         comptime!(MAXIMUM_CREW_CAPACITY),
     );
     let limit = economy.actors.capacity(firm);

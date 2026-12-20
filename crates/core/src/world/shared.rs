@@ -1,0 +1,216 @@
+use super::{TableShape, TableStore};
+use crate::{
+    operator::RowCopy,
+    table::{Extents, Storage, Table},
+};
+use bad_econ_compute::{
+    Device,
+    gpu::{snapshot::SNAPSHOT_LINE_WORDS, tensor::same_buffer},
+    parallel::columns::Places,
+};
+use burn_wgpu::CubeTensor;
+
+pub struct Plot {
+    pub shape: TableShape,
+    pub rows: usize,
+    pub capacity: usize,
+}
+
+impl Plot {
+    pub fn new(shape: TableShape, rows: usize) -> Self {
+        Self {
+            capacity: shape.schema.capacity(rows),
+            shape,
+            rows,
+        }
+    }
+
+    pub fn of<T: Table>(extents: &Extents, rows: usize) -> Self {
+        Self::new(TableShape::of::<T>(extents), rows)
+    }
+
+    pub fn holding(self, capacity: usize) -> Self {
+        assert!(
+            self.rows <= capacity,
+            "{} rows of {} do not fit {capacity}",
+            self.rows,
+            self.shape.schema.name
+        );
+        Self { capacity, ..self }
+    }
+
+    fn words(&self) -> usize {
+        self.shape.layout.row_words() * self.capacity
+    }
+}
+
+fn allocated(device: &Device, words: usize) -> CubeTensor {
+    device.state_buffer(words.max(1).next_multiple_of(SNAPSHOT_LINE_WORDS as usize))
+}
+
+#[derive(Clone)]
+pub struct Store {
+    owner: &'static str,
+    tables: Vec<TableStore>,
+}
+
+impl Store {
+    pub fn laid(
+        device: &Device,
+        owner: &'static str,
+        plots: impl IntoIterator<Item = Plot>,
+    ) -> Self {
+        let plots = plots.into_iter().collect::<Vec<_>>();
+        let buffer = allocated(device, plots.iter().map(Plot::words).sum());
+        device.clear(&buffer);
+        Self::over(buffer, owner, plots)
+    }
+
+    pub fn over(
+        buffer: CubeTensor,
+        owner: &'static str,
+        plots: impl IntoIterator<Item = Plot>,
+    ) -> Self {
+        let tables = plots.into_iter().scan(0, |next, plot| {
+            let base = *next;
+            *next += plot.words();
+            Some(TableStore {
+                stride: plot.capacity,
+                ..TableStore::within(
+                    &plot.shape,
+                    buffer.clone(),
+                    Storage { owner },
+                    base,
+                    plot.rows,
+                )
+            })
+        });
+        Self::of(owner, tables.collect())
+    }
+
+    pub fn gathered(
+        device: &Device,
+        owner: &'static str,
+        tables: impl IntoIterator<Item = TableStore>,
+    ) -> Self {
+        let tables = tables.into_iter().collect::<Vec<_>>();
+        let plots = tables.iter().map(|table| Plot {
+            shape: TableShape {
+                schema: table.schema.clone(),
+                layout: table.layout.clone(),
+            },
+            rows: table.rows,
+            capacity: table.stride,
+        });
+        let gathered = Self::laid(device, owner, plots);
+        tables
+            .iter()
+            .zip(&gathered.tables)
+            .filter(|(source, _)| !source.region().is_empty())
+            .for_each(|(source, target)| {
+                RowCopy {
+                    source,
+                    target,
+                    rows: source.stride,
+                    places: Places::After(0),
+                }
+                .run(device);
+            });
+        gathered
+    }
+
+    pub fn of(owner: &'static str, mut tables: Vec<TableStore>) -> Self {
+        tables.sort_by_key(|table| (table.region().start, table.region().end));
+        let together = tables.windows(2).all(|pair| {
+            same_buffer(&pair[0].buffer, &pair[1].buffer) && pair[0].region().end <= pair[1].base
+        });
+        let inside = tables.iter().all(|table| {
+            table.storage.owner == owner && table.region().end <= table.buffer.meta.num_elements()
+        });
+        assert!(
+            together && inside,
+            "the tables of {owner} do not lie beside one another in one buffer"
+        );
+        Self { owner, tables }
+    }
+
+    pub fn owner(&self) -> &'static str {
+        self.owner
+    }
+
+    pub fn tables(&self) -> &[TableStore] {
+        &self.tables
+    }
+
+    pub(super) fn into_tables(self) -> Vec<TableStore> {
+        self.tables
+    }
+
+    pub(super) fn words(&self) -> usize {
+        self.tables.last().map_or(0, |table| table.region().end)
+    }
+
+    pub(super) fn buffer(&self) -> Option<&CubeTensor> {
+        self.tables.first().map(|table| &table.buffer)
+    }
+
+    pub(super) fn lies_like(&self, other: &Self) -> bool {
+        self.tables.len() == other.tables.len()
+            && self
+                .tables
+                .iter()
+                .zip(&other.tables)
+                .all(|(own, other)| own.lies_like(other))
+    }
+
+    pub(super) fn moved(&self, buffer: &CubeTensor) -> Self {
+        let tables = self.tables.iter().map(|table| TableStore {
+            buffer: buffer.clone(),
+            ..table.fresh()
+        });
+        Self::of(self.owner, tables.collect())
+    }
+
+    pub(super) fn relaid(&self, device: &Device, capacity: impl Fn(&TableStore) -> usize) -> Self {
+        let words = self
+            .tables
+            .iter()
+            .map(|table| table.layout.row_words() * capacity(table));
+        let buffer = allocated(device, words.sum());
+        let tables = self.tables.iter().scan(0, |next, table| {
+            let laid = TableStore {
+                buffer: buffer.clone(),
+                base: *next,
+                stride: capacity(table),
+                ..table.fresh()
+            };
+            *next = laid.region().end;
+            Some(laid)
+        });
+        Self::of(self.owner, tables.collect())
+    }
+
+    pub(super) fn widened(&self, device: &Device, capacity: impl Fn(&TableStore) -> usize) -> Self {
+        let wider = self.relaid(device, capacity);
+        self.tables
+            .iter()
+            .zip(&wider.tables)
+            .filter(|(table, _)| !table.region().is_empty())
+            .for_each(|(source, target)| {
+                RowCopy {
+                    source,
+                    target,
+                    rows: target.stride,
+                    places: Places::Padded { held: source.rows },
+                }
+                .run(device);
+            });
+        wider
+    }
+}
+
+impl From<TableStore> for Store {
+    fn from(table: TableStore) -> Self {
+        Self::of(table.storage.owner, vec![table])
+    }
+}

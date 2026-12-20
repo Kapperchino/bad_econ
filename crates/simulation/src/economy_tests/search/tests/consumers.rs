@@ -1,43 +1,45 @@
 use super::*;
-use bad_econ_compute::{
-    system,
-    system::{Members, Tiling},
+use bad_econ_core::{
+    parameters, system,
+    system::Config,
+    table,
+    table::{At, Key, KeyCount, Ref},
+    testing::run_cases,
+    world::TableStore,
 };
-use bad_econ_economy::market::purses;
-use bad_econ_economy::market::search::quotes::{
-    FirmQuotes, QUOTE_MASK_WORDS, QuotePair, QuoteSamples,
+use bad_econ_economy::market::{
+    purses,
+    search::quotes::{QuoteSamples, ShopQuote, ShopQuoteMirror, ShopQuotes},
 };
-use bad_econ_economy::spatial::{SpatialIndexLayout, SpatialSegment};
-use bad_econ_world::tables::{actor, firm};
+use bad_econ_world::{host::Books, tables::Actor};
 
-const FUEL_ROTATION_WIDTH: usize = HOUSEHOLD_SEARCH_SAMPLES as usize;
+pub struct Sample;
 
-#[derive(CubeType, CubeLaunch)]
-struct FuelRotationInput {
-    cases: Words,
-    members: Words,
+impl Key for Sample {
+    const COUNT: KeyCount = KeyCount::Fixed(HOUSEHOLD_SEARCH_SAMPLES);
 }
 
-#[system(threads)]
-fn fuel_rotation_check(input: Config<FuelRotationInput>, members: Members) {
-    let mut input = input.value;
-    let index = members.item;
-    if index < input.cases.len() / 3 {
-        let length = input.cases.get(index * 3);
-        let day = input.cases.get(index * 3 + 1);
-        let household = input.cases.get(index * 3 + 2);
-        let rotation = QuoteSamples::new(length, day + household);
-        let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
-        for sample in 0..samples {
-            let offset = sample * (length / samples) + sample * (length % samples) / samples;
-            let original = (offset + day + household) % length;
-            let row = index * comptime!((2 * FUEL_ROTATION_WIDTH) as u32);
-            input.members.set(row + sample, original);
-            input.members.set(
-                row + comptime!(FUEL_ROTATION_WIDTH as u32) + sample,
-                rotation.member(sample),
-            );
-        }
+#[table]
+pub struct Rotation {
+    length: u32,
+    day: u32,
+    household: u32,
+    direct: Indexed<Sample, u32>,
+    rotated: Indexed<Sample, u32>,
+}
+
+#[system(over = Rotation)]
+fn rotate_samples(mut rotation: RotationRow) {
+    let length = rotation.length();
+    let day = rotation.day();
+    let household = rotation.household();
+    let rotated = QuoteSamples::new(length, day + household);
+    let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
+    for sample in 0..samples {
+        let offset = sample * (length / samples) + sample * (length % samples) / samples;
+        let at = At::<Sample>::new(sample);
+        rotation.set_direct(at, (offset + day + household) % length);
+        rotation.set_rotated(at, rotated.member(sample));
     }
 }
 
@@ -74,103 +76,86 @@ fn fuel_sample_rotation_preserves_non_power_supplier_counts_and_wrapping_on_gpu(
             u32::MAX,
         ] {
             for household in [0, 1, 7, 31, 193, u32::MAX / 2, u32::MAX - 1, u32::MAX] {
-                cases.extend([length, day, household]);
+                cases.push([length, day, household]);
             }
         }
     }
     for workgroup in [32, 256] {
         let device = device(workgroup)?;
-        let count = cases.len() / 3;
-        let cases_buffer = device.tensor(&cases);
-        let members = device.tensor(&vec![u32::MAX; count * 2 * FUEL_ROTATION_WIDTH]);
-        dispatch(
+        let rotations = run_cases::<Rotation, _>(
             &device,
-            fuel_rotation_check,
-            Tiling::items(count),
-            FuelRotationInputLaunch {
-                cases: cases_buffer.buffer_arg(),
-                members: members.buffer_arg(),
+            &cases,
+            |rotations, row, &[length, day, household]| {
+                rotations.set_length(row, length);
+                rotations.set_day(row, day);
+                rotations.set_household(row, household);
             },
-        );
-        let members = device.read(&members)?;
-        for (case, members) in cases
-            .chunks_exact(3)
-            .zip(members.chunks_exact(2 * FUEL_ROTATION_WIDTH))
-        {
-            assert_eq!(
-                members[..FUEL_ROTATION_WIDTH],
-                members[FUEL_ROTATION_WIDTH..],
-                "{case:?}, WG{workgroup}"
-            );
+            rotate_samples,
+        )?;
+        for (row, case) in cases.iter().enumerate() {
+            for sample in 0..HOUSEHOLD_SEARCH_SAMPLES as usize {
+                assert_eq!(
+                    rotations.direct(row, sample),
+                    rotations.rotated(row, sample),
+                    "{case:?}, WG{workgroup}"
+                );
+            }
         }
     }
     Ok(())
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct FirmOffersInput {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
-    tables: MarketTables,
-    spatial: Words,
-    prices: Words,
-    parameters: EconomyParameters,
+#[table]
+pub struct Offer {
+    firm: Ref<Actor>,
+    primary: u32,
+    secondary: u32,
 }
 
-#[system(threads)]
-#[access(reads(
-    Actor::batch_crew,
-    Actor::basic_output_ticks,
-    Actor::enterprise_model,
-    Actor::enterprise_status,
-    Actor::food_need,
-    Actor::grain_quote,
-    Actor::grain_reserve,
-    Actor::inventory,
-    Actor::labor_minutes,
-    Actor::living_members,
-    Actor::output_ticks,
-    Actor::pipeline,
-    Actor::price,
-    Actor::replacement_cost,
-    Actor::retail_open,
-    Actor::sales,
-    Actor::stock_coverage,
-    Actor::wage,
-    Firm::brokerage,
-    Firm::retail_cost,
-    Firm::retail_demand,
-    Firm::retail_quote
-))]
-fn firm_offers(input: Config<FirmOffersInput>, members: Members) {
-    let mut input = input.value;
-    let economy = EconomyView::new(&input.state, &input.actors, &input.config);
-    let firms = SpatialView::new(&input.spatial, &input.config);
-    let member = members.item;
-    if member < firms.firm_count() {
-        let actor = firms.firm(member);
-        let quote = comptime!(QuotePair::WORDS as u32) * member;
-        match comptime!(input.parameters.market) {
-            MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-                input.prices.set(
-                    offset_word(quote, QuotePair::PRIMARY),
-                    pricing::offer_price(&input.tables, &economy, actor, good_word(Good::Coal)),
-                );
-                input.prices.set(
-                    offset_word(quote, QuotePair::SECONDARY),
-                    pricing::offer_price(&input.tables, &economy, actor, good_word(Good::Wood)),
-                );
-            }
-            _ => input.prices.set(
-                offset_word(quote, QuotePair::PRIMARY),
-                pricing::offer_price(
-                    &input.tables,
-                    &economy,
-                    actor,
-                    input.parameters.traded_good(),
-                ),
-            ),
+#[table]
+pub struct Search {
+    found: u32,
+}
+
+#[parameters]
+struct Sampling {
+    origin: u32,
+    #[cube(comptime)]
+    source: QuoteSource,
+}
+
+#[system(over = Offer)]
+fn firm_offers(
+    mut offer: OfferRow,
+    books: Books,
+    tables: MarketTables,
+    parameters: Config<EconomyParameters>,
+) {
+    let economy = EconomyView::of(&books);
+    let firm = offer.firm().row();
+    match comptime!(parameters.value.market) {
+        MarketFlag::Consumer(ConsumerMarket::Fuel) => {
+            offer.set_primary(pricing::offer_price(
+                &tables,
+                &economy,
+                firm,
+                good_word(Good::Coal),
+            ));
+            offer.set_secondary(pricing::offer_price(
+                &tables,
+                &economy,
+                firm,
+                good_word(Good::Wood),
+            ));
+        }
+        _ => {
+            offer.set_primary(pricing::offer_price(
+                &tables,
+                &economy,
+                firm,
+                parameters.value.traded_good(),
+            ));
+            offer.set_secondary(0u32);
         }
     }
 }
@@ -183,7 +168,12 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     let simulation = Simulation::new(scenario, device.clone())?;
     let firms = state.actors.firm_indices().collect::<Vec<_>>();
     assert!(state.actors.len() >= 3 * firms.len());
-    let reference = device.empty(2 * firms.len());
+    let quotes = purses::shop_quotes(&device, simulation.world.config());
+    let offers = TableStore::filled::<Offer, OfferMirror, _>(
+        &device,
+        firms.iter().copied(),
+        |offers, row, firm| offers.set_firm(row, firm as u32),
+    );
     for good in [Good::Coal, Good::LuxuryClothes] {
         let parameters = simulation
             .markets_ref()
@@ -199,80 +189,46 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                 state.set(Field::Sales, firm, 0);
             }
             simulation.world.write_state(&state.values);
-            purses::index_prices(
-                &simulation.world.hosted()?,
-                &simulation.world.economy.spatial,
-                &parameters,
+            let stage = simulation.world.beside([quotes.clone(), offers.clone()]);
+            purses::index_prices(&stage, &parameters);
+            stage
+                .play()
+                .supply::<EconomyParameters>(|| parameters.launch())
+                .run(firm_offers);
+            let places = stage.grouped::<FirmsByCell>()?.concat();
+            let quotes = ShopQuoteMirror::from(quotes.download(&device)?);
+            let offers = OfferMirror::from(offers.download(&device)?);
+            assert_eq!(places.len(), firms.len());
+            places.iter().enumerate().for_each(|(place, &firm)| {
+                let offer = firms
+                    .binary_search(&(firm as usize))
+                    .expect("a listed firm");
+                assert_eq!(quotes.primary(place), offers.primary(offer));
+                assert_eq!(quotes.secondary(place), offers.secondary(offer));
+            });
+            assert_eq!(
+                (0..firms.len()).any(|offer| offers.primary(offer) > 0),
+                stock > 0
             );
-            dispatch(
-                &device,
-                firm_offers,
-                Tiling::items(firms.len()),
-                FirmOffersInputLaunch {
-                    state: simulation.world.economy.state.buffer_arg(),
-                    actors: simulation.world.economy.actors.buffer_arg(),
-                    config: simulation.world.economy.config.launch(),
-                    tables: simulation.world.economy.config.tables(),
-                    spatial: simulation.world.economy.spatial.buffer_arg(),
-                    prices: reference.buffer_arg(),
-                    parameters: parameters.launch(),
-                },
-            );
-            let indexed =
-                device.read_range(&simulation.world.economy.spatial, 0, 2 * firms.len())?;
-            let direct = device.read(&reference)?;
-            let fields = match good {
-                Good::Coal => 2,
-                _ => 1,
-            };
-            let prices = |words: &[u32]| {
-                words
-                    .chunks_exact(2)
-                    .flat_map(|pair| pair[..fields].iter().copied())
-                    .collect::<Vec<_>>()
-            };
-            let direct = prices(&direct);
-            assert_eq!(prices(&indexed), direct);
-            assert_eq!(direct.iter().any(|&price| price > 0), stock > 0);
         }
     }
     Ok(())
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct SampledOffersInput {
-    spatial: Words,
-    results: Words,
-    firms: u32,
-    origin: u32,
-    #[cube(comptime)]
-    market: MarketFlag,
-    #[cube(comptime)]
-    source: QuoteSource,
-}
-
-#[system(threads)]
-fn sampled_offers(input: Config<SampledOffersInput>, members: Members) {
-    let mut input = input.value;
-    let start = members.item;
-    if start < HOUSEHOLD_SEARCH_SAMPLES {
-        let rotation = QuoteSamples::new(input.firms, input.origin);
-        let samples = min(input.firms, HOUSEHOLD_SEARCH_SAMPLES);
-        let mut next = rotation.next(&input.spatial, start, comptime!(input.source));
-        let mut found = samples;
-        while next < samples && found == samples {
-            let slot = FirmQuotes::new(input.firms).offer(rotation.member(next));
-            let mut price = input.spatial.get(offset_word(slot, QuotePair::PRIMARY));
-            if comptime!(input.market == MarketFlag::Consumer(ConsumerMarket::Fuel)) {
-                price |= input.spatial.get(offset_word(slot, QuotePair::SECONDARY));
-            }
-            if price > 0 {
-                found = next;
-            }
-            next = rotation.next(&input.spatial, next + 1, comptime!(input.source));
+#[system(over = Search)]
+fn sampled_offers(mut search: SearchRow, quotes: ShopQuotes, sampling: Sampling) {
+    let rotation = QuoteSamples::new(quotes.count(), sampling.origin);
+    let samples = rotation.count();
+    let mut next = rotation.next(&quotes, search.id().row(), comptime!(sampling.source));
+    let mut found = samples;
+    while next < samples && found == samples {
+        let quote = quotes.at(Ref::<ShopQuote>::new(rotation.member(next)));
+        if quote.primary() | quote.secondary() > 0 {
+            found = next;
         }
-        input.results.set(start, found);
+        next = rotation.next(&quotes, next + 1, comptime!(sampling.source));
     }
+    search.set_found(found);
 }
 
 #[test]
@@ -284,13 +240,8 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
     config.search_radius = config.map_size;
     config.firms = 200;
     let simulation = Simulation::new(Scenario::new(config)?, device.clone())?;
-    let count = simulation.world.metadata.actors.len();
-    let layout = SpatialIndexLayout::new(simulation.world.scenario.config(), count);
-    assert_eq!(layout.cells(), 1);
-    assert!(count - simulation.world.scenario.population_rows() >= 193);
+    assert_eq!(simulation.world.config().trading.cells(), 1);
     let width = HOUSEHOLD_SEARCH_SAMPLES as usize;
-    let masked = device.empty(width);
-    let scanned = device.empty(width);
     for (firms, stride) in [
         (0usize, 1),
         (1, 1),
@@ -302,44 +253,31 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
         (129, 19),
         (193, 19),
     ] {
-        let mut words = vec![0; layout.words()];
-        words[layout.segment(SpatialSegment::Firms) + layout.cells()] = firms as u32;
-        assert!((QuotePair::WORDS + QUOTE_MASK_WORDS as usize) * firms <= layout.segment_words());
-        for good in [Good::Coal, Good::LuxuryClothes] {
-            let parameters = simulation
-                .markets_ref()
-                .context()
-                .first_round_parameters(Phase::ProvisionPurchase, Market::Consumer(good))?;
-            let market = parameters.market;
-            for member in 0..firms {
-                words[member * 2] = u32::from((member + 1) % stride == 0);
-                words[member * 2 + 1] = u32::from((member + 2) % stride == 0);
-            }
-            let spatial = device.tensor(&words);
-            purses::mask_prices(&simulation.world.hosted()?, &spatial, &parameters);
+        for outputs in [1u32, 2] {
+            let quotes = TableStore::filled::<ShopQuote, ShopQuoteMirror, _>(
+                &device,
+                0..firms,
+                |quotes, row, member| {
+                    quotes.set_primary(row, u32::from((member + 1) % stride == 0));
+                    quotes
+                        .set_secondary(row, u32::from(outputs == 2 && (member + 2) % stride == 0));
+                },
+            );
+            let searches = TableStore::cleared::<Search>(&device, width);
+            let stage = simulation.world.beside([quotes, searches.clone()]);
+            purses::mask_prices(&stage);
             for origin in [0, firms.saturating_sub(1) as u32, u32::MAX] {
-                for (source, output) in [
-                    (QuoteSource::Masked, &masked),
-                    (QuoteSource::Indexed, &scanned),
-                ] {
-                    dispatch(
-                        &device,
-                        sampled_offers,
-                        Tiling::items(width),
-                        SampledOffersInputLaunch {
-                            spatial: spatial.buffer_arg(),
-                            results: output.buffer_arg(),
-                            firms: firms as u32,
-                            origin,
-                            market,
-                            source,
-                        },
-                    );
-                }
+                let found = |source| {
+                    stage
+                        .play()
+                        .tune(Sampling { origin, source })
+                        .run(sampled_offers);
+                    searches.download(&device)
+                };
                 assert_eq!(
-                    device.read(&masked)?,
-                    device.read(&scanned)?,
-                    "{firms} firms, {market:?}, stride {stride}, origin {origin}"
+                    found(QuoteSource::Masked)?,
+                    found(QuoteSource::Indexed)?,
+                    "{firms} firms, {outputs} outputs, stride {stride}, origin {origin}"
                 );
             }
         }

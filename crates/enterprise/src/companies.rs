@@ -1,136 +1,145 @@
-use bad_econ_compute::{Device, storage::tiles::Words, system::AsBufferArg};
-use bad_econ_core::system::{FrameArg, Resource};
+use bad_econ_compute::Device;
+use bad_econ_core::{
+    index::Partition,
+    table,
+    table::{Ref, TableName},
+    world::TableStore,
+};
 use bad_econ_domain::{
-    ActorRows, Identity,
-    company::{Company, DIVERSIFYING_SITES, DIVERSIFYING_WORKERS},
+    ActorRows, Identity, company,
+    company::{DIVERSIFYING_SITES, DIVERSIFYING_WORKERS},
     enterprise::{EnterpriseModel, EnterpriseState},
 };
-use bad_econ_world::kinds::{Kind, KindExpand};
-use bad_econ_world::state::*;
-use burn_wgpu::CubeTensor;
+use bad_econ_world::{
+    kinds::{Kind, KindExpand},
+    state::*,
+    tables::Actor,
+};
 use cubecl::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const HEADER: u32 = 2;
+pub struct Company;
 
-#[derive(Clone)]
-pub struct CompanyRoster {
-    words: CubeTensor,
+impl TableName for Company {
+    const NAME: &'static str = "Company";
 }
 
-impl CompanyRoster {
-    pub fn new(device: &Device, actors: &ActorRows, companies: &[Company]) -> Self {
-        Self {
-            words: device.tensor(&Self::layout(actors, companies)),
+#[table]
+pub struct Site {
+    company: Ref<Company>,
+    firm: Ref<Actor>,
+}
+
+pub type SitesByFirm = Partition<site::firm>;
+pub type SitesByCompany = Partition<site::company>;
+
+struct Holding {
+    company: u32,
+    firm: u32,
+}
+
+pub fn roster(
+    device: &Device,
+    actors: &ActorRows,
+    companies: &[company::Company],
+) -> [TableStore; 2] {
+    let rows = site_rows(actors, companies);
+    let groups = companies
+        .iter()
+        .map(|company| {
+            company
+                .sites
+                .iter()
+                .filter_map(|site| rows.get(site).copied())
+                .collect::<Vec<_>>()
+        })
+        .filter(|firms| firms.len() > 1)
+        .collect::<Vec<_>>();
+    let holdings = (0..)
+        .zip(&groups)
+        .flat_map(|(company, firms)| firms.iter().map(move |&firm| Holding { company, firm }))
+        .collect::<Vec<_>>();
+    [
+        TableStore::numbered::<Company>(device, groups.len()),
+        TableStore::filled::<Site, SiteMirror, _>(device, &holdings, |sites, row, holding| {
+            sites.set_company(row, holding.company);
+            sites.set_firm(row, holding.firm);
+        }),
+    ]
+}
+
+fn site_rows(actors: &ActorRows, companies: &[company::Company]) -> BTreeMap<Identity, u32> {
+    let sites = companies
+        .iter()
+        .flat_map(|company| company.sites.iter().copied())
+        .collect::<BTreeSet<_>>();
+    actors
+        .identities()
+        .iter()
+        .enumerate()
+        .filter(|(_, identity)| sites.contains(identity))
+        .map(|(row, &identity)| (identity, row as u32))
+        .collect()
+}
+
+#[derive(CubeType)]
+pub struct Companies<'a> {
+    sites: &'a Sites,
+    by_firm: &'a SitesByFirm,
+    by_company: &'a SitesByCompany,
+}
+
+#[cube]
+impl<'a> Companies<'a> {
+    pub fn new(sites: &'a Sites, by_firm: &'a SitesByFirm, by_company: &'a SitesByCompany) -> Self {
+        Companies::<'a> {
+            sites,
+            by_firm,
+            by_company,
         }
     }
-
-    pub fn words(&self) -> &CubeTensor {
-        &self.words
-    }
-
-    pub fn launch(&self) -> CompaniesLaunch {
-        CompaniesLaunch {
-            roster: self.words.buffer_arg(),
-        }
-    }
-
-    fn layout(actors: &ActorRows, companies: &[Company]) -> Vec<u32> {
-        let rows = Self::rows(actors, companies);
-        let groups = companies
-            .iter()
-            .map(|company| {
-                company
-                    .sites
-                    .iter()
-                    .filter_map(|site| rows.get(site).copied())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|sites| sites.len() > 1)
-            .collect::<Vec<_>>();
-        let base = groups.iter().flatten().copied().min().unwrap_or(0);
-        let span = groups
-            .iter()
-            .flatten()
-            .copied()
-            .max()
-            .map_or(0, |last| last - base + 1);
-        let (entries, members) = groups.iter().fold(
-            (vec![0; span as usize], Vec::new()),
-            |(mut entries, mut members), sites| {
-                let group = members.len() as u32 + 1;
-                sites
-                    .iter()
-                    .for_each(|&site| entries[(site - base) as usize] = group);
-                members.push(sites.len() as u32);
-                members.extend(sites);
-                (entries, members)
-            },
-        );
-        [base, span]
-            .into_iter()
-            .chain(entries)
-            .chain(members)
-            .collect()
-    }
-
-    fn rows(actors: &ActorRows, companies: &[Company]) -> BTreeMap<Identity, u32> {
-        let sites = companies
-            .iter()
-            .flat_map(|company| company.sites.iter().copied())
-            .collect::<BTreeSet<_>>();
-        actors
-            .identities()
-            .iter()
-            .enumerate()
-            .filter(|(_, identity)| sites.contains(identity))
-            .map(|(row, &identity)| (identity, row as u32))
-            .collect()
-    }
-}
-
-#[derive(CubeType, CubeLaunch, FrameArg)]
-pub struct Companies {
-    roster: Words,
-}
-
-impl Resource for Companies {
-    const NAME: &'static str = "companies";
 }
 
 #[derive(CubeType)]
 struct CompanyMembers {
     group: u32,
+    first: u32,
     count: u32,
     site: u32,
 }
 
 #[cube]
 impl CompanyMembers {
-    fn of(roster: &Words, site: u32) -> CompanyMembers {
-        let base = roster.get(0);
-        let span = roster.get(1);
-        let offset = site - min(site, base);
-        let group = select(
-            site >= base && offset < span,
-            roster.get(comptime!(HEADER) + offset),
-            0u32,
-        );
-        let groups = comptime!(HEADER) + span;
-        CompanyMembers {
-            group,
-            count: select(group > 0, roster.get(groups + group - 1), 1u32),
+    fn of(companies: &Companies<'_>, site: u32) -> CompanyMembers {
+        let mut members = CompanyMembers {
+            group: 0u32,
+            first: 0u32,
+            count: 1u32,
             site,
+        };
+        if companies.by_firm.count(site) > 0 {
+            let company = companies
+                .sites
+                .at(companies.by_firm.nth(site, 0u32))
+                .company()
+                .row();
+            members.group = company + 1;
+            members.first = companies.by_company.first(company);
+            members.count = companies.by_company.count(company);
         }
+        members
     }
 
-    fn member(&self, roster: &Words, index: u32) -> u32 {
-        let groups = comptime!(HEADER) + roster.get(1);
-        select(
-            self.group > 0,
-            roster.get(groups + self.group + index),
-            self.site,
-        )
+    fn member(&self, companies: &Companies<'_>, index: u32) -> u32 {
+        let mut firm = self.site;
+        if self.group > 0 {
+            firm = companies
+                .sites
+                .at(companies.by_company.listed(self.first + index))
+                .firm()
+                .row();
+        }
+        firm
     }
 }
 
@@ -146,16 +155,15 @@ pub struct CompanyHoldings {
 
 #[cube]
 impl CompanyHoldings {
-    pub fn of(companies: &Companies, economy: &EconomyView<'_>, site: u32) -> CompanyHoldings {
-        let roster = &companies.roster;
-        let members = CompanyMembers::of(roster, site);
+    pub fn of(companies: &Companies<'_>, economy: &EconomyView<'_>, site: u32) -> CompanyHoldings {
+        let members = CompanyMembers::of(companies, site);
         let mut workers = 0u32;
         let mut sites = 0u32;
         let mut production = 0u32;
         let mut distribution = 0u32;
         let mut retail = 0u32;
         for index in 0..members.count {
-            let row = members.member(roster, index);
+            let row = members.member(companies, index);
             let open = !economy
                 .ledger
                 .code::<EnterpriseState>(row)

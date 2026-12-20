@@ -1,24 +1,33 @@
-use bad_econ_compute::{
-    system,
-    system::{Config, Members, Tiling},
+use bad_econ_core::{
+    parameters, system,
+    system::System,
+    table,
+    table::{Ref, TableName},
+    tally::{Fill, Sheet},
+    world::{TableStore, Version, World as CoreWorld},
 };
-use bad_econ_core::world::TableStore;
 use bad_econ_domain::railway::RailCapacityField;
 use bad_econ_economy::prelude::*;
 use bad_econ_freight::transport::railway::{
     freight::{
+        Rail,
         accounts::{Limit, LimitMirror, Limits},
         booking::{Booking, BookingMirror},
         capacity::CapacityRequest,
         ship,
     },
-    layout::*,
+    layout::ROAD,
+    rail_network::RailMap,
     routing::{FreightRequest, FreightRoute, RouteWalk},
     *,
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::CarrierMirror,
+    host::{Books, Control},
+    tables::{Actor, Profile, ProfileMirror},
+    transport::rail::{
+        Carrier, CarrierMirror, Crossing, RailRegion, RailRoute, RailRouteRow, Segment, SegmentRow,
+        Stop, Terminal,
+    },
 };
 
 pub(crate) mod tests {
@@ -26,6 +35,15 @@ pub(crate) mod tests {
     use crate::Simulation;
     use anyhow::Result;
     use bad_econ_domain::{Identity, Row, Scenario};
+
+    fn recast(simulation: &Simulation, rows: usize, kind: u32) -> Result<()> {
+        let device = &simulation.world.device;
+        let store = simulation.world.table(Profile::NAME);
+        let mut profiles = ProfileMirror::from(store.download(device)?);
+        (0..rows).for_each(|row| profiles.set_kind(row, kind));
+        device.write(&store.buffer, &profiles.cells.words);
+        Ok(())
+    }
 
     #[test]
     fn freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> Result<()> {
@@ -64,9 +82,7 @@ pub(crate) mod tests {
         )?
         .expect("firm entry");
         reused.entries().commit_entries(growth, &pending)?;
-        reused
-            .transfer()
-            .copy_audited(bad_econ_economy::recovery::CopyDirection::Save)?;
+        reused.world.save()?;
         let mut expected = rebuilt.download()?;
         bad_econ_enterprise::enter(&mut expected, &scenario, &requests)?;
         rebuilt.replace(scenario.clone(), expected)?;
@@ -88,101 +104,139 @@ pub(crate) mod tests {
         Bounded,
     }
 
-    #[derive(CubeType, CubeLaunch)]
-    struct FitCheckInput {
-        output: Words,
-        quantity_low: u32,
-        quantity_high: u32,
-        workers: u32,
+    #[derive(Debug, PartialEq)]
+    struct FitObservation {
+        fits: bool,
+        regions: u32,
+        visits: u32,
+        multiplicity: u32,
+        faults: FaultFlags,
+    }
+
+    #[table]
+    pub struct Parcel {
+        quantity: Ticks,
+        fits: bool,
+        regions: u32,
+        visits: u32,
+        multiplicity: u32,
+    }
+
+    #[parameters]
+    struct FitTerms {
         #[cube(comptime)]
         method: FitMethod,
     }
 
     #[cube]
-    fn grain_path(books: &Books, seller: u32, company: u32) -> FreightRoute {
-        FreightRequest::new(
+    fn grain_path(books: &Books, rail: &Rail, seller: u32, carrier: u32) -> FreightRoute {
+        let timetable = &rail.timetable;
+        let request = FreightRequest::new(
             &books.actors,
             &books.config,
+            timetable,
             0,
             seller,
             good_word(Good::Grain),
-        )
-        .candidate(&books.config, company)
+        );
+        let origin = timetable.terminal(seller).station().row();
+        let mut called = u32::new(comptime!(i64::from(ROAD)));
+        for stop in 0..rail.map.stops.count() {
+            let call = rail.map.stops.at(Ref::<Stop>::new(stop));
+            let serves = call.station().row() == origin && call.carrier().row() == carrier;
+            called = select(serves, stop, called);
+        }
+        rail.candidate(&books.config, &request, called)
     }
 
-    #[system(threads)]
-    fn fit_check(
+    #[derive(CubeType)]
+    struct RouteSpan {
+        regions: u32,
+        multiplicity: u32,
+    }
+
+    #[cube]
+    impl RouteSpan {
+        fn of(path: &FreightRoute, map: &RailMap) -> RouteSpan {
+            let mut walk = RouteWalk::new(path);
+            let mut record = walk.next_region(map);
+            let mut regions = 0u32;
+            let mut multiplicity = 0u32;
+            while record < map.regions.count() {
+                regions += 1;
+                multiplicity = max(multiplicity, path.visits(map, record));
+                record = walk.next_region(map);
+            }
+            RouteSpan {
+                regions,
+                multiplicity,
+            }
+        }
+    }
+
+    #[system(over = Parcel)]
+    fn fit_parcel(
+        mut parcel: ParcelRow,
         books: Books,
+        rail: Rail,
         mut control: Control,
         limits: Limits,
-        input: Config<FitCheckInput>,
-        members: Members,
+        terms: FitTerms,
     ) {
-        let mut input = input.value;
-        let network = &books.config.transport.rail;
-        let worker = members.item;
-        if worker < input.workers {
-            let seller = books.config.actors - 9;
-            let path = grain_path(&books, seller, 0);
-            let request = CapacityRequest::new(
-                &books.config,
-                &limits,
-                &path,
-                ticks(input.quantity_low, input.quantity_high),
-                seller,
-                zero(),
-            );
-            let allowed = match comptime!(input.method) {
-                FitMethod::Tracked => request.fits_tracked(&mut control.words),
-                FitMethod::Exhaustive => request.fits_exhaustive(&mut control.words),
-                FitMethod::Bounded => request.fits(&mut control.words),
-            };
-            input.output.set(4 * worker, u32::cast_from(allowed));
-            let mut walk = RouteWalk::new(&path);
-            let mut record = walk.next_region(network);
-            let mut count = 0u32;
-            let mut multiplicity = 0u32;
-            while record < network.region_count {
-                count += 1;
-                multiplicity = max(multiplicity, path.visits(network, record));
-                record = walk.next_region(network);
-            }
-            input.output.set(4 * worker + 1, count);
-            let nodes = network.nodes;
-            let base = ((path.carrier * nodes + path.origin) * nodes + path.destination)
-                * RouteCell::WORDS as u32;
-            let visits = network.routes.get(base + 4);
-            input.output.set(4 * worker + 2, visits);
-            input.output.set(4 * worker + 3, multiplicity);
-        }
+        let map = &rail.map;
+        let seller = books.config.actors - 9;
+        let path = grain_path(&books, &rail, seller, 0);
+        let request = CapacityRequest::new(
+            &books.config,
+            map,
+            &limits,
+            &path,
+            parcel.quantity(),
+            seller,
+            zero(),
+        );
+        let fits = match comptime!(terms.method) {
+            FitMethod::Tracked => request.fits_tracked(&mut control.words),
+            FitMethod::Exhaustive => request.fits_exhaustive(&mut control.words),
+            FitMethod::Bounded => request.fits(&mut control.words),
+        };
+        let span = RouteSpan::of(&path, map);
+        let route = path.stop * map.terms.stations + path.destination;
+        parcel.set_fits(fits);
+        parcel.set_regions(span.regions);
+        parcel.set_visits(map.routes.at(Ref::<RailRoute>::new(route)).visits());
+        parcel.set_multiplicity(span.multiplicity);
     }
 
-    #[derive(CubeType, CubeLaunch)]
-    struct CandidateWalkInput {
-        output: Words,
+    #[table]
+    pub struct Haul {
         company: u32,
+        carrier: u32,
+        regions: u32,
+        fee: u32,
+        owners: u32,
     }
 
-    #[system(threads)]
-    fn candidate_walk(books: Books, input: Config<CandidateWalkInput>, members: Members) {
-        let mut input = input.value;
-        let network = &books.config.transport.rail;
-        if members.item == 0 {
-            let path = grain_path(&books, books.config.actors - 9, input.company);
-            let mut walk = RouteWalk::new(&path);
-            let mut record = walk.next_region(network);
-            let mut count = 0u32;
-            let mut owners = 0u32;
-            while record < network.region_count {
-                count += 1;
-                owners |= 1u32 << rail_network::region(network, record, RegionRecord::COMPANY);
-                record = walk.next_region(network);
-            }
-            input.output.set(0, path.carrier);
-            input.output.set(1, count);
-            input.output.set(2, path.fee);
-            input.output.set(3, owners);
+    #[system(over = Haul)]
+    fn walk_haul(mut haul: HaulRow, books: Books, rail: Rail) {
+        let map = &rail.map;
+        let path = grain_path(&books, &rail, books.config.actors - 9, haul.company());
+        let mut walk = RouteWalk::new(&path);
+        let mut record = walk.next_region(map);
+        let mut regions = 0u32;
+        let mut owners = 0u32;
+        while record < map.regions.count() {
+            regions += 1;
+            owners |= 1u32 << map.owner(record);
+            record = walk.next_region(map);
         }
+        haul.set_carrier(ROAD);
+        if path.railed() {
+            haul.set_carrier(map.stops.at(Ref::<Stop>::new(path.stop)).carrier().row());
+        }
+        haul.set_regions(regions);
+        haul.set_fee(path.fee);
+        haul.set_owners(owners);
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -264,99 +318,58 @@ pub(crate) mod tests {
     struct FitFixture {
         simulation: Simulation,
         limits: TableStore,
-        output: burn_wgpu::CubeTensor,
-        workers: u32,
     }
 
-    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-    enum GeometryCheck {
-        Segments,
-        Routes,
-    }
+    struct Violations;
 
-    #[derive(CubeType, CubeLaunch)]
-    struct GeometryInput {
-        config: EconomyConfig,
-        failures: Words,
-        #[cube(comptime)]
-        check: GeometryCheck,
-    }
+    impl Sheet for Violations {}
 
-    #[system(threads)]
-    fn route_geometry(input: Config<GeometryInput>, members: Members) {
-        let mut input = input.value;
-        let index = members.item;
-        let config = &input.config;
-        match comptime!(input.check) {
-            GeometryCheck::Segments => {
-                if index < config.transport.rail.segment_count {
-                    let base = index * SegmentRecord::WORDS as u32;
-                    let owner = config.transport.rail.segments.get(base + 2);
-                    let start = config.transport.rail.segments.get(base + 5);
-                    let count = config.transport.rail.segments.get(base + 6);
-                    for position in 0..count {
-                        let record = config.transport.rail.segment_regions.get(start + position);
-                        if config
-                            .transport
-                            .rail
-                            .regions
-                            .get(record * RegionRecord::WORDS as u32)
-                            != owner
-                        {
-                            input.failures.set(0, 1);
-                        }
-                        for earlier in 0..position {
-                            if config.transport.rail.segment_regions.get(start + earlier) == record
-                            {
-                                input.failures.set(0, 1);
-                            }
-                        }
-                    }
-                }
-            }
-            GeometryCheck::Routes => {
-                let nodes = config.transport.rail.nodes;
-                if index < config.transport.rail.company_count * nodes * nodes {
-                    let base = index * RouteCell::WORDS as u32;
-                    if config.transport.rail.routes.get(base + 2)
-                        < config.transport.rail.company_count
-                    {
-                        let path = FreightRoute {
-                            days: 0,
-                            fee: config.transport.rail.routes.get(base + 3),
-                            origin: index / nodes % nodes,
-                            destination: index % nodes,
-                            carrier: index / (nodes * nodes),
-                            foreign_distance: config.transport.rail.routes.get(base + 5),
-                        };
-                        let mut walk = RouteWalk::new(&path);
-                        let mut record = walk.next_region(&config.transport.rail);
-                        let mut count = 0u32;
-                        let mut multiplicity = 0u32;
-                        while record < config.transport.rail.region_count {
-                            count += 1;
-                            multiplicity =
-                                max(multiplicity, path.visits(&config.transport.rail, record));
-                            record = walk.next_region(&config.transport.rail);
-                        }
-                        let bound = config.transport.rail.routes.get(base + 4);
-                        let traversal = path.traverse(&config.transport.rail);
-                        if bound == 0
-                            || bound < multiplicity
-                            || bound > max(count, 1)
-                            || traversal.visits != count
-                            || traversal.segments < multiplicity
-                        {
-                            input.failures.set(0, 1);
-                        }
-                    }
-                }
+    #[system(over = Segment)]
+    fn check_segment(segment: SegmentRow, map: RailMap, mut violations: Fill<Violations>) {
+        let start = segment.first_crossing();
+        let mut violated = false;
+        for position in 0..segment.crossings() {
+            let region = map
+                .crossings
+                .at(Ref::<Crossing>::new(start + position))
+                .region();
+            violated = violated || map.regions.at(region).owner().row() != segment.owner().row();
+            for earlier in 0..position {
+                let visited = map.crossings.at(Ref::<Crossing>::new(start + earlier));
+                violated = violated || visited.region().row() == region.row();
             }
         }
+        violations.fill(0u32, ticks(u32::cast_from(violated), 0));
+    }
+
+    #[system(over = RailRoute)]
+    fn check_route(route: RailRouteRow, map: RailMap, mut violations: Fill<Violations>) {
+        let row = route.id().row();
+        let stop = row / map.terms.stations;
+        let mut violated = false;
+        if route.edge().is_some() {
+            let path = FreightRoute {
+                days: 0,
+                fee: route.fee(),
+                origin: map.stops.at(Ref::<Stop>::new(stop)).station().row(),
+                destination: row % map.terms.stations,
+                stop,
+                foreign_distance: route.foreign(),
+            };
+            let span = RouteSpan::of(&path, &map);
+            let bound = route.visits();
+            let traversal = path.traverse(&map);
+            violated = bound == 0
+                || bound < span.multiplicity
+                || bound > max(span.regions, 1)
+                || traversal.visits != span.regions
+                || traversal.segments < span.multiplicity;
+        }
+        violations.fill(0u32, ticks(u32::cast_from(violated), 0));
     }
 
     impl FitFixture {
-        fn new(route: FitRoute, workgroup: u32, workers: u32) -> Result<Self> {
+        fn new(route: FitRoute, workgroup: u32) -> Result<Self> {
             let scenario = route.scenario()?;
             let device = bad_econ_compute::testing::device(workgroup)?;
             let simulation = Simulation::new(scenario.clone(), device.clone())?;
@@ -379,22 +392,17 @@ pub(crate) mod tests {
             }
             simulation.world.write_state(&state.values);
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
+                bad_econ_freight::transport::railway::run(&simulation.world, stage);
             }
-            let config = &simulation.world.economy.config;
-            let rows = config.actors + config.transport.rail.topology.region_count;
-            let limits = TableStore::vacant::<Limit>(&device).sized(&device, rows as usize);
-            Ok(Self {
-                simulation,
-                limits,
-                output: device.empty(workers as usize * 4),
-                workers,
-            })
+            let world = &simulation.world;
+            let rows = world.config().actors as usize + world.rows::<RailRegion>();
+            let limits = TableStore::vacant::<Limit>(&device).sized(&device, rows);
+            Ok(Self { simulation, limits })
         }
 
         fn budgets(&self, case: FitBudget) {
             let world = &self.simulation.world;
-            let seller = world.economy.config.actors as usize - 9;
+            let seller = world.config().actors as usize - 9;
             let mut limits = LimitMirror::from(self.limits.mirror());
             (0..self.limits.rows).for_each(|row| {
                 limits.set_available(
@@ -406,46 +414,62 @@ pub(crate) mod tests {
                 )
             });
             world.device.write(&self.limits.buffer, &limits.cells.words);
-            world.faults().clear();
+            world.clear_faults();
         }
 
-        fn host(&self) -> Result<EconomyHost<'_>> {
-            Ok(self
-                .simulation
-                .world
-                .hosted()?
-                .adopting([self.limits.clone()]))
+        fn stage(&self, cases: TableStore) -> CoreWorld {
+            let world = &self.simulation.world;
+            world.beside([self.limits.clone(), cases])
         }
 
-        fn launch(&self, quantity: u64, method: FitMethod) -> Result<()> {
-            self.host()?.dispatch(
-                fit_check,
-                Tiling::items(self.workers as usize),
-                FitCheckInputLaunch {
-                    output: self.output.buffer_arg(),
-                    quantity_low: quantity as u32,
-                    quantity_high: (quantity >> 32) as u32,
-                    workers: self.workers,
-                    method,
-                },
+        fn observe(&self, quantity: u64, method: FitMethod) -> Result<FitObservation> {
+            let world = &self.simulation.world;
+            let parcels = TableStore::filled::<Parcel, ParcelMirror, _>(
+                &world.device,
+                [quantity],
+                ParcelMirror::set_quantity,
             );
-            Ok(())
+            self.stage(parcels.clone())
+                .play()
+                .tune(FitTerms { method })
+                .run(fit_parcel);
+            let parcels = ParcelMirror::from(parcels.download(&world.device)?);
+            Ok(FitObservation {
+                fits: parcels.fits(0),
+                regions: parcels.regions(0),
+                visits: parcels.visits(0),
+                multiplicity: parcels.multiplicity(0),
+                faults: FaultFlags::read(&world.device.read(&world.faults)?)?,
+            })
         }
 
-        fn walk_candidate(&self, company: u32) -> Result<Vec<u32>> {
-            self.host()?.dispatch(candidate_walk, Tiling::items(1), {
-                CandidateWalkInputLaunch {
-                    output: self.output.buffer_arg(),
-                    company,
-                }
-            });
-            self.simulation.world.device.read_range(&self.output, 0, 4)
+        fn walk_candidate(&self, company: u32) -> Result<[u32; 4]> {
+            let device = &self.simulation.world.device;
+            let hauls = TableStore::filled::<Haul, HaulMirror, _>(
+                device,
+                [company],
+                HaulMirror::set_company,
+            );
+            self.stage(hauls.clone()).play().run(walk_haul);
+            let hauls = HaulMirror::from(hauls.download(device)?);
+            Ok([
+                hauls.carrier(0),
+                hauls.regions(0),
+                hauls.fee(0),
+                hauls.owners(0),
+            ])
+        }
+
+        fn violations(&self, check: impl System) -> Result<Vec<u64>> {
+            let world = &self.simulation.world;
+            let totals = world.play().run(check).sheet::<Violations>();
+            Ok(decode(&world.device.read(&totals)?))
         }
     }
 
     fn check_fit_route(route: FitRoute) -> Result<()> {
         for workgroup in [32, 64, 256] {
-            let fixture = FitFixture::new(route, workgroup, 1)?;
+            let fixture = FitFixture::new(route, workgroup)?;
             for case in [
                 FitBudget {
                     quantity: 0,
@@ -520,24 +544,20 @@ pub(crate) mod tests {
                     FitMethod::Bounded,
                 ] {
                     fixture.budgets(case);
-                    fixture.launch(case.quantity, method)?;
-                    let device = &fixture.simulation.world.device;
-                    let mut values = device.read_range(&fixture.output, 0, 4)?;
+                    let observed = fixture.observe(case.quantity, method)?;
                     match route {
-                        FitRoute::Long => assert!(values[1] > 16),
-                        FitRoute::Repeated | FitRoute::ManyNodes => assert_eq!(values[1], 9),
-                        FitRoute::Property => assert_eq!(values[1], 5),
-                        FitRoute::Boundary => assert_eq!(values[1], 3),
-                        FitRoute::Short => assert_eq!(values[1], 2),
+                        FitRoute::Long => assert!(observed.regions > 16),
+                        FitRoute::Repeated | FitRoute::ManyNodes => {
+                            assert_eq!(observed.regions, 9)
+                        }
+                        FitRoute::Property => assert_eq!(observed.regions, 5),
+                        FitRoute::Boundary => assert_eq!(observed.regions, 3),
+                        FitRoute::Short => assert_eq!(observed.regions, 2),
                     }
-                    assert!(values[2] >= values[3]);
-                    assert!(values[2] <= values[1].max(1));
-                    assert_eq!(values[2], 2);
-                    values.push(
-                        FaultFlags::read(&device.read(&fixture.simulation.world.economy.control)?)?
-                            .bits(),
-                    );
-                    observations.push(values);
+                    assert!(observed.visits >= observed.multiplicity);
+                    assert!(observed.visits <= observed.regions.max(1));
+                    assert_eq!(observed.visits, 2);
+                    observations.push(observed);
                 }
                 assert_eq!(
                     observations[0], observations[1],
@@ -562,64 +582,19 @@ pub(crate) mod tests {
             FitRoute::Property,
             FitRoute::Long,
         ] {
-            let fixture = FitFixture::new(route, 64, 1)?;
-            let simulation = &fixture.simulation;
-            let device = &simulation.world.device;
-            let failures = device.tensor(&[0]);
-            for check in [GeometryCheck::Segments, GeometryCheck::Routes] {
-                let count = match check {
-                    GeometryCheck::Segments => {
-                        simulation
-                            .world
-                            .economy
-                            .config
-                            .transport
-                            .rail
-                            .topology
-                            .segment_count
-                    }
-                    GeometryCheck::Routes => {
-                        simulation
-                            .world
-                            .economy
-                            .config
-                            .transport
-                            .rail
-                            .topology
-                            .company_count
-                            * simulation
-                                .world
-                                .economy
-                                .config
-                                .transport
-                                .rail
-                                .topology
-                                .nodes
-                                .pow(2)
-                    }
-                };
-                bad_econ_compute::system::dispatch(
-                    device,
-                    route_geometry,
-                    Tiling::items(count as usize),
-                    GeometryInputLaunch {
-                        config: simulation.world.economy.config.launch(),
-                        failures: failures.buffer_arg(),
-                        check,
-                    },
-                );
-                assert_eq!(device.read(&failures)?, [0], "{route:?}, {check:?}");
-            }
+            let fixture = FitFixture::new(route, 64)?;
+            assert_eq!(fixture.violations(check_segment)?, [0], "{route:?}");
+            assert_eq!(fixture.violations(check_route)?, [0], "{route:?}");
         }
         Ok(())
     }
 
     #[test]
     fn rail_walks_charge_every_region_and_owner_while_road_walks_none_on_gpu() -> Result<()> {
-        let within = FitFixture::new(FitRoute::Short, 64, 1)?;
+        let within = FitFixture::new(FitRoute::Short, 64)?;
         assert_eq!(within.walk_candidate(0)?, [0, 2, 2 * 2 + 5, 0b11]);
         assert_eq!(within.walk_candidate(1)?, [u32::MAX, 0, 0, 0]);
-        let across = FitFixture::new(FitRoute::Boundary, 64, 1)?;
+        let across = FitFixture::new(FitRoute::Boundary, 64)?;
         assert_eq!(across.walk_candidate(0)?, [0, 3, 3 * 2 + 2 * 5, 0b11]);
         Ok(())
     }
@@ -641,136 +616,63 @@ pub(crate) mod tests {
     #[test]
     fn route_visit_bounds_follow_cached_service_and_preserve_zero_region_fits_on_gpu() -> Result<()>
     {
-        let mut fixture = FitFixture::new(FitRoute::Repeated, 64, 1)?;
-        let simulation = &fixture.simulation;
-        let device = &simulation.world.device;
-        let access = device.read(&simulation.world.economy.config.transport.rail.access)?;
-        let seller = simulation.world.economy.config.actors as usize - 9;
-        let nodes = simulation
-            .world
-            .economy
-            .config
+        let mut fixture = FitFixture::new(FitRoute::Repeated, 64)?;
+        let world = &fixture.simulation.world;
+        let terminals = world.read::<Terminal>()?;
+        let stops = world.read::<Stop>()?;
+        let nodes = world
+            .config()
             .transport
             .rail
-            .topology
-            .nodes as usize;
-        let origin = access[2 * seller] as usize;
-        let destination = access[0] as usize;
-        let base = (origin * nodes + destination) * RouteCell::WORDS;
-        let original = device.read(
-            &simulation
-                .world
-                .economy
-                .config
-                .transport
-                .rail
-                .topology
-                .routes,
-        )?;
-        assert_eq!(original[base + 4], 2);
+            .as_ref()
+            .unwrap()
+            .layout
+            .stations as usize;
+        let origin = terminals.station(world.config().actors as usize - 9);
+        let stop = (0..stops.cells.rows)
+            .find(|&stop| stops.station(stop) == origin && stops.carrier(stop) == 0)
+            .expect("the first carrier serves the seller");
+        let target = stop * nodes + terminals.station(0) as usize;
+        let simulation = &fixture.simulation;
+        let device = &simulation.world.device;
+        let original = simulation.world.read::<RailRoute>()?;
+        assert_eq!(original.visits(target), 2);
         for _ in 0..2 {
-            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
-            assert_eq!(
-                device.read(
-                    &simulation
-                        .world
-                        .economy
-                        .config
-                        .transport
-                        .rail
-                        .topology
-                        .routes
-                )?,
-                original
-            );
+            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+            assert_eq!(simulation.world.read::<RailRoute>()?, original);
         }
-        let companies = device.read(
-            &simulation
-                .world
-                .economy
-                .config
-                .transport
-                .rail
-                .companies
-                .companies,
-        )?;
-        let operator = companies[0] as usize;
+        let operator = simulation.world.read::<Carrier>()?.firm(0) as usize;
         let operating = (Field::RailOperating as usize
-            * simulation.world.economy.config.state_stride as usize
+            * simulation.world.config().state_stride as usize
             + operator)
             * 2;
-        let state = device.read(&simulation.world.economy.state)?;
+        let ledger = simulation.world.table(Actor::NAME).buffer.clone();
+        let state = device.read(&ledger)?;
         let mut suspended = state.clone();
         suspended[operating] = 0;
         suspended[operating + 1] = 0;
-        device.write(&simulation.world.economy.state, &suspended);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
-        let stopped = device.read(
-            &simulation
-                .world
-                .economy
-                .config
-                .transport
-                .rail
-                .topology
-                .routes,
-        )?;
-        assert_eq!(stopped[base + 2], u32::MAX);
-        assert_eq!(stopped[base + 4], 0);
-        device.write(&simulation.world.economy.state, &state);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
-        assert_eq!(
-            device.read(
-                &simulation
-                    .world
-                    .economy
-                    .config
-                    .transport
-                    .rail
-                    .topology
-                    .routes
-            )?,
-            original
-        );
-        fixture
-            .simulation
-            .world
-            .economy
-            .config
-            .transport
-            .rail
-            .topology
-            .region_count = 0;
+        device.write(&ledger, &suspended);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        let stopped = simulation.world.read::<RailRoute>()?;
+        assert_eq!(stopped.edge(target), None);
+        assert_eq!(stopped.visits(target), 0);
+        device.write(&ledger, &state);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        assert_eq!(simulation.world.read::<RailRoute>()?, original);
+        let world = &mut fixture.simulation.world;
+        let regions = world.table(RailRegion::NAME).with_rows(0);
+        world.adopt([regions]);
         let simulation = &fixture.simulation;
         let device = &simulation.world.device;
-        let store = &simulation
-            .world
-            .economy
-            .config
-            .transport
-            .rail
-            .companies
-            .carriers;
+        let store = simulation.world.table(Carrier::NAME);
         let mut carriers = CarrierMirror::from(store.download(device)?);
         (0..store.rows)
             .for_each(|row| carriers.set_routes(row, u32::from(RouteCacheState::Unknown)));
         device.write(&store.buffer, &carriers.cells.words);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes)?;
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes)?;
-        assert_eq!(
-            device.read(
-                &simulation
-                    .world
-                    .economy
-                    .config
-                    .transport
-                    .rail
-                    .topology
-                    .routes
-            )?[base + 4],
-            1
-        );
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        assert_eq!(simulation.world.read::<RailRoute>()?.visits(target), 1);
         for quantity in [0, 1, u64::from(u32::MAX), 1u64 << 32, u64::MAX] {
             let mut observations = Vec::new();
             for method in [FitMethod::Tracked, FitMethod::Bounded] {
@@ -779,13 +681,12 @@ pub(crate) mod tests {
                     regional_budget: 0,
                     sender_budget: u64::MAX,
                 });
-                fixture.launch(quantity, method)?;
-                let mut values = device.read_range(&fixture.output, 0, 4)?;
-                assert_eq!(values[1..], [0, 1, 0]);
-                values.push(
-                    FaultFlags::read(&device.read(&simulation.world.economy.control)?)?.bits(),
+                let observed = fixture.observe(quantity, method)?;
+                assert_eq!(
+                    [observed.regions, observed.visits, observed.multiplicity],
+                    [0, 1, 0]
                 );
-                observations.push(values);
+                observations.push(observed);
             }
             assert_eq!(observations[0], observations[1], "quantity {quantity}");
         }
@@ -858,7 +759,6 @@ pub(crate) mod tests {
 
     struct FreightFixture {
         scenario: Scenario,
-        device: bad_econ_compute::Device,
         simulation: Simulation,
         state: bad_econ_domain::State,
         good: Good,
@@ -940,11 +840,7 @@ pub(crate) mod tests {
                 state.set(Field::Cash, seller + 3, load.budget(charge));
                 state.set(Field::Cash, seller + 4, load.budget(charge));
             }
-            let count = state.actors.len();
-            let mut actors = device.read(&simulation.world.economy.actors)?;
-            let kind = bad_econ_economy::layout::ActorLayout::KIND * count;
-            actors[kind..kind + shipments].fill(Good::Flour as u32);
-            device.write(&simulation.world.economy.actors, &actors);
+            recast(&simulation, shipments, Good::Flour as u32)?;
             for firm in [buyers + 1, buyers + 2] {
                 state.set(Field::RailBuilt, firm, 1);
                 state.set(Field::RailOperating, firm, 1);
@@ -993,11 +889,10 @@ pub(crate) mod tests {
             );
             simulation.world.write_state(&state.values);
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
+                bad_econ_freight::transport::railway::run(&simulation.world, stage);
             }
             Ok(Self {
                 scenario,
-                device,
                 simulation,
                 state,
                 good,
@@ -1013,17 +908,13 @@ pub(crate) mod tests {
         }
 
         fn ship(&self) -> Result<()> {
-            ship(
-                self.simulation
-                    .world
-                    .hosted()?
-                    .adopting([self.bookings.clone()]),
-            )
+            let world = &self.simulation.world;
+            ship(world, &world.beside([self.bookings.clone()]))
         }
 
         fn settled(&self) -> Result<bad_econ_domain::State> {
             Ok(bad_econ_domain::State {
-                values: self.simulation.world.read_state()?,
+                values: self.simulation.world.ledger(Version::Live)?,
                 ..self.state.clone()
             })
         }
@@ -1037,7 +928,7 @@ pub(crate) mod tests {
     ) -> Result<Vec<u64>> {
         let fixture = FreightFixture::new(source, load, buyers, workgroup)?;
         fixture.ship()?;
-        fixture.simulation.world.faults().check()?;
+        fixture.simulation.world.check()?;
         let state = &fixture.state;
         let actual = fixture.settled()?;
         let FreightFixture {
@@ -1089,7 +980,7 @@ pub(crate) mod tests {
         for buyer in 0..fixture.shipments {
             let delivery = actual.shipment_coordinate(
                 good,
-                (fixture.simulation.world.clock.kernel_day()? as usize + 1) % scenario.ring(),
+                (fixture.simulation.world.moment.day as usize + 1) % scenario.ring(),
                 scenario.layout(),
                 buyer,
             );
@@ -1110,17 +1001,18 @@ pub(crate) mod tests {
             FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Available, 8, 64)?;
         let road_fare = fixture.road;
         let world = &fixture.simulation.world;
-        let kind = bad_econ_economy::layout::ActorLayout::KIND * fixture.state.actors.len();
-        let mut actors = fixture.device.read(&world.economy.actors)?;
-        actors[kind..kind + fixture.shipments].fill(bad_econ_domain::ActorKind::HOUSEHOLD_WORD);
-        fixture.device.write(&world.economy.actors, &actors);
+        recast(
+            &fixture.simulation,
+            fixture.shipments,
+            bad_econ_domain::ActorKind::HOUSEHOLD_WORD,
+        )?;
         for &buyer in &fixture.accepted {
             fixture.state.set(Field::CartagePayable, buyer, 0);
             fixture.state.set(Field::DeliveryEscrow, buyer, road_fare);
         }
         world.write_state(&fixture.state.values);
         fixture.ship()?;
-        fixture.simulation.world.faults().check()?;
+        fixture.simulation.world.check()?;
         let settled = fixture.settled()?;
         assert_eq!(fixture.delivered_buyers, fixture.accepted);
         for &buyer in &fixture.delivered_buyers {
@@ -1149,10 +1041,9 @@ pub(crate) mod tests {
         let error = fixture
             .simulation
             .world
-            .faults()
             .check()
             .expect_err("the carrier revenue overflow must fault");
-        assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
+        assert!(error.to_string().contains("ArithmeticOverflow"));
         Ok(())
     }
 
@@ -1212,7 +1103,6 @@ pub(crate) mod tests {
     fn buffered_freight(room: TrackRoom) -> Result<()> {
         use crate::{Trace, registry};
         use bad_econ_domain::{HouseholdSeed, Position};
-        use bad_econ_economy::recovery::CopyDirection;
 
         fn enter_bakery(simulation: &mut Simulation) -> Result<()> {
             let count = simulation.world.metadata.actors.len();
@@ -1227,7 +1117,7 @@ pub(crate) mod tests {
             )?
             .expect("funded bakery entry");
             simulation.entries().commit_entries(growth, &pending)?;
-            simulation.transfer().copy_audited(CopyDirection::Save)
+            simulation.world.save()
         }
 
         let mut config: bad_econ_domain::ScenarioConfig =

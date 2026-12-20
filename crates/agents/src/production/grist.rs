@@ -198,7 +198,7 @@ fn settle_grist(
 }
 
 fn farming<C: Hosted>(context: &C) -> Gating {
-    match context.world().economy.config.home_production {
+    match context.economy().config().home_production {
         HomeProduction::Available => Gating::Run,
         HomeProduction::Unavailable => Gating::Skip,
     }

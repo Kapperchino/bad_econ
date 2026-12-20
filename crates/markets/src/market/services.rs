@@ -2,15 +2,19 @@ use crate::*;
 use bad_econ_core::{
     schedule::{Schedule, Series},
     system,
-    system::{Group, ResMut},
+    system::Group,
     table::{At, Ref},
 };
 use bad_econ_domain::enterprise::{EnterpriseModel, EnterpriseState};
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    configuration::post_tools_quote,
+    host::{Books, Control},
     service::{Provision, Service, ServiceBook, post_going_price},
     subsystem::{Hosted, Placed, Slot},
-    tables::{Nation, Provider, ProviderRow, Providers, Stretch},
+    tables::{
+        GoodPrice, GoodPrices, MarketTerms, Nation, Provider, ProviderRow, Providers, Stretch,
+    },
+    world::World,
 };
 
 #[cube]
@@ -129,34 +133,38 @@ fn survey_providers(
 
 #[system(over = Nation)]
 fn quote_services(
-    mut books: Books,
+    books: Books,
+    mut terms: MarketTerms,
+    mut prices: GoodPrices,
     mut control: Control,
-    mut tables: ResMut<MarketTables>,
     providers: Providers,
 ) {
+    let config = &books.config;
     let control = &mut control.words;
     let construction = Quotes::of(&providers, comptime!(Provision::Construction), control);
     let haulage = Quotes::of(&providers, comptime!(Provision::Haulage), control);
     let tools = Quotes::of(&providers, comptime!(Provision::Tools), control);
-    let opening = tables
-        .value
-        .opening_price(comptime!(Good::Construction as u32 - 1));
-    let minutes = books.config.starting_wage * books.config.cart_minutes * 3 / 2;
+    let opening = prices
+        .at(Ref::<GoodPrice>::new(comptime!(
+            Good::Construction.index() as u32
+        )))
+        .price();
+    let minutes = config.starting_wage * config.cart_minutes * 3 / 2;
     post_going_price(
-        &mut books.config.market_table,
+        &terms,
         comptime!(Service::Construction),
         construction.going_price(opening, control),
     );
     post_going_price(
-        &mut books.config.market_table,
+        &terms,
         comptime!(Service::Haulage),
         haulage.going_price(minutes, control),
     );
-    tables.value.set_tools_quote(tools.lowest);
+    post_tools_quote(&prices, tools.lowest);
 }
 
-pub fn refresh(host: &EconomyHost<'_>) {
-    host.play().run(survey_providers).run(quote_services);
+pub fn refresh(world: &World) {
+    world.play().run(survey_providers).run(quote_services);
 }
 
 pub fn schedule_quotes<C: Hosted>(schedule: &mut Schedule<C>, phase: Phase) {

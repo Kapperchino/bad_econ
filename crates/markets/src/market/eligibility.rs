@@ -103,6 +103,7 @@ pub(crate) fn offers(
 #[cube]
 pub(crate) fn counterparty(
     economy: &EconomyView<'_>,
+    timetables: &routing::Timetables,
     buyer: u32,
     seller: u32,
     good: u32,
@@ -115,7 +116,9 @@ pub(crate) fn counterparty(
     if good == good_word(Good::Construction) {
         output == good && !seller_is_dealer
     } else if buyer_is_dealer && seller_is_dealer {
-        market::distribution::profitable_resale(economy, buyer, seller, good, quote, trip)
+        market::distribution::profitable_resale(
+            economy, timetables, buyer, seller, good, quote, trip,
+        )
     } else if comptime!(economy.ledger.config.store_network == StoreNetwork::Separate) {
         let buyer_kind = economy.actors.kind(buyer);
         let store = pricing::shop(&economy.ledger, seller);

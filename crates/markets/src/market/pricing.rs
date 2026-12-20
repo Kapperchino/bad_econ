@@ -1,4 +1,4 @@
-use crate::market::search::quotes::{FirmQuotes, QuoteSamples, QuoteSource, firm_cells};
+use crate::market::search::quotes::{QuoteSamples, QuoteSource, Shops};
 use bad_econ_core::system::Group;
 pub use bad_econ_world::columns::cost_field;
 pub use bad_econ_world::firms::{PriceQuote, household_seller};
@@ -350,8 +350,7 @@ impl FirmPricing {
             FinishedStockPolicy::FIRST_OFFER_WORD => u32::new(comptime!(i64::from(PRICE_SCALE))),
             FinishedStockPolicy::CLEARANCE_WORD => {
                 PRICE_SCALE
-                    - (PRICE_SCALE - tables.price_table[0usize]) * config.price_response
-                        / POLICY_SCALE
+                    - (PRICE_SCALE - tables.multiplier(0u32)) * config.price_response / POLICY_SCALE
             }
             _ => self.response(control, &*ledger, excess, orders, inventory_response),
         };
@@ -499,17 +498,24 @@ impl NearbyCells {
 }
 
 #[derive(CubeType)]
-pub struct ReplacementMarket<'a> {
-    spatial: &'a Words,
+pub struct ReplacementMarket<'a, 'b> {
+    shops: &'a Shops<'b>,
+    timetables: &'a routing::Timetables,
     day: u32,
     group: Group,
 }
 
 #[cube]
-impl<'a> ReplacementMarket<'a> {
-    pub fn new(spatial: &'a Words, day: u32, group: Group) -> Self {
-        ReplacementMarket::<'a> {
-            spatial,
+impl<'a, 'b> ReplacementMarket<'a, 'b> {
+    pub fn new(
+        shops: &'a Shops<'b>,
+        timetables: &'a routing::Timetables,
+        day: u32,
+        group: Group,
+    ) -> Self {
+        ReplacementMarket::<'a, 'b> {
+            shops,
+            timetables,
             day,
             group,
         }
@@ -584,11 +590,9 @@ impl<'a> ReplacementMarket<'a> {
         good: u32,
         #[comptime] quotes: QuoteSource,
     ) -> u32 {
-        let spatial = self.spatial;
+        let shops = self.shops;
         let config = economy.ledger.config;
         let grid = SpatialGrid::trading(config);
-        let cells = grid.cell_count();
-        let segment = firm_cells(config, cells);
         let columns = NearbyCells::around(economy.actors.x(buyer), config);
         let rows = NearbyCells::around(economy.actors.y(buyer), config);
         let mut quote = 0u32;
@@ -600,26 +604,30 @@ impl<'a> ReplacementMarket<'a> {
             let mut column = columns.first;
             while column <= columns.last {
                 let cell = row * grid.side + column;
-                let first = segment.cell(cell);
-                let begin = spatial.get(first);
-                let length = spatial.get(first + 1) - begin;
+                let begin = shops.firms.first(cell);
+                let length = shops.firms.past(cell) - begin;
                 let samples = QuoteSamples::new(length, self.day + buyer);
-                let mut sample = samples.next(spatial, self.group.lane(), comptime!(quotes));
+                let mut sample = samples.next(shops.quotes, self.group.lane(), comptime!(quotes));
                 while sample < samples.count() {
-                    let rotated = samples.member(sample);
-                    let seller = spatial.get(segment.member(begin + rotated));
+                    let place = begin + samples.member(sample);
+                    let seller = shops.firms.listed(place).row();
                     let price = match comptime!(quotes) {
-                        QuoteSource::Indexed | QuoteSource::Masked => {
-                            let firms = spatial.get(segment.total());
-                            spatial.get(FirmQuotes::new(firms).offer(begin + rotated))
-                        }
+                        QuoteSource::Indexed | QuoteSource::Masked => shops.quote(place).primary(),
                         QuoteSource::FromLedger => offer_price(tables, economy, seller, good),
                     };
                     if price > 0 && seller != buyer {
                         let trip = economy.actors.distance(buyer, seller);
                         let construction = good == good_word(Good::Construction);
                         if trip <= config.search_radius
-                            && eligibility::counterparty(economy, buyer, seller, good, price, trip)
+                            && eligibility::counterparty(
+                                economy,
+                                self.timetables,
+                                buyer,
+                                seller,
+                                good,
+                                price,
+                                trip,
+                            )
                         {
                             let shelf_price = economy.actors.kind(buyer).is_household();
                             let mut days = 0u32;
@@ -627,6 +635,7 @@ impl<'a> ReplacementMarket<'a> {
                             if !construction && !shelf_price {
                                 let shipment = routing::Shipment::new(
                                     economy,
+                                    self.timetables,
                                     &routing::Delivery {
                                         buyer,
                                         seller,
@@ -647,7 +656,8 @@ impl<'a> ReplacementMarket<'a> {
                             }
                         }
                     }
-                    sample = samples.next(spatial, sample + self.group.width(), comptime!(quotes));
+                    sample =
+                        samples.next(shops.quotes, sample + self.group.width(), comptime!(quotes));
                 }
                 visited += comptime!(HOUSEHOLD_SEARCH_SAMPLES);
                 column += 1;

@@ -2,12 +2,17 @@ use crate::tables::{final_sales, firm_tail};
 use anyhow::{Result, anyhow};
 use bad_econ_compute::storage::words::{Ticks, read_ticks, store, zero};
 use bad_econ_compute::storage::{layout::TICK_WORDS, tiles::Words};
-use bad_econ_domain::{BASE_FIELDS, ColumnIndex, Good, Scenario, StateLayout};
+use bad_econ_domain::{ColumnIndex, Good, Scenario};
 use cubecl::prelude::*;
 use std::ops::Range;
 
 pub const FIRM_ALIGNMENT: usize = 256;
 const GOODS: usize = Good::COUNT;
+
+pub fn state_capacity(count: usize) -> usize {
+    let growth = (count / 64).next_power_of_two().clamp(64, 16_384);
+    (count + growth).next_multiple_of(growth)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Segment {
@@ -65,15 +70,6 @@ impl LedgerShape {
 
     pub fn words(self) -> usize {
         self.cells() * TICK_WORDS
-    }
-
-    pub fn ring_words(self) -> Range<usize> {
-        let words = self.stride * TICK_WORDS;
-        BASE_FIELDS * words..StateLayout::ring_end_for(self.ring) * words
-    }
-
-    pub fn with_stride(self, stride: usize) -> Self {
-        Self { stride, ..self }
     }
 
     pub fn segment(self, field: usize) -> Segment {

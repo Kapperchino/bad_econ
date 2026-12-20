@@ -1,6 +1,6 @@
 use super::{
-    AccessScope, BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Sharing, Stage,
-    StageInput, System, SystemHandle, SystemSpec,
+    AccessScope, BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Stage, StageInput,
+    System, SystemHandle, SystemSpec,
 };
 use crate::{
     Device,
@@ -306,12 +306,8 @@ pub enum Footing {
 
 impl Footing {
     pub fn of(spec: &SystemSpec) -> Self {
-        let holds = spec
-            .resources
-            .iter()
-            .any(|resource| resource.source.is_none() && resource.sharing == Sharing::Write);
         let writes = spec.scope == AccessScope::Everything || !spec.writes.is_empty();
-        match holds || writes || !spec.emits.is_empty() {
+        match writes || !spec.emits.is_empty() {
             true => Self::World,
             false => Self::OwnBuffers,
         }

@@ -11,85 +11,109 @@ pub mod runtime;
 use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand};
 use anyhow::Result;
 use bad_econ_compute::gpu::profiling::DeviceTimer;
-use bad_econ_compute::storage::{
-    flags::CONTROL_WORDS,
-    layout::{TICK_WORDS, decode},
-};
+use bad_econ_compute::storage::layout::decode;
 use bad_econ_compute::{Device, MemoryBudget};
-use bad_econ_core::{stream::StreamStore, world::TableStore};
+use bad_econ_core::{
+    schedule::Driver,
+    world::{Version, World as CoreWorld},
+};
+use bad_econ_demography::{DemographyRuntime, Populace};
 use bad_econ_domain::{
     ActorKind, ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Legislation,
     ObservationSnapshot, Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
-    property::PropertySnapshot,
+    ledger::Decision, property::PropertySnapshot,
 };
 pub use bad_econ_economy::subsystem::Trace;
 pub(crate) use bad_econ_economy::world::World;
 use bad_econ_economy::{
-    accounting::{audit::AuditTables, inspection},
-    buffers::{DeviceEconomy, EconomyTensors},
-    clock::Clock,
+    accounting::{audit, inspection},
     configuration,
-    layout::ActorMetadataRows,
     market::feedback,
-    recovery::{CopyDirection, Recovery},
-    registry::records::Petition,
     runtime::EconomyRuntime,
     shape::LedgerShape,
-    spatial::SpatialIndex,
-    subsystem::Subsystem,
+    subsystem::{Hosted, Hosts, Turn},
     transport::NetworkActivity,
+    world::Opening,
 };
-use bad_econ_enterprise::{
-    companies::CompanyRoster, management::EnterpriseManagement, ownership::OwnershipRuntime,
-    runtime::EnterpriseRuntime,
-};
-use bad_econ_finance::{FinanceRuntime, FinancialActor, FinancialActorKind};
-use bad_econ_research::ResearchRuntime;
+use bad_econ_finance::{Contracts, FinancialActor, FinancialActorKind};
+use bad_econ_research::{Laboratories, ResearchRuntime};
 use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
 use reporting::observation::Observer;
-use runtime::checkpoint::StateTransfer;
 use runtime::day::{self, DaySchedule, DayTurn};
 use runtime::lifecycle::{Lifecycle, PhaseChecks};
 pub use runtime::memory::MemoryEstimate;
 use runtime::memory::{STATE_COPIES, TICK_BYTES};
+use runtime::undo::{Revision, Undo};
 
 pub struct Simulation {
     pub status: RuntimeState,
     pub snapshot: ObservationSnapshot,
     pub timings: Vec<PhaseTiming>,
     world: World,
-    subsystems: Subsystems,
+    economy: EconomyRuntime,
+    demography: DemographyRuntime,
+    research: Option<ResearchRuntime>,
     migrations: registry::MigrationRegistry,
-    petitions: StreamStore,
+    undo: Option<Undo>,
     pub(crate) turn: DayTurn,
     pub(crate) schedule: DaySchedule,
 }
 
-pub(crate) struct Subsystems {
-    pub(crate) economy: EconomyRuntime,
-    pub(crate) demography: bad_econ_demography::DemographyRuntime,
-    pub(crate) enterprise: EnterpriseRuntime,
-    pub(crate) research: Option<ResearchRuntime>,
-    pub(crate) finance: Option<FinanceRuntime>,
+impl Driver for Simulation {
+    fn world(&self) -> &CoreWorld {
+        &self.world
+    }
 }
 
-impl Subsystems {
-    pub(crate) fn all(&self) -> [&dyn Subsystem; 5] {
-        [
-            &self.economy,
-            &self.demography,
-            &self.enterprise,
-            &self.research,
-            &self.finance,
-        ]
+impl Hosted for Simulation {
+    fn economy(&self) -> &World {
+        &self.world
     }
 
-    fn tables(&self, world: &World) -> Vec<TableStore> {
-        self.all()
-            .into_iter()
-            .flat_map(|subsystem| subsystem.tables(world))
-            .collect()
+    fn note(&mut self, decisions: Vec<Decision>) {
+        self.turn.evidence.events += decisions.len();
+        if let Trace::Record = self.turn.trace {
+            self.turn.evidence.decisions.extend(decisions);
+        }
     }
+}
+
+macro_rules! hosts {
+    ($($runtime:ty => $field:ident),+ $(,)?) => {
+        $(
+            impl Hosts<$runtime> for Simulation {
+                fn turn(&mut self) -> Turn<'_, $runtime> {
+                    Turn {
+                        world: &mut self.world,
+                        runtime: &mut self.$field,
+                        trace: self.turn.trace,
+                        evidence: &mut self.turn.evidence,
+                    }
+                }
+            }
+        )+
+    };
+}
+
+hosts! {
+    EconomyRuntime => economy,
+    DemographyRuntime => demography,
+    Option<ResearchRuntime> => research,
+}
+
+fn financial_actors(actors: &ActorRows) -> Vec<FinancialActor> {
+    actors
+        .iter()
+        .enumerate()
+        .map(|(index, actor)| FinancialActor {
+            identity: actor.identity,
+            row: index as u32,
+            kind: match actor.kind {
+                ActorKind::Household => FinancialActorKind::Household,
+                ActorKind::Firm(_) => FinancialActorKind::Firm,
+            },
+        })
+        .collect()
 }
 
 impl Simulation {
@@ -125,10 +149,7 @@ impl Simulation {
         device.memory_budget.admit_estimate("scenario", required)?;
         device.reclaim_memory(required)?;
         StateAudit::new(&scenario, &initial)?;
-        let snapshot = ObservationSnapshot::default();
-        let demography =
-            bad_econ_demography::DemographyRuntime::new(&device, &scenario, &mut initial)?;
-
+        let populace = DemographyRuntime::enrolled(&device, &scenario, &mut initial)?;
         let mut config = configuration::Configuration::new(
             &device,
             &scenario,
@@ -147,114 +168,60 @@ impl Simulation {
         };
         config.state_stride = stride as u32;
         config.initialize_ring_occupancy(&device);
-        let actor_layouts = ActorMetadataRows::from_actors(&scenario, &initial.actors);
-        let actors = device.tensor(&actor_layouts.words());
-        let spatial = device.tensor(&SpatialIndex::new(&scenario, &initial).words);
-        let shape = config.shape();
-        let state = device.tensor(bytemuck::cast_slice(&shape.store(&initial.values, count)?));
-        let recovery = Recovery::new(&device, state.meta.num_elements());
-        let economy = DeviceEconomy {
-            device: &device,
-            state: &state,
-            actors: &actors,
-            config: &config,
-        };
-        let research = scenario
+        let laboratories = scenario
             .config()
             .research
             .as_ref()
-            .map(|config| match &initial.research {
-                Some(snapshot) => {
-                    ResearchRuntime::restore(economy, config, &scenario, &initial, snapshot)
-                }
-                None => ResearchRuntime::new(&device, config, &scenario, &initial),
-            })
-            .transpose()?
-            .map(|research| research.with_actors(&initial.actors))
+            .map(|config| Laboratories::new(&device, config, &scenario, &initial))
             .transpose()?;
-        let finance = scenario
-            .config()
-            .finance
-            .as_ref()
-            .map(|config| {
-                let actors = initial
-                    .actors
-                    .iter()
-                    .enumerate()
-                    .map(|(index, actor)| FinancialActor {
-                        identity: actor.identity,
-                        row: index as u32,
-                        kind: match actor.kind {
-                            ActorKind::Household => FinancialActorKind::Household,
-                            ActorKind::Firm(_) => FinancialActorKind::Firm,
-                        },
-                    })
-                    .collect::<Vec<_>>();
-                FinanceRuntime::new(&device, config, config.layout(shape.cells())?, &actors)
-            })
+        let finance = scenario.config().finance.as_ref();
+        let contracts = finance
+            .map(|config| Contracts::new(&device, config, &financial_actors(&initial.actors)))
             .transpose()?;
-        let migrations = registry::MigrationRegistry::new(&initial);
-        let management = EnterpriseManagement::new(
+        let balances = finance.map_or_else(Vec::new, bad_econ_finance::balances);
+        let holdings = registry::holdings(
             &device,
             &initial.actors,
-            CompanyRoster::new(&device, &initial.actors, &initial.companies),
-        );
-        initial.values = Vec::new();
-        initial.research = None;
-        initial.people = Vec::new();
-        let control = device.tensor(&[0; CONTROL_WORDS]);
-        let ownership =
-            OwnershipRuntime::new(&device, initial.actors.identities(), &initial.ownership)?;
-        let petitions = StreamStore::vacant::<Petition>(&device);
-        let world = World {
-            scenario,
-            device,
-            clock: Clock::opening(initial.day),
-            metadata: initial,
-            economy: EconomyTensors {
-                state,
-                actors,
-                config,
-                spatial,
-                control,
-            },
-            recovery,
-        };
-        let subsystems = Subsystems {
-            economy: EconomyRuntime {
-                feedback: feedback::buffer(&world.device, count),
-                network_activity: NetworkActivity::Active,
-                observation: AuditTables::new(&world.device),
-            },
-            demography,
-            enterprise: EnterpriseRuntime {
-                ownership,
-                management,
-            },
-            research,
-            finance,
-        };
-        let schedule = day::compile(
-            &world.scenario,
-            world
-                .gpu()
-                .hosted(&world.economy.control, 0)
-                .adopting(subsystems.tables(&world))
-                .core(),
+            &initial.companies,
+            &initial.ownership,
         )?;
+        let migrations = registry::MigrationRegistry::new(&initial);
+        let researched = initial.research.take();
+        initial.people = Vec::new();
+        let mut world = World::new(
+            &device,
+            Opening {
+                scenario,
+                state: initial,
+                config,
+                balances,
+            },
+        )?;
+        world.adopt(holdings);
+        world.adopt(audit::tables(&device));
+        world.adopt([feedback::table(&device, count)]);
+        world.adopt(contracts.into_iter().flat_map(Contracts::tables));
+        let demography = populace.settle(&mut world);
+        let research = laboratories
+            .map(|laboratories| laboratories.settle(&mut world, researched.as_ref()))
+            .transpose()?;
         let mut simulation = Self {
             status: RuntimeState::Paused,
-            snapshot,
+            snapshot: ObservationSnapshot::default(),
             timings: Vec::new(),
+            schedule: day::compile(&world.scenario, &world)?,
             world,
-            subsystems,
+            economy: EconomyRuntime {
+                network_activity: NetworkActivity::Active,
+            },
+            demography,
+            research,
             migrations,
-            petitions,
+            undo: None,
             turn: DayTurn::new(Phase::Opening, Trace::Discard, PhaseChecks::Immediate),
-            schedule,
         };
         simulation.snapshot = simulation.observe()?;
-        simulation.transfer().copy_audited(CopyDirection::Save)?;
+        simulation.save()?;
         simulation.world.device.client.memory_cleanup()?;
         simulation.world.device.admit("simulation memory", 0)?;
         Ok(simulation)
@@ -270,11 +237,8 @@ impl Simulation {
         self.schedule.explain()
     }
 
-    pub(crate) fn hosted(&self) -> Result<bad_econ_world::host::EconomyHost<'_>> {
-        Ok(self
-            .world
-            .hosted()?
-            .adopting(self.subsystems.tables(&self.world)))
+    pub(crate) fn populace(&self) -> Populace {
+        self.demography.populace(&self.world)
     }
 
     #[cfg(test)]
@@ -320,11 +284,12 @@ impl Simulation {
     }
 
     pub fn download(&mut self) -> Result<State> {
-        self.transfer().download()
+        runtime::checkpoint::state(self, Version::Live)
     }
 
     pub fn checkpoint(&mut self) -> Result<Checkpoint> {
-        self.transfer().checkpoint()
+        let state = runtime::checkpoint::state(self, Version::Audited)?;
+        Checkpoint::new(&self.world.scenario, &state)
     }
 
     pub fn observe(&mut self) -> Result<ObservationSnapshot> {
@@ -344,9 +309,7 @@ impl Simulation {
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
         let world = &self.world;
         let row = request.row(&world.metadata.actors)?;
-        let fields = world.scenario.fields();
-        let statement = world.device.empty(fields * TICK_WORDS);
-        inspection::inspect(world.hosted()?, row.word(), &statement);
+        let statement = inspection::inspect(world, row.word());
         let values = decode(&world.device.read(&statement)?);
         Inspection::from_fields(
             &world.scenario,
@@ -383,12 +346,12 @@ impl Simulation {
 
     #[cfg(test)]
     pub(crate) fn markets(&mut self) -> bad_econ_economy::trade::Markets<'_> {
-        bad_econ_economy::trade::Markets::new(&mut self.world, &mut self.subsystems.economy)
+        bad_econ_economy::trade::Markets::new(&mut self.world, &mut self.economy)
     }
 
     #[cfg(test)]
     pub(crate) fn markets_ref(&self) -> bad_econ_economy::trade::MarketsRef<'_> {
-        bad_econ_economy::trade::MarketsRef::new(&self.world, &self.subsystems.economy)
+        bad_econ_economy::trade::MarketsRef::new(&self.world, &self.economy)
     }
 
     pub fn scenario(&self) -> &Scenario {
@@ -403,8 +366,37 @@ impl Simulation {
         self.world.device.memory_budget = budget;
     }
 
-    pub(crate) fn transfer(&self) -> StateTransfer<'_> {
-        StateTransfer::new(self)
+    pub(crate) fn revise(&mut self, change: impl FnOnce(&mut Revision)) {
+        match &mut self.undo {
+            Some(Undo::Revised(revision)) => change(revision),
+            Some(Undo::Rebuilt(_)) => (),
+            None => {
+                let mut revision = Revision::default();
+                change(&mut revision);
+                self.undo = Some(Undo::Revised(Box::new(revision)));
+            }
+        }
+    }
+
+    pub(crate) fn save(&mut self) -> Result<()> {
+        self.world.save()?;
+        self.undo = None;
+        Ok(())
+    }
+
+    pub(crate) fn rewind(&mut self) -> Result<()> {
+        let rewound = self.world.rewind();
+        match self.undo.take() {
+            None => rewound,
+            Some(Undo::Revised(revision)) => {
+                let reversed = revision.reverse(self);
+                rewound.and(reversed)
+            }
+            Some(Undo::Rebuilt(before)) => {
+                *self = *before;
+                self.world.rewind()
+            }
+        }
     }
 
     pub(crate) fn observer(&self) -> Observer<'_> {

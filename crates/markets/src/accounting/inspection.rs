@@ -1,17 +1,11 @@
 use crate::*;
-use bad_econ_core::{
-    parameters, system,
-    system::{FrameArg, ResMut, Resource, RowId},
-    table::TableName,
-    world::TableStore,
-};
-use bad_econ_world::host::{Books, EconomyHost};
+use bad_econ_core::{parameters, system, table, world::TableStore};
+use bad_econ_world::{host::Books, world::World};
 use burn_wgpu::CubeTensor;
 
-struct Entry;
-
-impl TableName for Entry {
-    const NAME: &'static str = "Entry";
+#[table]
+pub struct Entry {
+    amount: Ticks,
 }
 
 #[parameters]
@@ -19,31 +13,19 @@ struct Subject {
     actor: u32,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
-struct Statement {
-    words: Words,
-}
-
-impl Resource for Statement {
-    const NAME: &'static str = "statement";
-}
-
-pub fn inspect(host: EconomyHost<'_>, actor: u32, statement: &CubeTensor) {
-    let entries = TableStore::numbered::<Entry>(host.device(), host.config().fields as usize);
-    host.adopting([entries])
+pub fn inspect(world: &World, actor: u32) -> CubeTensor {
+    let entries = TableStore::cleared::<Entry>(&world.device, world.config().fields as usize);
+    world
+        .beside([entries.clone()])
         .play()
         .tune(Subject { actor })
-        .supply::<Statement>(|| StatementLaunch {
-            words: statement.buffer_arg(),
-        })
         .run(read_entry);
+    entries.buffer
 }
 
 #[system(over = Entry)]
-fn read_entry(id: RowId, books: Books, subject: Subject, mut statement: ResMut<Statement>) {
+fn read_entry(mut entry: EntryRow, books: Books, subject: Subject) {
     let ledger = Ledger::new(&books.words, &books.config);
-    statement.value.words.set_amount(
-        id.row * comptime!(TICK_WORDS as u32),
-        ledger.value_at(LedgerField::any(&books.config, id.row), subject.actor),
-    );
+    let field = LedgerField::any(&books.config, entry.id().row());
+    entry.set_amount(ledger.value_at(field, subject.actor));
 }

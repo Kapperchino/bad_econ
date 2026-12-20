@@ -4,32 +4,71 @@ use crate::transport::{
     TransportRuntime, TransportStage,
 };
 use anyhow::Result;
+use bad_econ_core::table::{Extents, Table};
 use bad_econ_domain::Scenario;
+use bad_econ_world::transport::{
+    Networks, Timetables,
+    rail::{RailRoute, Segment, Station, TrackRight},
+};
 
 pub struct Railways;
 
 #[cube]
 impl TransportMode for Railways {
-    fn networked(config: &EconomyConfig) -> bool {
-        rail_network::has_routes(&config.transport.rail)
+    fn networked(timetables: &Timetables) -> bool {
+        let mut serves = false;
+        #[comptime]
+        match timetables {
+            ComptimeOption::Some(timetable) => serves = timetable.serves(),
+            ComptimeOption::None => (),
+        }
+        serves
     }
 
-    fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route {
-        FreightRequest::delivery(config, delivery).offer(config)
+    fn offer(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Route {
+        let mut route = Route::road(travel_days(delivery.trip, config.shipment_speed));
+        #[comptime]
+        match timetables {
+            ComptimeOption::Some(timetable) => {
+                route.replace(
+                    &FreightRequest::delivery(config, timetable, delivery)
+                        .quoted(timetable)
+                        .route(),
+                );
+            }
+            ComptimeOption::None => (),
+        }
+        route
     }
 
-    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand {
-        OperatorDemand::deferrable(demand(economy, actor, good))
+    fn demand(
+        economy: &EconomyView<'_>,
+        networks: &Networks,
+        actor: u32,
+        good: u32,
+    ) -> OperatorDemand {
+        let mut wanted = zero();
+        #[comptime]
+        match networks {
+            ComptimeOption::Some(tracks) => wanted = demand(economy, tracks, actor, good),
+            ComptimeOption::None => (),
+        }
+        OperatorDemand::deferrable(wanted)
     }
 
-    fn crews(economy: &EconomyView<'_>, firm: u32) -> u32 {
-        let config = economy.ledger.config;
+    fn crews(economy: &EconomyView<'_>, networks: &Networks, firm: u32) -> u32 {
         let built = economy.ledger.number(Field::RailBuilt, firm);
         let mut segments = 0;
-        for company in 0..config.transport.rail.company_count {
-            if rail_network::company(&config.transport.rail, company, CompanyRecord::FIRM) == firm {
-                segments += rail_network::owned_segments(&config.transport.rail, company).len();
+        #[comptime]
+        match networks {
+            ComptimeOption::Some(tracks) => {
+                for carrier in 0..tracks.carriers.count() {
+                    if tracks.firm(carrier) == firm {
+                        segments += tracks.laid.count(carrier);
+                    }
+                }
             }
+            ComptimeOption::None => (),
         }
         ceildiv(
             built,
@@ -47,7 +86,7 @@ impl TransportMode for Railways {
 }
 
 impl TransportRuntime for Railways {
-    fn run(world: &World, stage: TransportStage) -> Result<()> {
+    fn run(world: &World, stage: TransportStage) {
         match stage {
             TransportStage::Quotes => refresh_quotes(world),
             TransportStage::Operations => super::run(world, RailStage::Infrastructure),
@@ -56,31 +95,17 @@ impl TransportRuntime for Railways {
     }
 
     fn open_trade(world: &mut World) -> Result<NetworkActivity> {
-        let activity = match world.scenario.config().railway.companies.len() {
-            0 => NetworkActivity::Dormant,
-            _ => observed(operating_counts(
-                &world.economy.config.transport.rail,
-                &world.device,
-            )?),
+        let activity = match &world.config().transport.rail {
+            None => NetworkActivity::Dormant,
+            Some(_) => activity(world)?,
         };
-        world
-            .economy
-            .config
-            .transport
-            .rail
-            .replace_route_availability(activity.availability());
+        announce(world, activity.availability());
         Ok(activity)
     }
 
-    fn close_trade(world: &mut World) -> Result<()> {
-        super::run(world, RailStage::DormantDemand)?;
-        world
-            .economy
-            .config
-            .transport
-            .rail
-            .replace_route_availability(RouteAvailability::Available);
-        Ok(())
+    fn close_trade(world: &mut World) {
+        super::run(world, RailStage::DormantDemand);
+        announce(world, RouteAvailability::Available);
     }
 
     fn booking(scenario: &Scenario) -> BookingPlan {
@@ -91,12 +116,10 @@ impl TransportRuntime for Railways {
     }
 
     fn consign(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
-        match (
-            Self::booking(&world.scenario),
-            world.economy.config.transport.rail.availability,
-        ) {
-            (BookingPlan::Booked, RouteAvailability::Available) => freight::consign(world, trade),
-            (BookingPlan::Skipped, _) | (_, RouteAvailability::Dormant) => Ok(()),
+        let rail = world.config().transport.rail.as_ref();
+        match rail.map(|network| network.availability) {
+            Some(RouteAvailability::Available) => freight::consign(world, trade),
+            Some(RouteAvailability::Dormant) | None => Ok(()),
         }
     }
 
@@ -105,11 +128,29 @@ impl TransportRuntime for Railways {
     }
 }
 
-fn observed(counts: Vec<u32>) -> NetworkActivity {
-    counts
-        .into_iter()
-        .find(|&count| count != 0)
-        .map_or(NetworkActivity::Dormant, |_| NetworkActivity::Active)
+fn announce(world: &mut World, availability: RouteAvailability) {
+    if world.config().transport.rail.is_some() {
+        world.configure(|config| {
+            config
+                .transport
+                .rail
+                .iter_mut()
+                .for_each(|network| network.availability = availability);
+        });
+    }
+}
+
+fn activity(world: &World) -> Result<NetworkActivity> {
+    let carriers = world.read::<Carrier>()?;
+    let running = (0..carriers.cells.rows).any(|row| carriers.operating(row) != 0);
+    Ok(match running {
+        true => NetworkActivity::Active,
+        false => NetworkActivity::Dormant,
+    })
+}
+
+fn table_words<T: Table>(rows: u64) -> u64 {
+    rows * T::schema().layout(&Extents::default()).row_words() as u64
 }
 
 fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
@@ -119,27 +160,22 @@ fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
         companies => {
             let companies = companies.len() as u64;
             let stations = config.railway.stations().len() as u64;
+            let stops = config.railway.route_origins() as u64;
+            let segments = config.railway.segments.len() as u64;
+            let regions = scenario.rail_geography().regions.len() as u64;
             let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
             let freight_actors = (actors + growth).next_multiple_of(growth);
-            freight::memory_words(
-                freight_actors,
-                scenario.rail_geography().regions.len() as u64,
-            ) + 4 * freight_actors
-                + match config.railway.route_storage(stations as usize) {
-                    RouteStorage::Indexed => {
-                        let rows = config.railway.route_origins();
-                        (rows as u64 + 1) * stations * RouteCell::WORDS as u64
-                            + companies * stations
-                            + rows as u64
-                    }
-                    RouteStorage::Dense => companies * stations.pow(2) * RouteCell::WORDS as u64,
-                }
-                + 4 * stations.pow(2) * scenario.ring() as u64
-                + companies.pow(2)
-                + 8 * companies
-                + stations
-                + 1
-                + 2 * config.railway.segments.len() as u64
+            let saved = table_words::<Terminal>(freight_actors)
+                + table_words::<Carrier>(companies)
+                + table_words::<RailRoute>(stops * stations)
+                + table_words::<RailQuote>(stations.pow(2) * scenario.ring() as u64);
+            freight::memory_words(freight_actors, regions)
+                + 2 * saved
+                + table_words::<TrackRight>(companies.pow(2))
+                + table_words::<Station>(stations)
+                + table_words::<Stop>(stops)
+                + table_words::<Segment>(segments)
+                + table_words::<RailRegion>(regions)
         }
     }
 }

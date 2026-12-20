@@ -8,10 +8,6 @@ use crate::{
     transport::{TransportRuntime, TransportStage},
 };
 use anyhow::Result;
-use bad_econ_compute::{
-    gpu::control::ControlWords,
-    storage::flags::{CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
-};
 use bad_econ_domain::{Good, Market, PhaseEvidence, StoreNetwork};
 
 pub struct ProvisionMarket {
@@ -34,7 +30,7 @@ impl Course {
                 if markets.world.scenario.config().rent.is_some() {
                     markets
                         .world
-                        .hosted()?
+                        .play()
                         .run(crate::phases::actors::collect_household_rent);
                 }
                 Ok(())
@@ -45,34 +41,20 @@ impl Course {
 
 impl ProvisionMarket {
     pub(crate) fn provision(markets: &mut Markets<'_>, evidence: &mut PhaseEvidence) -> Result<()> {
-        exchange::open_desks(markets.world.hosted()?);
-        Modes::run(markets.world, TransportStage::Quotes)?;
+        exchange::open_desks(markets.world);
+        Modes::run(markets.world, TransportStage::Quotes);
         markets.runtime.network_activity = Modes::open_trade(markets.world)?;
         let result = Self::sequence(
-            &markets.world.economy.config,
+            markets.world.config(),
             &markets.world.scenario.goods_markets(),
         )
         .into_iter()
         .try_for_each(|course| course.clear(markets));
-        let closed = Modes::close_trade(markets.world);
-        result.and(closed)?;
-        feedback::apply(&markets.world.hosted()?, &markets.runtime.feedback);
+        Modes::close_trade(markets.world);
+        result?;
+        feedback::apply(markets.world);
         Modes::haul(markets.world)?;
-        let [feedback, hauled] = markets.world.device.read_ranges([
-            bad_econ_compute::gpu::device::WordRange::prefix(
-                &markets.runtime.feedback,
-                FAULT_WORD + FAULT_KINDS,
-            ),
-            bad_econ_compute::gpu::device::WordRange::prefix(
-                &markets.world.economy.control,
-                CONTROL_WORDS,
-            ),
-        ])?;
-        markets
-            .clearing()
-            .record_market_result(ControlWords::from(hauled).layout()?, evidence)?;
-        FaultFlags::read(&feedback)?.into_result()?;
-        Ok(())
+        markets.clearing().market_result(evidence)
     }
 
     fn sequence(config: &Configuration, markets: &[Market]) -> Vec<Course> {

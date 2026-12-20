@@ -1,16 +1,13 @@
 use super::{
     assignment::{Buyers, Homes},
-    exchange::desks::Broker,
-    feedback::{Feedback, FeedbackLaunch},
     handling::Start,
     purses::{PurseRule, Purses},
-    search::quotes::{ShopIndex, ShopIndexLaunch},
 };
 use crate::{configuration::Configuration, *};
 use bad_econ_compute::Device;
+use bad_econ_core::world::World as CoreWorld;
 use bad_econ_core::{parameters, play::Play, table::TableName, world::TableStore};
-use bad_econ_world::host::EconomyHost;
-use burn_wgpu::CubeTensor;
+use bad_econ_world::world::World;
 
 pub struct Seller;
 
@@ -54,34 +51,24 @@ pub(super) fn whole(amount: Ticks) -> u32 {
     )
 }
 
-#[derive(Clone, Copy)]
-pub struct Ground<'a> {
-    pub spatial: &'a CubeTensor,
-    pub feedback: &'a CubeTensor,
-}
-
 pub struct Booth<'a> {
-    pub host: EconomyHost<'a>,
-    pub ground: Ground<'a>,
+    pub world: &'a World,
+    stage: CoreWorld,
     pub stall: Stall,
     pub parameters: EconomyParameters,
 }
 
 impl<'a> Booth<'a> {
     pub fn open(
-        host: &EconomyHost<'a>,
-        ground: Ground<'a>,
+        world: &'a World,
         purses: &Purses,
         stall: Stall,
         parameters: EconomyParameters,
     ) -> Self {
-        let rows = [
-            Seller::rows(host.device(), host.config(), stall.first_seller),
-            Broker::rows(host.device(), host.config()),
-        ];
+        let sellers = Seller::rows(&world.device, world.config(), stall.first_seller);
         Self {
-            host: host.beside(purses.tables().into_iter().chain(rows)),
-            ground,
+            world,
+            stage: world.beside(purses.tables().into_iter().chain([sellers])),
             stall,
             parameters,
         }
@@ -89,34 +76,25 @@ impl<'a> Booth<'a> {
 
     pub fn pitch(&self) -> Pitch {
         Pitch {
-            homes: Homes::of(self.host.config(), self.parameters.market),
+            homes: Homes::of(self.world.config(), self.parameters.market),
             start: Start::of(self.stall.tier),
         }
     }
 
-    pub fn reporting<'h>(&'h self, host: &'h EconomyHost<'a>) -> Play<'h, EconomyHost<'a>> {
-        host.play().supply::<Feedback>(|| FeedbackLaunch {
-            words: self.ground.feedback.buffer_arg(),
-        })
+    pub fn beside(&self, tables: impl IntoIterator<Item = TableStore>) -> CoreWorld {
+        self.stage.beside(tables)
     }
 
-    pub fn day(&self) -> Play<'_, EconomyHost<'a>> {
+    pub fn day(&self) -> Play<'_> {
         let Self {
-            host,
-            ground,
+            stage,
             stall,
             parameters,
             ..
         } = self;
-        host.play()
-            .supply::<MarketTables>(|| host.config().commercial_tables())
+        stage
+            .play()
             .supply::<EconomyParameters>(|| parameters.launch())
-            .supply::<ShopIndex>(|| ShopIndexLaunch {
-                words: ground.spatial.buffer_arg(),
-            })
-            .supply::<Feedback>(|| FeedbackLaunch {
-                words: ground.feedback.buffer_arg(),
-            })
             .tune(*stall)
             .tune(self.pitch())
     }

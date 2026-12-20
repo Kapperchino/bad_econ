@@ -68,7 +68,7 @@ impl ClosureProgress {
         }
     }
 
-    fn advance(self, play: &Play<'_, World>, device: &Device) -> Result<Self> {
+    fn advance(self, play: &Play<'_>, device: &Device) -> Result<Self> {
         match self {
             Self::Converged => Ok(Self::Converged),
             Self::Propagating => {

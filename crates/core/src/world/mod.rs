@@ -1,25 +1,42 @@
+mod archive;
 mod builder;
 mod checkpoint;
 mod day;
+mod footprint;
+mod growth;
 mod identity;
 mod launch;
+mod layered;
 mod lifecycle;
 mod past;
 mod profile;
+mod reading;
 mod reset;
+mod shared;
 mod store;
+mod tables;
 mod totals;
 mod tracker;
+mod written;
 
 pub use builder::{Module, WorldBuilder};
 pub use checkpoint::{Checkpoint, TableRecord};
 pub use day::{DayReport, QuantityTotal};
+pub use footprint::{Footprint, FootprintInput, Region};
+pub use growth::Growth;
 pub use launch::StreamSet;
 pub use lifecycle::{Despawn, DespawnHost};
 pub use profile::{Profile, ProfiledStep};
-pub use store::{Derived, HostedShape, Hosting, Scratch, TableShape, TableStore, World};
+pub use reading::{Readings, Version};
+pub use shared::{Plot, Store};
+pub use store::{Derived, Hosting, Scratch, TableShape, TableStore, World};
+pub use tables::Tables;
 pub use totals::ColumnSums;
 
+#[cfg(test)]
+mod bundles;
+#[cfg(test)]
+mod ownership;
 #[cfg(test)]
 mod simulations;
 #[cfg(test)]

@@ -2,9 +2,9 @@ pub mod rail;
 pub mod route;
 pub mod runtime;
 
+pub use rail::{Networks, Timetables};
 pub use route::{
-    Delivery, Mode, NO_OPERATOR, OperatorDemand, Route, RouteAvailability, TransportMode,
-    travel_days,
+    Delivery, Mode, OperatorDemand, Route, RouteAvailability, TransportMode, travel_days,
 };
 pub use runtime::{
     BookingPlan, Consignment, NetworkActivity, TradeBooking, TransportRuntime, TransportStage,
@@ -13,23 +13,10 @@ pub use runtime::{
 
 use bad_econ_compute::Device;
 use bad_econ_domain::{Scenario, State};
-use cubecl::prelude::*;
 
-#[derive(CubeType, CubeLaunch)]
-pub struct TransportTables {
-    pub rail: rail::RailNetwork,
-}
-
+#[derive(Clone, Default)]
 pub struct TransportNetworks {
-    pub rail: rail::Network,
-}
-
-impl TransportNetworks {
-    pub fn launch(&self) -> TransportTablesLaunch {
-        TransportTablesLaunch {
-            rail: self.rail.launch(),
-        }
-    }
+    pub rail: Option<rail::Network>,
 }
 
 pub trait Transport: Sync {
@@ -49,21 +36,17 @@ pub struct NoTransport;
 
 #[cfg(test)]
 impl Transport for NoTransport {
-    fn networks(&self, device: &Device, _scenario: &Scenario, _state: &State) -> TransportNetworks {
-        TransportNetworks {
-            rail: rail::Network::absent(device),
-        }
+    fn networks(&self, _: &Device, _: &Scenario, _: &State) -> TransportNetworks {
+        TransportNetworks::default()
     }
 
     fn updated(
         &self,
-        _networks: &TransportNetworks,
-        device: &Device,
-        _scenario: &Scenario,
-        _state: &State,
+        _: &TransportNetworks,
+        _: &Device,
+        _: &Scenario,
+        _: &State,
     ) -> TransportNetworks {
-        TransportNetworks {
-            rail: rail::Network::absent(device),
-        }
+        TransportNetworks::default()
     }
 }

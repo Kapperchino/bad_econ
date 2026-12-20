@@ -2,26 +2,29 @@ use super::ActorDay;
 use crate::*;
 use bad_econ_core::{
     system,
-    system::{Clock, Group, Res, ResMut, RowId},
+    system::{Clock, Group, RowId},
     table::At,
 };
 use bad_econ_world::{
-    configuration::PlanningTables,
     host::{Books, Control},
-    tables::{Actor, EachGood, Firm},
+    tables::{Actor, Brokers, EachGood, Firm, Portfolios, Regions},
 };
 
 #[system(over = Actor)]
 pub fn plan_production(
     id: RowId,
     mut books: Books,
-    mut tables: ResMut<PlanningTables>,
+    tables: MarketTables,
+    portfolios: Portfolios,
+    networks: routing::Networks,
     mut control: Control,
     clock: Clock,
 ) {
     let mut economy = EconomyView::of(&books);
     ActorDay::new(id.row, clock.day()).plan_production(
-        &mut tables.value.market,
+        &tables,
+        &portfolios,
+        &networks,
         &mut control.words,
         &mut economy,
     );
@@ -31,12 +34,18 @@ pub fn plan_production(
 pub fn finish_work(
     id: RowId,
     mut books: Books,
-    tables: Res<MarketTables>,
+    tables: MarketTables,
+    regions: Regions,
     mut control: Control,
     clock: Clock,
 ) {
     let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).finish_work(tables.get(), &mut control.words, &mut economy);
+    ActorDay::new(id.row, clock.day()).finish_work(
+        &tables,
+        &regions,
+        &mut control.words,
+        &mut economy,
+    );
 }
 
 #[system(over = Actor)]
@@ -55,16 +64,12 @@ pub fn close_production(id: RowId, mut books: Books, mut control: Control, clock
 pub fn update_accounts(
     id: RowId,
     mut books: Books,
-    tables: Res<MarketTables>,
+    tables: MarketTables,
     mut control: Control,
     clock: Clock,
 ) {
     let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).update_accounts(
-        tables.get(),
-        &mut control.words,
-        &mut economy,
-    );
+    ActorDay::new(id.row, clock.day()).update_accounts(&tables, &mut control.words, &mut economy);
 }
 
 #[system(over = Actor)]
@@ -94,7 +99,7 @@ pub fn survey_rivals(
     id: RowId,
     good: At<EachGood>,
     mut books: Books,
-    tables: Res<PlanningTables>,
+    brokers: Brokers,
     clock: Clock,
     group: Group,
 ) {
@@ -103,7 +108,7 @@ pub fn survey_rivals(
         let mut economy = EconomyView::of(&books);
         market::distribution::survey_rivals(
             &mut economy,
-            &tables.get().market,
+            &brokers,
             firm,
             good.index() + 1,
             clock.day(),

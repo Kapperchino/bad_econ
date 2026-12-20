@@ -601,9 +601,9 @@ mod tests {
 
     #[test]
     fn tick_columns_sum_every_row_on_gpu() -> Result<()> {
-        use crate::gpu::control::ControlBuffer;
+        use crate::{gpu::control::ControlWords, storage::flags::CONTROL_WORDS};
         let device = crate::testing::device(64)?;
-        let control = ControlBuffer::new(&device);
+        let control = device.tensor(&[0; CONTROL_WORDS]);
         [[1, 1], [255, 3], [4096, 8], [4097, 8], [70_000, 5]]
             .into_iter()
             .try_for_each(|[rows, columns]| {
@@ -614,7 +614,7 @@ mod tests {
                     rows,
                     columns,
                 }
-                .sums(&device, control.tensor());
+                .sums(&device, &control);
                 assert_eq!(
                     device.read(&sums)?,
                     column_sums(&amounts, columns),
@@ -622,15 +622,22 @@ mod tests {
                 );
                 Ok::<_, anyhow::Error>(())
             })?;
-        assert!(control.read(&device)?.fault_flags()?.is_empty());
+        assert!(
+            ControlWords::record(&device, &control)?
+                .fault_flags()?
+                .is_empty()
+        );
         Ok(())
     }
 
     #[test]
     fn several_tables_are_summed_in_one_go_on_gpu() -> Result<()> {
-        use crate::gpu::{control::ControlBuffer, profiling::Metering};
+        use crate::{
+            gpu::{control::ControlWords, profiling::Metering},
+            storage::flags::CONTROL_WORDS,
+        };
         let device = crate::testing::device(64)?;
-        let control = ControlBuffer::new(&device);
+        let control = device.tensor(&[0; CONTROL_WORDS]);
         [([3, 250, 1], 1), ([3, 70_000, 4097], 2)]
             .into_iter()
             .try_for_each(|(rows, launches)| {
@@ -649,7 +656,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 device.meter.start(Metering::Launches);
-                let sums = TickRows::summed(&device, &tables, control.tensor()).parts();
+                let sums = TickRows::summed(&device, &tables, &control).parts();
                 let costs = device.meter.costs();
                 let launched = costs.values().map(|cost| cost.launches).sum::<u64>();
                 assert_eq!(launched, launches, "{rows:?}");
@@ -662,25 +669,29 @@ mod tests {
                     Ok::<_, anyhow::Error>(())
                 })
             })?;
-        assert!(control.read(&device)?.fault_flags()?.is_empty());
+        assert!(
+            ControlWords::record(&device, &control)?
+                .fault_flags()?
+                .is_empty()
+        );
         Ok(())
     }
 
     #[test]
     fn tick_columns_report_overflow_on_gpu() -> Result<()> {
-        use crate::gpu::control::ControlBuffer;
+        use crate::{gpu::control::ControlWords, storage::flags::CONTROL_WORDS};
         let device = crate::testing::device(64)?;
-        let control = ControlBuffer::new(&device);
+        let control = device.tensor(&[0; CONTROL_WORDS]);
         let words = &device.tensor(&split_words(&[u64::from(u32::MAX), u64::MAX, 1, 1]));
         let sums = TickRows {
             words,
             rows: 2,
             columns: 2,
         }
-        .sums(&device, control.tensor());
+        .sums(&device, &control);
         assert_eq!(device.read(&sums)?, split_words(&[1 << 32, 0]));
         assert_eq!(
-            control.read(&device)?.fault_flags()?,
+            ControlWords::record(&device, &control)?.fault_flags()?,
             FaultFlags::ARITHMETIC_OVERFLOW
         );
         Ok(())

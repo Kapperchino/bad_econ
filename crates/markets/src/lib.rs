@@ -12,7 +12,7 @@ pub mod households {
 
 pub use bad_econ_agents::{production, property};
 pub use bad_econ_world::{
-    bargaining, buffers, clock, columns, commerce, configuration, fatigue, faults, firms, flags,
-    layout, parameters, policy, recovery, regions, registry, spatial, state, subsystem, world,
+    bargaining, clock, columns, commerce, configuration, fatigue, firms, flags, layout, parameters,
+    policy, regions, registry, state, subsystem, world,
 };
 pub use prelude::*;

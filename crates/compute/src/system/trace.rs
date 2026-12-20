@@ -34,6 +34,7 @@ impl StandIns {
 pub struct Exposure {
     stand_ins: StandIns,
     opened: &'static [&'static str],
+    loose: &'static [&'static str],
     untraced: AccessScope,
 }
 
@@ -46,6 +47,7 @@ impl Exposure {
         Self {
             stand_ins: P::stand_ins(),
             opened,
+            loose: P::VIEW.untraced(grasp).loose(P::LOOSE),
             untraced: match opened {
                 [] => AccessScope::Listed,
                 _ => P::VIEW.untraced(grasp),
@@ -160,6 +162,10 @@ pub fn traced<S: System>(
         opened: exposures
             .iter()
             .flat_map(|exposure| exposure.opened.iter().copied())
+            .collect(),
+        loose: exposures
+            .iter()
+            .flat_map(|exposure| exposure.loose.iter().copied())
             .collect(),
         ..declared.clone()
     };

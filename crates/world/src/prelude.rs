@@ -1,6 +1,6 @@
 pub use super::configuration::{
     EconomyConfig, HomeProduction, HouseholdMembers, MarketTables, PayrollTax, PropertyModel,
-    RingOccupancy,
+    RingGoods,
 };
 pub use super::parameters::EconomyParameters;
 pub use super::policy::*;
@@ -23,12 +23,13 @@ pub use bad_econ_compute::{
         codes::{Code, assigned_row, code_word, max_word, no_actor},
         flags::{COMPLETED_WORD, FaultFlags, KernelFaults, PROGRESS_WORD},
         layout::*,
-        rows::{WordWindow, offset_word},
+        rows::offset_word,
         tiles::Words,
         words::*,
     },
-    system::{AsBufferArg, System},
+    system::System,
 };
+pub use bad_econ_core::parameters::Parameters;
 pub use bad_econ_domain::{
     ActorKind, BASE_FIELDS, Field, Good, GoodAccount, MillModel, PRODUCTION_FIELDS, Phase, Statute,
     StoreNetwork, TRANSIT_FIELDS, arithmetic::PRICE_LIMIT, enterprise::EnterpriseState,

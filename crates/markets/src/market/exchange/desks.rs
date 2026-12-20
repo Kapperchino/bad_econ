@@ -1,30 +1,11 @@
-use super::relationships::portfolio;
 use super::*;
-use crate::configuration::Configuration;
-use bad_econ_compute::Device;
-use bad_econ_core::{
-    system,
-    system::{ResMut, RowId},
-    table::TableName,
-    world::TableStore,
-};
-use bad_econ_domain::commerce::*;
+use bad_econ_core::{system, table::Unique};
 use bad_econ_world::{
-    commerce::broker_actor,
-    host::{Books, EconomyHost},
+    commerce::portfolios::portfolio_of,
+    host::Books,
+    tables::{Broker, BrokerRow, Portfolio, PortfolioRow, Portfolios},
+    world::World,
 };
-
-pub struct Broker;
-
-impl TableName for Broker {
-    const NAME: &'static str = "Broker";
-}
-
-impl Broker {
-    pub fn rows(device: &Device, config: &Configuration) -> TableStore {
-        TableStore::numbered::<Self>(device, config.broker_directory.len())
-    }
-}
 
 const DESK_MINUTES: u64 = 15;
 const PRESSURE_SCALE: u32 = 1000;
@@ -58,12 +39,13 @@ pub struct BrokerLabor {
 
 #[cube]
 impl BrokerLabor {
-    pub fn of(tables: &MarketTables, ledger: &Ledger<'_>, broker: u32) -> Self {
+    pub fn of(portfolios: &Portfolios, ledger: &Ledger<'_>, broker: u32) -> Self {
         let batch = firms::HandlingBatch::of(ledger, broker);
         BrokerLabor {
             capacity: minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD),
-            prior_orders: tables.commercial().portfolios
-                [portfolio(ledger.config, broker) + comptime!(SETTLED_ORDERS)],
+            prior_orders: portfolios
+                .at(portfolio_of(ledger.config, broker))
+                .settled_orders(),
             minutes: batch.minutes,
             output: batch.units,
         }
@@ -83,37 +65,24 @@ impl BrokerLabor {
     pub fn units(
         &self,
         config: &EconomyConfig,
-        tables: &MarketTables,
+        portfolios: &Portfolios,
         broker: u32,
         day: u32,
     ) -> u32 {
         let budget = u64::cast_from(self.capacity);
         let available = budget - min(budget, self.administration(1));
-        select(open_desk(config, tables, broker, day), available as u32, 0)
+        let quiet = portfolios.at(portfolio_of(config, broker)).quiet_days();
+        select(open_desk(quiet, broker, day), available as u32, 0)
     }
 }
 
 #[cube]
-pub(super) fn commission_rate(config: &EconomyConfig, tables: &MarketTables, broker: u32) -> u32 {
-    let rate =
-        tables.commercial().portfolios[portfolio(config, broker) + comptime!(COMMISSION_RATE)];
+pub(super) fn commission_rate(posted: u32) -> u32 {
     select(
-        rate > 0,
-        rate,
+        posted > 0,
+        posted,
         comptime!(CommercialNetworks::COMMISSION_PER_MILLE),
     )
-}
-
-#[cube]
-fn take(tables: &mut MarketTables, at: usize) -> u32 {
-    let value = tables.commercial().portfolios[at];
-    tables.commercial_mut().portfolios[at] = 0;
-    value
-}
-
-#[cube]
-fn take_daily(tables: &mut MarketTables, at: usize) -> Ticks {
-    ticks(take(tables, at), take(tables, at + 1))
 }
 
 #[cube]
@@ -137,22 +106,20 @@ fn sustainable_rate(turnover: u64, cost: u64, markup: u32) -> u32 {
 
 #[cube]
 fn adjust_rate(
-    tables: &mut MarketTables,
+    portfolio: &mut PortfolioRow,
     ledger: &Ledger<'_>,
     broker: u32,
     pressure: u32,
     units: Ticks,
 ) {
-    let config = ledger.config;
-    let row = portfolio(config, broker);
-    let previous = tables.commercial().portfolios[row + comptime!(PREVIOUS_ORDERS)];
-    let orders = take(tables, row + comptime!(SETTLED_ORDERS));
-    let returning = take(tables, row + comptime!(REPEAT_ORDERS));
-    let turnover = take_daily(tables, row + comptime!(TURNOVER));
-    let referrals = take_daily(tables, row + comptime!(REFERRAL_EXPENSE));
-    let rate = commission_rate(config, tables, broker);
+    let previous = portfolio.previous_orders();
+    let orders = portfolio.settled_orders();
+    let returning = portfolio.repeat_orders();
+    let turnover = portfolio.turnover();
+    let referrals = portfolio.referral_expense();
+    let rate = commission_rate(portfolio.commission_rate());
     let mut next = rate;
-    let quiet = tables.commercial().portfolios[row + comptime!(QUIET_DAYS)];
+    let quiet = portfolio.quiet_days();
     let mut stalled = equal(turnover, zero());
     if !equal(turnover, zero()) {
         let batch = firms::HandlingBatch::of(ledger, broker);
@@ -180,44 +147,55 @@ fn adjust_rate(
         let step = ceildiv(max(rate, target) - min(rate, target), 4);
         next = select(rate < target, rate + step, rate - step);
     }
-    let experienced = quiet > 0
-        || previous > 0
-        || orders > 0
-        || tables.commercial().portfolios[row + comptime!(FORECAST_ORDERS)] > 0;
+    let experienced = quiet > 0 || previous > 0 || orders > 0 || portfolio.forecast_orders() > 0;
     let days = select(stalled && experienced, min(quiet, 65534) + 1, 0);
     if equal(turnover, zero()) && days > 0 && days.is_multiple_of(7) {
         next = max(rate - max(rate / 10, 1), 5);
     }
-    tables.commercial_mut().portfolios[row + comptime!(QUIET_DAYS)] = days;
-    tables.commercial_mut().portfolios[row + comptime!(COMMISSION_RATE)] = next;
-    tables.commercial_mut().portfolios[row + comptime!(PREVIOUS_ORDERS)] = orders;
+    portfolio.set_settled_orders(0);
+    portfolio.set_repeat_orders(0);
+    portfolio.set_turnover(zero());
+    portfolio.set_referral_expense(zero());
+    portfolio.set_quiet_days(days);
+    portfolio.set_commission_rate(next);
+    portfolio.set_previous_orders(orders);
 }
 
 #[cube]
-fn open_desk(config: &EconomyConfig, tables: &MarketTables, broker: u32, day: u32) -> bool {
-    let quiet = tables.commercial().portfolios[portfolio(config, broker) + comptime!(QUIET_DAYS)];
+fn open_desk(quiet: u32, broker: u32, day: u32) -> bool {
     quiet < 14 || day % 7 == broker % 7
 }
 
 #[cube]
+fn forecast(held: u32, observed: Ticks) -> u32 {
+    let recent = min(native(observed), u64::cast_from(u32::MAX)) as u32;
+    max(
+        recent,
+        ((3 * u64::cast_from(held) + u64::cast_from(recent)) / 4) as u32,
+    )
+}
+
+#[cube]
 pub(crate) fn staffing(
-    tables: &mut MarketTables,
+    portfolios: &Portfolios,
     ledger: &Ledger<'_>,
     control: &mut [u32],
     broker: u32,
     day: u32,
 ) -> Ticks {
     let config = ledger.config;
-    let row = portfolio(config, broker);
-    let requests = take_daily(tables, row + comptime!(REQUESTED_ORDERS));
-    let units = take_daily(tables, row + comptime!(REQUESTED_UNITS));
-    let fees = take_daily(tables, row + comptime!(EXPECTED_FEES));
-    let history = &mut tables.commercial_mut().portfolios;
+    let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(config, broker)));
+    let requests = portfolio.requested_orders();
+    let units = portfolio.requested_units();
+    let fees = portfolio.expected_fees();
+    portfolio.set_requested_orders(zero());
+    portfolio.set_requested_units(zero());
+    portfolio.set_expected_fees(zero());
     let sold = ledger.value_at(
         LedgerField::commercial(config, comptime!(CommercialAccount::BrokerageUnits)),
         broker,
     );
-    let orders = history[row + comptime!(SETTLED_ORDERS)];
+    let orders = portfolio.settled_orders();
     let batch = firms::HandlingBatch::of(ledger, broker);
     let minutes = batch.minutes;
     let output = max(batch.units, 1);
@@ -235,36 +213,30 @@ pub(crate) fn staffing(
         broker,
     );
     let viable = !lt(divide(maximum(earned, fees), wage), work);
-    let mut forecasts = Array::<u32>::new(2usize);
-    for i in 0..2usize {
-        let observed = select(
-            viable,
-            select(i == 0, observed_units, observed_orders),
-            zero(),
-        );
-        let old = history[row + comptime!(FORECAST_UNITS) + i];
-        let recent = min(native(observed), u64::cast_from(u32::MAX)) as u32;
-        let forecast = max(
-            recent,
-            ((3 * u64::cast_from(old) + u64::cast_from(recent)) / 4) as u32,
-        );
-        history[row + comptime!(FORECAST_UNITS) + i] = forecast;
-        forecasts[i] = forecast;
-    }
-    let quiet = history[row + comptime!(QUIET_DAYS)];
+    let mut expected_units = forecast(
+        portfolio.forecast_units(),
+        select(viable, observed_units, zero()),
+    );
+    let mut expected_orders = forecast(
+        portfolio.forecast_orders(),
+        select(viable, observed_orders, zero()),
+    );
+    portfolio.set_forecast_units(expected_units);
+    portfolio.set_forecast_orders(expected_orders);
+    let quiet = portfolio.quiet_days();
     if quiet >= 14 {
-        forecasts[0usize] = max(forecasts[0usize], 1);
-        forecasts[1usize] = max(forecasts[1usize], 1);
+        expected_units = max(expected_units, 1);
+        expected_orders = max(expected_orders, 1);
     }
     let mut service = zero();
-    if open_desk(config, tables, broker, day) && forecasts[1usize] > 0 {
+    if open_desk(quiet, broker, day) && expected_orders > 0 {
         let admin = plus(
-            ticks(forecasts[1usize], 0),
+            ticks(expected_orders, 0),
             ticks(comptime!(DESK_MINUTES as u32), 0),
         )
         .value;
         service = plus(
-            ticks(forecasts[0usize], 0),
+            ticks(expected_units, 0),
             CheckedTicks::ceiling_ratio(admin, output, minutes).record(control),
         )
         .record(control);
@@ -272,23 +244,15 @@ pub(crate) fn staffing(
     service
 }
 
-pub fn open_desks(host: EconomyHost<'_>) {
-    let brokers = Broker::rows(host.device(), host.config());
-    let host = host.adopting([brokers]);
-    if matches!(
-        host.config().commercial_networks,
-        CommercialNetworks::Enabled
-    ) {
-        host.play()
-            .supply::<MarketTables>(|| host.config().commercial_tables())
-            .run(open_broker_accounts);
+pub fn open_desks(world: &World) {
+    if world.config().commercial_networks == CommercialNetworks::Enabled {
+        world.play().run(open_broker_accounts);
     }
 }
 
 #[system(over = Broker)]
-fn open_broker_accounts(id: RowId, mut books: Books, mut tables: ResMut<MarketTables>) {
-    let tables = &mut tables.value;
-    let actor = broker_actor(tables, id.row);
+fn open_broker_accounts(broker: BrokerRow, mut books: Books, portfolios: Portfolios) {
+    let actor = broker.firm().row();
     let mut ledger = Ledger::new(&books.words, &books.config);
     let units =
         LedgerField::commercial(&books.config, comptime!(CommercialAccount::BrokerageUnits));
@@ -301,7 +265,17 @@ fn open_broker_accounts(id: RowId, mut books: Books, mut tables: ResMut<MarketTa
     } else {
         u32::cast_from(used_units / (open / (PRESSURE_SCALE as u64)))
     };
-    adjust_rate(tables, &ledger, actor, min(pressure, PRESSURE_SCALE), used);
+    let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(
+        &books.config,
+        actor,
+    )));
+    adjust_rate(
+        &mut portfolio,
+        &ledger,
+        actor,
+        min(pressure, PRESSURE_SCALE),
+        used,
+    );
     ledger.set_at(units, actor, zero());
     ledger.set_at(revenue, actor, zero());
 }

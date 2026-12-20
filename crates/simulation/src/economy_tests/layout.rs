@@ -1,9 +1,10 @@
 use anyhow::Context;
 use anyhow::Result;
+use bad_econ_core::table::TableName;
 use bad_econ_domain::Good;
 use bad_econ_domain::Scenario;
-use bad_econ_economy::layout::*;
 use bad_econ_economy::prelude::*;
+use bad_econ_world::tables::{Profile, ProfileMirror};
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -56,18 +57,15 @@ pub(crate) mod tests {
 
     fn expansion_draws(scenario: Scenario) -> Result<Vec<u32>> {
         let simulation = Simulation::new(scenario.clone(), bad_econ_compute::testing::device(64)?)?;
-        let words = simulation
-            .world
-            .device
-            .read(&simulation.world.economy.actors)?;
-        let stride = words.len() / ActorLayout::WORDS;
+        let world = &simulation.world;
+        let profiles = ProfileMirror::from(world.table(Profile::NAME).download(&world.device)?);
         OWNERS
             .into_iter()
             .map(|owner| {
                 let Row(firm) = scenario
                     .row_of(Identity(100 + owner))
                     .context("seeded firm")?;
-                Ok(words[ActorLayout::EXPANSION_DRAW * stride + firm])
+                Ok(profiles.expansion_draw(firm))
             })
             .collect()
     }

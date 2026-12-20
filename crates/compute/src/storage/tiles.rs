@@ -33,6 +33,10 @@ impl Words {
         self.len
     }
 
+    pub fn slice(&self) -> Box<[u32]> {
+        self.buffer.clone()
+    }
+
     pub fn window(&self, start: u32) -> Words {
         Words {
             buffer: self.buffer.clone(),

@@ -67,54 +67,41 @@ struct ShareAccount {
     units: u32,
 }
 
-#[derive(Clone)]
-pub struct OwnershipRuntime {
-    shares: TableStore,
-}
-
-impl OwnershipRuntime {
-    pub fn new<'a>(
-        device: &Device,
-        identities: &[Identity],
-        ownership: impl IntoIterator<Item = &'a Ownership>,
-    ) -> Result<Self> {
-        let actors = IdentityIndex::new(identities);
-        let accounts = ownership
-            .into_iter()
-            .flat_map(|ownership| {
-                ownership
-                    .shares
-                    .iter()
-                    .map(move |share| (ownership.firm, share))
-            })
-            .map(|(firm, share)| {
-                Ok(ShareAccount {
-                    firm: u32::try_from(actors.actor(firm).context("missing ownership firm")?)?,
-                    holder: u32::try_from(
-                        actors
-                            .actor(share.household)
-                            .context("missing shareholder")?,
-                    )?,
-                    units: share.units,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            shares: TableStore::filled::<Share, ShareMirror, _>(
-                device,
-                &accounts,
-                |shares, row, account| {
-                    shares.set_firm(row, account.firm);
-                    shares.set_holder(row, account.holder);
-                    shares.set_units(row, account.units);
-                },
-            ),
+pub fn shares<'a>(
+    device: &Device,
+    identities: &[Identity],
+    ownership: impl IntoIterator<Item = &'a Ownership>,
+) -> Result<TableStore> {
+    let actors = IdentityIndex::new(identities);
+    let accounts = ownership
+        .into_iter()
+        .flat_map(|ownership| {
+            ownership
+                .shares
+                .iter()
+                .map(move |share| (ownership.firm, share))
         })
-    }
-
-    pub fn tables(&self) -> [TableStore; 1] {
-        [self.shares.clone()]
-    }
+        .map(|(firm, share)| {
+            Ok(ShareAccount {
+                firm: u32::try_from(actors.actor(firm).context("missing ownership firm")?)?,
+                holder: u32::try_from(
+                    actors
+                        .actor(share.household)
+                        .context("missing shareholder")?,
+                )?,
+                units: share.units,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(TableStore::filled::<Share, ShareMirror, _>(
+        device,
+        &accounts,
+        |shares, row, account| {
+            shares.set_firm(row, account.firm);
+            shares.set_holder(row, account.holder);
+            shares.set_units(row, account.units);
+        },
+    ))
 }
 
 #[system(over = Share)]

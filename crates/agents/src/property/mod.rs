@@ -1,16 +1,13 @@
-pub use bad_econ_world::configuration::PropertyRegionRecord;
 pub mod landlords;
 pub mod lettings;
 pub mod premises;
 pub mod rent;
 
 use crate::*;
-use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
-use bad_econ_compute::storage::rows::RecordView;
 use bad_econ_core::{
     schedule::Schedule,
     system,
-    system::{Group, Res, Resource, RowId},
+    system::{Group, RowId},
     table::Ref,
 };
 use bad_econ_domain::{
@@ -24,7 +21,7 @@ use bad_econ_domain::{
 use bad_econ_world::{
     host::{Books, Control},
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, GrainFarm, GrainFarms, Nation, Region},
+    tables::{Actor, GrainFarm, GrainFarms, Nation, Profile, Region, RegionView, Regions},
 };
 
 word_codes! {
@@ -36,25 +33,17 @@ word_codes! {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct LandIndex {
-    spatial: Words,
-}
-
-impl Resource for LandIndex {
-    const NAME: &'static str = "spatial_index";
-}
-
 #[system(over = Actor)]
-fn register_property(id: RowId, mut books: Books) {
+fn register_property(id: RowId, mut books: Books, regions: Regions) {
     let mut economy = EconomyView::of(&books);
-    PropertySite::new(id.row).initialize(&mut economy);
+    PropertySite::new(id.row).initialize(&mut economy, &regions);
 }
 
 #[system(over = Region)]
-fn allocate_land(region: RowId, mut books: Books, mut control: Control) {
+fn allocate_land(id: RowId, regions: Regions, mut books: Books, mut control: Control) {
     let mut economy = EconomyView::of(&books);
-    allocate(&mut economy, &mut control.words, region.row);
+    let area = regions.at(Ref::<Region>::new(id.row));
+    allocate(&mut economy, &mut control.words, &area);
 }
 
 #[system(over = Actor)]
@@ -68,7 +57,7 @@ fn consolidate_farms(
     mut books: Books,
     mut control: Control,
     farms: GrainFarms,
-    land: Res<LandIndex>,
+    land: ActorsByLand,
     group: Group,
 ) {
     let mut economy = EconomyView::of(&books);
@@ -86,7 +75,7 @@ fn consolidate_farms(
         );
         consolidate_farm(
             &mut economy,
-            &land.get().spatial,
+            &land,
             &mut control.words,
             farm,
             replacement.extract(LOW_WORD),
@@ -135,11 +124,6 @@ pub fn schedule_consolidation<C: Hosted>(schedule: &mut Schedule<C>, scenario: &
         &config.household_production,
     ) {
         schedule
-            .resource::<LandIndex>(|context: &mut C| {
-                Ok(LandIndexLaunch {
-                    spatial: context.world().economy.spatial.buffer_arg(),
-                })
-            })
             .stage("consolidate_farms", consolidate_farms)
             .within(Phase::AccountsDecisions, Slot::Main);
     }
@@ -194,8 +178,6 @@ fn local_plots(economy: &EconomyView<'_>, household: u32) -> u64 {
 
 #[derive(CubeType)]
 struct LandNeighborhood {
-    members: u32,
-    borders: u32,
     x: u32,
     y: u32,
     width: u32,
@@ -214,11 +196,7 @@ impl LandNeighborhood {
         let lower_y = (max(y, radius) - radius) / size;
         let upper_x = min((x + radius) / size, side - 1);
         let upper_y = min((y + radius) / size, side - 1);
-        let segments =
-            SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
         LandNeighborhood {
-            members: segments.query_members(),
-            borders: segments.query_offsets(),
             x: lower_x,
             y: lower_y,
             width: upper_x - lower_x + 1,
@@ -228,39 +206,19 @@ impl LandNeighborhood {
     }
 
     fn cell(&self, index: u32) -> u32 {
-        self.borders + (self.y + index / self.width) * self.side + self.x + index % self.width
+        (self.y + index / self.width) * self.side + self.x + index % self.width
     }
-
-    fn actor(&self, spatial: &Words, index: u32) -> u32 {
-        WordWindow::at(spatial, self.members).get(index)
-    }
-
-    fn lower_bound(&self, spatial: &Words, cell: u32, actor: u32) -> u32 {
-        let probe = MemberBefore {
-            members: WordWindow::at(spatial, self.members),
-            actor,
-        };
-        partition_point::<MemberBefore>(&probe, spatial.get(cell), spatial.get(cell + 1))
-    }
-}
-
-#[derive(CubeType)]
-struct MemberBefore {
-    members: WordWindow,
-    actor: u32,
 }
 
 #[cube]
-impl SortedProbe for MemberBefore {
-    fn precedes(&self, index: u32) -> bool {
-        self.members.get(index) < self.actor
-    }
+fn earlier(land: &ActorsByLand, cell: u32, actor: u32) -> u32 {
+    land.first(cell) + land.before(cell, Ref::<Profile>::new(actor))
 }
 
 #[cube]
 fn nearby_plots(
     economy: &EconomyView<'_>,
-    spatial: &Words,
+    land: &ActorsByLand,
     farm: u32,
     radius: u32,
     group: &Group,
@@ -270,8 +228,8 @@ fn nearby_plots(
     let mut plots = u64::new(0);
     for index in 0..neighborhood.width * neighborhood.height {
         let cell = neighborhood.cell(index);
-        for member in group.split(spatial.get(cell), spatial.get(cell + 1)) {
-            let household = neighborhood.actor(spatial, member);
+        for member in group.split(land.first(cell), land.past(cell)) {
+            let household = land.listed(member).row();
             let grant = local_plots(economy, household);
             plots += select(
                 economy.actors.distance(farm, household) <= radius,
@@ -286,7 +244,7 @@ fn nearby_plots(
 #[cube]
 fn consolidate_farm(
     economy: &mut EconomyView<'_>,
-    spatial: &Words,
+    land: &ActorsByLand,
     control: &mut [u32],
     farm: u32,
     required: u32,
@@ -296,15 +254,15 @@ fn consolidate_farm(
     if required > 0 {
         let mut low = 0;
         let mut high = min(1u32, config.search_radius);
-        let mut available = nearby_plots(&*economy, spatial, farm, high, group);
+        let mut available = nearby_plots(&*economy, land, farm, high, group);
         while high < config.search_radius && available < u64::cast_from(required) {
             low = high + 1;
             high = min(high * 2, config.search_radius);
-            available = nearby_plots(&*economy, spatial, farm, high, group);
+            available = nearby_plots(&*economy, land, farm, high, group);
         }
         while low < high {
             let radius = low + (high - low) / 2;
-            let plots = nearby_plots(&*economy, spatial, farm, radius, group);
+            let plots = nearby_plots(&*economy, land, farm, radius, group);
             let short = plots < u64::cast_from(required);
             low = select(short, radius + 1, low);
             high = select(short, high, radius);
@@ -318,10 +276,10 @@ fn consolidate_farm(
         let mut boundary = u64::new(0);
         for index in 0..neighborhood.width * neighborhood.height {
             let cell = neighborhood.cell(index);
-            let first = neighborhood.lower_bound(spatial, cell, start);
-            let last = neighborhood.lower_bound(spatial, cell, end);
+            let first = earlier(land, cell, start);
+            let last = earlier(land, cell, end);
             for member in first..last {
-                let household = neighborhood.actor(spatial, member);
+                let household = land.listed(member).row();
                 let plots = local_plots(&*economy, household);
                 let trip = economy.actors.distance(farm, household);
                 closer += select(trip < radius, plots, u64::new(0));
@@ -339,10 +297,10 @@ fn consolidate_farm(
                 let mut plots = preceding;
                 for index in 0..neighborhood.width * neighborhood.height {
                     let cell = neighborhood.cell(index);
-                    let first = neighborhood.lower_bound(spatial, cell, start);
-                    let last = neighborhood.lower_bound(spatial, cell, middle + 1);
+                    let first = earlier(land, cell, start);
+                    let last = earlier(land, cell, middle + 1);
                     for member in first..last {
-                        let household = neighborhood.actor(spatial, member);
+                        let household = land.listed(member).row();
                         plots += select(
                             economy.actors.distance(farm, household) == radius,
                             local_plots(&*economy, household),
@@ -360,8 +318,8 @@ fn consolidate_farm(
         let mut acquired = u64::new(0);
         for index in 0..neighborhood.width * neighborhood.height {
             let cell = neighborhood.cell(index);
-            for member in group.split(spatial.get(cell), spatial.get(cell + 1)) {
-                let household = neighborhood.actor(spatial, member);
+            for member in group.split(land.first(cell), land.past(cell)) {
+                let household = land.listed(member).row();
                 let plots = local_plots(&*economy, household);
                 let trip = economy.actors.distance(farm, household);
                 let selected =
@@ -395,61 +353,38 @@ fn consolidate_farm(
 }
 
 #[cube]
-fn property_region(config: &EconomyConfig, region: u32) -> RecordView {
-    RecordView::at(
-        &config.property_regions,
-        region as usize * PropertyRegionRecord::WORDS,
-    )
-}
-
-#[cube]
-fn region_count(config: &EconomyConfig) -> u32 {
-    config.property_regions.len() / comptime!(PropertyRegionRecord::WORDS as u32)
-}
-
-#[cube]
-fn contains(actors: &ActorTable, config: &EconomyConfig, region: u32, actor: u32) -> bool {
-    let bounds = property_region(config, region);
+fn contains(region: &RegionView, actors: &ActorTable, actor: u32) -> bool {
     let x = actors.x(actor);
     let y = actors.y(actor);
-    x >= bounds.number(PropertyRegionRecord::LOWER_X)
-        && y >= bounds.number(PropertyRegionRecord::LOWER_Y)
-        && x < bounds.number(PropertyRegionRecord::UPPER_X)
-        && y < bounds.number(PropertyRegionRecord::UPPER_Y)
+    x >= region.lower_x() && y >= region.lower_y() && x < region.upper_x() && y < region.upper_y()
 }
 
 #[cube]
-fn allocate(economy: &mut EconomyView<'_>, control: &mut [u32], region: u32) {
+fn allocate(economy: &mut EconomyView<'_>, control: &mut [u32], area: &RegionView) {
     let config = economy.ledger.config;
-    if region < region_count(config) {
-        let capacity = ticks(
-            property_region(config, region).number(PropertyRegionRecord::PLOTS),
-            0,
-        );
-        let mut occupied = zero();
-        for actor in 0..config.actors {
-            if economy.ledger.number(Field::PropertyRegion, actor) == region + 1 {
-                occupied = plus(occupied, economy.ledger.value(Field::OccupiedPlots, actor))
-                    .record(control);
-                occupied = plus(occupied, economy.ledger.value(Field::ReservedPlots, actor))
-                    .record(control);
-            }
+    let region = area.id().row();
+    let capacity = ticks(area.plots(), 0);
+    let mut occupied = zero();
+    for actor in 0..config.actors {
+        if economy.ledger.number(Field::PropertyRegion, actor) == region + 1 {
+            occupied =
+                plus(occupied, economy.ledger.value(Field::OccupiedPlots, actor)).record(control);
+            occupied =
+                plus(occupied, economy.ledger.value(Field::ReservedPlots, actor)).record(control);
         }
-        if lt(capacity, occupied) {
-            KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control);
+    }
+    if lt(capacity, occupied) {
+        KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control);
+    }
+    let mut free = positive(capacity, occupied);
+    for actor in 0..config.actors {
+        if economy.ledger.number(Field::PropertyRegion, actor) == region + 1 {
+            free = PropertySite::new(actor).reserve(&mut economy.ledger, free);
         }
-        let mut free = positive(capacity, occupied);
-        for actor in 0..config.actors {
-            if economy.ledger.number(Field::PropertyRegion, actor) == region + 1 {
-                free = PropertySite::new(actor).reserve(&mut economy.ledger, free);
-            }
-        }
-        for actor in 0..config.actors {
-            if economy.actors.kind(actor).is_household()
-                && contains(&economy.actors, config, region, actor)
-            {
-                free = PropertySite::new(actor).allocate(&mut economy.ledger, control, free);
-            }
+    }
+    for actor in 0..config.actors {
+        if economy.actors.kind(actor).is_household() && contains(area, &economy.actors, actor) {
+            free = PropertySite::new(actor).allocate(&mut economy.ledger, control, free);
         }
     }
 }
@@ -505,14 +440,14 @@ impl PropertySite {
         }
     }
 
-    fn initialize(&self, economy: &mut EconomyView<'_>) {
+    fn initialize(&self, economy: &mut EconomyView<'_>, regions: &Regions) {
         let actor = self.actor;
-        let config = economy.ledger.config;
         let current = economy.ledger.number(Field::PropertyRegion, actor);
         let mut selected = current;
-        for region in 0..region_count(config) {
+        for region in 0..regions.count() {
+            let area = regions.at(Ref::<Region>::new(region));
             selected = select(
-                current == 0 && contains(&economy.actors, config, region, actor),
+                current == 0 && contains(&area, &economy.actors, actor),
                 region + 1,
                 selected,
             );
@@ -632,16 +567,15 @@ impl PropertySite {
         )
     }
 
-    pub fn authorized(&self, ledger: &Ledger<'_>, owner: u32) -> bool {
+    pub fn authorized(&self, ledger: &Ledger<'_>, regions: &Regions, owner: u32) -> bool {
         let config = ledger.config;
         let mut allowed = true;
         if comptime!(config.property == PropertyModel::Regional) {
             let region = ledger.number(Field::PropertyRegion, self.actor);
             allowed = false;
             if region > 0 {
-                allowed = property_region(config, region - 1)
-                    .number(PropertyRegionRecord::LANDOWNER)
-                    == owner;
+                let landowner = regions.at(Ref::<Region>::new(region - 1)).landowner();
+                allowed = landowner.row() == owner;
             }
         }
         allowed

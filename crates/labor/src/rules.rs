@@ -1,6 +1,7 @@
-use bad_econ_compute::{gpu::random::mix, system::Constant};
+use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::parameters;
 use bad_econ_domain::{Statute, labor::LaborRelations, legislation::SETTING_SCALE};
-use bad_econ_world::{configuration::scalar_launch, *};
+use bad_econ_world::*;
 
 pub(crate) const MILLION: u32 = 1_000_000;
 const SOLITARY_REACH: u32 = 100;
@@ -18,26 +19,21 @@ pub(crate) enum Chance {
     Protection = 0x5052_4f54,
 }
 
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy)]
-    #[expand(derive(Clone, Copy))]
-    pub(crate) struct LaborRules => LaborRulesLaunch {
-        pub day: u32,
-        pub organizing: u32,
-        pub militancy: u32,
-        pub recognition: u32,
-        pub demand: u32,
-        pub agreement_days: u32,
-        pub dues: u32,
-        pub hostile_owners: u32,
-        pub informers: u32,
-        pub blacklist_days: u32,
-        pub ruthless_owners: u32,
-        pub compensation_days: u32,
-    }
+#[parameters]
+pub(crate) struct LaborRules {
+    day: u32,
+    organizing: u32,
+    militancy: u32,
+    recognition: u32,
+    demand: u32,
+    agreement_days: u32,
+    dues: u32,
+    hostile_owners: u32,
+    informers: u32,
+    blacklist_days: u32,
+    ruthless_owners: u32,
+    compensation_days: u32,
 }
-
-impl Constant for LaborRules {}
 
 impl LaborRules {
     pub fn new(policy: &LaborRelations, day: u32) -> Self {

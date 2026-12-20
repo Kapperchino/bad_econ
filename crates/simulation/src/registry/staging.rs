@@ -27,8 +27,8 @@ pub(super) fn living_rows(
         .any(|record| record.request.is(RequestKind::Estate))
     {
         true => RowMask::holding(
-            source.device,
-            &source.ledger().actors,
+            &source.world.device,
+            source.actors(),
             field_column(Field::LivingMembers),
         ),
         false => Ok(RowMask::default()),
@@ -50,17 +50,18 @@ impl StagedRows {
         delivering: &[usize],
         purpose: &str,
     ) -> Result<Self> {
-        let actors = source.ledger().actors;
+        let actors = source.actors();
         let words = |rows: &[usize]| rows.iter().map(|&row| row as u32).collect::<Vec<_>>();
         let staged = Self {
             excerpts: [
-                accounts(&actors, words(rows)),
-                Excerpt::new(&actors, words(delivering), |column| {
+                accounts(actors, words(rows)),
+                Excerpt::new(actors, words(delivering), |column| {
                     DELIVERIES.contains(&column)
                 }),
             ],
         };
         source
+            .world
             .device
             .admit(purpose, staged.ticks() as u64 * STAGED_TICK_BYTES)?;
         Ok(staged)

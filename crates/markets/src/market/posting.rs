@@ -1,7 +1,7 @@
 use super::{
     assignment::Buyers,
     distribution, exchange,
-    feedback::Feedback,
+    feedback::Refusals,
     stall::{Booth, Seller, Stall},
 };
 use crate::settlement::InputGoods;
@@ -11,14 +11,14 @@ use bad_econ_core::{
     operator::Trade,
     play::Play,
     system,
-    system::{Config, Group, ResMut, RowId},
+    system::{Config, Group, RowId},
     table::Ref,
     tally::{Post, Sums, Tally},
 };
 use bad_econ_domain::{RetailAccount, enterprise::FoodAccess};
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
-    tables::{Dealer, Dealers},
+    host::{Books, Control},
+    tables::{Contacts, Dealer, Dealers},
 };
 
 pub struct Trades;
@@ -62,8 +62,8 @@ impl Handover {
 }
 
 impl Booth<'_> {
-    pub fn settle(&self, day: &Play<'_, EconomyHost<'_>>, memory: SupplierMemory) {
-        let networks = self.host.config().commercial_networks;
+    pub fn settle(&self, day: &Play<'_>, memory: SupplierMemory) {
+        let networks = self.world.config().commercial_networks;
         let market = self.parameters.market;
         let memory = match exchange::applies_to(networks, market) {
             true => memory,
@@ -262,7 +262,7 @@ fn record_sales(
     stall: Stall,
     terms: Config<EconomyParameters>,
     sold: Sums<Sold>,
-    mut feedback: ResMut<Feedback>,
+    mut refusals: Refusals,
 ) {
     let seller = stall.first_seller + id.row;
     let units = sold.first(id.row);
@@ -279,7 +279,8 @@ fn record_sales(
     }
     distribution::record(
         &mut economy,
-        &mut feedback.value.words,
+        &refusals,
+        &mut control.words,
         terms.value.traded_good(),
         seller,
     );
@@ -419,7 +420,7 @@ fn receive_trades(
     id: RowId,
     mut books: Books,
     mut control: Control,
-    mut tables: ResMut<MarketTables>,
+    mut rings: RingGoods,
     terms: Config<EconomyParameters>,
     deals: Listed<Deals>,
 ) {
@@ -443,9 +444,7 @@ fn receive_trades(
         }
         if !equal(receipt.units, zero()) {
             receipt.settle(&mut economy, &mut control.words, &terms.value, buyer);
-            tables
-                .value
-                .mark_ring_occupancy(buyer, terms.value.traded_good() - 1);
+            rings.mark(buyer, 1u32 << (terms.value.traded_good() - 1));
         }
     }
 }
@@ -454,7 +453,8 @@ fn receive_trades(
 fn remember_suppliers(
     id: RowId,
     books: Books,
-    mut tables: ResMut<MarketTables>,
+    tables: MarketTables,
+    contacts: Contacts,
     terms: Config<EconomyParameters>,
     deals: Listed<Deals>,
     group: Group,
@@ -467,15 +467,16 @@ fn remember_suppliers(
         let buyer = deals.trade(row).claim;
         if !books.actors.kind(buyer).is_household() {
             let economy = EconomyView::of(&books);
-            let mut contacts =
-                exchange::AddressBook::open(config, &tables.value, buyer, terms.value.day, &group);
+            let mut book =
+                exchange::AddressBook::open(config, &contacts, buyer, terms.value.day, &group);
             while deals.holds(row, buyer) {
                 let deal = deals.trade(row);
                 if deal.offer != buyer {
                     let price = pricing::posted_price(&economy, deal.offer, good);
-                    contacts.record(
+                    book.record(
                         config,
-                        &mut tables.value,
+                        &tables,
+                        &contacts,
                         &exchange::Trade {
                             buyer,
                             peer: deal.offer,

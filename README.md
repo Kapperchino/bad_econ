@@ -72,7 +72,7 @@ Around the dashboard:
 - **Compare seed** overlays a second run, under the law in force when you press it.
 - The viewer follows your system appearance. The **Dark mode** switch in the footer overrides it for the session.
 
-To run without a window, save results, or resume from a checkpoint, see the [command line reference](CODEBASE.md#command-line).
+To run without a window, save results, or resume from a checkpoint, see the commands that `cargo run --release -- --help` lists.
 
 ## Simulations
 
@@ -237,8 +237,6 @@ Each simulated day runs the same nine phases:
 7. **Physical close.** Production finishes. Households eat and heat their homes. Deaths are recorded.
 8. **Accounts and decisions.** Books are updated, prices move and dividends are paid.
 9. **Audit.** Cash and goods are checked. The day is saved. Births, new firms and moves take effect.
-
-The codebase guide lists the exact rules in its [model reference](CODEBASE.md#model-reference).
 
 ## Write your own simulation
 
@@ -413,6 +411,69 @@ If a single row has a lot to do, add `lanes = Workgroup` and take a `Group`. `gr
 
 For boards and fields, open the table with `lattice` instead of `populate`. `cells.around(id)` then visits the eight neighbours, `cells.adjacent(id)` the four that share an edge, and `cells.beside(id, right, down)` any other. `cells.cell(x, y)` finds the cell at a place. Edges wrap around.
 
+**Driving a day yourself.** `world.run(days)` is enough when every step is a rule. Some programs also have to think between steps: read a few numbers, ask the user, decide who moves in. Such a program keeps the `World` in a type of its own and runs the day phase by phase:
+
+```rust
+struct Town {
+    world: World,
+}
+
+impl Driver for Town {
+    fn world(&self) -> &World {
+        &self.world
+    }
+}
+
+let mut schedule = Schedule::<Town>::default();
+schedule
+    .phases(["work", "evening"])
+    .stage("earn", earn)
+    .during("work")
+    .stage("feast", feast)
+    .during("evening");
+let schedule = schedule.compile(&town.world)?;
+
+fn day(town: &mut Town, schedule: &CompiledSchedule<Town>) -> Result<()> {
+    schedule.run_phase("work", town)?;
+    let newcomers = invited(&town.world.read::<Person>()?);
+    let people = town.world.rows::<Person>() + newcomers;
+    town.world.grow([Growth::to::<Person>(people)]);
+    schedule.run_phase("evening", town)?;
+    town.world.check()
+}
+
+match day(&mut town, &schedule) {
+    Ok(()) => {
+        town.world.moment.day += 1;
+        town.world.save();
+    }
+    Err(_) => town.world.rewind(),
+}
+```
+
+- `check` tells you whether a rule raised a fault.
+- `save` remembers the world as it is now. It copies only what changed since the last save, so call it once a day. The first save has to come before the first day. `builder.open(seed)` makes it for you.
+- `rewind` goes back to the last save, however far the day got: contents, numbers of rows, identities and the date. Tables added since then are gone.
+- `grow` adds empty rows and leaves room for more. `append` adds rows you filled.
+- `read_columns` brings the columns you name to the host in one go, either as they are now or as they were saved. `read_store` brings everything that shares a buffer.
+- What your program itself remembers, such as a list of names, is yours to put back after a `rewind`.
+
+**Adding tables later.** `world.keep(table)` adds a table that is saved and rewound with the rest. `world.adopt([table])` adds one that is not, such as a list you work out again every day. If only one play needs a table or a setting, use `world.beside([table])`. It gives you a second view of the same world with that table in it and costs next to nothing.
+
+**Settings that last.** Give the world a setting or a shared buffer once with `world.tune(..)` or `world.supply::<T>(..)`, and every rule that asks for it finds it. A `Play` can still use its own with `play.tune(..)` or `play.supply::<T>(..)`.
+
+A resource can also lie over a table, so that rules reach its words directly. `world.supply_over::<Table, T>(|table| ..)` looks the table up at each launch, so the resource is still right after the table grows, is replaced or is rewound. If rules write through the resource, name the columns in `const COLUMNS` of its `Resource` impl. Then those writes are saved and undone like any others.
+
+**Tables that share a buffer.** Every table normally has its own piece of GPU memory, and a rule can only use about thirty pieces at once. If your rules look at many tables, put some of them together. Nothing else about them changes:
+
+```rust
+builder
+    .stored_in::<Person>("town")
+    .stored_in::<House>("town");
+```
+
+Tables in one store can have different numbers of rows. When one outgrows its room, the engine moves the whole store to a larger buffer. A world that is already running takes a store from `Store::laid`.
+
 **Names.** `#[table]` and `#[record]` make a module with the snake-case name, and a system's name is a value. So a system cannot be called `lamb` beside a `Lamb` record, and a variable cannot share a system's name. Rust reports these as mismatched types or duplicate definitions.
 
 **What the engine does for you**
@@ -437,7 +498,7 @@ The workspace is split into layers. Each crate depends only on crates listed abo
 | `bad_econ_compute` | The GPU device, kernel launching, parallel building blocks and audited snapshots. |
 | `bad_econ_core` | The simulation engine: tables, systems, schedules, pipelines, neighbour search and audited days. See [Write your own simulation](#write-your-own-simulation). |
 | `bad_econ_analytics` | A separate input-output solver behind the `analyze` command. |
-| `bad_econ_world` | The `World` that every subsystem shares, the `Subsystem` trait and the transport contract. |
+| `bad_econ_world` | The economy's `World`, which every subsystem shares: one engine world that holds all GPU state, with the scenario, clock and settings beside it. Also the economy's tables and the transport contract. |
 | `bad_econ_cartage` | Road transport: tariffs, cart crews and carter dispatch. |
 | `bad_econ_freight` | Rail transport: networks, routes, crews and capacity booking. |
 | `bad_econ_routing` | Combines road and rail and picks the best route for each delivery. |
@@ -449,7 +510,7 @@ The workspace is split into layers. Each crate depends only on crates listed abo
 | `bad_econ_finance` | Banks, loans and household support. |
 | `bad_econ_research` | Research projects, equipment wear, natural stocks and single-household strikes. |
 | `bad_econ_labor` | Unions, strikes, informers, strikebreakers and violence against union members. |
-| `bad_econ_simulation` | The `Simulation` that owns the world, runs each day and reports results. |
+| `bad_econ_simulation` | The `Simulation` that owns the world, runs each day, undoes a day that fails and reports results. |
 | `bad_econ_viewer` | The Bevy viewer. |
 | `bad_econ` | The command-line program, examples and integration tests. |
 
@@ -476,4 +537,4 @@ cargo run --release -- benchmark --sizes 100000,1000000 --days 10
 cargo gpu-10m --output target/gpu-10m.json
 ```
 
-`benchmark` reports startup time and the median and slowest day. `gpu-10m` runs 10 million people for 60 days and checks the final state against a second run. See [testing and benchmarks](CODEBASE.md#testing-and-benchmarks) for the rest.
+`benchmark` reports startup time and the median and slowest day. `gpu-10m` runs 10 million people for 60 days and checks the final state against a second run. `cargo run --release -- benchmark --help` lists the other options.

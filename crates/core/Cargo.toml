@@ -7,6 +7,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+testing = ["bad_econ_compute/testing"]
+
 [dependencies]
 bad_econ_compute.workspace = true
 bad_econ_words.workspace = true

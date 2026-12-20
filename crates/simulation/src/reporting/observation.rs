@@ -1,12 +1,10 @@
 use crate::Simulation;
 use anyhow::Result;
-use bad_econ_compute::{
-    gpu::device::WordRange,
-    storage::flags::{CONTROL_WORDS, FaultFlags},
-};
+use bad_econ_compute::{gpu::device::WordRange, storage::flags::CONTROL_WORDS};
+use bad_econ_demography::tables::Resident;
 use bad_econ_domain::{arithmetic::add, ledger::TickLayout, *};
 use bad_econ_economy::{
-    accounting::audit::{AuditInput, RingValidation},
+    accounting::audit::{self, RingValidation},
     layout::{HistogramLayout, SummaryLayout},
 };
 use burn_wgpu::CubeTensor;
@@ -52,7 +50,7 @@ impl<'a> Observer<'a> {
     }
 
     pub(crate) fn observe_rings(&self, rings: RingValidation<'_>) -> Result<ObservationSnapshot> {
-        self.simulation.world.faults().clear();
+        self.simulation.world.clear_faults();
         self.observe_with_control(rings)
     }
 
@@ -60,50 +58,47 @@ impl<'a> Observer<'a> {
         &self,
         rings: RingValidation<'_>,
     ) -> Result<ObservationSnapshot> {
-        self.collect(self.launch(rings)?)
+        self.collect(self.launch(rings))
     }
 
-    pub(crate) fn launch(&self, rings: RingValidation<'_>) -> Result<LaunchedObservation> {
+    pub(crate) fn launch(&self, rings: RingValidation<'_>) -> LaunchedObservation {
         let Simulation {
-            world, subsystems, ..
+            world, demography, ..
         } = self.simulation;
-        subsystems.economy.observation.summarize(AuditInput {
-            host: world.hosted()?,
-            ring_mask: world.recovery.snapshot_copy.ring_mask(),
-            rings,
-        });
-        let population = subsystems.demography.observation_totals(world.hosted()?);
-        Ok(LaunchedObservation { population })
+        audit::summarize(world, &rings);
+        LaunchedObservation {
+            population: demography.observation_totals(world),
+        }
     }
 
     pub(crate) fn collect(&self, launched: LaunchedObservation) -> Result<ObservationSnapshot> {
         let Simulation {
-            world, subsystems, ..
+            world, demography, ..
         } = self.simulation;
         let actors = &world.metadata.actors;
         let population = launched.population;
-        let audit = &subsystems.economy.observation;
-        let [summary, histograms] = [audit.summary(), audit.histograms()];
+        let [summary, histograms] = [audit::summary(world), audit::histograms(world)];
         let ranges = [
             WordRange::prefix(&summary, SummaryLayout::WORDS),
             WordRange::prefix(&histograms, HistogramLayout::WORDS),
-            WordRange::prefix(&world.economy.control, CONTROL_WORDS),
+            WordRange::prefix(&world.faults, CONTROL_WORDS),
             WordRange::prefix(&population, population.meta.num_elements()),
         ];
         let [totals, histograms, control, population] = world.device.read_ranges(ranges)?;
         let totals = SummaryLayout::new(&totals)?;
         let histograms = HistogramLayout::new(&histograms)?;
-        FaultFlags::read(&control)?.into_result()?;
-        let financial = subsystems
+        world.check_words(&control)?;
+        let config = world.scenario.config();
+        let financial = config
             .finance
             .as_ref()
-            .map(|finance| finance.observe(self.simulation.world.hosted()?))
+            .map(|_| bad_econ_finance::observe(world))
             .transpose()?
             .unwrap_or_default();
-        let research = subsystems
+        let research = config
             .research
             .as_ref()
-            .map(|research| research.observe(world.hosted()?))
+            .map(|_| bad_econ_research::observe(world))
             .transpose()?
             .unwrap_or_default();
         let snapshot = ObservationSnapshot {
@@ -167,7 +162,7 @@ impl<'a> Observer<'a> {
             firm_closures: totals.closures.into(),
             distributors: totals.distributors.into(),
             household_production: totals.household_production.map(u64::from).into(),
-            population: subsystems.demography.observation_from_words(&population)?,
+            population: demography.observation(world.rows::<Resident>(), &population)?,
             inventories: totals.inventories.map(u64::from).into(),
             transit: totals.transit.map(u64::from).into(),
             produced: totals.produced.map(u64::from).into(),

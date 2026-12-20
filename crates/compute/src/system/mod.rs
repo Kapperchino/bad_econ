@@ -7,6 +7,7 @@ mod dispatch;
 mod frame;
 mod group;
 mod instances;
+mod optional;
 mod program;
 mod resource;
 mod stage;
@@ -38,7 +39,7 @@ pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
 pub use trace::{Exposure, StandIns, Trace, traced};
-pub use unit::{Place, PlaceExpand, RowId, SystemParam, Unit};
+pub use unit::{Place, PlaceExpand, RowId, Spare, SystemParam, Unit, joined};
 
 use crate::{Device, memo::Memo};
 use cubecl::prelude::LaunchArg;
@@ -119,6 +120,8 @@ pub struct SystemSpec {
     pub resources: Vec<ResourceTouch>,
     pub tables: Vec<&'static str>,
     pub opened: Vec<&'static str>,
+    pub loose: Vec<&'static str>,
+    pub spare: Spare,
     pub tallies: Vec<TallyUse>,
 }
 

@@ -7,7 +7,7 @@ use bad_econ_compute::storage::words::*;
 use bad_econ_core::{
     list::{List, Listed, Listing},
     record, system,
-    system::{Clock, Res, RowId},
+    system::{Clock, RowId},
 };
 use bad_econ_domain::GoodAccount;
 use bad_econ_domain::{
@@ -24,7 +24,7 @@ use bad_econ_world::host::Books;
 use bad_econ_world::kinds::{Kind, KindExpand, good_word};
 use bad_econ_world::policy::REVIEW_DAYS;
 use bad_econ_world::registry::request::{KernelRequest, RequestKind, RequestWord};
-use bad_econ_world::spatial::{SpatialMembers, SpatialView};
+use bad_econ_world::spatial::FirmsByCell;
 use bad_econ_world::state::*;
 use bad_econ_world::tables::LaterActor;
 use cubecl::prelude::*;
@@ -230,15 +230,15 @@ impl EntryPlan {
 }
 
 #[cube]
-fn firm_at(firms: &SpatialView, offset: u32) -> u32 {
-    firms.firm(offset % max(firms.firm_count(), 1))
+fn firm_at(firms: &FirmsByCell, offset: u32) -> u32 {
+    firms.listed(offset % max(firms.total(), 1)).row()
 }
 
 #[cube]
 pub(super) fn purchase(
     economy: &EconomyView<'_>,
-    firms: &SpatialView,
-    companies: &Companies,
+    firms: &FirmsByCell,
+    companies: &Companies<'_>,
     buyer: u32,
     day: u32,
     available: Ticks,
@@ -251,7 +251,7 @@ pub(super) fn purchase(
     let mut related = 0u32;
     let mut fallback = 0u32;
     let start = buyer + draw + (day / REVIEW_DAYS) * 17;
-    for sample in 0..min(32u32, firms.firm_count()) {
+    for sample in 0..min(32u32, firms.total()) {
         let site = firm_at(firms, start + sample);
         let status = economy.ledger.code::<EnterpriseState>(site);
         let cash = economy.ledger.value(Field::Cash, site);
@@ -275,7 +275,7 @@ pub(super) fn purchase(
 #[cube]
 fn input_price(
     economy: &EconomyView<'_>,
-    firms: &SpatialView,
+    firms: &FirmsByCell,
     site: u32,
     day: u32,
     #[comptime] slot: u32,
@@ -294,7 +294,7 @@ fn input_price(
         price = 0;
     }
     if good > 0 {
-        for sample in 0..min(32u32, firms.firm_count()) {
+        for sample in 0..min(32u32, firms.total()) {
             let supplier = firm_at(firms, site + day * 17 + sample);
             let kind = economy.actors.kind(supplier).bits();
             let stock = economy
@@ -335,14 +335,13 @@ impl List for InputQuotes {
 pub(super) fn quote_inputs(
     id: RowId,
     books: Books,
-    spatial: Res<SpatialMembers>,
+    firms: FirmsByCell,
     clock: Clock,
     mut quotes: Listing<InputQuotes>,
 ) {
     let economy = EconomyView::of(&books);
     let site = books.later(id.row);
     if !economy.actors.kind(site).is_household() {
-        let firms = spatial.get().view(&books.config);
         quotes.list(InputQuote {
             first: input_price(&economy, &firms, site, clock.day(), 0u32),
             second: input_price(&economy, &firms, site, clock.day(), 1u32),
@@ -372,7 +371,7 @@ fn founding_cost(tables: &MarketTables, config: &EconomyConfig, crew: u32) -> Ti
 pub(crate) fn discover(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    firms: &SpatialView,
+    firms: &FirmsByCell,
     quotes: &Listed<InputQuotes>,
     owner: u32,
     day: u32,
@@ -386,7 +385,7 @@ pub(crate) fn discover(
     let mut best = zero();
     let mut first_cost = 0;
     let mut second_cost = 0;
-    for sample in 0..min(32u32, firms.firm_count()) {
+    for sample in 0..min(32u32, firms.total()) {
         let source = firm_at(firms, owner + day * 17 + sample);
         let kind = economy.actors.kind(source).bits();
         let active = economy

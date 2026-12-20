@@ -18,23 +18,17 @@ use anyhow::{Context, Result, anyhow};
 use audit::*;
 use bad_econ_compute::{
     Device,
-    gpu::{
-        control::ControlBuffer,
-        random::{self, Stream},
-        tensor,
-    },
+    gpu::random::{self, Stream},
 };
 use bad_econ_core::{
+    lookup::Lookup,
     schedule::Schedule,
-    table::{ColumnMarker, Extents, Storage},
-    world::{TableShape, TableStore},
+    table::{ColumnMarker, Extents, Storage, TableName},
+    world::{Store, TableShape, TableStore, Version, World as CoreWorld},
 };
 use bad_econ_domain::{ActorRows, Good, MillModel, Phase, Scenario, State, research::*};
 use bad_econ_world::{
-    buffers::DeviceEconomy,
-    host::EconomyHost,
-    recovery::CopyDirection,
-    subsystem::{Hosts, Placed, Slot, Subsystem},
+    subsystem::{Hosts, Placed, Slot},
     world::World,
 };
 use burn_wgpu::CubeTensor;
@@ -53,12 +47,7 @@ pub struct ResearchRuntime {
     mills: MillModel,
     seed: u64,
     layout: ResearchTables,
-    live: StateTables,
-    audited: StateTables,
-    hazards: CubeTensor,
-    control: ControlBuffer,
     draws: usize,
-    state_words: usize,
     configuration_hash: String,
     capacity_limits: Arc<[CapacityLimit]>,
 }
@@ -169,11 +158,7 @@ fn definitions(device: &Device, definitions: &Definitions) -> [TableStore; 7] {
     ]
 }
 
-fn tables_over(
-    state: &CubeTensor,
-    layout: &ResearchTables,
-    definitions: &[TableStore],
-) -> Arc<[TableStore]> {
+fn ledger(state: &CubeTensor, layout: &ResearchTables) -> Store {
     let extents = Extents::default();
     let held = |shape: TableShape, first: u32, rows: u32| {
         TableStore::within(
@@ -184,7 +169,7 @@ fn tables_over(
             rows as usize,
         )
     };
-    [
+    let tables = vec![
         held(
             TableShape::of::<Lab>(&extents),
             layout.lab_state,
@@ -210,28 +195,17 @@ fn tables_over(
             layout.strike_state,
             layout.strike_count,
         ),
-    ]
-    .into_iter()
-    .chain(definitions.iter().cloned())
-    .collect()
+    ];
+    Store::of(STATE, tables)
 }
 
-#[derive(Clone)]
-struct StateTables {
-    words: CubeTensor,
-    tables: Arc<[TableStore]>,
+pub struct Laboratories {
+    runtime: ResearchRuntime,
+    state: Store,
+    rules: [TableStore; 7],
 }
 
-impl StateTables {
-    fn new(words: CubeTensor, layout: &ResearchTables, definitions: &[TableStore]) -> Self {
-        Self {
-            tables: tables_over(&words, layout, definitions),
-            words,
-        }
-    }
-}
-
-impl ResearchRuntime {
+impl Laboratories {
     pub fn new(
         device: &Device,
         config: &ResearchConfig,
@@ -252,61 +226,62 @@ impl ResearchRuntime {
                 })
             })
             .collect::<Result<Arc<[_]>>>()?;
-        let stored = encoded.tables.consumption().stored(&encoded.state);
-        let definitions = definitions(device, &encoded.definitions);
-        let ledger = |words| StateTables::new(words, &encoded.tables, &definitions);
-        let runtime = Self {
-            mills: scenario.config().mill_model(),
-            seed: scenario.config().seed,
-            layout: encoded.tables,
-            live: ledger(device.tensor(&stored)),
-            audited: ledger(device.empty(stored.len())),
-            hazards: device.tensor(&nonlinear::HAZARD_TABLE),
-            control: ControlBuffer::new(device),
-            draws: encoded.draws,
-            state_words: stored.len(),
-            configuration_hash: encoded.configuration_hash,
-            capacity_limits,
+        let words = match &initial.research {
+            Some(snapshot) => {
+                let admitted = snapshot.profile == RESEARCH_PROFILE
+                    && snapshot.table_hash == RESEARCH_TABLE_HASH
+                    && snapshot.words.len() == encoded.state.len()
+                    && snapshot.configuration_hash == encoded.configuration_hash;
+                admitted.then_some(&snapshot.words).context(
+                    "research checkpoint profile, table, configuration or shape mismatch",
+                )?
+            }
+            None => &encoded.state,
         };
-        runtime.save_audited(device);
-        Ok(runtime)
+        let stored = encoded.tables.consumption().stored(words);
+        Ok(Self {
+            state: ledger(&device.tensor(&stored), &encoded.tables),
+            rules: definitions(device, &encoded.definitions),
+            runtime: ResearchRuntime {
+                mills: scenario.config().mill_model(),
+                seed: scenario.config().seed,
+                layout: encoded.tables,
+                draws: encoded.draws,
+                configuration_hash: encoded.configuration_hash,
+                capacity_limits,
+            },
+        })
     }
 
-    pub fn restore(
-        economy: DeviceEconomy<'_>,
-        config: &ResearchConfig,
-        scenario: &Scenario,
-        initial: &State,
-        snapshot: &ResearchSnapshot,
-    ) -> Result<Self> {
-        let device = economy.device;
-        let runtime = Self::new(device, config, scenario, initial)?;
-        let admitted = snapshot.profile == RESEARCH_PROFILE
-            && snapshot.table_hash == RESEARCH_TABLE_HASH
-            && snapshot.words.len() == runtime.state_words
-            && snapshot.configuration_hash == runtime.configuration_hash;
-        admitted
+    pub fn settle(
+        self,
+        world: &mut World,
+        initial: Option<&ResearchSnapshot>,
+    ) -> Result<ResearchRuntime> {
+        world.keep(self.state);
+        world.adopt(self.rules);
+        let hazards = nonlinear::hazards(&world.device);
+        world.adopt([hazards]);
+        initial
+            .map_or(Ok(()), |snapshot| self.runtime.confirm(world, snapshot))
+            .map(|()| self.runtime)
+    }
+}
+
+impl ResearchRuntime {
+    fn confirm(&self, world: &World, snapshot: &ResearchSnapshot) -> Result<()> {
+        let stage = world.aside([]);
+        stage
+            .play()
+            .run(audit_labs)
+            .run(audit_projects)
+            .run(audit_machines)
+            .run(audit_stocks)
+            .run(audit_strikes);
+        stage.check()?;
+        (observe(&stage)? == snapshot.summary)
             .then_some(())
-            .context("research checkpoint profile, table, configuration or shape mismatch")?;
-        device.write(
-            &runtime.live.words,
-            &runtime.layout.consumption().stored(&snapshot.words),
-        );
-        runtime.control.clear(device);
-        let host = economy
-            .hosted(runtime.control.tensor(), 0)
-            .adopting(runtime.live.tables.to_vec());
-        host.run(audit_labs);
-        host.run(audit_projects);
-        host.run(audit_machines);
-        host.run(audit_stocks);
-        host.run(audit_strikes);
-        host.core().check()?;
-        (runtime.summary(economy, &runtime.live)? == snapshot.summary)
-            .then_some(())
-            .context("research checkpoint summary mismatch")?;
-        runtime.save_audited(device);
-        Ok(runtime)
+            .context("research checkpoint summary mismatch")
     }
 
     fn samples(&self, device: &Device, day: u32, stream: Stream) -> Result<CubeTensor> {
@@ -327,55 +302,11 @@ impl ResearchRuntime {
             })
     }
 
-    fn summarize(&self, host: EconomyHost<'_>, ledger: &StateTables) -> Result<ResearchSummary> {
-        let host = host.adopting(ledger.tables.to_vec());
-        host.run(report_maintenance);
-        let sums = host.core().sum_columns(&[
-            lab::consumed::ID,
-            machine_report::consumed::ID,
-            project::attempts::ID,
-            project::discoveries::ID,
-            machine::remaining::ID,
-            stock::stock::ID,
-            strike::participation::ID,
-        ])?;
-        host.core().check()?;
-        let consumed = sums
-            .keys::<lab::consumed>()
-            .iter()
-            .zip(sums.keys::<machine_report::consumed>())
-            .map(|(&researched, &maintained)| {
-                researched
-                    .checked_add(maintained)
-                    .context("research consumption overflow")
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(ResearchSummary {
-            consumed: <[u64; Good::COUNT]>::try_from(consumed)
-                .map_err(|_| anyhow!("research consumption does not cover every good"))?
-                .into(),
-            attempts: sums.total::<project::attempts>()?,
-            discoveries: sums.total::<project::discoveries>()?,
-            remaining_service: sums.total::<machine::remaining>()?,
-            natural_stock: sums.total::<stock::stock>()?,
-            striking: sums.total::<strike::participation>()?,
-        })
-    }
-
-    pub fn observe(&self, host: EconomyHost<'_>) -> Result<ResearchSummary> {
-        self.summarize(host, &self.live)
-    }
-
-    fn summary(&self, economy: DeviceEconomy<'_>, ledger: &StateTables) -> Result<ResearchSummary> {
-        self.control.clear(economy.device);
-        self.summarize(economy.hosted(self.control.tensor(), 0), ledger)
-    }
-
-    fn snapshot_of(
-        &self,
-        economy: DeviceEconomy<'_>,
-        ledger: &StateTables,
-    ) -> Result<ResearchSnapshot> {
+    pub fn snapshot(&self, world: &World, version: Version) -> Result<ResearchSnapshot> {
+        let stage = match version {
+            Version::Live => world.aside([]),
+            Version::Audited => world.aside(world.recall::<Lab>()?.tables().iter().cloned()),
+        };
         Ok(ResearchSnapshot {
             profile: RESEARCH_PROFILE.into(),
             table_hash: RESEARCH_TABLE_HASH.into(),
@@ -383,26 +314,9 @@ impl ResearchRuntime {
             words: self
                 .layout
                 .consumption()
-                .saved(&economy.device.read(&ledger.words)?),
-            summary: self.summary(economy, ledger)?,
+                .saved(&stage.device.read(&stage.table(Lab::NAME).buffer)?),
+            summary: observe(&stage)?,
         })
-    }
-
-    pub fn snapshot(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSnapshot> {
-        self.snapshot_of(economy, &self.live)
-    }
-
-    pub fn audited_snapshot(&self, economy: DeviceEconomy<'_>) -> Result<ResearchSnapshot> {
-        self.snapshot_of(economy, &self.audited)
-    }
-
-    pub fn save_audited(&self, device: &Device) {
-        tensor::copy(device, &self.live.words, &self.audited.words);
-    }
-
-    pub fn restore_audited(&self, device: &Device) {
-        tensor::copy(device, &self.audited.words, &self.live.words);
-        self.control.clear(device);
     }
 
     pub fn schedule<C: Hosts<Option<Self>>>(schedule: &mut Schedule<C>) {
@@ -410,17 +324,14 @@ impl ResearchRuntime {
             .tune(|context: &mut C| Ok(MillRule::of(running(context)?.mills)))
             .tune(|context: &mut C| {
                 Ok(WorkdayRule {
-                    limit: context.world().economy.config.legislation.workday(),
+                    limit: context.economy().config().legislation.workday(),
                 })
             })
-            .resource::<HazardTable>(|context: &mut C| {
-                Ok(HazardTable::launch(&running(context)?.hazards))
+            .resource::<Lookup<Walkouts>>(|context: &mut C| {
+                drawn(context, Stream::Strikes).map(|samples| Lookup::over(&samples))
             })
-            .resource::<StrikeSamples>(|context: &mut C| {
-                drawn(context, Stream::Strikes).map(|samples| StrikeSamples::launch(&samples))
-            })
-            .resource::<DiscoverySamples>(|context: &mut C| {
-                drawn(context, Stream::Research).map(|samples| DiscoverySamples::launch(&samples))
+            .resource::<Lookup<Discoveries>>(|context: &mut C| {
+                drawn(context, Stream::Research).map(|samples| Lookup::over(&samples))
             })
             .stage("apply_methods", apply_methods)
             .within(Phase::Opening, Slot::Close)
@@ -459,6 +370,40 @@ impl ResearchRuntime {
     }
 }
 
+pub fn observe(world: &CoreWorld) -> Result<ResearchSummary> {
+    world.play().run(report_maintenance);
+    let sums = world.sum_columns(&[
+        lab::consumed::ID,
+        machine_report::consumed::ID,
+        project::attempts::ID,
+        project::discoveries::ID,
+        machine::remaining::ID,
+        stock::stock::ID,
+        strike::participation::ID,
+    ])?;
+    world.check()?;
+    let consumed = sums
+        .keys::<lab::consumed>()
+        .iter()
+        .zip(sums.keys::<machine_report::consumed>())
+        .map(|(&researched, &maintained)| {
+            researched
+                .checked_add(maintained)
+                .context("research consumption overflow")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ResearchSummary {
+        consumed: <[u64; Good::COUNT]>::try_from(consumed)
+            .map_err(|_| anyhow!("research consumption does not cover every good"))?
+            .into(),
+        attempts: sums.total::<project::attempts>()?,
+        discoveries: sums.total::<project::discoveries>()?,
+        remaining_service: sums.total::<machine::remaining>()?,
+        natural_stock: sums.total::<stock::stock>()?,
+        striking: sums.total::<strike::participation>()?,
+    })
+}
+
 fn running<C: Hosts<Option<ResearchRuntime>>>(context: &mut C) -> Result<&mut ResearchRuntime> {
     context
         .turn()
@@ -468,39 +413,55 @@ fn running<C: Hosts<Option<ResearchRuntime>>>(context: &mut C) -> Result<&mut Re
 }
 
 fn drawn<C: Hosts<Option<ResearchRuntime>>>(context: &mut C, stream: Stream) -> Result<CubeTensor> {
-    let device = context.world().device.clone();
-    let day = context.world().clock.kernel_day()?;
+    let device = context.economy().device.clone();
+    let day = context.economy().moment.day;
     running(context)?.samples(&device, day, stream)
-}
-
-impl Subsystem for ResearchRuntime {
-    fn tables(&self, _world: &World) -> Vec<TableStore> {
-        self.live.tables.to_vec()
-    }
-
-    fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
-        match direction {
-            CopyDirection::Save => self.save_audited(&world.device),
-            CopyDirection::Restore => self.restore_audited(&world.device),
-        }
-        Ok(())
-    }
-
-    fn record(&self, world: &World, direction: CopyDirection, state: &mut State) -> Result<()> {
-        state.research = Some(match direction {
-            CopyDirection::Save => self.snapshot(world.gpu()),
-            CopyDirection::Restore => self.audited_snapshot(world.gpu()),
-        }?);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_compute::storage::layout::encode;
     use bad_econ_domain::{Experiment, Identity};
-    use bad_econ_world::{configuration::Configuration, layout::ActorMetadataRows};
+    use bad_econ_world::{configuration::Configuration, world::Opening};
+
+    struct Fixture {
+        world: World,
+        runtime: ResearchRuntime,
+    }
+
+    impl Fixture {
+        fn new(
+            device: &Device,
+            scenario: &Scenario,
+            config: &ResearchConfig,
+            initial: State,
+        ) -> Result<Self> {
+            let laboratories = Laboratories::new(device, config, scenario, &initial)?;
+            let researched = initial.research.clone();
+            let opening = Opening {
+                config: Configuration::new(
+                    device,
+                    scenario,
+                    &initial,
+                    &bad_econ_routing::Transports,
+                ),
+                scenario: scenario.clone(),
+                state: initial,
+                balances: Vec::new(),
+            };
+            let mut world = World::new(device, opening)?;
+            let runtime = laboratories.settle(&mut world, researched.as_ref())?;
+            world.save()?;
+            Ok(Self { world, runtime })
+        }
+
+        fn snapshots(&self) -> Result<[ResearchSnapshot; 2]> {
+            Ok([
+                self.runtime.snapshot(&self.world, Version::Live)?,
+                self.runtime.snapshot(&self.world, Version::Audited)?,
+            ])
+        }
+    }
 
     #[test]
     fn research_growth_preserves_capacity_constraints_without_gpu_readback() -> Result<()> {
@@ -529,20 +490,9 @@ mod tests {
             ..ResearchConfig::default()
         };
         let device = bad_econ_compute::testing::device(64)?.metered();
-        let economy = DeviceEconomy {
-            device: &device,
-            state: &device.tensor(bytemuck::cast_slice(&encode(&initial.values))),
-            actors: &device
-                .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words()),
-            config: &Configuration::new(
-                &device,
-                &scenario,
-                &initial,
-                &bad_econ_routing::Transports,
-            ),
-        };
-        let runtime = ResearchRuntime::new(&device, &config, &scenario, &initial)?;
-        let expected = runtime.snapshot(economy)?;
+        let Fixture { world, runtime } =
+            Fixture::new(&device, &scenario, &config, initial.clone())?;
+        let expected = runtime.snapshot(&world, Version::Live)?;
         let readback = device.readbacks.bytes();
         let mut actors = initial.actors.clone();
         let mut addition = actors.at(firms[0]);
@@ -557,8 +507,8 @@ mod tests {
         actors.extend([addition]);
         let grown = runtime.with_actors(&actors)?;
         assert_eq!(device.readbacks.bytes(), readback);
-        assert_eq!(grown.snapshot(economy)?, expected);
-        assert_eq!(grown.audited_snapshot(economy)?, expected);
+        assert_eq!(grown.snapshot(&world, Version::Live)?, expected);
+        assert_eq!(grown.snapshot(&world, Version::Audited)?, expected);
         for firm in firms {
             let mut changed = actors.clone();
             let mut actor = changed.at(firm);
@@ -611,20 +561,8 @@ mod tests {
             ..ResearchConfig::default()
         };
         let device = bad_econ_compute::testing::device(64)?;
-        let economy = DeviceEconomy {
-            device: &device,
-            state: &device.tensor(bytemuck::cast_slice(&encode(&initial.values))),
-            actors: &device
-                .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words()),
-            config: &Configuration::new(
-                &device,
-                &scenario,
-                &initial,
-                &bad_econ_routing::Transports,
-            ),
-        };
-        let mut saved =
-            ResearchRuntime::new(&device, &config, &scenario, &initial)?.snapshot(economy)?;
+        let [mut saved, _] =
+            Fixture::new(&device, &scenario, &config, initial.clone())?.snapshots()?;
         let consumed = |lab: usize, good: usize| (100 * lab + good + 1) as u32;
         let first = LabState::CONSUMED * config.labs.len();
         (0..config.labs.len()).for_each(|lab| {
@@ -638,9 +576,12 @@ mod tests {
                 .sum()
         })
         .into();
-        let restored = ResearchRuntime::restore(economy, &config, &scenario, &initial, &saved)?;
-        assert_eq!(restored.snapshot(economy)?, saved);
-        assert_eq!(restored.audited_snapshot(economy)?, saved);
+        let resumed = State {
+            research: Some(saved.clone()),
+            ..initial
+        };
+        let restored = Fixture::new(&device, &scenario, &config, resumed)?;
+        assert_eq!(restored.snapshots()?, [saved.clone(), saved.clone()]);
         let reader = SnapshotReader::new(&config, &saved);
         assert_eq!(reader.lab(2)?.consumed[5], u64::from(consumed(2, 5)));
         Ok(())

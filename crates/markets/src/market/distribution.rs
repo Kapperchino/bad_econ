@@ -1,17 +1,19 @@
-use super::feedback::FeedbackRecord;
+use super::feedback::{Refusal, Refusals};
 pub use bad_econ_world::firms::{daily_handling_capacity, handling_demand};
 
 use crate::*;
-use bad_econ_core::system::Group;
+use bad_econ_core::{system::Group, table::Ref};
 use bad_econ_domain::{
     Economy, RetailAccount, RetailHistory,
     enterprise::{EnterpriseState, MerchantSite},
     position::PositionState,
 };
+use bad_econ_world::tables::{Brokers, Portfolios};
 
 #[cube]
 pub(crate) fn profitable_resale(
     economy: &EconomyView<'_>,
+    timetables: &routing::Timetables,
     buyer: u32,
     seller: u32,
     good: u32,
@@ -20,7 +22,7 @@ pub(crate) fn profitable_resale(
 ) -> bool {
     let ledger = &economy.ledger;
     let request = routing::Delivery::new(buyer, seller, trip, good);
-    let cost = routing::Shipment::new(economy, &request).buyer_price(quote);
+    let cost = routing::Shipment::new(economy, timetables, &request).buyer_price(quote);
     buyer != seller
         && quote > 0
         && ledger
@@ -127,7 +129,7 @@ fn reviewing(firm: u32, day: u32) -> bool {
 #[cube]
 pub fn survey_rivals(
     economy: &mut EconomyView<'_>,
-    tables: &MarketTables,
+    brokers: &Brokers,
     firm: u32,
     good: u32,
     day: u32,
@@ -147,7 +149,7 @@ pub fn survey_rivals(
         );
     let refresh = pricing::merchant(&economy.ledger, firm) && watched && reviewing(firm, day);
     if refresh {
-        let rivals = market::rivals::Rivals::around(&*economy, tables, firm, good, group);
+        let rivals = market::rivals::Rivals::around(&*economy, brokers, firm, good, group);
         let contested = rivals.count > 0 && rivals.delivered < u32::MAX;
         if group.leader() {
             economy.ledger.set_number_at(
@@ -199,22 +201,22 @@ impl RetailVolumes {
         let magnitude = select(raise, minus(unfilled, excess), minus(excess, unfilled));
         let scaled =
             fraction_index(magnitude, maximum(self.demand, ticks(1, 0))) * response / POLICY_SCALE;
-        tables.price_table[select(
+        tables.multiplier(select(
             raise,
             PRICE_INDEX_LIMIT + scaled,
             PRICE_INDEX_LIMIT - scaled,
-        ) as usize]
+        ))
     }
 
     fn discovering(&self, tables: &MarketTables, response: u32, price: u32, going: u32) -> u32 {
         let reach = PRICE_INDEX_LIMIT * response / POLICY_SCALE;
         let ratio = min(
             u64::cast_from(going) * u64::cast_from(PRICE_SCALE) / u64::cast_from(max(price, 1)),
-            u64::cast_from(tables.price_table[(PRICE_INDEX_LIMIT + reach) as usize]),
+            u64::cast_from(tables.multiplier(PRICE_INDEX_LIMIT + reach)),
         );
         let bounded = max(
             u32::cast_from(ratio),
-            tables.price_table[(PRICE_INDEX_LIMIT - reach) as usize],
+            tables.multiplier(PRICE_INDEX_LIMIT - reach),
         );
         select(going > 0, bounded, PRICE_SCALE)
     }
@@ -341,23 +343,24 @@ pub fn open(tables: &MarketTables, economy: &mut EconomyView<'_>, control: &mut 
 }
 
 #[cube]
-pub fn record(economy: &mut EconomyView<'_>, feedback: &mut [u32], good: u32, firm: u32) {
+pub fn record(
+    economy: &mut EconomyView<'_>,
+    refusals: &Refusals,
+    control: &mut [u32],
+    good: u32,
+    firm: u32,
+) {
     let config = economy.ledger.config;
     if firm < config.actors && !economy.actors.kind(firm).is_household() {
-        let units = record_sales(economy, feedback, good, firm);
+        let units = record_sales(economy, control, good, firm);
         if pricing::merchant(&economy.ledger, firm) {
-            record_orders(economy, feedback, good, firm, units);
+            record_orders(economy, refusals, control, good, firm, units);
         }
     }
 }
 
 #[cube]
-fn record_sales(
-    economy: &mut EconomyView<'_>,
-    feedback: &mut [u32],
-    good: u32,
-    firm: u32,
-) -> Ticks {
+fn record_sales(economy: &mut EconomyView<'_>, control: &mut [u32], good: u32, firm: u32) -> Ticks {
     let config = economy.ledger.config;
     let seller =
         pricing::merchant(&economy.ledger, firm) || economy.actors.kind(firm).bits() == good;
@@ -368,7 +371,7 @@ fn record_sales(
     ledger.set_at(prior_sales, firm, sales);
     if seller {
         ledger.increase_at(
-            feedback,
+            control,
             LedgerField::retail(config, good, comptime!(RetailAccount::Sold)),
             firm,
             units,
@@ -380,7 +383,8 @@ fn record_sales(
 #[cube]
 fn record_orders(
     economy: &mut EconomyView<'_>,
-    feedback: &mut [u32],
+    refusals: &Refusals,
+    control: &mut [u32],
     good: u32,
     firm: u32,
     units: Ticks,
@@ -389,24 +393,24 @@ fn record_orders(
     let output = economy.actors.kind(firm).bits();
     let terms = eligibility::TradeFields::new(&economy.actors, config, firm, good);
     let ledger = &mut economy.ledger;
-    let unfilled = FeedbackRecord::at(market::feedback::unfilled_offset(firm)).count(&*feedback);
+    let unfilled = refusals.at(Ref::<Refusal>::new(firm)).units();
     let prior_unfilled = LedgerField::history(config, RetailHistory::PriorUnfilled);
     let rejected = minus(unfilled, ledger.value_at(prior_unfilled, firm));
     if good == output {
-        ledger.increase(feedback, Field::PrimaryRetailUnfilled, firm, rejected);
+        ledger.increase(control, Field::PrimaryRetailUnfilled, firm, rejected);
     }
     ledger.set_at(prior_unfilled, firm, unfilled);
     let orders = LedgerField::retail(config, good, comptime!(RetailAccount::Orders));
-    let ordered = plus(units, rejected).record(feedback);
-    ledger.increase_at(feedback, orders, firm, ordered);
+    let ordered = plus(units, rejected).record(control);
+    ledger.increase_at(control, orders, firm, ordered);
     let price = ledger.number_at(terms.price, firm);
-    let revenue = times(units, price).record(feedback);
-    ledger.increase(feedback, Field::BusinessRevenue, firm, revenue);
+    let revenue = times(units, price).record(control);
+    ledger.increase(control, Field::BusinessRevenue, firm, revenue);
 }
 
 #[cube]
 pub fn plan_shifts(
-    tables: &mut MarketTables,
+    portfolios: &Portfolios,
     economy: &mut EconomyView<'_>,
     control: &mut [u32],
     firm: u32,
@@ -421,7 +425,7 @@ pub fn plan_shifts(
     ) && pricing::distributor(&economy.ledger, firm)
     {
         let service =
-            market::exchange::desks::staffing(tables, &economy.ledger, control, firm, day);
+            market::exchange::desks::staffing(portfolios, &economy.ledger, control, firm, day);
         demand = plus(demand, service).record(control);
     }
     let units = minimum(demand, daily_handling_capacity(&*economy, firm));

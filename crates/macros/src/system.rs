@@ -509,6 +509,13 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     tables: [#(<#owned as ::bad_econ_compute::system::SystemParam>::TABLES),*]
                         .concat(),
                     opened: Vec::new(),
+                    loose: [#(<#owned as ::bad_econ_compute::system::SystemParam>::VIEW
+                        .scope(::bad_econ_compute::system::Grasp::#grasps)
+                        .loose(<#owned as ::bad_econ_compute::system::SystemParam>::LOOSE)),*]
+                        .concat(),
+                    spare: ::bad_econ_compute::system::Spare::joined([
+                        #(<#owned as ::bad_econ_compute::system::SystemParam>::spare()),*
+                    ]),
                     tallies: [
                         #(<#walked as ::bad_econ_compute::system::SystemParam>::tallies(),)*
                         #(<#owned as ::bad_econ_compute::system::SystemParam>::tallies()),*

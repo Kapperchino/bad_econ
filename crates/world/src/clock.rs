@@ -17,10 +17,6 @@ impl Clock {
         }
     }
 
-    pub fn kernel_day(self) -> Result<u32> {
-        u32::try_from(self.day).context("day identity capacity exhausted")
-    }
-
     pub fn expect(self, phase: Phase) -> Result<()> {
         (self.next_phase == phase)
             .then_some(())

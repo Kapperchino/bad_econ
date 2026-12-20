@@ -3,7 +3,7 @@ use crate::*;
 use bad_econ_core::{
     schedule::{Gating, HostStage, Schedule, Series},
     system,
-    system::{Res, RowId},
+    system::RowId,
     tally::Sums,
 };
 use bad_econ_domain::property::{CONSTRUCTION_WORK_PER_PLOT, REPAIR_CYCLE_DAYS};
@@ -11,7 +11,7 @@ use bad_econ_world::{
     host::{Books, Control},
     service::ServiceBook,
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, Landlord, LandlordRow, Tenant, TenantRow},
+    tables::{Actor, Landlord, LandlordRow, Regions, Tenant, TenantRow},
 };
 
 #[system(over = Actor)]
@@ -43,17 +43,24 @@ fn settle_rentals(
     landlord: LandlordRow,
     mut books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
+    tables: MarketTables,
+    regions: Regions,
     rents: Sums<Rents>,
 ) {
     let mut economy = EconomyView::of(&books);
     let building = Building::of(&landlord);
     let collected = rents.amount(building.firm - books.config.first_firm);
-    building.close(tables.get(), &mut control.words, &mut economy, collected);
+    building.close(
+        &tables,
+        &regions,
+        &mut control.words,
+        &mut economy,
+        collected,
+    );
 }
 
 fn letting<C: Hosted>(context: &C) -> Gating {
-    match context.world().economy.config.rental_businesses {
+    match context.economy().config().rental_businesses {
         0 => Gating::Skip,
         _ => Gating::Run,
     }
@@ -73,8 +80,8 @@ pub fn schedule_rentals<C: Hosted>(schedule: &mut Schedule<C>) {
         .stage(
             "let_homes",
             HostStage::open(|context: &mut C| {
-                let world = context.world();
-                lettings::let_homes(&world.hosted()?, world.scenario.config().seed as u32)
+                let world = context.economy();
+                lettings::let_homes(world, world.scenario.config().seed as u32)
             }),
         )
         .within(Phase::Observation, Slot::Main)
@@ -210,6 +217,7 @@ impl Building {
     fn close(
         &self,
         tables: &MarketTables,
+        regions: &Regions,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
         collected: Ticks,
@@ -235,7 +243,7 @@ impl Building {
         )
         .reprice(tables, &mut economy.ledger, control, firm);
         let upkeep = upkeep_cost(&economy.ledger, control, firm);
-        self.develop(economy, upkeep);
+        self.develop(economy, regions, upkeep);
         let price = firms::construction_price(economy.ledger.config);
         let reserve = plus(
             upkeep,
@@ -248,7 +256,7 @@ impl Building {
         economy.ledger.set(Field::OperatingReserve, firm, reserve);
     }
 
-    fn develop(&self, economy: &mut EconomyView<'_>, upkeep: Ticks) {
+    fn develop(&self, economy: &mut EconomyView<'_>, regions: &Regions, upkeep: Ticks) {
         let firm = self.firm;
         let config = economy.ledger.config;
         let site = property::PropertySite::new(firm);
@@ -274,7 +282,7 @@ impl Building {
                 .code::<EnterpriseState>(firm)
                 .is(EnterpriseState::Operating)
             && equal(maintenance_due(ledger, firm), zero())
-            && site.authorized(ledger, owner);
+            && site.authorized(ledger, regions, owner);
         let plots = select(willing, affordable, 0u32);
         if plots > 0 {
             let reserved = economy.ledger.number(Field::ReservedPlots, firm);

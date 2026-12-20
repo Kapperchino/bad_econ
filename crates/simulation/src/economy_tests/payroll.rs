@@ -113,10 +113,11 @@ mod tests {
     fn simulation(payroll: PayrollTax) -> Result<Simulation> {
         let scenario = Scenario::baseline(WORKERS as u32, 42, Experiment::Baseline)?;
         let mut simulation = Simulation::new(scenario, device(64)?)?;
-        let config = &mut simulation.world.economy.config;
-        config.payroll = payroll;
-        config.tax_base_rate = TAX as u32;
-        config.employee_charge = CHARGE as u32;
+        simulation.world.configure(|config| {
+            config.payroll = payroll;
+            config.tax_base_rate = TAX as u32;
+            config.employee_charge = CHARGE as u32;
+        });
         Ok(simulation)
     }
 
@@ -156,12 +157,9 @@ mod tests {
                 for start in [0, 4, WORKERS] {
                     let mut expected = case.owed(&opening);
                     simulation.world.write_state(&expected.values);
-                    simulation.world.faults().clear();
-                    let decisions = payroll::pay_wages(
-                        &simulation.world.hosted()?,
-                        start as u32,
-                        Trace::Record,
-                    )?;
+                    simulation.world.clear_faults();
+                    let decisions =
+                        payroll::pay_wages(&simulation.world, start as u32, Trace::Record)?;
                     let accepted = case.pay(&mut expected, payroll, start);
                     assert_eq!(
                         decisions.into_values().collect::<Vec<_>>(),
@@ -178,8 +176,7 @@ mod tests {
                         .map(|cell| (cell / actors, cell % actors));
                     assert_eq!(difference, None, "case {index} from {start}");
                     let world = &simulation.world;
-                    let control =
-                        ControlWords::record(&world.device, &world.economy.control)?.layout()?;
+                    let control = ControlWords::record(&world.device, &world.faults)?.layout()?;
                     assert_eq!(control.completed as usize, accepted.len());
                     assert_eq!(control.progress as usize, case.longest_line());
                 }
@@ -201,7 +198,7 @@ mod tests {
                 let mut state = case.owed(&simulation.download()?);
                 state.set(field, 1, u64::MAX - 5);
                 simulation.world.write_state(&state.values);
-                let paid = payroll::pay_wages(&simulation.world.hosted()?, 0, Trace::Record);
+                let paid = payroll::pay_wages(&simulation.world, 0, Trace::Record);
                 assert!(paid.is_err(), "{field:?}");
             }
         }

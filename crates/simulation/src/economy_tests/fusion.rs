@@ -1,6 +1,10 @@
 use crate::Simulation;
 use anyhow::Result;
 use bad_econ_compute::testing::device;
+use bad_econ_core::{
+    schedule::{StageLaunch, StageTiling},
+    tally::Totals,
+};
 use bad_econ_domain::{CohortSizes, Economy, Experiment, RentPolicy, Scenario, State};
 use bad_econ_economy::phases::actors::{collect_firm_rent, collect_household_rent};
 
@@ -15,16 +19,25 @@ enum Launching {
 
 fn collected(scenario: &Scenario, initial: &State, launching: Launching) -> Result<State> {
     let mut simulation = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
-    let host = simulation.world.hosted()?;
-    let systems = [
-        host.core().instance(collect_firm_rent),
-        host.core().instance(collect_household_rent),
-    ];
+    let world = &simulation.world;
     match launching {
-        Launching::Separate => systems.chunks(1).for_each(|system| host.launch(system)),
-        Launching::Fused => host.launch(&systems),
+        Launching::Separate => {
+            world
+                .play()
+                .run(collect_firm_rent)
+                .run(collect_household_rent);
+        }
+        Launching::Fused => world.launch_stage(StageLaunch {
+            systems: &[
+                world.instance(collect_firm_rent),
+                world.instance(collect_household_rent),
+            ],
+            configs: Vec::new(),
+            tiling: StageTiling::Extent,
+            totals: &Totals::default(),
+        }),
     }
-    simulation.world.faults().check()?;
+    simulation.world.check()?;
     simulation.download()
 }
 

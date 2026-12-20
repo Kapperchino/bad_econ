@@ -3,7 +3,6 @@ use crate::{
     fault::{Faults, FaultsLaunch},
     filter::ActiveSet,
     gift::OpenGift,
-    index::IndexStore,
     schedule::{StageLaunch, StageTiling},
     stream::{Counts, StreamStore, Words},
     system::{
@@ -17,23 +16,40 @@ use bad_econ_compute::{
     capabilities::SIMDGROUP_WIDTH,
     gpu::device::MAX_WORKGROUP_SIZE,
     memo::Memo,
-    system::{AccessScope, AsBufferArg, BoundArgument, Cast, Gift, ProgramHost, Stage, Tiling},
+    system::{
+        AccessScope, AsBufferArg, BoundArgument, Cast, Gift, IndexId, ProgramHost, Stage, Tiling,
+    },
 };
 use std::{any::TypeId, collections::BTreeSet, sync::Arc};
 
 pub(super) struct LaunchPlan {
     tables: Vec<(&'static str, TableLayout)>,
+    indexes: Vec<IndexId>,
     past: Vec<Past>,
-    written: BTreeSet<ColumnId>,
+    written: Arc<BTreeSet<ColumnId>>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct PlanKey {
     kinds: Vec<TypeId>,
-    adopted: Vec<u64>,
+    tables: u64,
 }
 
-pub(super) type LaunchPlans = Memo<PlanKey, LaunchPlan>;
+#[derive(Default)]
+pub(super) struct LaunchPlans {
+    plans: Memo<PlanKey, LaunchPlan>,
+    written: Memo<BTreeSet<ColumnId>, BTreeSet<ColumnId>>,
+}
+
+impl LaunchPlans {
+    fn plan(&self, key: PlanKey, build: impl FnOnce() -> LaunchPlan) -> Arc<LaunchPlan> {
+        self.plans.get(key, build)
+    }
+
+    fn written(&self, columns: BTreeSet<ColumnId>) -> Arc<BTreeSet<ColumnId>> {
+        self.written.get(columns.clone(), || columns)
+    }
+}
 
 #[derive(Clone)]
 pub struct StreamSet {
@@ -111,7 +127,9 @@ impl World {
         casts
             .iter()
             .flat_map(|cast| match cast.spec.scope {
-                AccessScope::Everything => self.stored_with(&cast.spec.tables),
+                AccessScope::Everything => {
+                    self.stored_with(&self.held(&cast.spec, &cast.spec.loose))
+                }
                 AccessScope::Listed | AccessScope::Reads => BTreeSet::new(),
             })
             .chain(
@@ -120,18 +138,38 @@ impl World {
                     .flat_map(|cast| &cast.spec.writes)
                     .map(|touch| touch.column),
             )
+            .chain(
+                casts
+                    .iter()
+                    .flat_map(|cast| &cast.spec.resources)
+                    .flat_map(|touch| touch.written())
+                    .copied(),
+            )
             .collect()
+    }
+
+    fn lends(&self, spec: &SystemSpec, table: &'static str) -> bool {
+        !spec.spare.tables.contains(&table) || self.tables.contains_key(table)
+    }
+
+    fn held(&self, spec: &SystemSpec, tables: &[&'static str]) -> Vec<&'static str> {
+        let tables = tables.iter().copied();
+        tables.filter(|table| self.lends(spec, table)).collect()
     }
 
     fn plan(&self, casts: &[Cast]) -> LaunchPlan {
         let columns = casts
             .iter()
-            .flat_map(|cast| cast.spec.reads.iter().chain(&cast.spec.writes))
-            .map(|touch| touch.column)
+            .flat_map(|cast| {
+                let touches = cast.spec.reads.iter().chain(&cast.spec.writes);
+                touches
+                    .map(|touch| touch.column)
+                    .filter(|column| self.lends(&cast.spec, column.table))
+            })
             .chain(
                 casts
                     .iter()
-                    .flat_map(|cast| &cast.spec.opened)
+                    .flat_map(|cast| self.held(&cast.spec, &cast.spec.opened))
                     .flat_map(|table| self.table(table).layout.spans())
                     .map(|span| span.column),
             )
@@ -146,8 +184,15 @@ impl World {
             .chain(
                 casts
                     .iter()
-                    .flat_map(|cast| cast.spec.tables.iter().copied()),
+                    .flat_map(|cast| self.held(&cast.spec, &cast.spec.tables)),
             )
+            .collect::<BTreeSet<_>>();
+        let indexes = casts
+            .iter()
+            .flat_map(|cast| {
+                let indexes = cast.spec.indexes.iter().copied();
+                indexes.filter(|index| self.lends(&cast.spec, index.column.table))
+            })
             .collect::<BTreeSet<_>>();
         let contested = casts
             .iter()
@@ -167,6 +212,7 @@ impl World {
         };
         LaunchPlan {
             tables: layouts(tables, &columns),
+            indexes: indexes.into_iter().collect(),
             past: layouts(
                 contested.iter().map(|column| column.table).collect(),
                 &contested,
@@ -178,7 +224,7 @@ impl World {
                 echoing: echoing(casts, table),
             })
             .collect(),
-            written: self.written(casts),
+            written: self.plans.written(self.written(casts)),
         }
     }
 
@@ -266,24 +312,6 @@ impl World {
             .collect()
     }
 
-    fn index_arguments(&self, casts: &[Cast]) -> Vec<BoundArgument> {
-        casts
-            .iter()
-            .flat_map(|cast| &cast.spec.indexes)
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|id| {
-                self.table(id.column.table)
-                    .derived
-                    .index(id, IndexStore::domain(id, self), || {
-                        IndexStore::build(&self.device, self.table(id.column.table), id, self)
-                    })
-                    .argument(id)
-            })
-            .collect()
-    }
-
     fn survey_arguments(&self, casts: &[Cast]) -> Vec<BoundArgument> {
         casts
             .iter()
@@ -309,22 +337,22 @@ impl World {
     }
 
     pub fn supplies(&self, config: ConfigId) -> bool {
-        self.configs.contains_key(&config)
+        self.supplies.get(&config).is_some()
     }
 
-    pub(crate) fn own_configs(&self, instances: &[SystemInstance]) -> Vec<BoundArgument> {
-        instances
+    fn supplied(&self, casts: &[Cast]) -> Vec<BoundArgument> {
+        casts
             .iter()
-            .flat_map(|instance| instance.spec.sources())
+            .flat_map(|cast| cast.spec.sources())
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter_map(|config| self.configs.get(&config))
-            .map(|argument| argument())
+            .filter_map(|config| self.supplies.get(&config))
+            .map(|supply| (supply.source)(self))
             .collect()
     }
 
     pub fn launch_over(&self, instances: &[SystemInstance], streams: &StreamSet) {
-        self.launch_bound(instances, streams, self.own_configs(instances));
+        self.launch_bound(instances, streams, Vec::new());
     }
 
     pub fn launch_stage(&self, launch: StageLaunch<'_>) {
@@ -376,20 +404,25 @@ impl World {
     fn admitted(&self, casts: &[Cast]) -> Arc<LaunchPlan> {
         let key = PlanKey {
             kinds: casts.iter().map(|cast| cast.kind).collect(),
-            adopted: self
-                .adopted
-                .iter()
-                .map(|name| self.table(name).layout.digest())
-                .collect(),
+            tables: self.tables.digest(),
         };
-        self.plans.get(key, || self.plan(casts))
+        self.plans.plan(key, || self.plan(casts))
     }
 
-    pub(crate) fn shares_tables(&self, other: &Self, cast: &Cast) -> bool {
-        self.admitted(std::slice::from_ref(cast))
+    pub(crate) fn shares_stage(&self, other: &Self, cast: &Cast) -> bool {
+        let tables = self
+            .admitted(std::slice::from_ref(cast))
             .tables
             .iter()
-            .all(|(name, _)| self.table(name).coincides(other.table(name)))
+            .all(|(name, _)| self.table(name).coincides(other.table(name)));
+        let sources = cast.spec.sources().all(|config| {
+            match (self.supplies.get(&config), other.supplies.get(&config)) {
+                (Some(own), Some(theirs)) => own.shared(self, theirs, other),
+                (None, None) => true,
+                _ => false,
+            }
+        });
+        tables && sources
     }
 
     fn standing_arguments(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
@@ -403,20 +436,21 @@ impl World {
         .into_iter()
         .chain(plan.tables.iter().flat_map(|(name, layout)| {
             let table = self.table(name);
-            [table.words_argument(), table.argument(layout.clone())]
+            let words = (table.layout.row_words() > 0).then(|| table.words_argument());
+            words.into_iter().chain([table.argument(layout.clone())])
         }))
         .chain(
             plan.past
                 .iter()
                 .flat_map(|past| past.open(&self.device, self.table(past.table))),
         )
-        .chain(self.index_arguments(casts))
+        .chain(plan.indexes.iter().map(|&id| self.index(id).argument(id)))
         .chain(self.survey_arguments(casts))
         .chain(self.active_arguments(casts))
         .collect()
     }
 
-    pub fn launch_with(
+    fn launch_with(
         &self,
         instances: &[SystemInstance],
         streams: &StreamSet,
@@ -438,14 +472,15 @@ impl World {
             .into_iter()
             .chain(gifts.iter().map(OpenGift::argument))
             .chain(self.stream_arguments(instances, streams))
-            .chain(configs);
+            .chain(configs)
+            .chain(self.supplied(&casts));
         let stage = Stage::holding(
             instances.iter().map(|instance| instance.handle.clone()),
             arguments,
         );
         self.tracked(&casts, || stage.launch(&self.device, tiling));
         gifts.into_iter().for_each(|gift| gift.settle(self));
-        self.wrote(&plan.written);
+        self.launched(&plan.written);
     }
 }
 
@@ -461,10 +496,11 @@ impl ProgramHost for World {
             .standing_arguments(casts, &plan)
             .into_iter()
             .chain(gifts.iter().map(OpenGift::argument))
+            .chain(self.supplied(casts))
             .collect();
         self.tracked(casts, || launch(standing));
         gifts.into_iter().for_each(|gift| gift.settle(self));
-        self.wrote(&plan.written);
+        self.launched(&plan.written);
     }
 }
 

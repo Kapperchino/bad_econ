@@ -1,11 +1,10 @@
 use super::{
-    Cadence, ConfigSource, Context, Gate, Gating, Node, Schedule, StageDeclaration, StageLaunch,
+    Cadence, ConfigSource, Driver, Gate, Gating, Node, Schedule, StageDeclaration, StageLaunch,
     graph::{Edge, EdgeReason, Graph, StageAccess},
     scratch::{Running, Scratch, ScratchUse},
 };
 use crate::{
     system::{ConfigId, Extent, Reach, SystemInstance},
-    table::ColumnId,
     tally::Totals,
     world::World,
 };
@@ -17,6 +16,7 @@ use std::{
 };
 
 const STAGE_BINDINGS: usize = 24;
+const INDEX_BINDINGS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pace {
@@ -73,7 +73,6 @@ pub struct CompiledSchedule<C = World> {
     edges: Vec<Edge>,
     configs: BTreeMap<ConfigId, ConfigSource<C>>,
     scratch: Scratch<C>,
-    pub written: BTreeSet<ColumnId>,
 }
 
 fn crosses(writer: &StageAccess, other: &StageAccess) -> bool {
@@ -102,14 +101,21 @@ fn tables<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
         .iter()
         .flat_map(|&stage| {
             let access = graph.access(stage);
-            access
-                .reads
-                .iter()
-                .chain(&access.writes)
+            let touched = access.reads.iter().chain(&access.writes);
+            touched
                 .map(|touch| touch.column.table)
+                .chain(access.tables.iter().copied())
         })
         .collect::<BTreeSet<_>>()
         .len()
+}
+
+fn indexes<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
+    let indexes = stages
+        .iter()
+        .flat_map(|&stage| &graph.access(stage).indexes)
+        .collect::<BTreeSet<_>>();
+    INDEX_BINDINGS * indexes.len()
 }
 
 fn depends(edges: &[Edge], from: &[usize], to: usize) -> bool {
@@ -142,7 +148,7 @@ fn joins<C>(
             && access.overlaps_unlisted(other) == Overlap::Compatible
     });
     let bindings = group.iter().copied().chain([stage]).collect::<Vec<_>>();
-    let bound = tables(&bindings, graph) + resources(&bindings, graph);
+    let bound = tables(&bindings, graph) + indexes(&bindings, graph) + resources(&bindings, graph);
     same_extent && same_gate && independent && bound <= STAGE_BINDINGS
 }
 
@@ -269,19 +275,19 @@ impl<C> Schedule<C> {
         systems
             .iter()
             .flat_map(|instance| {
-                instance
-                    .spec
-                    .sources()
-                    .map(|config| (instance.spec.name, config))
+                let spec = &instance.spec;
+                spec.sources().map(move |config| (spec, config))
             })
-            .filter_map(|(system, config)| {
+            .filter_map(|(spec, config)| {
                 let scheduled =
                     self.configs.contains_key(&config) || self.transients.contains_key(&config);
-                match (scheduled, world.supplies(config)) {
+                let held = world.supplies(config) || spec.spare.configs.contains(&config);
+                match (scheduled, held) {
                     (true, _) => Some(Ok(config)),
                     (false, true) => None,
                     (false, false) => Some(Err(anyhow!(
-                        "{system} needs the config {config}, but nothing supplies it"
+                        "{} needs the config {config}, but nothing supplies it",
+                        spec.name
                     ))),
                 }
             })
@@ -317,12 +323,6 @@ impl<C> Schedule<C> {
         let graph = Graph::new(&self.stages, &self.phases, self.conflicts)?;
         let order = graph.order()?;
         check_initialized(&order, &graph, world)?;
-        let written = (0..self.stages.len())
-            .flat_map(|stage| match graph.access(stage).scope {
-                AccessScope::Everything => world.columns(),
-                AccessScope::Listed | AccessScope::Reads => graph.access(stage).written(),
-            })
-            .collect();
         let steps: Vec<PlannedStep<C>> = fuse(&order, &self.stages, &graph)
             .into_iter()
             .map(|stages| {
@@ -368,12 +368,11 @@ impl<C> Schedule<C> {
             edges,
             configs: self.configs,
             scratch,
-            written,
         })
     }
 }
 
-impl<C: Context> CompiledSchedule<C> {
+impl<C: Driver> CompiledSchedule<C> {
     pub(crate) fn pace(&self) -> Pace {
         let hosted = self
             .stages
@@ -429,7 +428,7 @@ impl<C: Context> CompiledSchedule<C> {
 
     fn run_planned(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
         let gated = planned.gate.map_or(Gating::Run, |gate| gate(context));
-        match (planned.cadence.runs_on(context.day()), gated) {
+        match (planned.cadence.runs_on(context.world().moment.day), gated) {
             (Gating::Run, Gating::Run) => self.run_step(planned, context),
             _ => Ok(()),
         }
@@ -453,17 +452,18 @@ impl<C: Context> CompiledSchedule<C> {
                                 false => self.configs[&config](context),
                             })
                             .collect::<Result<_>>()?;
-                        context.launch(StageLaunch {
+                        context.world().launch_stage(StageLaunch {
                             systems: &pass.systems,
                             configs,
                             tiling: declared.tiling(context),
                             totals: &totals,
-                        })
+                        });
+                        Ok(())
                     })
             }
             CompiledStep::Stage(stage) => match &self.stages[*stage].node {
                 Node::Passes(_) => Err(anyhow!("stage {stage} was never instantiated")),
-                Node::Pipeline { plan, .. } => context.run_pipeline(plan),
+                Node::Pipeline { plan, .. } => plan.run(context.world()).map(drop),
                 Node::Host { run, .. } => run(context),
             },
         }

@@ -4,5 +4,5 @@ pub mod production;
 pub mod property;
 pub mod public;
 
-pub use bad_econ_world::{buffers, columns, configuration, firms};
+pub use bad_econ_world::{columns, configuration, firms};
 pub use prelude::*;

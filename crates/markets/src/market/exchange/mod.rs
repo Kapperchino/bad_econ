@@ -2,7 +2,6 @@ use crate::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::*;
 use bad_econ_domain::{
     CommercialAccount,
-    commerce::{PORTFOLIO_SLOTS, REPEAT_ORDERS, SETTLED_ORDERS},
     enterprise::{CommercialNetworks, EnterpriseState},
 };
 

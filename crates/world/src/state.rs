@@ -2,8 +2,10 @@ use crate::configuration::EconomyConfig;
 use crate::field::LedgerField;
 use crate::host::Books;
 use crate::kinds::KernelActorKind;
-use crate::layout::ActorLayout;
+use crate::profiles::profile_layout;
+use crate::tables::profile;
 use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, tiles::Words, words::*};
+use bad_econ_core::table::{ColumnId, ColumnMarker};
 use bad_econ_domain::{Field, GoodAccount, codes::StateCode};
 use cubecl::prelude::*;
 
@@ -16,13 +18,6 @@ pub struct EconomyView<'a> {
 
 #[cube]
 impl<'a> EconomyView<'a> {
-    pub fn new(words: &Words, actors: &ActorTable, config: &'a EconomyConfig) -> Self {
-        EconomyView::<'a> {
-            ledger: Ledger::new(words, config),
-            actors: actors.clone(),
-        }
-    }
-
     pub fn of(books: &'a Books) -> Self {
         EconomyView::<'a> {
             ledger: Ledger::new(&books.words, &books.config),
@@ -189,89 +184,56 @@ impl<'a> Ledger<'a> {
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub struct LedgerColumn {
-    words: Words,
-    field: LedgerField,
-}
-
-#[cube]
-impl LedgerColumn {
-    pub fn new(words: &Words, config: &EconomyConfig, #[comptime] field: Field) -> Self {
-        LedgerColumn {
-            words: words.clone(),
-            field: LedgerField::of(config, field),
-        }
-    }
-
-    pub fn number(&self, actor: u32) -> u32 {
-        self.field.load(&self.words, actor).extract(LOW_WORD)
-    }
-}
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
 pub struct ActorTable {
-    lines: Box<[u32]>,
+    lines: Words,
     actors: u32,
-}
-
-impl LaunchArg for ActorTable {
-    type RuntimeArg = <Box<[u32]> as LaunchArg>::RuntimeArg;
-    type CompilationArg = <Box<[u32]> as LaunchArg>::CompilationArg;
-
-    fn register(arg: Self::RuntimeArg, launcher: &mut KernelLauncher) -> Self::CompilationArg {
-        <Box<[u32]> as LaunchArg>::register(arg, launcher)
-    }
-
-    fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> ActorTableExpand {
-        let buffer = <Box<[u32]> as LaunchArg>::expand(arg, builder);
-        ActorTable::__expand_buffer(&builder.scope, buffer)
-    }
 }
 
 #[cube]
 impl ActorTable {
-    #[allow(dead_code)]
-    fn buffer(lines: Box<[u32]>) -> ActorTable {
-        let actors = lines.len() as u32 / comptime!(ActorLayout::WORDS as u32);
-        ActorTable { lines, actors }
+    pub fn over(lines: &Words) -> ActorTable {
+        ActorTable {
+            lines: lines.clone(),
+            actors: lines.len() / comptime!(profile_layout().row_words() as u32),
+        }
     }
 
-    fn column(&self, #[comptime] field: usize, actor: u32) -> u32 {
-        let value = self.lines[(comptime!(field as u32) * self.actors + actor) as usize];
+    fn column(&self, #[comptime] column: ColumnId, actor: u32) -> u32 {
+        let start = comptime!(profile_layout().span(column).start);
+        let value = self.lines.get(start * self.actors + actor);
         select(actor < self.actors, value, 0u32)
     }
 
     pub fn kind(&self, actor: u32) -> KernelActorKind {
-        KernelActorKind::load(self.column(comptime!(ActorLayout::KIND), actor))
+        KernelActorKind::load(self.column(comptime!(profile::kind::ID), actor))
     }
 
     pub fn x(&self, actor: u32) -> u32 {
-        self.column(comptime!(ActorLayout::X), actor)
+        self.column(comptime!(profile::x::ID), actor)
     }
 
     pub fn y(&self, actor: u32) -> u32 {
-        self.column(comptime!(ActorLayout::Y), actor)
+        self.column(comptime!(profile::y::ID), actor)
     }
 
     pub fn owner(&self, actor: u32) -> u32 {
-        self.column(comptime!(ActorLayout::OWNER), actor)
+        self.column(comptime!(profile::owner::ID), actor)
     }
 
     pub fn capacity(&self, actor: u32) -> u32 {
-        self.column(comptime!(ActorLayout::CAPACITY), actor)
+        self.column(comptime!(profile::capacity::ID), actor)
     }
 
     pub fn geographic_capacity(&self, actor: u32) -> u32 {
-        self.column(comptime!(ActorLayout::GEOGRAPHIC_CAPACITY), actor)
+        self.column(comptime!(profile::geographic_capacity::ID), actor)
     }
 
     pub fn expansion_draw(&self, actor: u32) -> u32 {
-        self.column(comptime!(ActorLayout::EXPANSION_DRAW), actor)
+        self.column(comptime!(profile::expansion_draw::ID), actor)
     }
 
     pub fn entrepreneurial_interest(&self, actor: u32) -> u32 {
-        self.column(comptime!(ActorLayout::ENTREPRENEURIAL_INTEREST), actor)
+        self.column(comptime!(profile::entrepreneurial_interest::ID), actor)
     }
 
     pub fn distance(&self, a: u32, b: u32) -> u32 {

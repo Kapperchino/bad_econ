@@ -7,35 +7,6 @@ use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use std::ops::RangeInclusive;
 
-#[derive(Clone)]
-pub struct ControlBuffer {
-    tensor: CubeTensor,
-}
-
-impl ControlBuffer {
-    pub fn new(device: &Device) -> Self {
-        Self {
-            tensor: device.tensor(&[0; CONTROL_WORDS]),
-        }
-    }
-
-    pub fn tensor(&self) -> &CubeTensor {
-        &self.tensor
-    }
-
-    pub fn clear(&self, device: &Device) {
-        device.clear(&self.tensor);
-    }
-
-    pub fn read(&self, device: &Device) -> Result<ControlWords> {
-        ControlWords::record(device, &self.tensor)
-    }
-
-    pub fn check(&self, device: &Device) -> Result<()> {
-        self.read(device)?.faults()
-    }
-}
-
 pub struct ControlWords {
     first: usize,
     words: Vec<u32>,

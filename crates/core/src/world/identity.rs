@@ -13,7 +13,7 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
 pub(super) const FIRST_IDENTITY: u64 = 1;
 
@@ -72,20 +72,20 @@ impl World {
                     next_high: (next >> u32::BITS) as u32,
                 }
             });
+            self.wrote(&BTreeSet::from([column]));
             self.identities.insert(name, next + rows.len() as u64);
         });
     }
 
     pub(super) fn stamp_unidentified(&mut self) {
         let unidentified = self
-            .tables
-            .iter()
-            .filter(|(name, _)| !self.identities.contains_key(*name))
-            .map(|(&name, table)| (name, table.rows))
+            .kept()
+            .map(|table| table.schema.name)
+            .filter(|name| !self.identities.contains_key(name))
             .collect::<Vec<_>>();
         unidentified
             .into_iter()
-            .for_each(|(name, rows)| self.stamp(name, 0..rows));
+            .for_each(|name| self.stamp(name, 0..self.table(name).rows));
     }
 
     pub(super) fn identified(&mut self, name: &'static str, mirror: &Mirror) -> Mirror {

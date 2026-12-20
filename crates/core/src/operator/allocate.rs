@@ -50,6 +50,7 @@ struct GrantInput {
     granted: Records,
     count: RowCount,
     table: Words,
+    base: u32,
     stride: u32,
     #[cube(comptime)]
     column: ColumnSpan,
@@ -66,7 +67,8 @@ impl GrantInput {
     fn grant(&mut self, row: u32) {
         let quantity = self.segments.quantity(row);
         let before = self.segments.before(row);
-        let cell = comptime!(self.column.start) * self.stride
+        let cell = self.base
+            + comptime!(self.column.start) * self.stride
             + self.segments.target(row) * comptime!(TICK_WORDS as u32);
         let available = positive(self.table.amount(cell), before);
         let granted = match comptime!(self.mode) {
@@ -143,7 +145,8 @@ impl Allocation {
                 source: RecordsLaunch::of(sorted),
                 granted: RecordsLaunch::of(granted),
                 count: RowCountLaunch::of(counts, granted),
-                table: table.owned().buffer_arg(),
+                table: table.buffer.buffer_arg(),
+                base: table.base as u32,
                 stride: table.stride as u32,
                 column: table.layout.span(self.capacity),
                 fields: R::fields().into(),

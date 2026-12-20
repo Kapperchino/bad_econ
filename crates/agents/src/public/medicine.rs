@@ -132,9 +132,8 @@ fn appoint_officers(
 
 fn public_medicine<C: Hosted>(context: &C) -> Gating {
     match context
-        .world()
-        .economy
-        .config
+        .economy()
+        .config()
         .legislation
         .setting(Statute::Healthcare)
     {

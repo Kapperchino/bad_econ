@@ -1,6 +1,6 @@
 use anyhow::Result;
 use bad_econ_economy::accounting::audit::*;
-use bad_econ_economy::prelude::*;
+use bad_econ_economy::{prelude::*, profiles::ProfileSource};
 
 pub(crate) mod tests {
     use super::*;
@@ -11,28 +11,25 @@ pub(crate) mod tests {
             request::{RequestKind, RequestWord},
         },
     };
-    use bad_econ_compute::{
-        gpu::{
-            control::ControlWords,
-            snapshot::{RingMaskState, SNAPSHOT_BLOCK_WORDS, reset_ring_mask},
-        },
-        storage::layout::encode,
-        testing::device,
-    };
+    use bad_econ_compute::testing::device;
+    use bad_econ_core::world::Version;
     use bad_econ_domain::{Experiment, Scenario};
+    use bad_econ_economy::accounting::audit;
+    use bad_econ_world::tables::Rings;
 
     fn summary(simulation: &Simulation) -> Result<Vec<u32>> {
-        let observation = &simulation.subsystems.economy.observation;
-        simulation.world.device.read(&observation.summary())
+        let world = &simulation.world;
+        world.device.read(&audit::summary(world))
     }
 
     #[test]
-    fn full_and_selected_audits_mark_the_same_ring_blocks_on_gpu() -> Result<()> {
+    fn full_and_selected_audits_have_every_filled_ring_saved_on_gpu() -> Result<()> {
         let scenario = Scenario::baseline(4097, 42, Experiment::Baseline)?;
         for workgroup in [32, 256] {
-            let simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
-            let device = &simulation.world.device;
+            let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
+            let device = simulation.world.device.clone();
             let mut state = scenario.initial()?;
+            let opening = state.values.clone();
             let count = state.actors.len();
             let good = Good::COUNT - 1;
             let field = BASE_FIELDS + good * scenario.ring() + scenario.ring() - 1;
@@ -46,31 +43,18 @@ pub(crate) mod tests {
                 state.values[(TRANSIT_FIELDS + good) * count + actor] = amount;
                 state.set(Field::Transit, actor, amount);
             }
-            simulation.world.write_state(&state.values);
-            let mask = simulation
-                .world
-                .recovery
-                .snapshot_copy
-                .ring_mask()
-                .expect("ring mask");
-            simulation.observer().launch(RingValidation::All)?;
-            let full = device.read(mask)?;
-            reset_ring_mask(device, mask, RingMaskState::Empty);
-            let indices = device.tensor(&(0..count as u32).collect::<Vec<_>>());
-            simulation
-                .observer()
-                .launch(RingValidation::Selected(&indices))?;
-            assert_eq!(full, device.read(mask)?);
-            for actor in [0, 31] {
-                let field = field + actor % 2 * Good::COUNT * scenario.ring();
-                let word = (field * simulation.world.economy.config.state_stride as usize + actor)
-                    * TICK_WORDS;
-                assert_eq!(full[word / SNAPSHOT_BLOCK_WORDS], 1);
+            let everyone = Suspect::listed(&device, &(0..count as u32).collect::<Vec<_>>());
+            for rings in [RingValidation::All, RingValidation::Selected(&everyone)] {
+                simulation.world.write_state(&state.values);
+                simulation.world.retrace::<Rings>();
+                simulation.observer().launch(rings);
+                simulation.world.check()?;
+                simulation.world.save()?;
+                assert!(simulation.world.ledger(Version::Audited)? == state.values);
+                simulation.world.write_state(&opening);
+                simulation.world.save()?;
+                assert!(simulation.world.ledger(Version::Audited)? == opening);
             }
-            assert_eq!(
-                ControlWords::record(device, &simulation.world.economy.control)?.fault_flags()?,
-                FaultFlags::empty()
-            );
         }
         Ok(())
     }
@@ -89,11 +73,9 @@ pub(crate) mod tests {
         let workgroup = 64;
         let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
         let count = scenario.actors();
-        let indices = simulation
-            .world
-            .device
-            .tensor(&(count as u32 - 65..count as u32).collect::<Vec<_>>());
-        let entries = simulation.world.device.tensor(&[0]);
+        let last = (count as u32 - 65..count as u32).collect::<Vec<_>>();
+        let indices = Suspect::listed(&simulation.world.device, &last);
+        let entries = Suspect::listed(&simulation.world.device, &[0]);
         for case in [
             TransitCase::Unchanged,
             TransitCase::Mismatch,
@@ -124,28 +106,19 @@ pub(crate) mod tests {
                     FaultFlags::ARITHMETIC_OVERFLOW
                 }
             };
-            simulation.world.device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&state.values)),
-            );
+            simulation.world.write_state(&state.values);
             let sparse = simulation
                 .observer()
                 .observe_rings(RingValidation::Selected(&indices));
             let selected = summary(&simulation)?;
-            let control = simulation
-                .world
-                .device
-                .read(&simulation.world.economy.control)?;
+            let control = simulation.world.device.read(&simulation.world.faults)?;
             let full = simulation.observe();
             assert_eq!(full.is_ok(), expected.is_empty());
             assert_eq!(sparse.is_ok(), full.is_ok());
             assert_eq!(selected, summary(&simulation)?);
             assert_eq!(
                 control,
-                simulation
-                    .world
-                    .device
-                    .read(&simulation.world.economy.control)?
+                simulation.world.device.read(&simulation.world.faults)?
             );
             assert_eq!(FaultFlags::read(&control)?, expected);
             let combined = simulation
@@ -157,10 +130,7 @@ pub(crate) mod tests {
             assert_eq!(combined.is_ok(), full.is_ok());
             assert_eq!(
                 control,
-                simulation
-                    .world
-                    .device
-                    .read(&simulation.world.economy.control)?
+                simulation.world.device.read(&simulation.world.faults)?
             );
             assert_eq!(selected, summary(&simulation)?);
             if let (Ok(sparse), Ok(full), Ok(combined)) = (sparse, full, combined) {
@@ -214,16 +184,13 @@ pub(crate) mod tests {
             }
             let records = registry::records::from_dense(&requests, &births)?;
             let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-            simulation.world.device.write(
-                &simulation.world.economy.state,
-                bytemuck::cast_slice(&encode(&initial.values)),
-            );
-            simulation.petitions =
+            simulation.world.write_state(&initial.values);
+            let petitions =
                 registry::records::PendingRecord::listed(&simulation.world.device, &records, count);
             simulation
                 .world
                 .device
-                .write(&simulation.subsystems.demography.birth_buffer(), &births);
+                .write(&registry::tests::births(&simulation), &births);
             simulation.snapshot = simulation.observe()?;
             let before = simulation.snapshot.economy.household_cash;
             let plan = registry::RegistryPlan::new(
@@ -234,7 +201,9 @@ pub(crate) mod tests {
                 0,
             )?
             .expect("supported registry changes");
-            simulation.transitions().commit_registry(plan, &records)?;
+            simulation
+                .transitions()
+                .commit_registry(plan, &records, petitions)?;
             match case {
                 RegistryCase::Capacity | RegistryCase::Estate => {
                     assert_eq!(simulation.snapshot.economy.household_cash, before);
@@ -256,7 +225,7 @@ pub(crate) mod tests {
         let firm = scenario.config().households as usize;
         requests[firm] = RequestWord::new(RequestKind::Expand, 1);
         let records = registry::records::from_dense(&requests, &vec![0; requests.len()])?;
-        simulation.petitions = registry::records::PendingRecord::listed(
+        let petitions = registry::records::PendingRecord::listed(
             &simulation.world.device,
             &records,
             requests.len(),
@@ -269,22 +238,20 @@ pub(crate) mod tests {
             0,
         )?
         .expect("capacity registry plan");
-        let mut control = simulation
-            .world
-            .device
-            .read(&simulation.world.economy.control)?;
+        let mut control = simulation.world.device.read(&simulation.world.faults)?;
         control[bad_econ_compute::storage::flags::FAULT_WORD] =
             FaultFlags::ARITHMETIC_OVERFLOW.bits();
         simulation
             .world
             .device
-            .write(&simulation.world.economy.control, &control);
+            .write(&simulation.world.faults, &control);
         let actors = simulation.world.metadata.actors.clone();
         let error = simulation
             .transitions()
-            .commit_registry(plan, &records)
+            .commit_registry(plan, &records, petitions)
             .expect_err("the existing GPU fault must propagate");
-        assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
+        assert!(error.to_string().contains("ArithmeticOverflow"));
+        simulation.rewind()?;
         assert_eq!(simulation.world.metadata.actors, actors);
         Ok(())
     }
@@ -343,14 +310,12 @@ pub(crate) mod tests {
                 initial.set(Field::HousingStatus, index, (index % 2) as u64);
                 initial.set(Field::LivingMembers, index, (index % 3) as u64);
             }
-            simulation.world.economy.actors = simulation
-                .world
-                .device
-                .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words());
-            simulation.world.economy.spatial = simulation
-                .world
-                .device
-                .tensor(&SpatialIndex::new(&scenario, &initial).words);
+            let profiles = ProfileSource {
+                scenario: &scenario,
+                actors: &initial.actors,
+            }
+            .table(&simulation.world.device);
+            simulation.world.adopt([profiles]);
             simulation.world.metadata.actors = initial.actors.clone();
             for amounts in [Amounts::Wide, Amounts::Overflow] {
                 if let Amounts::Overflow = amounts {
@@ -365,10 +330,7 @@ pub(crate) mod tests {
                 }
                 simulation.world.write_state(&initial.values);
                 let observed = simulation.observe();
-                let control = simulation
-                    .world
-                    .device
-                    .read(&simulation.world.economy.control)?;
+                let control = simulation.world.device.read(&simulation.world.faults)?;
                 let faults = match (amounts, population) {
                     (Amounts::Overflow, Population::FewFirms | Population::ManyFirms) => {
                         FaultFlags::ARITHMETIC_OVERFLOW

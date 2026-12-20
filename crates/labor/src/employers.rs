@@ -4,7 +4,7 @@ use crate::{
 };
 use bad_econ_core::{
     system,
-    system::{Config, ResMut, Resource, RowId, Transient},
+    system::{Config, RowId},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_domain::{
@@ -17,7 +17,6 @@ use bad_econ_world::{
     tables::{Actor, LaterActor},
     *,
 };
-use burn_wgpu::CubeTensor;
 
 const COOLING_DAYS: u32 = 30;
 const GALLOWS_DAYS: u32 = 3650;
@@ -47,41 +46,15 @@ word_codes! {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(crate) struct Verdicts {
-    words: Words,
+pub(crate) struct Verdicts;
+pub(crate) struct Compensation;
+
+impl Tally for Verdicts {
+    type By = LaterActor;
 }
 
-impl Verdicts {
-    pub const WORDS: usize = 1 + TICK_WORDS;
-}
-
-impl Resource for Verdicts {
-    const NAME: &'static str = "verdicts";
-}
-
-impl Transient for Verdicts {
-    fn bind(buffer: &CubeTensor) -> VerdictsLaunch {
-        VerdictsLaunch::new(buffer.buffer_arg())
-    }
-}
-
-#[cube]
-impl Verdicts {
-    pub fn verdict(&self, row: u32) -> Code<Verdict> {
-        Code::<Verdict>::load(self.words.get(row * comptime!(Verdicts::WORDS as u32)))
-    }
-
-    pub fn compensation(&self, row: u32) -> Ticks {
-        self.words
-            .amount(row * comptime!(Verdicts::WORDS as u32) + 1)
-    }
-
-    fn pronounce(&mut self, row: u32, verdict: Code<Verdict>, compensation: Ticks) {
-        let base = row * comptime!(Verdicts::WORDS as u32);
-        self.words.set(base, verdict.bits());
-        self.words.set_amount(base + 1, compensation);
-    }
+impl Tally for Compensation {
+    type By = LaterActor;
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -354,7 +327,8 @@ pub(crate) fn hold_inquests(
     mut books: Books,
     rules: Config<LaborRules>,
     toll: Sums<Toll>,
-    mut verdicts: ResMut<Verdicts>,
+    mut verdicts: Post<Verdicts>,
+    mut compensations: Post<Compensation>,
     mut hangings: Post<Hangings>,
 ) {
     let config = &books.config;
@@ -447,7 +421,12 @@ pub(crate) fn hold_inquests(
             firm,
             minus(cash, times(compensation, victims).value),
         );
-        verdicts.value.pronounce(row, verdict, compensation);
+        verdicts.post(row, verdict.bits(), 0u32);
+        compensations.post(
+            row,
+            compensation.extract(LOW_WORD),
+            compensation.extract(HIGH_WORD),
+        );
         if verdict.is(Verdict::Hanged) {
             hangings.post(books.actors.owner(firm), 1u32, 0u32);
         }

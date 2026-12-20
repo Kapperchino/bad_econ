@@ -3,10 +3,10 @@ pub use bad_econ_compute::system::{Fault, FaultId};
 use crate::{gift::GiftOutOfRange, table::Unlisted};
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{StandIn, StandIns, SystemParam, Unit, touch_fault},
+    system::{ResourceTouch, Sharing, StandIn, StandIns, SystemParam, Unit, touch_fault},
 };
 use cubecl::prelude::*;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 pub struct ArithmeticOverflow;
 pub struct ArithmeticUnderflow;
@@ -83,6 +83,11 @@ impl FaultKinds {
         self.kinds.len()
     }
 
+    pub fn span(&self) -> Range<usize> {
+        let base = self.base as usize;
+        base..base + self.words()
+    }
+
     fn kind(&self, fault: FaultId) -> u32 {
         let fault = self
             .aliases
@@ -157,5 +162,29 @@ impl SystemParam for Faults {
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         unit.arguments.read::<Faults>("").clone()
+    }
+}
+
+#[derive(CubeType)]
+pub struct FaultWords {
+    pub words: Box<[u32]>,
+}
+
+impl FaultWords {
+    pub fn touched(sharing: Sharing) -> ResourceTouch {
+        ResourceTouch::standing("fault_words", sharing)
+    }
+}
+
+impl SystemParam for FaultWords {
+    fn resources() -> Vec<ResourceTouch> {
+        vec![Self::touched(Sharing::Commute)]
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        let faults = unit.arguments.read::<Faults>("");
+        FaultWordsExpand {
+            words: faults.words.__expand_slice_method(unit.scope),
+        }
     }
 }

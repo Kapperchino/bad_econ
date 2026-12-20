@@ -1,6 +1,5 @@
 use crate::*;
 use anyhow::Result;
-use bad_econ_compute::gpu::control::ControlWords;
 use bad_econ_core::{
     list::{List, Listed},
     operator::harvest,
@@ -12,9 +11,10 @@ use bad_econ_core::{
 };
 use bad_econ_domain::ledger::Decision;
 use bad_econ_world::{
-    host::{Control, EconomyHost},
+    host::Control,
     subsystem::Trace,
     tables::{Actor, Nation},
+    world::World,
 };
 use std::collections::BTreeMap;
 
@@ -68,17 +68,17 @@ pub(super) fn count_orders(mut control: Control, turnouts: Listed<Turnouts>, gro
 pub type Decisions = BTreeMap<u32, Decision>;
 
 pub(super) fn decisions(
-    host: &EconomyHost<'_>,
-    day: &Play<'_, EconomyHost<'_>>,
+    world: &World,
+    day: &Play<'_>,
     trace: Trace,
     report: impl System,
 ) -> Result<Decisions> {
     match trace {
         Trace::Discard => Ok(Decisions::new()),
         Trace::Record => {
-            ControlWords::record(host.device(), host.control())?.faults()?;
+            world.check()?;
             day.run(report);
-            Ok(harvest::<Verdict>(host.device(), &day.list::<Verdicts>())?
+            Ok(harvest::<Verdict>(&world.device, &day.list::<Verdicts>())?
                 .into_iter()
                 .map(|placed| {
                     let decision = match placed.record.accepted {

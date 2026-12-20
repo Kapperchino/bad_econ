@@ -311,16 +311,6 @@ pub fn store(values: &mut Words, coordinate: u32, value: Ticks) {
     values.set_amount(coordinate * comptime!(TICK_WORDS as u32), value);
 }
 
-#[cube]
-pub fn load_tick_pair(words: &[u32], at: usize, #[comptime] offset: usize) -> Ticks {
-    ticks(words[at + offset], words[at + comptime!(offset + 1)])
-}
-
-#[cube]
-pub fn store_tick_pair(words: &mut [u32], at: usize, #[comptime] offset: usize, value: Ticks) {
-    words[at + offset] = value.extract(LOW_WORD);
-    words[at + comptime!(offset + 1)] = value.extract(HIGH_WORD);
-}
 #[cfg(test)]
 mod tests {
     use super::*;

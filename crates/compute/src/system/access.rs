@@ -157,6 +157,15 @@ pub enum AccessScope {
     Everything,
 }
 
+impl AccessScope {
+    pub fn loose(self, tables: &'static [&'static str]) -> &'static [&'static str] {
+        match self {
+            Self::Everything => tables,
+            Self::Listed | Self::Reads => &[],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grasp {
     Shared,

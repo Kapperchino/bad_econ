@@ -1,53 +1,52 @@
 use anyhow::Result;
-use bad_econ_compute::{Device, storage::flags::CONTROL_WORDS, system::System, testing as support};
-use bad_econ_domain::{Experiment, Identity, Scenario, finance::*};
+use bad_econ_compute::{Device, system::System, testing as support};
+use bad_econ_core::world::Version;
+use bad_econ_domain::{Experiment, Field, Identity, Scenario, finance::*};
 use bad_econ_finance::*;
 use bad_econ_world::{
-    buffers::DeviceEconomy, configuration::Configuration, host::EconomyHost,
-    layout::ActorMetadataRows,
+    configuration::Configuration,
+    world::{Opening, World},
 };
-use burn_wgpu::CubeTensor;
 
-struct Economy<'a> {
-    device: &'a Device,
-    config: Configuration,
-    actors: CubeTensor,
-    control: CubeTensor,
+struct Economy {
+    world: World,
+    layout: FinanceLayout,
 }
 
-impl<'a> Economy<'a> {
-    fn new(device: &'a Device) -> Result<Self> {
+impl Economy {
+    fn new(device: &Device, finance: &FinanceConfig, cash: &[u64]) -> Result<Self> {
         let scenario = Scenario::baseline(4, 42, Experiment::Baseline)?;
-        let initial = scenario.initial()?;
-        Ok(Self {
-            device,
-            config: Configuration::new(device, &scenario, &initial, &bad_econ_routing::Transports),
-            actors: device
-                .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words()),
-            control: device.tensor(&[0; CONTROL_WORDS]),
-        })
-    }
-
-    fn run<S: System>(
-        &self,
-        finance: &FinanceRuntime,
-        state: &CubeTensor,
-        day: u32,
-        system: S,
-    ) -> Result<()> {
-        let host = self.host(state, day).adopting(finance.tables(state));
-        host.run(system);
-        host.core().check()
-    }
-
-    fn host<'b>(&'b self, state: &'b CubeTensor, day: u32) -> EconomyHost<'b> {
-        DeviceEconomy {
-            device: self.device,
+        let mut state = scenario.initial()?;
+        cash.iter()
+            .enumerate()
+            .for_each(|(row, &cash)| state.set(Field::Cash, row, cash));
+        let layout = finance.layout(state.values.len())?;
+        state.values.extend(finance.initial_values());
+        let config = Configuration::new(device, &scenario, &state, &bad_econ_routing::Transports);
+        let contracts = Contracts::new(device, finance, &actors(cash.len()))?;
+        let opening = Opening {
+            scenario,
             state,
-            actors: &self.actors,
-            config: &self.config,
-        }
-        .hosted(&self.control, day)
+            config,
+            balances: balances(finance),
+        };
+        let mut world = World::new(device, opening)?;
+        world.adopt(contracts.tables());
+        Ok(Self { world, layout })
+    }
+
+    fn run<S: System>(&mut self, day: u64, system: S) -> Result<()> {
+        self.world.begin(day)?;
+        self.world.play().run(system);
+        self.world.check()
+    }
+
+    fn values(&self) -> Result<Vec<u64>> {
+        self.world.ledger(Version::Live)
+    }
+
+    fn cash(&self, row: usize) -> Result<u64> {
+        Ok(self.world.read_column(Field::Cash, row..row + 1)?[0])
     }
 }
 
@@ -58,20 +57,6 @@ fn actors(count: usize) -> Vec<FinancialActor> {
             row: index as u32,
             kind: FinancialActorKind::Household,
         })
-        .collect()
-}
-
-fn words(values: &[u64]) -> Vec<u32> {
-    values
-        .iter()
-        .flat_map(|&value| [value as u32, (value >> 32) as u32])
-        .collect()
-}
-
-fn ticks(values: Vec<u32>) -> Vec<u64> {
-    values
-        .chunks_exact(2)
-        .map(|value| u64::from(value[0]) | (u64::from(value[1]) << 32))
         .collect()
 }
 
@@ -116,40 +101,35 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
         &[Identity(1)],
         &[Identity(1)],
     )?;
-    let layout = config.layout(1)?;
-    let economy = Economy::new(&device)?;
-    let runtime = FinanceRuntime::new(&device, &config, layout, &actors(1))?;
-    let initial = std::iter::once(20)
-        .chain(config.initial_values())
-        .collect::<Vec<_>>();
-    let state = device.tensor(&words(&initial));
-    economy.run(&runtime, &state, 0, issue_loans)?;
-    let issued = ticks(device.read(&state)?);
-    assert_eq!(issued[0], 60);
+    let mut economy = Economy::new(&device, &config, &[20])?;
+    let layout = economy.layout;
+    economy.run(0, issue_loans)?;
+    let issued = economy.values()?;
+    assert_eq!(economy.cash(0)?, 60);
     assert_eq!(issued[layout.banks as usize], 60);
     assert_eq!(issued[layout.loans as usize], 40);
     assert_eq!(
-        FinanceStateView::new(&config, layout, &issued, 0)?.cash + issued[0],
+        FinanceStateView::new(&config, layout, &issued, 0)?.cash + economy.cash(0)?,
         120
     );
-    economy.run(&runtime, &state, 1, collect_loans)?;
-    let day_one = runtime.observe(economy.host(&state, 1))?;
+    economy.run(1, collect_loans)?;
+    let day_one = observe(&economy.world)?;
     assert_eq!(day_one.principal, 40);
     assert_eq!(day_one.interest_due, 4);
-    economy.run(&runtime, &state, 1, collect_loans)?;
-    assert_eq!(runtime.observe(economy.host(&state, 1))?, day_one);
-    economy.run(&runtime, &state, 2, collect_loans)?;
-    let settled = ticks(device.read(&state)?);
-    assert_eq!(settled[0], 12);
+    economy.run(1, collect_loans)?;
+    assert_eq!(observe(&economy.world)?, day_one);
+    economy.run(2, collect_loans)?;
+    let settled = economy.values()?;
+    assert_eq!(economy.cash(0)?, 12);
     assert_eq!(settled[layout.banks as usize], 108);
     assert_eq!(settled[layout.bank(BankField::Equity, 0)], 108);
     assert_eq!(
         settled[layout.loan(LoanField::Status, 0)],
         LoanStatus::Repaid as u64
     );
-    assert_eq!(runtime.observe(economy.host(&state, 2))?.principal, 0);
+    assert_eq!(observe(&economy.world)?.principal, 0);
     assert_eq!(
-        FinanceStateView::new(&config, layout, &settled, 2)?.cash + settled[0],
+        FinanceStateView::new(&config, layout, &settled, 2)?.cash + economy.cash(0)?,
         120
     );
     Ok(())
@@ -180,30 +160,29 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
         &[1, 2, 3, 4].map(Identity),
         &[1, 2, 3, 4].map(Identity),
     )?;
-    let layout = config.layout(4)?;
-    let economy = Economy::new(&device)?;
-    let runtime = FinanceRuntime::new(&device, &config, layout, &actors(4))?;
-    let state = device.tensor(&words(&[0, 0, 0, 0, capacity]));
-    let host = economy.host(&state, 0).adopting(runtime.tables(&state));
-    host.play()
+    let economy = Economy::new(&device, &config, &[0; 4])?;
+    economy
+        .world
+        .play()
         .run(request_support)
         .run(pay_support)
         .run(debit_treasury);
-    host.core().check()?;
-    assert_eq!(runtime.grants(&device)?, 3);
-    let result = ticks(device.read(&state)?);
+    economy.world.check()?;
+    assert_eq!(grants(&economy.world)?.len(), 3);
+    let received = economy.world.read_column(Field::Cash, 0..4)?;
     let total = needs.iter().map(|&need| u128::from(need)).sum::<u128>();
     let mut prefix = 0_u128;
     let mut paid = 0_u128;
     for (index, need) in needs.into_iter().enumerate() {
         prefix += u128::from(need);
         let due = u128::from(capacity) * prefix / total;
-        assert_eq!(u128::from(result[index]), due - paid);
-        assert!(result[index] <= need);
+        assert_eq!(u128::from(received[index]), due - paid);
+        assert!(received[index] <= need);
         paid = due;
     }
     assert_eq!(paid, u128::from(capacity));
-    assert_eq!(result[4], 0);
+    let treasury = economy.values()?[economy.layout.treasury as usize];
+    assert_eq!(treasury, 0);
     Ok(())
 }
 

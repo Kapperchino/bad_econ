@@ -9,8 +9,9 @@ use bad_econ_core::{
     system::{Config, RowId},
 };
 use bad_econ_world::{
-    host::{Books, EconomyHost},
+    host::Books,
     transport::{Consignment, consignment},
+    world::World,
 };
 
 pub struct Shipped;
@@ -19,14 +20,14 @@ impl List for Shipped {
     type Row = Consignment;
 }
 
-pub fn manifest(host: &EconomyHost<'_>, shipped: &[StreamStore]) -> Result<Option<StreamStore>> {
-    let device = host.device();
+pub fn manifest(world: &World, shipped: &[StreamStore]) -> Result<Option<StreamStore>> {
+    let device = &world.device;
     Ok(join::<Consignment>(device, shipped)?.map(|consignments| {
         sort_whole::<Consignment>(
             device,
             &consignments,
             FieldSpan::of::<consignment::buyer>(),
-            u32::BITS - host.config().actors.leading_zeros(),
+            u32::BITS - world.config().actors.leading_zeros(),
         )
     }))
 }
@@ -49,6 +50,7 @@ fn bought(deals: &TradeRows, row: u32, buyer: u32) -> u32 {
 pub fn consign_deals(
     id: RowId,
     books: Books,
+    timetables: routing::Timetables,
     terms: Config<EconomyParameters>,
     deals: Listed<Deals>,
     mut shipped: Listing<Shipped>,
@@ -62,7 +64,7 @@ pub fn consign_deals(
         books.actors.distance(deal.claim, deal.offer),
         good,
     );
-    if routing::route(&books.config, &delivery).networked() {
+    if routing::route(&books.config, &timetables, &delivery).networked() {
         shipped.list(Consignment {
             buyer: deal.claim,
             seller: deal.offer,

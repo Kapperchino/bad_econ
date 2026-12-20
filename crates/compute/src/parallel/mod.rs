@@ -5,7 +5,6 @@ pub mod columns;
 pub mod crew;
 pub mod group;
 pub mod reduction;
-pub mod roster;
 pub mod scatter;
 pub mod search;
 pub mod sort;

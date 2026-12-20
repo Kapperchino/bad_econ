@@ -71,13 +71,14 @@ impl World {
             .map(|reset| reset.column)
             .collect();
         self.wrote(&due);
-        self.tables.iter().for_each(|(&name, table)| {
+        self.tables.values().for_each(|table| {
             let spans = self
                 .policies
                 .resets
                 .iter()
                 .filter(|reset| {
-                    reset.column.table == name && self.moment.day.is_multiple_of(reset.days)
+                    reset.column.table == table.schema.name
+                        && self.moment.day.is_multiple_of(reset.days)
                 })
                 .map(|reset| table.layout.span(reset.column))
                 .collect::<Arc<[_]>>();

@@ -53,9 +53,30 @@ pub struct Unit<'a> {
     pub spec: &'a SystemSpec,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Spare {
+    pub tables: Vec<&'static str>,
+    pub configs: Vec<ConfigId>,
+}
+
+impl Spare {
+    pub fn joined(parts: impl IntoIterator<Item = Self>) -> Self {
+        parts.into_iter().fold(Self::default(), |mut all, part| {
+            all.tables.extend(part.tables);
+            all.configs.extend(part.configs);
+            all
+        })
+    }
+}
+
 pub trait SystemParam: CubeType {
     const TABLES: &'static [&'static str] = &[];
+    const LOOSE: &'static [&'static str] = Self::TABLES;
     const VIEW: View = View::Typed;
+
+    fn spare() -> Spare {
+        Spare::default()
+    }
 
     fn resources() -> Vec<ResourceTouch> {
         Vec::new()
@@ -90,6 +111,22 @@ pub trait SystemParam: CubeType {
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType;
+}
+
+pub const fn joined<const ALL: usize>(parts: &[&[&'static str]]) -> [&'static str; ALL] {
+    let mut all = [""; ALL];
+    let mut filled = 0;
+    let mut part = 0;
+    while part < parts.len() {
+        let mut at = 0;
+        while at < parts[part].len() {
+            all[filled] = parts[part][at];
+            filled += 1;
+            at += 1;
+        }
+        part += 1;
+    }
+    all
 }
 
 #[derive(CubeType, Clone, Copy)]

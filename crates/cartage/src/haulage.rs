@@ -3,7 +3,7 @@ use crate::road::{
     kilogram_rate, load_day_value, waiting_field, worth,
 };
 use anyhow::Result;
-use bad_econ_compute::{gpu::random::mix, system::Res};
+use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::{
     list::{List, Listed, Listing},
     operator::{
@@ -18,11 +18,12 @@ use bad_econ_core::{
 };
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     policy::COMMUTE_LEGS,
     service::{Service, going_price},
     tables::{Actor, Carter, CarterRow, Carters},
     towns::HomeTowns,
+    world::World,
     *,
 };
 
@@ -71,25 +72,25 @@ struct HaulTerms {
     firms: u32,
 }
 
-pub fn haul(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
-    match host.rows::<Carter>() {
+pub fn haul(world: &World, seed: u32) -> Result<()> {
+    match world.rows::<Carter>() {
         0 => Ok(()),
-        _ => dispatch_carters(host, seed),
+        _ => dispatch_carters(world, seed),
     }
 }
 
-fn dispatch_carters(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
-    let device = host.device();
-    let config = host.config();
-    let day = host.play().tune(HaulTerms {
+fn dispatch_carters(world: &World, seed: u32) -> Result<()> {
+    let device = &world.device;
+    let config = world.config();
+    let day = world.play().tune(HaulTerms {
         seed,
         firms: config.carting_firms(),
     });
     day.run(list_loads).run(list_carts);
     let loads = day.list::<Loads>();
-    let crews = assign(host, &loads, &day.list::<Crews>())?;
+    let crews = assign(world, &loads, &day.list::<Crews>())?;
     crews.keep_unmet(device, &loads);
-    let neighbours = assign(host, &loads, &day.list::<Neighbours>())?;
+    let neighbours = assign(world, &loads, &day.list::<Neighbours>())?;
     let booked = crews.trades.iter().chain(&neighbours.trades);
     day.hand_over::<Trades>(TradeBook::listed(device, booked, loads.capacity))
         .run(load_carts)
@@ -97,8 +98,8 @@ fn dispatch_carters(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
     Ok(())
 }
 
-fn assign(host: &EconomyHost<'_>, loads: &StreamStore, carts: &StreamStore) -> Result<Cleared> {
-    let config = host.config();
+fn assign(world: &World, loads: &StreamStore, carts: &StreamStore) -> Result<Cleared> {
+    let config = world.config();
     Ladder {
         levels: &config.towns.nationwide(),
         want_bits: u32::BITS,
@@ -111,7 +112,7 @@ fn assign(host: &EconomyHost<'_>, loads: &StreamStore, carts: &StreamStore) -> R
             reach: u32::MAX,
         },
     }
-    .run(host.device(), loads, &[carts])
+    .run(&world.device, loads, &[carts])
 }
 
 #[cube]
@@ -124,8 +125,9 @@ fn list_loads(
     client: RowId,
     books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
-    towns: Res<HomeTowns>,
+    tables: MarketTables,
+    rings: RingGoods,
+    towns: HomeTowns,
     terms: HaulTerms,
     clock: Clock,
     mut loads: Listing<Loads>,
@@ -133,11 +135,11 @@ fn list_loads(
 ) {
     let client = client.row;
     let economy = EconomyView::of(&books);
-    let consignment = Consignment::waiting(tables.get(), &economy, &mut control.words, client);
+    let consignment = Consignment::waiting(&tables, &rings, &economy, &mut control.words, client);
     if consignment.minutes > 0 {
         loads.list(Want {
             owner: client,
-            home: towns.get().of(&books.actors, client),
+            home: towns.of(&books.actors, client),
             node: 0u32,
             rank: consignment.rank(turn(client, terms.seed, clock.day())),
             access: 1u32,
@@ -164,6 +166,7 @@ struct Consignment {
 impl Consignment {
     fn waiting(
         tables: &MarketTables,
+        rings: &RingGoods,
         economy: &EconomyView<'_>,
         control: &mut [u32],
         client: u32,
@@ -178,7 +181,7 @@ impl Consignment {
         let mut effort = zero();
         let mut value = zero();
         if !equal(waiting, zero()) {
-            let candidates = tables.ring_goods(client);
+            let candidates = rings.of(client);
             for days in 1..config.ring {
                 let mut goods = candidates;
                 while goods != 0 {
@@ -245,7 +248,7 @@ fn carter_price(ledger: &Ledger<'_>, driver: u32, crewed: bool) -> u32 {
 fn list_carts(
     carter: CarterRow,
     books: Books,
-    towns: Res<HomeTowns>,
+    towns: HomeTowns,
     terms: HaulTerms,
     clock: Clock,
     mut crews: Listing<Crews>,
@@ -263,7 +266,7 @@ fn list_carts(
         let cart = Supply {
             owner: row,
             kind: 0u32,
-            home: towns.get().of(&books.actors, driver),
+            home: towns.of(&books.actors, driver),
             node: 0u32,
             rank: turn(driver, terms.seed, clock.day()),
             price: carter_price(&ledger, driver, crewed),
@@ -284,7 +287,7 @@ fn load_carts(
     client: RowId,
     mut books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
+    rings: RingGoods,
     carters: Carters,
     terms: HaulTerms,
     clock: Clock,
@@ -296,7 +299,7 @@ fn load_carts(
     let trades = trades.trades();
     let haul = Haul {
         client,
-        goods: tables.get().ring_goods(client),
+        goods: rings.of(client),
         firms: terms.firms,
         day: clock.day(),
         first: trades.first(client),

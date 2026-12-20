@@ -41,6 +41,7 @@ impl<R: Record> SystemParam for Part<R> {
             source: Some(Self::source()),
             sharing: Sharing::Read,
             bindings: 1,
+            columns: &[],
         }]
     }
 

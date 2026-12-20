@@ -2,25 +2,27 @@ use super::{
     self as registry, RegistryPlan, entries::EntryGrowth, records::PendingRecord,
     request::RequestWord, settlement::SettlementBatch,
 };
-use crate::Simulation;
+use crate::{
+    Simulation,
+    runtime::{day::admit_memory, undo::Undo},
+};
 use anyhow::{Context, Result};
-use bad_econ_core::stream::StreamStore;
-use bad_econ_demography::DemographyRuntime;
+use bad_econ_core::{stream::StreamStore, world::TableStore};
+use bad_econ_demography::Populace;
 use bad_econ_domain::{
-    ActorRows, NextIdentity,
+    ActorRows, NextIdentity, Phase,
     demography::{LivingState, Person, PopulationObservation},
 };
 use bad_econ_economy::accounting::audit::RingValidation;
 use bad_econ_enterprise::HouseholdIndex;
-use bad_econ_world::host::EconomyHost;
-use burn_wgpu::CubeTensor;
+use bad_econ_world::world::World;
 use std::cell::Cell;
 
 const REBUILD_VALUE_BYTES: u64 = 24;
 const REBUILD_PERSON_BYTES: u64 = 144;
 
 pub(super) fn ring_validation<'a>(
-    entries: Option<&'a CubeTensor>,
+    entries: Option<&'a TableStore>,
     settlement: Option<&'a SettlementBatch>,
 ) -> RingValidation<'a> {
     match (entries, settlement) {
@@ -42,13 +44,13 @@ pub(super) fn newborn_count(records: &[PendingRecord]) -> usize {
 }
 
 pub(super) fn apply_requests(
-    host: EconomyHost<'_>,
+    world: &World,
     settlement: Option<&SettlementBatch>,
-    petitions: &StreamStore,
+    petitions: StreamStore,
 ) {
     match settlement {
-        Some(batch) => batch.apply(host, petitions.clone()),
-        None => registry::apply(&host, petitions.clone()),
+        Some(batch) => batch.apply(world, petitions),
+        None => registry::apply(world, petitions),
     }
 }
 
@@ -66,20 +68,14 @@ pub(super) fn identity_after_births(
 
 pub(super) fn observe_grown_population(
     simulation: &Simulation,
-    grown: &DemographyRuntime,
+    grown: &Populace,
 ) -> Result<PopulationObservation> {
-    grown.remap_workers_from(
-        simulation.world.hosted()?,
-        &simulation.subsystems.demography,
-    );
-    grown.observation(simulation.world.hosted()?)
+    grown.remap_workers_from(&simulation.world, &simulation.populace());
+    grown.observe(&simulation.world)
 }
 
-pub(super) fn grow_births(
-    simulation: &Simulation,
-    births: &[PendingRecord],
-) -> Result<DemographyRuntime> {
-    simulation.subsystems.demography.grow_births(
+pub(super) fn grow_births(simulation: &Simulation, births: &[PendingRecord]) -> Result<Populace> {
+    simulation.populace().grow_births(
         &simulation.world.device,
         births,
         simulation.world.metadata.next_identity,
@@ -112,31 +108,26 @@ impl<'a> EnterpriseCommit<'a> {
     }
 
     pub(crate) fn commit_enterprises(&mut self) -> Result<()> {
-        let petitions = bad_econ_enterprise::propose(
-            &self.simulation.hosted()?,
-            &self.simulation.world.economy.spatial,
-            self.simulation.subsystems.enterprise.management.companies(),
-        );
+        let petitions = bad_econ_enterprise::propose(&self.simulation.world);
         self.simulation.world.device.flush()?;
         let foresight = Foresight::of(&self.simulation.world.metadata.actors);
         let records = PendingRecord::read(&self.simulation.world.device, &petitions)?;
-        self.simulation.petitions = petitions;
         let requests = records
             .iter()
             .filter(|record| record.request.is_some())
             .count();
         let newborns = newborn_count(&records);
         match (requests, newborns) {
-            (0, 0) => Ok(()),
+            (0, 0) => admit_memory(&self.simulation.world, Phase::Audit),
             (0, _) => self.commit_births(&records, newborns),
-            _ => self.commit_requests(&records, requests, newborns, foresight),
+            _ => self.commit_requests(&records, petitions, newborns, foresight),
         }
     }
 
     fn commit_requests(
         &mut self,
         records: &[PendingRecord],
-        requests: usize,
+        petitions: StreamStore,
         newborns: usize,
         foresight: Foresight,
     ) -> Result<()> {
@@ -151,13 +142,14 @@ impl<'a> EnterpriseCommit<'a> {
                 .unwrap_or_else(|| metadata.actors.clone_for_growth(additions))
         };
         match RegistryPlan::over(scenario, metadata, migrations, records, || rows(0))? {
-            Some(plan) => self
-                .simulation
-                .transitions()
-                .commit_registry(plan.knowing(neighbors), records),
+            Some(plan) => self.simulation.transitions().commit_registry(
+                plan.knowing(neighbors),
+                records,
+                petitions,
+            ),
             None => match EntryGrowth::over(scenario, metadata, migrations, records, rows)? {
                 Some(growth) => self.simulation.entries().commit_entries(growth, records),
-                None => self.rebuild_enterprises(records, requests, newborns),
+                None => self.rebuild_enterprises(records, newborns),
             },
         }
     }
@@ -170,19 +162,25 @@ impl<'a> EnterpriseCommit<'a> {
             .world
             .device
             .admit("person registry capacity while observing growth", 0)?;
-        self.simulation.subsystems.demography = grown;
-        self.simulation.world.metadata.next_identity = next_identity;
-        self.simulation.snapshot.population = population;
+        let simulation = &mut *self.simulation;
+        let grown = grown.settle(&mut simulation.world);
+        let demography = std::mem::replace(&mut simulation.demography, grown);
+        let metadata = &mut simulation.world.metadata;
+        let next_identity = std::mem::replace(&mut metadata.next_identity, next_identity);
+        simulation.snapshot.population = population;
+        simulation.revise(|revision| {
+            revision.demography = Some(demography);
+            revision.next_identity = Some(next_identity);
+        });
         Ok(())
     }
 
-    fn rebuild_enterprises(
-        &mut self,
-        records: &[PendingRecord],
-        requests: usize,
-        newborns: usize,
-    ) -> Result<()> {
+    fn rebuild_enterprises(&mut self, records: &[PendingRecord], newborns: usize) -> Result<()> {
         let mut state = self.simulation.download()?;
+        let requests = records
+            .iter()
+            .filter(|record| record.request.is_some())
+            .count();
         let estimated = (state.actors.len() + requests) as u64
             * self.simulation.world.scenario.fields() as u64
             * REBUILD_VALUE_BYTES
@@ -224,16 +222,16 @@ impl<'a> EnterpriseCommit<'a> {
         state.ground = self
             .simulation
             .world
-            .economy
-            .config
+            .config()
             .towns
             .ground_after_moves(self.simulation.world.clock.day, &state.actors);
-        let timings = self.simulation.timings.clone();
-        let readback = self.simulation.readback_bytes();
-        self.simulation
-            .replace(self.simulation.world.scenario.clone(), state)?;
-        self.simulation.timings = timings;
-        self.simulation.world.device.readbacks.carry(readback);
+        let held = &*self.simulation;
+        let device = held.world.device.clone();
+        let mut rebuilt = Simulation::from_state(held.world.scenario.clone(), state, device)?;
+        rebuilt.timings.clone_from(&held.timings);
+        rebuilt.world.device.readbacks.carry(held.readback_bytes());
+        let before = std::mem::replace(self.simulation, rebuilt);
+        self.simulation.undo = Some(Undo::Rebuilt(Box::new(before)));
         Ok(())
     }
 }

@@ -4,7 +4,10 @@ pub mod opening;
 use crate::*;
 use bad_econ_domain::{Economy, codes::word_codes};
 use bad_econ_world::columns::{INPUT_SLOTS, input_good_field, input_ticks_field};
-use bad_econ_world::firms;
+use bad_econ_world::{
+    firms,
+    tables::{Portfolios, Regions},
+};
 
 const CONSTRUCTION_KIND: u32 = Good::Construction as u32;
 
@@ -41,7 +44,9 @@ impl ActorDay {
 
     fn plan_production(
         &self,
-        tables: &mut MarketTables,
+        tables: &MarketTables,
+        portfolios: &Portfolios,
+        networks: &routing::Networks,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
     ) {
@@ -59,7 +64,7 @@ impl ActorDay {
         }
         if kind.produces(Good::Railway) {
             employment::post_wage(&mut economy.ledger, control, id);
-            routing::offer_crew_jobs(economy, control, id);
+            routing::offer_crew_jobs(economy, networks, control, id);
         }
         if kind.is_trading_firm() {
             if milling::historical(&*economy, id) {
@@ -69,7 +74,7 @@ impl ActorDay {
             }
             let planned = if pricing::merchant(&economy.ledger, id) {
                 market::earmarks::earmark(tables, economy, control, id, day);
-                market::distribution::plan_shifts(tables, economy, control, id, day)
+                market::distribution::plan_shifts(portfolios, economy, control, id, day)
             } else {
                 self.producer_shifts(control, economy)
             };
@@ -167,6 +172,7 @@ impl ActorDay {
     fn finish_work(
         &self,
         tables: &MarketTables,
+        regions: &Regions,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
     ) {
@@ -224,7 +230,7 @@ impl ActorDay {
             && comptime!(config.home_production == HomeProduction::Available)
             && economy.ledger.number(Field::LivingMembers, id) > 0
         {
-            enterprises::expand(tables, economy, control, id);
+            enterprises::expand(tables, regions, economy, control, id);
             let has_kitchen = food::HomeKitchen::available(&economy.ledger, id);
             let mut farm = home_production::HouseholdFarm::new(&mut economy.ledger, id, day);
             farm.open_grain_quote();
@@ -584,7 +590,7 @@ impl ActorDay {
                         &mut economy.ledger,
                         excess,
                         &orders,
-                        tables.price_table[table_index as usize],
+                        tables.multiplier(table_index),
                     );
                 }
             }

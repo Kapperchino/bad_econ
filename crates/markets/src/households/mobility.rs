@@ -2,10 +2,10 @@ use crate::*;
 use bad_econ_core::{
     list::{List, Listed, Listing},
     record, system,
-    system::{Clock, Res, RowId},
+    system::{Clock, RowId},
 };
 use bad_econ_domain::{Economy, MOVING_FARE, codes::word_codes, enterprise::FoodAccess};
-use bad_econ_world::{host::Books, spatial::SpatialMembers, tables::LaterActor};
+use bad_econ_world::{host::Books, tables::LaterActor};
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -39,13 +39,12 @@ impl LocalNeeds {
     fn around(
         tables: &MarketTables,
         economy: &EconomyView<'_>,
-        sites: &SpatialView,
+        firms: &FirmsByCell,
         destination: u32,
         day: u32,
     ) -> LocalNeeds {
         let config = economy.ledger.config;
-        let length = sites.firm_count();
-        let firms = sites.firms();
+        let length = firms.total();
         let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
         let mut needs = LocalNeeds {
             bread: comptime!(PRICE_LIMIT) + 1,
@@ -54,7 +53,7 @@ impl LocalNeeds {
         };
         for sample in 0..samples {
             let offset = sample_offset(sample, length, samples);
-            let seller = firms.get((offset + day + destination) % length);
+            let seller = firms.listed((offset + day + destination) % length).row();
             let output = economy.actors.kind(seller).bits();
             let dealer = pricing::merchant(&economy.ledger, seller);
             #[unroll]
@@ -98,8 +97,8 @@ impl LocalNeeds {
 pub fn price_needs(
     id: RowId,
     books: Books,
-    tables: Res<MarketTables>,
-    spatial: Res<SpatialMembers>,
+    tables: MarketTables,
+    firms: FirmsByCell,
     clock: Clock,
     mut needs: Listing<SiteNeeds>,
 ) {
@@ -109,9 +108,9 @@ pub fn price_needs(
         && !economy.actors.kind(site).is_household()
     {
         needs.list(LocalNeeds::around(
-            tables.get(),
+            &tables,
             &economy,
-            &spatial.get().view(&books.config),
+            &firms,
             site,
             clock.day(),
         ));
@@ -172,14 +171,13 @@ impl Mover {
 #[cube]
 fn work_target(
     economy: &mut EconomyView<'_>,
-    sites: &SpatialView,
+    firms: &FirmsByCell,
     needs: &Listed<SiteNeeds>,
     household: u32,
     day: u32,
 ) -> u32 {
     let config = economy.ledger.config;
-    let length = sites.firm_count();
-    let firms = sites.firms();
+    let length = firms.total();
     let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
     let employer = economy.ledger.number(Field::Employer, household);
     let rural = economy.ledger.number(Field::LandPlots, household) > 0;
@@ -254,7 +252,7 @@ fn work_target(
         let firm = select(
             employer > 0,
             assigned_row(employer),
-            firms.get((offset + day + household) % length),
+            firms.listed((offset + day + household) % length).row(),
         );
         let good = economy.actors.kind(firm).bits();
         let shifts = match comptime!(config.household_members) {
@@ -314,7 +312,7 @@ fn work_target(
 pub fn plan_move(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    sites: &SpatialView,
+    firms: &FirmsByCell,
     needs: &Listed<SiteNeeds>,
     household: u32,
     day: u32,
@@ -331,7 +329,7 @@ pub fn plan_move(
     let alive = economy.ledger.number(Field::LivingMembers, household) > 0;
     let mut target = 0u32;
     if comptime!(config.economy == Economy::Industrial) && settled && alive {
-        target = work_target(economy, sites, needs, household, day);
+        target = work_target(economy, firms, needs, household, day);
     }
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
     if target == 0 && needs_food && idle && landless && settled && alive {

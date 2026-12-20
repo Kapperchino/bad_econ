@@ -17,7 +17,10 @@ use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
 };
-use bad_econ_core::table::{Link, Ref, Unique};
+use bad_econ_core::{
+    lookup::Lookup,
+    table::{Link, Ref, Unique},
+};
 use bad_econ_domain::{
     Economy, Field, Good, HousingState,
     codes::word_codes,
@@ -349,7 +352,7 @@ pub(super) struct HouseholdDay<'a> {
     ledger: Ledger<'a>,
     residents: Residents,
     residence: ResidenceRow,
-    policy: PolicyTables,
+    policy: &'a PolicyTables,
     day: u32,
     household: u32,
     members: MemberSpan,
@@ -361,7 +364,7 @@ impl<'a> HouseholdDay<'a> {
         books: &'a Books,
         residents: Residents,
         residences: Residences,
-        policy: &PolicyTables,
+        policy: &'a PolicyTables,
         day: u32,
         household: u32,
     ) -> Self {
@@ -371,7 +374,7 @@ impl<'a> HouseholdDay<'a> {
             residence: residences.claim(Unique::<Residence>::assume(Ref::<Residence>::new(
                 household,
             ))),
-            policy: policy.clone(),
+            policy,
             day,
             household,
             members: MemberSpan::of(&residences, household),
@@ -563,7 +566,12 @@ impl<'a> HouseholdDay<'a> {
         ledger.set_number(Field::FoodNeed, self.household, target);
     }
 
-    pub fn age_people(&mut self, control: &mut [u32], actors: &ActorTable, samples: &Samples) {
+    pub fn age_people(
+        &mut self,
+        control: &mut [u32],
+        actors: &ActorTable,
+        samples: &Lookup<Fates>,
+    ) {
         let config = self.ledger.config;
         let mut living = self
             .profile(LaborRecords::Kept, PopulationModel::Individuals)
@@ -677,7 +685,7 @@ impl<'a> HouseholdDay<'a> {
                     self.policy.parameters.famine,
                     self.policy.vulnerability(group),
                 );
-                let draw = samples.draw(index, DEATH_DRAW);
+                let draw = fine_fate(samples, index, DEATH_DRAW);
                 let cold = cold_risk(
                     cold_exposure,
                     self.policy.parameters.cold,
@@ -729,7 +737,7 @@ impl<'a> HouseholdDay<'a> {
                     && person.sex() == 0
                     && cooldown == 0
                     && cause == LIVING;
-                let birth_draw = samples.draw(index, BIRTH_DRAW);
+                let birth_draw = fine_fate(samples, index, BIRTH_DRAW);
                 let fertility = select(
                     comptime!(config.economy == Economy::Industrial)
                         && max(exposure, cold_exposure) > 0,
@@ -738,7 +746,7 @@ impl<'a> HouseholdDay<'a> {
                 );
                 if fertile && lt(birth_draw, fertility) && self.residence.birth() == 0 {
                     self.residence
-                        .set_birth(1 + u32::cast_from(samples.person(index, TWIN_DRAW) >= 0.5));
+                        .set_birth(1 + u32::cast_from(fate(samples, index, TWIN_DRAW) >= 0.5));
                     person.set_birth_cooldown(self.policy.parameters.spacing);
                 }
             }
@@ -755,66 +763,68 @@ impl<'a> HouseholdDay<'a> {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::gpu::batch::{self, RecordInput};
-    use bad_econ_compute::{
-        system,
-        system::{Config, Members},
-    };
+    use bad_econ_core::{system, table, testing::run_cases};
 
-    fn wide(words: &[u32]) -> u64 {
-        u64::from(words[0]) | (u64::from(words[1]) << 32)
+    #[table]
+    pub struct Peril {
+        annual: u32,
+        minutes: u32,
+        condition: u32,
+        safety: u32,
+        fatigue: u32,
+        method: u32,
+        high: u32,
+        low: u32,
+        risk: Ticks,
+        draw: Ticks,
+        daily: Ticks,
     }
 
-    #[system(threads)]
-    fn risk_probe(probe: Config<RecordInput>, members: Members) {
-        let mut probe = probe.value;
-        if members.item < probe.count {
-            let case = probe.record(members.item);
-            let risk = OccupationalExposure {
-                minutes: case.number(1usize),
-                condition: case.number(2usize),
-                safety: case.number(3usize),
-                fatigue: case.number(4usize),
-                method: case.number(5usize),
-            }
-            .risk(case.number(0usize), 144_000);
-            let draw = probability_draw(
-                (case.number(6usize) >> 8) as f32 / 16777216.0,
-                (case.number(7usize) >> 8) as f32 / 16777216.0,
-            );
-            let daily = rate(case.number(0usize));
-            let mut result = probe.result(members.item);
-            result.set_number(0usize, risk.extract(0usize));
-            result.set_number(1usize, risk.extract(1usize));
-            result.set_number(2usize, draw.extract(0usize));
-            result.set_number(3usize, draw.extract(1usize));
-            result.set_number(4usize, daily.extract(0usize));
-            result.set_number(5usize, daily.extract(1usize));
+    #[system(over = Peril)]
+    fn assess_peril(mut peril: PerilRow) {
+        let annual = peril.annual();
+        let risk = OccupationalExposure {
+            minutes: peril.minutes(),
+            condition: peril.condition(),
+            safety: peril.safety(),
+            fatigue: peril.fatigue(),
+            method: peril.method(),
         }
+        .risk(annual, 144_000);
+        let draw = probability_draw(
+            (peril.high() >> 8) as f32 / 16777216.0,
+            (peril.low() >> 8) as f32 / 16777216.0,
+        );
+        peril.set_risk(risk);
+        peril.set_draw(draw);
+        peril.set_daily(rate(annual));
     }
 
-    #[system(threads)]
-    fn famine_probe(probe: Config<RecordInput>, members: Members) {
-        let mut probe = probe.value;
-        if members.item < probe.count {
-            let case = probe.record(members.item);
-            let exposure = famine_exposure(case.number(0usize), case.number(1usize), 500);
-            let risk = famine_risk(exposure, 20_000, case.number(2usize));
-            let mut result = probe.result(members.item);
-            result.set_number(0usize, exposure);
-            result.set_number(1usize, risk.extract(0usize));
-            result.set_number(2usize, risk.extract(1usize));
-            result.set_number(
-                3usize,
-                MortalityRisks {
-                    background: ticks(10, 0),
-                    occupational: ticks(20, 0),
-                    famine: ticks(30, 0),
-                    cold: zero(),
-                }
-                .cause(ticks(case.number(3usize), 0)),
-            );
+    #[table]
+    pub struct Hunger {
+        prior: u32,
+        deficit: u32,
+        vulnerability: u32,
+        draw: u32,
+        exposure: u32,
+        risk: Ticks,
+        cause: u32,
+    }
+
+    #[system(over = Hunger)]
+    fn suffer_hunger(mut hunger: HungerRow) {
+        let exposure = famine_exposure(hunger.prior(), hunger.deficit(), 500);
+        let risk = famine_risk(exposure, 20_000, hunger.vulnerability());
+        let cause = MortalityRisks {
+            background: ticks(10, 0),
+            occupational: ticks(20, 0),
+            famine: ticks(30, 0),
+            cold: zero(),
         }
+        .cause(ticks(hunger.draw(), 0));
+        hunger.set_exposure(exposure);
+        hunger.set_risk(risk);
+        hunger.set_cause(cause);
     }
 
     #[test]
@@ -830,10 +840,20 @@ mod tests {
             [365_000, 1000, 1000, 60],
             [10, 0, 1000, u32::MAX],
         ];
-        let rows = batch::records::<_, [u32; 4], [u32; 4]>(&device, famine_probe, &cases)?;
-        let risk = |index: usize| wide(&rows[index][1..]);
+        let hungers = run_cases::<Hunger, _>(
+            &device,
+            cases,
+            |hungers, row, [prior, deficit, vulnerability, draw]| {
+                hungers.set_prior(row, prior);
+                hungers.set_deficit(row, deficit);
+                hungers.set_vulnerability(row, vulnerability);
+                hungers.set_draw(row, draw);
+            },
+            suffer_hunger,
+        )?;
+        let risk = |row: usize| hungers.risk(row);
         assert_eq!(
-            rows.iter().map(|row| row[0]).collect::<Vec<_>>(),
+            std::array::from_fn(|row| hungers.exposure(row)),
             [0, 29_500, 30_250, 31_000, 61_000, 31_000, 365_000, 0]
         );
         assert_eq!(risk(0), 0);
@@ -843,7 +863,7 @@ mod tests {
         assert!(risk(3) < risk(4));
         assert_eq!(risk(5), risk(3) * 2);
         assert_eq!(
-            rows.iter().map(|row| row[3]).collect::<Vec<_>>(),
+            std::array::from_fn(|row| hungers.cause(row)),
             [1, 1, 2, 2, 3, 3, 0, 0]
         );
         Ok(())
@@ -869,27 +889,51 @@ mod tests {
             [1_000_000, 480, 1000, 0, 0, 0, 7, 8],
             [u32::MAX, 480, 1000, 0, 0, 0, 9, 10],
         ];
-        let rows = batch::records::<_, [u32; 6], [u32; 8]>(&device, risk_probe, &cases)?;
-        let risks = rows.iter().map(|row| wide(row)).collect::<Vec<_>>();
-        assert_eq!(risks[0], 0);
-        assert_eq!(risks[1], 100 * 1_000_000 / 144_000);
-        assert!(risks[1] > 0);
-        assert!(risks[3] > risks[2]);
-        assert!(risks[4] > risks[2]);
-        assert!(risks[5] < risks[2]);
-        assert!(risks[6] > risks[2]);
-        assert!(risks[7] > risks[2]);
-        assert!(risks[8] > risks[2]);
-        for (case, row) in cases.iter().zip(&rows) {
-            let random = (u64::from(case[6] >> 8) << 24) | u64::from(case[7] >> 8);
+        let perils = run_cases::<Peril, _>(
+            &device,
+            cases,
+            |perils,
+             row,
+             [
+                annual,
+                minutes,
+                condition,
+                safety,
+                fatigue,
+                method,
+                high,
+                low,
+            ]| {
+                perils.set_annual(row, annual);
+                perils.set_minutes(row, minutes);
+                perils.set_condition(row, condition);
+                perils.set_safety(row, safety);
+                perils.set_fatigue(row, fatigue);
+                perils.set_method(row, method);
+                perils.set_high(row, high);
+                perils.set_low(row, low);
+            },
+            assess_peril,
+        )?;
+        let risk = |row: usize| perils.risk(row);
+        assert_eq!(risk(0), 0);
+        assert_eq!(risk(1), 100 * 1_000_000 / 144_000);
+        assert!(risk(1) > 0);
+        assert!(risk(3) > risk(2));
+        assert!(risk(4) > risk(2));
+        assert!(risk(5) < risk(2));
+        assert!(risk(6) > risk(2));
+        assert!(risk(7) > risk(2));
+        assert!(risk(8) > risk(2));
+        for (row, [annual, .., high, low]) in cases.into_iter().enumerate() {
+            let random = (u64::from(high >> 8) << 24) | u64::from(low >> 8);
             let expected = (u128::from(random) * u128::from(PROBABILITY_SCALE)) >> 48;
-            assert_eq!(u128::from(wide(&row[2..])), expected);
-            let expected_rate = u128::from(case[0]) * 1_000_000 / u128::from(DAYS_PER_YEAR);
+            assert_eq!(u128::from(perils.draw(row)), expected);
+            let expected_rate = u128::from(annual) * 1_000_000 / u128::from(DAYS_PER_YEAR);
             assert_eq!(
-                u128::from(wide(&row[4..])),
+                u128::from(perils.daily(row)),
                 expected_rate,
-                "annual rate {}",
-                case[0]
+                "annual rate {annual}"
             );
         }
         Ok(())

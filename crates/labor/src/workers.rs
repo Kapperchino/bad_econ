@@ -1,5 +1,5 @@
 use crate::{
-    employers::{Hangings, Verdict, Verdicts},
+    employers::{Compensation, Hangings, Verdict, Verdicts},
     rules::{Chance, LaborRules, MILLION, below},
 };
 use bad_econ_agents::{
@@ -8,7 +8,7 @@ use bad_econ_agents::{
 };
 use bad_econ_core::{
     system,
-    system::{Config, Res, RowId},
+    system::{Config, RowId},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_domain::codes::word_codes;
@@ -359,20 +359,21 @@ pub(crate) fn mourn(
     id: RowId,
     mut books: Books,
     mut control: Control,
-    verdicts: Res<Verdicts>,
+    verdicts: Sums<Verdicts>,
+    compensations: Sums<Compensation>,
     hangings: Sums<Hangings>,
 ) {
     let config = &books.config;
     let household = id.row;
     if books.actors.kind(household).is_household() {
-        let verdicts = verdicts.get();
         let mut ledger = Ledger::new(&books.words, config);
         let hand = Hand::at(&ledger, household);
         let key = hand.key(config);
-        let outraged = hand.hired && verdicts.verdict(key).is(Verdict::Hanged);
+        let outraged = hand.hired && Code::<Verdict>::load(verdicts.first(key)).is(Verdict::Hanged);
         let killed = ledger.number(Field::MarkedWorkers, household);
         if outraged {
-            let compensation = times(verdicts.compensation(key), killed).record(&mut control.words);
+            let awarded = ticks(compensations.first(key), compensations.second(key));
+            let compensation = times(awarded, killed).record(&mut control.words);
             ledger.increase(&mut control.words, Field::Cash, household, compensation);
             let grievance = ledger.number(Field::Grievance, household);
             ledger.set_number(

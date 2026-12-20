@@ -3,15 +3,16 @@ use bad_econ_core::{
     parameters,
     stream::StreamStore,
     system,
-    system::{Clock, Res, RowId},
+    system::{Clock, RowId},
     table::Ref,
 };
 use bad_econ_markets::households::mobility::{self, SiteNeeds};
 use bad_econ_world::{
-    host::{Books, EconomyHost},
-    spatial::{SpatialMembers, SpatialView},
+    host::Books,
+    spatial::FirmsByCell,
     state::*,
-    tables::{Actor, Residence, Residences},
+    tables::{Actor, Regions, Residence, Residences},
+    world::World,
 };
 pub mod acquisitions;
 mod assets;
@@ -27,7 +28,7 @@ mod shares;
 pub mod succession;
 pub mod transitions;
 
-use companies::{Companies, CompanyRoster};
+use companies::{Companies, Sites, SitesByCompany, SitesByFirm};
 pub use formation::{enter, enter_markets, form_households};
 use opportunities::{InputQuotes, quote_inputs};
 pub use placement::{MarketQuery, MerchantMarkets};
@@ -50,7 +51,6 @@ use bad_econ_world::registry::{
     records::{Petition, Petitions},
     request::{HouseholdSplit, KernelRequest, RequestKind},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 const ENTRY_CAPITAL: u32 = 10_000;
@@ -145,9 +145,12 @@ fn propose_enterprises(
     id: RowId,
     mut books: Books,
     residences: Residences,
-    tables: Res<MarketTables>,
-    spatial: Res<SpatialMembers>,
-    companies: Res<Companies>,
+    tables: MarketTables,
+    firms: FirmsByCell,
+    sites: Sites,
+    by_firm: SitesByFirm,
+    by_company: SitesByCompany,
+    regions: Regions,
     terms: FoundingTerms,
     inputs: Listed<InputQuotes>,
     needs: Listed<SiteNeeds>,
@@ -156,10 +159,11 @@ fn propose_enterprises(
 ) {
     let mut economy = EconomyView::of(&books);
     let request = petition(
-        tables.get(),
+        &tables,
         &mut economy,
-        &spatial.get().view(&books.config),
-        companies.get(),
+        &firms,
+        &Companies::new(&sites, &by_firm, &by_company),
+        &regions,
         &inputs,
         &needs,
         id.row,
@@ -189,8 +193,9 @@ fn changes_ownership(request: &KernelRequest) -> bool {
 fn petition(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    firms: &SpatialView,
-    companies: &Companies,
+    firms: &FirmsByCell,
+    companies: &Companies<'_>,
+    regions: &Regions,
     inputs: &Listed<InputQuotes>,
     needs: &Listed<SiteNeeds>,
     actor: u32,
@@ -239,7 +244,7 @@ fn petition(
         let located = source < config.actors;
         let authorized = located
             && bad_econ_agents::property::PropertySite::new(select(located, source, actor))
-                .authorized(&economy.ledger, actor);
+                .authorized(&economy.ledger, regions, actor);
         let founded = select(authorized, founding, 0u32);
         proposal = select(
             founded > 0,
@@ -384,18 +389,13 @@ fn petition(
     action.bits()
 }
 
-pub fn propose(
-    host: &EconomyHost<'_>,
-    spatial: &CubeTensor,
-    companies: &CompanyRoster,
-) -> StreamStore {
-    bad_econ_markets::market::services::refresh(host);
-    host.play()
+pub fn propose(world: &World) -> StreamStore {
+    bad_econ_markets::market::services::refresh(world);
+    world
+        .play()
         .tune(FoundingTerms {
-            entrepreneurship: host.config().entrepreneurship,
+            entrepreneurship: world.config().entrepreneurship,
         })
-        .supply::<SpatialMembers>(|| SpatialMembers::launch(spatial))
-        .supply::<Companies>(|| companies.launch())
         .run(quote_inputs)
         .run(mobility::price_needs)
         .run(propose_enterprises)

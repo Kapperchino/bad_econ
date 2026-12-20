@@ -20,17 +20,12 @@ use bad_econ_domain::{
     ScenarioConfig, State, Statute, codes::WordCode, demography::*,
 };
 use bad_econ_world::{
-    host::EconomyHost,
     registry::records::PendingRecord,
     tables::{Residence, ResidenceMirror},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-pub use runtime::DemographyRuntime;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+pub use runtime::{DemographyRuntime, Populace};
+use std::collections::HashMap;
 use systems::*;
 use tables::*;
 
@@ -120,9 +115,8 @@ impl RegisteredPerson {
         )
     }
 
-    pub fn download(device: &Device, residents: &TableStore) -> Result<Vec<Self>> {
-        let people = ResidentMirror::from(residents.download(device)?);
-        Ok((0..residents.rows)
+    pub fn read(people: &ResidentMirror) -> Vec<Self> {
+        (0..people.cells.rows)
             .map(|row| Self {
                 identity: PersonIdentity(people.identity(row)),
                 household: people.household(row),
@@ -140,7 +134,7 @@ impl RegisteredPerson {
                 cold_exposure: people.cold_exposure(row),
                 birth_cooldown: people.birth_cooldown(row),
             })
-            .collect())
+            .collect()
     }
 
     fn living(&self) -> bool {
@@ -228,22 +222,30 @@ impl DemographyParameters {
 #[derive(Clone)]
 struct Policy {
     parameters: DemographyParameters,
-    food: CubeTensor,
-    background: CubeTensor,
-    occupational: CubeTensor,
-    vulnerability: CubeTensor,
-    cold_vulnerability: CubeTensor,
+    ages: TableStore,
+    trades: TableStore,
 }
+
 impl Policy {
     fn new(device: &Device, policy: &DemographicPolicy) -> Self {
         let mortality = &policy.mortality;
         Self {
             parameters: DemographyParameters::new(policy),
-            food: device.tensor(&policy.food_requirement_per_mille),
-            background: device.tensor(&mortality.background_annual_ppm),
-            occupational: device.tensor(&mortality.occupational_annual_ppm),
-            vulnerability: device.tensor(&mortality.famine_vulnerability_per_mille),
-            cold_vulnerability: device.tensor(&mortality.cold_vulnerability_per_mille),
+            ages: TableStore::filled::<AgeRisk, AgeRiskMirror, _>(
+                device,
+                policy.food_requirement_per_mille,
+                |ages, row, food| {
+                    ages.set_food(row, food);
+                    ages.set_background(row, mortality.background_annual_ppm[row]);
+                    ages.set_famine(row, mortality.famine_vulnerability_per_mille[row]);
+                    ages.set_cold(row, mortality.cold_vulnerability_per_mille[row]);
+                },
+            ),
+            trades: TableStore::filled::<TradeRisk, TradeRiskMirror, _>(
+                device,
+                mortality.occupational_annual_ppm.iter().copied(),
+                TradeRiskMirror::set_occupational,
+            ),
         }
     }
 }
@@ -268,12 +270,6 @@ impl PopulationModel {
             Self::Cohorts => [households, 1],
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PersonSnapshot {
-    Current,
-    Dirty,
 }
 
 #[derive(Clone, Copy)]

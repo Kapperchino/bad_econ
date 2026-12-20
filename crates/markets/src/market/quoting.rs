@@ -1,17 +1,20 @@
 use super::{
     pricing,
-    search::quotes::{ShopIndex, ShopIndexLaunch},
+    search::quotes::{ShopQuote, ShopQuotes, Shops},
 };
 use crate::*;
 use bad_econ_core::{
     system,
-    system::{Clock, Group, Res},
+    system::{Clock, Group},
     table,
     table::{At, Extents, Key, KeyCount, Table},
     world::TableStore,
 };
-use bad_econ_world::host::{Books, Control, EconomyHost};
-use burn_wgpu::CubeTensor;
+use bad_econ_world::{
+    host::{Books, Control},
+    tables::BidTrays,
+    world::World,
+};
 use std::sync::Arc;
 
 pub struct InputSlot;
@@ -25,19 +28,18 @@ pub struct InputQuote {
     price: Indexed<InputSlot, u32>,
 }
 
-pub fn requote_inputs(host: EconomyHost<'_>, spatial: &CubeTensor) {
-    let config = host.config();
+pub fn requote_inputs(world: &World) {
+    let config = world.config();
     let quotes = TableStore::new(
-        host.device(),
+        &world.device,
         Arc::new(InputQuote::schema()),
         &Extents::default(),
         (config.actors - config.first_firm) as usize,
     );
-    host.adopting([quotes])
+    let unposted = TableStore::vacant::<ShopQuote>(&world.device);
+    world
+        .beside([quotes, unposted])
         .play()
-        .supply::<ShopIndex>(|| ShopIndexLaunch {
-            words: spatial.buffer_arg(),
-        })
         .run(quote_inputs)
         .run(apply_input_quotes);
 }
@@ -48,16 +50,20 @@ fn quote_inputs(
     slot: At<InputSlot>,
     books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
-    index: Res<ShopIndex>,
+    tables: MarketTables,
+    firms: FirmsByCell,
+    quotes: ShopQuotes,
+    trays: BidTrays,
+    timetables: routing::Timetables,
     clock: Clock,
     group: Group,
 ) {
     let buyer = books.later(quote.id().row());
     let speaks = group.leader();
-    let price = pricing::ReplacementMarket::new(&index.get().words, clock.day(), group)
+    let shops = Shops::new(&firms, &quotes, &trays);
+    let price = pricing::ReplacementMarket::new(&shops, &timetables, clock.day(), group)
         .replacement(
-            tables.get(),
+            &tables,
             &mut control.words,
             &EconomyView::of(&books),
             buyer,

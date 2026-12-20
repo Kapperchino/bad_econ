@@ -2,9 +2,10 @@ use super::{
     nonlinear::{PROBABILITY_SCALE, hazard},
     tables::*,
 };
-use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, tiles::Words, words::*};
+use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, words::*};
 use bad_econ_core::{
     index::Partition,
+    lookup::Lookup,
     system,
     system::Res,
     table::{At, Ref, Unique},
@@ -127,7 +128,7 @@ pub fn require_mastered_methods(row: LabRow, rules: LabRules, actors: Actors) {
 }
 
 #[cube]
-fn discovery_probability(brief: &ProjectRuleView, exposure: u32, hazards: &Words) -> u32 {
+fn discovery_probability(brief: &ProjectRuleView, exposure: u32, hazards: &Hazards) -> u32 {
     let correlated =
         exposure * brief.capacity() * brief.relatedness() / (RESEARCH_SCALE * RESEARCH_SCALE);
     let mut power = u32::new(comptime!(RESEARCH_SCALE as i64));
@@ -181,12 +182,11 @@ pub fn attempt_discoveries(
     briefs: ProjectRules,
     actors: Actors,
     pursued: Partition<project_rule::lab>,
-    hazards: Res<HazardTable>,
-    samples: Res<DiscoverySamples>,
+    hazards: Hazards,
+    samples: Res<Lookup<Discoveries>>,
 ) {
     let lab = row.own();
     let rule = rules.at(Ref::<LabRule>::beside::<Lab>(row.id()));
-    let hazards = hazards.get().words();
     let mut owner = actors.claim(rule.owner());
     let mut researcher = actors.claim(rule.researcher());
     let mut known = Knowledge {
@@ -215,7 +215,7 @@ pub fn attempt_discoveries(
             researcher.set_time(minus(researcher.time(), ticks(effort, 0)));
             researcher.add_research_minutes(ticks(effort, 0));
             project.add_attempts(ticks(1, 0));
-            if samples.get().value(held.row()) < probability as f32 / PROBABILITY_SCALE as f32 {
+            if samples.get().at(held.row()) < probability as f32 / PROBABILITY_SCALE as f32 {
                 outcome.set(AttemptOutcome::Discovered);
                 project.add_discoveries(ticks(1, 0));
                 known.discovered |= brief.outcomes();

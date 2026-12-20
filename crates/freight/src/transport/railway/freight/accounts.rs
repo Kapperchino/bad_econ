@@ -36,27 +36,32 @@ pub(super) fn contested(limits: &Limits, limit: Ref<Limit>) -> bool {
 }
 
 #[system(over = Limit)]
-pub(super) fn open_limits(mut limit: LimitRow, books: Books) {
+pub(super) fn open_limits(mut limit: LimitRow, books: Books, terms: RailTerms) {
     let config = &books.config;
     let ledger = Ledger::new(&books.words, config);
     let row = limit.id().row();
     if row < config.actors {
         limit.set_available(ledger.value(Field::Cash, row));
     } else {
-        let capacity = RegionalCapacity::new(&config.transport.rail, row - config.actors);
+        let capacity = RegionalCapacity::new(&terms, row - config.actors);
         limit.set_available(capacity.value(&ledger, comptime!(RailCapacityField::Available)));
     }
 }
 
 #[system(over = Limit)]
-pub(super) fn release_limits(mut limit: LimitRow, mut books: Books) {
+pub(super) fn release_limits(mut limit: LimitRow, mut books: Books, terms: RailTerms) {
     let row = limit.id().row();
     let held = limit.available();
     let left = minus(held, limit.taken());
     if row >= books.config.actors {
         let demand = maximum(limit.wanted(), limit.preferred());
+        let capacity = RegionalCapacity::new(&terms, row - books.config.actors);
         let mut ledger = Ledger::new(&books.words, &books.config);
-        record_track(&mut ledger, row - books.config.actors, held, left, demand);
+        let carried = minus(
+            times32(capacity.level(&ledger), terms.units_per_level),
+            held,
+        );
+        record_track(&mut ledger, &capacity, left, saturated_sum(carried, demand));
     }
     limit.set_available(left);
     limit.set_wanted(zero());
@@ -65,19 +70,13 @@ pub(super) fn release_limits(mut limit: LimitRow, mut books: Books) {
 }
 
 #[cube]
-fn record_track(ledger: &mut Ledger<'_>, region: u32, held: Ticks, left: Ticks, demand: Ticks) {
-    let network = &ledger.config.transport.rail;
-    let capacity = RegionalCapacity::new(network, region);
-    let used = minus(
-        times32(capacity.level(&*ledger), network.units_per_level),
-        held,
-    );
+fn record_track(ledger: &mut Ledger<'_>, capacity: &RegionalCapacity, left: Ticks, demand: Ticks) {
     let previous = capacity.value(&*ledger, comptime!(RailCapacityField::Demand));
     capacity.set(ledger, comptime!(RailCapacityField::Available), left);
     capacity.set(
         ledger,
         comptime!(RailCapacityField::Demand),
-        maximum(previous, saturated_sum(used, demand)),
+        maximum(previous, demand),
     );
 }
 
@@ -88,7 +87,12 @@ fn saturated_sum(left: Ticks, right: Ticks) -> Ticks {
 }
 
 #[system(over = Account)]
-pub(super) fn settle_accounts(account: AccountRow, mut books: Books, mut control: Control) {
+pub(super) fn settle_accounts(
+    account: AccountRow,
+    mut books: Books,
+    mut control: Control,
+    terms: RailTerms,
+) {
     let config = &books.config;
     let control = &mut control.words;
     let mut ledger = Ledger::new(&books.words, config);
@@ -113,7 +117,7 @@ pub(super) fn settle_accounts(account: AccountRow, mut books: Books, mut control
     if !equal(sold, zero()) {
         let coal = good_word(Good::Coal);
         let fuel = ledger.good_value(GoodAccount::Inventory, coal, id);
-        let burned = minimum(fuel_burned(config, sold), fuel);
+        let burned = minimum(fuel_burned(&terms, sold), fuel);
         ledger.use_input(control, coal, id, fuel, burned);
     }
 }

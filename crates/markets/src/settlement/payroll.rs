@@ -13,9 +13,10 @@ use bad_econ_core::{
     table::Ref,
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     subsystem::Trace,
     tables::{Actor, LaterActor},
+    world::World,
 };
 
 #[record]
@@ -37,14 +38,14 @@ impl List for Paychecks {
     type Row = Paycheck;
 }
 
-pub fn pay_wages(host: &EconomyHost<'_>, start: u32, trace: Trace) -> Result<Decisions> {
-    let day = host.play().tune(Rotation { start });
+pub fn pay_wages(world: &World, start: u32, trace: Trace) -> Result<Decisions> {
+    let day = world.play().tune(Rotation { start });
     day.run(draw_paychecks)
         .line_up::<Paychecks, paycheck::employer>()
         .run(pay_in_turn)
         .run(cash_paychecks)
         .run(count_orders);
-    decisions(host, &day, trace, confirm_pay)
+    decisions(world, &day, trace, confirm_pay)
 }
 
 #[system(over = Actor)]

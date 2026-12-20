@@ -1,10 +1,11 @@
 use super::{
     assignment::Buyers,
+    demand::Sources,
     manifest::{Shipped, consign_deals, manifest},
     posting::{Deals, SupplierMemory, Trades, strike_dealers_deals},
     purses::{Budgets, BuyerRows, PurseRule, Purses, spendable},
-    search::quotes::ShopIndex,
-    stall::{Booth, Ground, Seller, Stall, whole},
+    search::quotes::{ShopQuotes, Shops},
+    stall::{Booth, Seller, Stall, whole},
 };
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
@@ -15,7 +16,8 @@ use bad_econ_core::{
     play::Play,
     stream::StreamStore,
     system,
-    system::{Config, Res, RowId},
+    system::{Config, RowId},
+    table::{Ref, Unique},
 };
 use bad_econ_domain::{
     Market,
@@ -23,11 +25,11 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     columns::by_product,
-    commerce::bids::MAILBOX_START,
-    host::{Books, Control, EconomyHost},
-    tables::{Actor, Dealer, DealerRow},
+    host::{Books, Control},
+    tables::{BidTray, BidTrayRow, BidTrays, Dealer, DealerRow},
     towns::HomeTowns,
     transport::NetworkActivity,
+    world::World,
 };
 
 const VALUE_LIMIT: u32 = u32::MAX / 2;
@@ -111,7 +113,7 @@ struct Bids {
 }
 
 impl Bids {
-    fn of(day: &Play<'_, EconomyHost<'_>>) -> Self {
+    fn of(day: &Play<'_>) -> Self {
         Self {
             orders: day.list::<Orders>(),
             urgent: day.list::<Urgent>(),
@@ -130,17 +132,17 @@ impl Collected {
     }
 }
 
-pub fn collect<'a>(
-    host: EconomyHost<'a>,
-    ground: Ground<'a>,
+pub fn collect(
+    world: &World,
     parameters: &EconomyParameters,
     sellers: SellerDirectory,
     network: NetworkActivity,
 ) -> Result<Option<StreamStore>> {
-    host.run(empty_mailboxes);
-    let buyers = BuyerRows::firms(host.config());
+    world.play().run(empty_trays);
+    let buyers = BuyerRows::firms(world.config());
     let purses = Purses::new(
-        host.device(),
+        &world.device,
+        world.config(),
         BuyerRows { count: 0, ..buyers },
         vec![0],
         Unspent::Kept,
@@ -152,10 +154,10 @@ pub fn collect<'a>(
         tier: 0,
         goods: 0,
         first_buyer: buyers.first as u32,
-        first_seller: sellers.first(host.config()),
+        first_seller: sellers.first(world.config()),
     };
     let market = BidMarket {
-        booth: Booth::open(&host, ground, &purses, stall, *parameters),
+        booth: Booth::open(world, &purses, stall, *parameters),
         network,
     };
     let collected = BidMarket::clear(std::slice::from_ref(&market))?;
@@ -171,16 +173,16 @@ pub fn collect<'a>(
 impl BidMarket<'_> {
     pub fn clear(markets: &[Self]) -> Result<Vec<Collected>> {
         markets.first().map_or(Ok(Vec::new()), |market| {
-            let host = &market.booth.host;
-            match host.rows::<Dealer>() {
+            let world = market.booth.world;
+            match world.rows::<Dealer>() {
                 0 => Ok(Vec::new()),
-                _ => Self::clear_at(host, markets),
+                _ => Self::clear_at(world, markets),
             }
         })
     }
 
-    fn clear_at(host: &EconomyHost<'_>, markets: &[Self]) -> Result<Vec<Collected>> {
-        let device = host.device();
+    fn clear_at(world: &World, markets: &[Self]) -> Result<Vec<Collected>> {
+        let device = &world.device;
         let days = markets
             .iter()
             .map(|market| market.booth.day())
@@ -196,7 +198,7 @@ impl BidMarket<'_> {
                 supplies: vec![&bids.urgent, &bids.spare],
             })
             .collect::<Vec<_>>();
-        let cleared = collection(host.config()).clear_together(device, &stands, None)?;
+        let cleared = collection(world.config()).clear_together(device, &stands, None)?;
         let claimed = cleared
             .iter()
             .zip(&bids)
@@ -222,7 +224,7 @@ impl BidMarket<'_> {
         let shipped = match self.network {
             NetworkActivity::Active => {
                 let shipped = day.run(consign_deals).list::<Shipped>();
-                manifest(&self.booth.host, &[shipped])?
+                manifest(self.booth.world, &[shipped])?
             }
             NetworkActivity::Dormant => None,
         };
@@ -264,14 +266,14 @@ fn list_surplus(
     id: RowId,
     books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
-    towns: Res<HomeTowns>,
+    tables: MarketTables,
+    towns: HomeTowns,
     stall: Stall,
     terms: Config<EconomyParameters>,
     mut urgent: Listing<Urgent>,
     mut spare: Listing<Spare>,
 ) {
-    let tables = tables.get();
+    let tables = &tables;
     let seller = stall.first_seller + id.row;
     let mut economy = EconomyView::of(&books);
     let surplus = surplus_offer(tables, &economy, &terms.value, seller);
@@ -281,7 +283,7 @@ fn list_surplus(
             let need = ask.need(&mut economy, &mut control.words, &terms.value, &surplus);
             let stock = min(whole(ask.stock), comptime!(VALUE_LIMIT) / ask.price);
             let pressing = min(whole(need), stock);
-            let home = towns.get().of(&books.actors, seller);
+            let home = towns.of(&books.actors, seller);
             let rank = dearest_first(ask.price, seller ^ terms.value.settlement_rotation);
             if pressing > 0 {
                 urgent.list(ask.offer(&books.actors, id.row, home, rank, pressing));
@@ -298,9 +300,12 @@ fn list_orders(
     dealer: DealerRow,
     books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
-    index: Res<ShopIndex>,
-    towns: Res<HomeTowns>,
+    tables: MarketTables,
+    firms: FirmsByCell,
+    quotes: ShopQuotes,
+    trays: BidTrays,
+    networks: routing::Networks,
+    towns: HomeTowns,
     budgets: Budgets,
     stall: Stall,
     terms: Config<EconomyParameters>,
@@ -314,10 +319,10 @@ fn list_orders(
             .code::<EnterpriseState>(buyer)
             .is(EnterpriseState::Operating)
     {
+        let shops = Shops::new(&firms, &quotes, &trays);
         let order = PurchaseRequest::new(
-            tables.get(),
+            &Sources::new(&tables, &shops, &networks),
             &mut economy,
-            &index.get().words,
             &mut control.words,
             &terms.value,
             buyer,
@@ -330,7 +335,7 @@ fn list_orders(
             let limit = select(
                 price > 0,
                 market::distribution::resale_ceiling(&economy, buyer, good),
-                tables.get().opening_price(good - 1),
+                tables.opening_price(good - 1),
             );
             let amount = min(
                 min(whole(order.wanted), whole(divide(power, max(limit, 1)))),
@@ -339,7 +344,7 @@ fn list_orders(
             if limit > 0 && amount > 0 {
                 orders.list(Want {
                     owner: dealer.id().row(),
-                    home: towns.get().of(&books.actors, buyer),
+                    home: towns.of(&books.actors, buyer),
                     node: 0u32,
                     rank: dearest_first(limit, buyer),
                     access: 1u32,
@@ -447,30 +452,17 @@ struct SurplusOffer {
     eligible: bool,
 }
 
-#[cube]
-pub(crate) fn collected(config: &EconomyConfig, buyer: u32) -> bool {
-    config
-        .market_table
-        .get(comptime!(MAILBOX_START as u32) + buyer)
-        > 0
-}
-
-#[system(over = Actor)]
-fn empty_mailboxes(id: RowId, mut books: Books) {
-    books
-        .config
-        .market_table
-        .set(comptime!(MAILBOX_START as u32) + id.row, 0u32);
+#[system(over = BidTray)]
+fn empty_trays(mut tray: BidTrayRow) {
+    tray.set_collected(0u32);
 }
 
 #[system(over = Listed<Deals>)]
-fn mark_collected(id: RowId, mut books: Books, deals: Listed<Deals>) {
+fn mark_collected(id: RowId, trays: BidTrays, deals: Listed<Deals>) {
     let deals = deals.trades();
     if deals.leads(id.row) {
-        let buyer = deals.trade(id.row).claim;
-        books
-            .config
-            .market_table
-            .set(comptime!(MAILBOX_START as u32) + buyer, 1u32);
+        let buyer = Ref::<BidTray>::new(deals.trade(id.row).claim);
+        let mut tray = trays.claim(Unique::<BidTray>::assume(buyer));
+        tray.set_collected(1u32);
     }
 }

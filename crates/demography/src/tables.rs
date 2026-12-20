@@ -1,21 +1,17 @@
 use super::kernels::{OccupationalExposure, probability_draw};
-use super::{DemographyParameters, LIVING, NO_WORKER, PERSON_DRAWS, Policy, PopulationModel};
-use bad_econ_compute::{
-    storage::{tiles::Words, words::*},
-    system::AsBufferArg,
-};
+use super::{DemographyParameters, LIVING, NO_WORKER, PERSON_DRAWS, PopulationModel};
+use bad_econ_compute::storage::words::*;
 use bad_econ_core::{
-    parameters::Parameters,
-    system::Resource,
-    table,
+    bundle,
+    lookup::{Lookup, Numbers},
+    parameters, table,
     table::{Ref, Unique},
 };
-use bad_econ_domain::{Field, Good, Legislation};
+use bad_econ_domain::{Field, Good};
 use bad_econ_world::{
     state::{ActorTable, Ledger},
     tables::{Actor, Residence, Residences},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[table]
@@ -88,94 +84,77 @@ pub(super) fn member(residents: &Residents, person: u32) -> ResidentRow {
     residents.claim(Unique::<Resident>::assume(Ref::<Resident>::new(person)))
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
-pub(super) struct Samples {
-    words: Words,
-}
+#[derive(Clone)]
+pub struct Fates;
 
-impl Resource for Samples {
-    const NAME: &'static str = "mortality_samples";
-}
-
-impl Samples {
-    pub fn launch(samples: &CubeTensor) -> SamplesLaunch {
-        SamplesLaunch {
-            words: samples.buffer_arg(),
-        }
-    }
+impl Numbers for Fates {
+    type Number = f32;
 }
 
 #[cube]
-impl Samples {
-    pub fn value(&self, index: u32) -> f32 {
-        f32::reinterpret(self.words.get(index))
-    }
-
-    pub fn person(&self, person: u32, #[comptime] draw: usize) -> f32 {
-        self.value(person * comptime!(PERSON_DRAWS as u32) + comptime!(draw as u32))
-    }
-
-    pub fn draw(&self, person: u32, #[comptime] draw: usize) -> Ticks {
-        probability_draw(
-            self.person(person, draw),
-            self.person(person, comptime!(draw + 1)),
-        )
-    }
+pub(super) fn fate(samples: &Lookup<Fates>, person: u32, #[comptime] draw: usize) -> f32 {
+    samples.at(person * comptime!(PERSON_DRAWS as u32) + comptime!(draw as u32))
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
-pub(super) struct PolicyTables {
-    pub parameters: DemographyParameters,
-    food: Words,
-    background: Words,
-    occupational: Words,
-    vulnerability: Words,
-    cold_vulnerability: Words,
+#[cube]
+pub(super) fn fine_fate(samples: &Lookup<Fates>, person: u32, #[comptime] draw: usize) -> Ticks {
+    probability_draw(
+        fate(samples, person, draw),
+        fate(samples, person, comptime!(draw + 1)),
+    )
+}
+
+#[table]
+pub struct AgeRisk {
+    food: u32,
+    background: u32,
+    famine: u32,
+    cold: u32,
+}
+
+#[table]
+pub struct TradeRisk {
+    occupational: u32,
+}
+
+#[parameters]
+pub struct Population {
     #[cube(comptime)]
     pub model: PopulationModel,
 }
 
-impl Resource for PolicyTables {
-    const NAME: &'static str = "demographic_policy";
-    const BINDINGS: usize = 5;
-}
-
-impl PolicyTables {
-    pub fn launch(
-        policy: &Policy,
-        legislation: &Legislation,
-        model: PopulationModel,
-    ) -> PolicyTablesLaunch {
-        PolicyTablesLaunch {
-            parameters: policy.parameters.enacting(legislation).launch(),
-            food: policy.food.buffer_arg(),
-            background: policy.background.buffer_arg(),
-            occupational: policy.occupational.buffer_arg(),
-            vulnerability: policy.vulnerability.buffer_arg(),
-            cold_vulnerability: policy.cold_vulnerability.buffer_arg(),
-            model,
-        }
-    }
+#[bundle]
+pub(super) struct PolicyTables {
+    pub parameters: DemographyParameters,
+    pub population: Population,
+    ages: AgeRisks,
+    trades: TradeRisks,
 }
 
 #[cube]
 impl PolicyTables {
+    fn age(&self, band: u32) -> AgeRiskView {
+        self.ages.at(Ref::<AgeRisk>::new(band))
+    }
+
+    fn occupational(&self, trade: u32) -> u32 {
+        self.trades.at(Ref::<TradeRisk>::new(trade)).occupational()
+    }
+
     pub fn food(&self, band: u32) -> u32 {
-        self.food.get(band)
+        self.age(band).food()
     }
 
     pub fn background(&self, band: u32) -> u32 {
-        self.background.get(band)
+        self.age(band).background()
     }
 
     pub fn vulnerability(&self, band: u32) -> u32 {
-        self.vulnerability.get(band)
+        self.age(band).famine()
     }
 
     pub fn cold_vulnerability(&self, band: u32) -> u32 {
-        self.cold_vulnerability.get(band)
+        self.age(band).cold()
     }
 
     pub fn workplace_risk(
@@ -194,14 +173,14 @@ impl PolicyTables {
             method: ledger.number(Field::ActiveMethod, firm),
         }
         .risk(
-            self.occupational.get(actors.kind(firm).bits() - 1),
+            self.occupational(actors.kind(firm).bits() - 1),
             self.parameters.reference_minutes,
         )
     }
 
     fn unprotected_risk(&self, #[comptime] good: Good, minutes: u32, fatigue: u32) -> Ticks {
         OccupationalExposure::unprotected(minutes, fatigue).risk(
-            self.occupational.get(comptime!(good.index() as u32)),
+            self.occupational(comptime!(good.index() as u32)),
             self.parameters.reference_minutes,
         )
     }

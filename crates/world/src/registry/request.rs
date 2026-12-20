@@ -274,11 +274,7 @@ impl KernelRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_compute::gpu::batch::{self, RecordInput};
-    use bad_econ_compute::{
-        system,
-        system::{Config, Members},
-    };
+    use bad_econ_core::{system, table, testing::run_cases};
 
     #[test]
     fn request_words_round_trip_kind_payload_and_targets() {
@@ -354,59 +350,69 @@ mod tests {
         );
     }
 
-    #[system(threads)]
-    fn request_probe(probe: Config<RecordInput>, members: Members) {
-        let mut probe = probe.value;
-        if members.item < probe.count {
-            let row = probe.record(members.item).number(0usize);
-            let mut words = probe.result(members.item);
-            words.set_number(
-                0usize,
-                KernelRequest::targeting(RequestKind::Invest, row).bits(),
-            );
-            words.set_number(1usize, KernelRequest::new(RequestKind::Expand, row).bits());
-            words.set_number(2usize, KernelRequest::bare(RequestKind::Close).bits());
-            words.set_number(
-                3usize,
-                KernelRequest::household(HouseholdSplit::SeparateOwner).bits(),
-            );
-            let decoded =
-                KernelRequest::load(KernelRequest::targeting(RequestKind::Move, row).bits());
-            words.set_number(4usize, decoded.kind());
-            words.set_number(5usize, decoded.payload());
-            words.set_number(6usize, decoded.target());
-            words.set_number(
-                7usize,
-                u32::cast_from(decoded.is(RequestKind::Move))
-                    + 2 * u32::cast_from(decoded.is(RequestKind::Arrive)),
-            );
-        }
+    #[table]
+    pub struct Encoding {
+        row: u32,
+        invest: u32,
+        expand: u32,
+        close: u32,
+        separate: u32,
+        kind: u32,
+        payload: u32,
+        target: u32,
+        moves: bool,
+        arrives: bool,
+    }
+
+    #[system(over = Encoding)]
+    fn encode_requests(mut encoding: EncodingRow) {
+        let row = encoding.row();
+        encoding.set_invest(KernelRequest::targeting(RequestKind::Invest, row).bits());
+        encoding.set_expand(KernelRequest::new(RequestKind::Expand, row).bits());
+        encoding.set_close(KernelRequest::bare(RequestKind::Close).bits());
+        encoding.set_separate(KernelRequest::household(HouseholdSplit::SeparateOwner).bits());
+        let decoded = KernelRequest::load(KernelRequest::targeting(RequestKind::Move, row).bits());
+        encoding.set_kind(decoded.kind());
+        encoding.set_payload(decoded.payload());
+        encoding.set_target(decoded.target());
+        encoding.set_moves(decoded.is(RequestKind::Move));
+        encoding.set_arrives(decoded.is(RequestKind::Arrive));
     }
 
     #[test]
     fn kernel_requests_encode_the_host_request_words_on_gpu() -> anyhow::Result<()> {
         let device = bad_econ_compute::testing::device(64)?;
         let rows = [0u32, 1, 63, 0x00ff_fffe];
-        let expected = rows
-            .iter()
-            .map(|&row| {
-                let target = RequestWord::targeting(RequestKind::Move, row as usize);
-                [
-                    RequestWord::targeting(RequestKind::Invest, row as usize).bits(),
-                    RequestWord::new(RequestKind::Expand, row).bits(),
-                    RequestWord::bare(RequestKind::Close).bits(),
-                    RequestWord::household(HouseholdSplit::SeparateOwner).bits(),
-                    target.code(),
-                    target.payload(),
-                    row,
-                    1,
-                ]
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            batch::records::<_, [u32; 8], u32>(&device, request_probe, &rows)?,
-            expected
-        );
+        let encodings = run_cases::<Encoding, _>(
+            &device,
+            rows,
+            |encodings, at, row| encodings.set_row(at, row),
+            encode_requests,
+        )?;
+        for (at, row) in rows.into_iter().enumerate() {
+            let target = RequestWord::targeting(RequestKind::Move, row as usize);
+            assert_eq!(
+                encodings.invest(at),
+                RequestWord::targeting(RequestKind::Invest, row as usize).bits()
+            );
+            assert_eq!(
+                encodings.expand(at),
+                RequestWord::new(RequestKind::Expand, row).bits()
+            );
+            assert_eq!(
+                encodings.close(at),
+                RequestWord::bare(RequestKind::Close).bits()
+            );
+            assert_eq!(
+                encodings.separate(at),
+                RequestWord::household(HouseholdSplit::SeparateOwner).bits()
+            );
+            assert_eq!(encodings.kind(at), target.code());
+            assert_eq!(encodings.payload(at), target.payload());
+            assert_eq!(encodings.target(at), row);
+            assert!(encodings.moves(at));
+            assert!(!encodings.arrives(at));
+        }
         Ok(())
     }
 }

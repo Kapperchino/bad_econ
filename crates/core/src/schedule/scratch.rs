@@ -1,4 +1,4 @@
-use super::{Cadence, Context, TransientSource};
+use super::{Cadence, Driver, TransientSource};
 use crate::{
     memory::{Lifetime, Placement, place},
     system::ConfigId,
@@ -102,7 +102,7 @@ impl<C> Scratch<C> {
     }
 }
 
-impl<C: Context> Scratch<C> {
+impl<C: Driver> Scratch<C> {
     fn words(&self, slot: usize, context: &C) -> usize {
         self.planned
             .iter()
@@ -119,8 +119,8 @@ impl<C: Context> Scratch<C> {
         let held = buffers
             .remove(&slot)
             .filter(|buffer| buffer.meta.num_elements() >= words);
-        let buffer = held.unwrap_or_else(|| context.device().empty(words));
-        context.device().clear(&buffer);
+        let buffer = held.unwrap_or_else(|| context.world().device.empty(words));
+        context.world().device.clear(&buffer);
         buffers.insert(slot, buffer.clone());
         buffer
     }

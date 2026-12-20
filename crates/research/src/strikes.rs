@@ -3,7 +3,7 @@ use super::{
     tables::*,
 };
 use bad_econ_compute::storage::{codes::Code, words::zero};
-use bad_econ_core::{system, system::Res, table::Ref};
+use bad_econ_core::{lookup::Lookup, system, system::Res, table::Ref};
 use bad_econ_domain::research::RESEARCH_SCALE;
 use bad_econ_world::tables::Actors;
 use cubecl::prelude::*;
@@ -49,17 +49,17 @@ pub fn call_strikes(
     mut row: StrikeRow,
     rules: StrikeRules,
     actors: Actors,
-    hazards: Res<HazardTable>,
-    samples: Res<StrikeSamples>,
+    hazards: Hazards,
+    samples: Res<Lookup<Walkouts>>,
 ) {
     let rule = rules.at(Ref::<StrikeRule>::beside::<Strike>(row.id()));
     let positive =
         2 * rule.grievance() + rule.solidarity() + rule.trust() + rule.efficacy() + rule.peers();
     let negative = 2 * rule.cost() + rule.risk() + STRIKE_BIAS;
     let score = i32::cast_from(positive) - i32::cast_from(negative);
-    let probability = sigmoid(score, &hazards.get().words());
+    let probability = sigmoid(score, &hazards);
     let participation = Code::<StrikeParticipation>::select(
-        samples.get().value(row.id().row()) < probability as f32 / PROBABILITY_SCALE as f32,
+        samples.get().at(row.id().row()) < probability as f32 / PROBABILITY_SCALE as f32,
         Code::<StrikeParticipation>::of(StrikeParticipation::Striking),
         Code::<StrikeParticipation>::of(StrikeParticipation::Working),
     );

@@ -8,7 +8,7 @@ use crate::*;
 use bad_econ_core::{
     schedule::{Gating, Schedule, Series},
     system,
-    system::{Res, RowId},
+    system::RowId,
     tally::{Columns, Enter, Roll, Shares},
 };
 use bad_econ_domain::{Chapter, legislation::SETTING_SCALE};
@@ -176,7 +176,7 @@ fn assess_households(
     id: RowId,
     mut books: Books,
     mut control: Control,
-    tables: Res<MarketTables>,
+    tables: MarketTables,
     returns: Columns<Parish>,
     mut claims: Enter<Claims>,
     mut duties: Enter<Duty>,
@@ -195,7 +195,7 @@ fn assess_households(
         ledger.increase(control, Field::PublicRevenue, household, tax);
         let duty = ledger.value(Field::MedicalMinutes, household);
         let salary = times(duty, Census::of(returns).going_wage(config)).record(control);
-        let claim = benefits_due(&ledger, tables.get(), control, household, salary);
+        let claim = benefits_due(&ledger, &tables, control, household, salary);
         let care = care_needed(&ledger, control, household);
         ledger.set(Field::PublicClaims, household, claim);
         claims.enter(claim);
@@ -321,7 +321,7 @@ fn pay_households(
 }
 
 fn public_finance<C: Hosted>(context: &C) -> Gating {
-    let legislation = &context.world().economy.config.legislation;
+    let legislation = &context.economy().config().legislation;
     match legislation.amends(Chapter::Revenue) || legislation.amends(Chapter::Welfare) {
         true => Gating::Run,
         false => Gating::Skip,

@@ -1,7 +1,7 @@
 use anyhow::Result;
-use bad_econ_compute::storage::flags::CONTROL_WORDS;
 use bad_econ_domain::Good;
 use bad_econ_domain::Market;
+use bad_econ_economy::market::feedback::Refusal;
 use bad_econ_economy::trade::Provisioning;
 use bad_econ_economy::trade::provision::*;
 
@@ -9,7 +9,6 @@ use bad_econ_economy::trade::provision::*;
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
-    use bad_econ_compute::storage::layout::TICK_WORDS;
     use bad_econ_domain::{
         Experiment, Field, RetailAccount, Scenario, State,
         enterprise::{EnterpriseModel, EnterpriseState},
@@ -155,16 +154,8 @@ pub(crate) mod tests {
                 "{market:?}"
             );
             assert_eq!(
-                device.read_range(
-                    &actual.subsystems.economy.feedback,
-                    CONTROL_WORDS,
-                    actors * TICK_WORDS
-                )?,
-                device.read_range(
-                    &reference.subsystems.economy.feedback,
-                    CONTROL_WORDS,
-                    actors * TICK_WORDS
-                )?
+                actual.world.read::<Refusal>()?,
+                reference.world.read::<Refusal>()?
             );
             if market == Market::Input(Good::Flour) {
                 assert!(
@@ -348,7 +339,7 @@ mod seller_feedback_canary {
                 provisioning: Provisioning::Choice,
             }
             .clear(&mut full.markets())?;
-            full.world.faults().check()?;
+            full.world.check()?;
             let records = full.download()?;
             let order_field = full.world.scenario.layout().column(LayoutColumn::Retail {
                 account: RetailAccount::Orders,
@@ -425,7 +416,7 @@ mod seller_feedback_canary {
             provisioning: Provisioning::Standard,
         }
         .clear(&mut simulation.markets())?;
-        simulation.world.faults().check()?;
+        simulation.world.check()?;
         let state = simulation.download()?;
         let mut purchases = [0, 1, 2].map(|buyer| state.get(Field::Flour, buyer));
         purchases.sort();
@@ -468,12 +459,18 @@ mod dormant_rail {
                 }
                 simulation.phase(phase, Trace::Discard)?;
                 assert_eq!(
-                    simulation.world.economy.config.transport.rail.availability,
-                    RouteAvailability::Available,
+                    simulation
+                        .world
+                        .config()
+                        .transport
+                        .rail
+                        .as_ref()
+                        .map(|rail| rail.availability),
+                    Some(RouteAvailability::Available),
                 );
             }
             assert_eq!(
-                simulation.subsystems.economy.network_activity,
+                simulation.economy.network_activity,
                 NetworkActivity::Dormant
             );
         }
@@ -544,7 +541,7 @@ mod shop_knowledge {
             provisioning: Provisioning::Choice,
         }
         .clear(&mut simulation.markets())?;
-        simulation.world.faults().check()?;
+        simulation.world.check()?;
         simulation.download()
     }
 

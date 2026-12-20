@@ -1,8 +1,11 @@
-use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand, day::DayTurn};
+use crate::runtime::{
+    PhaseTiming, RuntimeState, SimulationCommand,
+    day::{DayTurn, admit_memory},
+};
 use crate::{Simulation, Trace};
 use anyhow::{Result, anyhow};
 use bad_econ_domain::*;
-use bad_econ_economy::{recovery::CopyDirection, subsystem::phase_name};
+use bad_econ_economy::subsystem::phase_name;
 use std::time::Instant;
 
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
@@ -11,16 +14,6 @@ const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 pub(crate) enum PhaseChecks {
     Immediate,
     Batched,
-}
-
-impl PhaseChecks {
-    pub fn carries_faults(self, phase: Phase) -> bool {
-        self == Self::Batched
-            && matches!(
-                phase,
-                Phase::Observation | Phase::Proposal | Phase::Commitment | Phase::AccountsDecisions
-            )
-    }
 }
 
 pub(crate) struct Lifecycle<'a> {
@@ -70,18 +63,16 @@ impl<'a> Lifecycle<'a> {
             .reclaim_memory(0)
             .and_then(|_| self.execute_phase(phase, trace, checks))
             .and_then(|evidence| {
-                self.simulation
-                    .world
-                    .device
-                    .admit(format_args!("simulation memory during {phase:?}"), 0)?;
-                Ok(evidence)
+                match phase {
+                    Phase::Audit => Ok(()),
+                    _ => admit_memory(&self.simulation.world, phase),
+                }
+                .map(|()| evidence)
             });
         match result {
             Ok(evidence) => {
                 if let Phase::Audit = phase {
-                    self.simulation
-                        .transfer()
-                        .copy_audited(CopyDirection::Save)?;
+                    self.simulation.save()?;
                     self.simulation.world.close_session();
                     self.simulation.status = RuntimeState::Running;
                 }
@@ -89,23 +80,17 @@ impl<'a> Lifecycle<'a> {
                 Ok(evidence)
             }
             Err(error) => {
-                self.simulation.world.clock.rewind();
-                self.simulation.world.reopen_books();
+                let rewound = self.simulation.rewind();
                 if let Some(snapshot) = previous {
                     self.simulation.snapshot = snapshot;
                 }
                 self.record_fault(&error);
-                Err(
-                    match self
-                        .simulation
-                        .transfer()
-                        .copy_audited(CopyDirection::Restore)
-                    {
-                        Ok(()) => error,
-                        Err(restore) => error
-                            .context(format!("restoring the audited state failed: {restore:#}")),
-                    },
-                )
+                Err(match rewound {
+                    Ok(()) => error,
+                    Err(restore) => {
+                        error.context(format!("restoring the audited state failed: {restore:#}"))
+                    }
+                })
             }
         }
     }
@@ -142,7 +127,7 @@ impl<'a> Lifecycle<'a> {
 
     fn run_day(&mut self) -> Result<()> {
         self.simulation.timings.clear();
-        let checks = match &self.simulation.subsystems.finance {
+        let checks = match self.simulation.world.scenario.config().finance {
             None => PhaseChecks::Batched,
             Some(_) => PhaseChecks::Immediate,
         };

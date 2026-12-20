@@ -65,17 +65,13 @@ pub struct Consignment {
 }
 
 pub trait TransportRuntime {
-    fn run(_world: &World, _stage: TransportStage) -> Result<()> {
-        Ok(())
-    }
+    fn run(_world: &World, _stage: TransportStage) {}
 
     fn open_trade(_world: &mut World) -> Result<NetworkActivity> {
         Ok(NetworkActivity::Dormant)
     }
 
-    fn close_trade(_world: &mut World) -> Result<()> {
-        Ok(())
-    }
+    fn close_trade(_world: &mut World) {}
 
     fn haul(_world: &World) -> Result<()> {
         Ok(())

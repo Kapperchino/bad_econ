@@ -1,12 +1,17 @@
 use crate::{
+    rekey::{KeyMoves, KeyedRows, KeyedRowsLaunch, Rekey},
     system,
     system::{StandIn, StandIns, SystemParam, Unit},
-    table::{Column, ColumnMarker, ColumnSpan, Domain, LinksTo, Ref, Unique},
+    table::{Column, ColumnMarker, Domain, LinksTo, Ref, Unique},
     world::{TableStore, World},
 };
+use anyhow::Result;
 use bad_econ_compute::{
     Device,
-    parallel::group::{Grouped, GroupedOrder, KeyGroups, key_bits},
+    parallel::{
+        group::{Grouped, GroupedOrder, KeyGroups, key_bits},
+        search::{SortedProbe, SortedProbeExpand, partition_point},
+    },
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Config, Members, Tiling, dispatch},
 };
@@ -28,38 +33,21 @@ enum RangePass {
 
 #[derive(CubeType, CubeLaunch)]
 struct RangeInput {
-    table: Words,
+    table: KeyedRows,
     order: Words,
     keys: Words,
     ranges: Words,
-    rows: u32,
-    stride: u32,
     items: u32,
     region: u32,
     domain: u32,
-    #[cube(comptime)]
-    span: ColumnSpan,
-    #[cube(comptime)]
-    coding: Domain,
     #[cube(comptime)]
     pass: RangePass,
 }
 
 #[cube]
 impl RangeInput {
-    fn stored(&self, row: u32) -> u32 {
-        let value = self
-            .table
-            .get(comptime!(self.span.start) * self.stride + row * comptime!(self.span.words));
-        match comptime!(self.coding) {
-            Domain::Links(_) => value,
-            Domain::Rows(_) | Domain::Codes(_) | Domain::Unbounded => min(value, u32::MAX - 1) + 1,
-        }
-    }
-
     fn fill_key(&mut self, row: u32) {
-        let stored = self.stored(row);
-        self.keys.set(row, select(row < self.rows, stored, 0u32));
+        self.keys.set(row, self.table.stored(row));
     }
 
     fn fill_ranges(&mut self, position: u32) {
@@ -88,11 +76,27 @@ fn build_ranges(input: Config<RangeInput>, members: Members) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrderPlace {
+    pub first: u32,
+    pub total: u32,
+}
+
+impl From<GroupedOrder> for OrderPlace {
+    fn from(sorted: GroupedOrder) -> Self {
+        Self {
+            first: sorted.start() as u32,
+            total: sorted.total() as u32,
+        }
+    }
+}
+
 pub struct IndexStore {
-    order: CubeTensor,
-    ranges: CubeTensor,
-    sorted: GroupedOrder,
-    domain: usize,
+    pub(crate) keys: CubeTensor,
+    pub(crate) order: CubeTensor,
+    pub(crate) ranges: CubeTensor,
+    pub(crate) place: OrderPlace,
+    pub(crate) domain: usize,
 }
 
 impl IndexStore {
@@ -121,17 +125,13 @@ impl IndexStore {
         let launch = |pass, region| {
             dispatch(device, build_ranges, Tiling::items(items), {
                 RangeInputLaunch {
-                    table: table.owned().buffer_arg(),
+                    table: KeyedRowsLaunch::of(table, id),
                     order: groups.buffer.buffer_arg(),
                     keys: groups.keys.buffer_arg(),
                     ranges: ranges.buffer_arg(),
-                    rows: table.rows as u32,
-                    stride: table.stride as u32,
                     items: items as u32,
                     region,
                     domain: domain as u32,
-                    span: table.layout.span(id.column),
-                    coding: id.domain,
                     pass,
                 }
             });
@@ -145,11 +145,40 @@ impl IndexStore {
             }
         }
         Self {
+            keys: groups.keys,
             order: groups.buffer,
             ranges,
-            sorted,
+            place: sorted.into(),
             domain,
         }
+    }
+
+    pub fn rekeyed(
+        &self,
+        device: &Device,
+        table: &TableStore,
+        id: IndexId,
+        moves: &KeyMoves,
+    ) -> Self {
+        Rekey {
+            held: self,
+            table,
+            id,
+            moves,
+        }
+        .run(device)
+    }
+
+    pub fn read(&self, device: &Device) -> Result<Vec<Vec<u32>>> {
+        let order = device.read(&self.order)?;
+        let ranges = device.read(&self.ranges)?;
+        let first = self.place.first as usize;
+        Ok((0..self.domain)
+            .map(|key| {
+                let [start, end] = [key, self.domain + key].map(|at| first + ranges[at] as usize);
+                order[start..end].to_vec()
+            })
+            .collect())
     }
 
     pub fn argument(&self, id: IndexId) -> BoundArgument {
@@ -158,8 +187,8 @@ impl IndexStore {
             IndexInputLaunch {
                 order: self.order.buffer_arg(),
                 ranges: self.ranges.buffer_arg(),
-                items: self.sorted.items,
-                region: self.sorted.region,
+                first: self.place.first,
+                total: self.place.total,
                 domain: self.domain as u32,
             },
         )
@@ -171,9 +200,20 @@ impl IndexStore {
 pub struct IndexInput {
     order: Words,
     ranges: Words,
-    items: u32,
-    region: u32,
+    first: u32,
+    total: u32,
     domain: u32,
+}
+
+#[cube]
+impl IndexInput {
+    fn count(&self) -> u32 {
+        self.order.get(self.total)
+    }
+
+    fn row(&self, at: u32) -> u32 {
+        self.order.get(self.first + at)
+    }
 }
 
 impl IndexInput {
@@ -183,8 +223,8 @@ impl IndexInput {
             IndexInputCompilationArg {
                 order: Words::standing(),
                 ranges: Words::standing(),
-                items: Default::default(),
-                region: Default::default(),
+                first: Default::default(),
+                total: Default::default(),
                 domain: Default::default(),
             },
         )])
@@ -212,8 +252,44 @@ impl<C: ColumnMarker> Partition<C> {
     }
 
     pub fn nth(&self, key: u32, at: u32) -> Ref<C::Table> {
-        let grouped = Grouped::new(self.input.items, self.input.region);
-        Ref::<C::Table>::new(grouped.item(&self.input.order, self.input.ranges.get(key) + at))
+        self.listed(self.first(key) + at)
+    }
+
+    pub fn first(&self, key: u32) -> u32 {
+        self.input.ranges.get(key)
+    }
+
+    pub fn past(&self, key: u32) -> u32 {
+        self.input.ranges.get(self.input.domain + key)
+    }
+
+    pub fn before(&self, key: u32, row: Ref<C::Table>) -> u32 {
+        let probe = RowBefore {
+            input: self.input.clone(),
+            row: row.row(),
+        };
+        partition_point::<RowBefore>(&probe, self.first(key), self.past(key)) - self.first(key)
+    }
+
+    pub fn listed(&self, at: u32) -> Ref<C::Table> {
+        Ref::<C::Table>::new(self.input.row(at))
+    }
+
+    pub fn total(&self) -> u32 {
+        self.input.count()
+    }
+}
+
+#[derive(CubeType)]
+struct RowBefore {
+    input: IndexInput,
+    row: u32,
+}
+
+#[cube]
+impl SortedProbe for RowBefore {
+    fn precedes(&self, index: u32) -> bool {
+        self.input.row(index) < self.row
     }
 }
 
@@ -244,12 +320,11 @@ impl<C: ColumnMarker> SortedBy<C> {
     }
 
     pub fn count(&self) -> u32 {
-        Grouped::new(self.input.items, self.input.region).count(&self.input.order)
+        self.input.count()
     }
 
     pub fn nth(&self, at: u32) -> Ref<C::Table> {
-        let grouped = Grouped::new(self.input.items, self.input.region);
-        Ref::<C::Table>::new(grouped.item(&self.input.order, at))
+        Ref::<C::Table>::new(self.input.row(at))
     }
 }
 

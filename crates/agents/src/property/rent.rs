@@ -197,17 +197,13 @@ mod tests {
     use super::*;
     use crate::configuration::Configuration;
     use anyhow::Result;
-    use bad_econ_compute::{
-        gpu::control::ControlBuffer,
-        storage::layout::{decode, encode},
-        testing::device,
-    };
-    use bad_econ_core::{system, system::RowId};
+    use bad_econ_compute::testing::device;
+    use bad_econ_core::{system, system::RowId, world::Version};
     use bad_econ_domain::{Experiment, RentPolicy, Scenario, State};
     use bad_econ_world::{
-        buffers::DeviceEconomy,
         host::{Books, Control},
         tables::Actor,
+        world::{Opening, World},
     };
 
     #[system(over = Actor)]
@@ -225,21 +221,17 @@ mod tests {
     fn collect_rent(workgroup: u32, scenario: &Scenario, initial: &State) -> Result<State> {
         let device = device(workgroup)?;
         let config = Configuration::new(&device, scenario, initial, &bad_econ_routing::Transports);
-        let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-        let metadata = ActorMetadataRows::from_actors(scenario, &initial.actors);
-        let actors = device.tensor(&metadata.words());
-        let control = ControlBuffer::new(&device);
-        DeviceEconomy {
-            device: &device,
-            state: &state,
-            actors: &actors,
-            config: &config,
-        }
-        .hosted(control.tensor(), 0)
-        .run(rent_collection);
+        let opening = Opening {
+            scenario: scenario.clone(),
+            state: initial.clone(),
+            config,
+            balances: Vec::new(),
+        };
+        let world = World::new(&device, opening)?;
+        world.play().run(rent_collection);
+        world.check()?;
         let mut actual = initial.clone();
-        actual.values = decode(&device.read(&state)?);
-        control.check(&device)?;
+        actual.values = world.ledger(Version::Live)?;
         Ok(actual)
     }
 

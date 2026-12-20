@@ -1,19 +1,16 @@
-use super::configuration::scalar_launch;
 use crate::flags::{InputMarket, MarketFlag};
-use bad_econ_compute::system::FrameArg;
+use bad_econ_core::parameters;
 use bad_econ_domain::Good;
 use cubecl::prelude::*;
 
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, FrameArg, Clone, Copy)]
-    pub struct EconomyParameters => EconomyParametersLaunch {
-        pub day: u32,
-        pub matching_round: u32,
-        pub settlement_rotation: u32,
-        #[cube(comptime)]
-        pub market: MarketFlag,
-        pub good: u32,
-    }
+#[parameters]
+pub struct EconomyParameters {
+    day: u32,
+    matching_round: u32,
+    settlement_rotation: u32,
+    #[cube(comptime)]
+    market: MarketFlag,
+    good: u32,
 }
 
 impl EconomyParameters {

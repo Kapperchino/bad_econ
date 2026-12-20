@@ -1,9 +1,11 @@
+use bad_econ_core::table::Table;
 use bad_econ_domain::{DemographicRecords, Scenario, commerce, enterprise, finance, research};
 use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::shape::LedgerShape;
 use bad_econ_economy::towns::TownIndex;
 use bad_econ_economy::transport::TransportRuntime;
 use bad_econ_routing::Modes;
+use bad_econ_world::tables::Broker;
 
 pub(crate) const STATE_COPIES: u64 = 2;
 pub(crate) const TICK_BYTES: u64 = 8;
@@ -81,9 +83,9 @@ impl<'a> MemoryEstimate<'a> {
             enterprise::CommercialNetworks::Relationships
             | enterprise::CommercialNetworks::Disabled => 0,
         };
-        Configuration::market_table_words(self.scenario.actors())
+        Configuration::market_table_words()
             + Configuration::price_table_words()
-            + brokers.max(1)
+            + Broker::schema().capacity(brokers)
     }
 
     fn market_bytes(&self) -> u64 {
@@ -122,7 +124,7 @@ mod tests {
         let simulation = industrial_simulation()?;
         assert_eq!(
             super::MemoryEstimate::of(simulation.scenario()).state_cells(),
-            simulation.world.economy.config.shape().cells()
+            simulation.world.config().shape().cells()
         );
         Ok(())
     }
@@ -130,18 +132,11 @@ mod tests {
     #[test]
     fn memory_estimate_counts_the_allocated_market_tables_on_gpu() -> Result<()> {
         let simulation = industrial_simulation()?;
-        let config = &simulation.world.economy.config;
-        assert!(config.broker_directory.len() > 0);
+        let config = simulation.world.config();
+        assert!(config.brokers.rows > 0);
         assert_eq!(
             super::MemoryEstimate::of(simulation.scenario()).market_words(),
-            [
-                &config.market_table,
-                &config.price_table,
-                &config.broker_table
-            ]
-            .map(|table| table.meta.num_elements())
-            .into_iter()
-            .sum::<usize>()
+            config.market_terms.words() + config.price_table.words() + config.brokers.words()
         );
         Ok(())
     }

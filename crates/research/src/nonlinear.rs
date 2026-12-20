@@ -1,7 +1,7 @@
-pub use bad_econ_compute::storage::{
-    tiles::Words,
-    words::{divide, times32},
-};
+use crate::tables::{Hazard, HazardMirror, Hazards};
+use bad_econ_compute::Device;
+pub use bad_econ_compute::storage::words::{divide, times32};
+use bad_econ_core::{table::Ref, world::TableStore};
 use bad_econ_domain::research::HAZARD_LIMIT;
 use cubecl::prelude::*;
 
@@ -31,20 +31,24 @@ pub const HAZARD_TABLE: [u32; 257] = [
     999999, 999999, 999999, 999999, 999999,
 ];
 
+pub fn hazards(device: &Device) -> TableStore {
+    TableStore::filled::<Hazard, HazardMirror, _>(device, HAZARD_TABLE, HazardMirror::set_chance)
+}
+
 #[cube]
-pub fn hazard(exposure: u32, table: &Words) -> u32 {
+pub fn hazard(exposure: u32, hazards: &Hazards) -> u32 {
     let position = min(exposure, HAZARD_LIMIT) * 16;
     let index = min(position / 1000, 255);
     let remainder = position - index * 1000;
-    let lower = table.get(index);
-    let upper = table.get(index + 1);
+    let lower = hazards.at(Ref::<Hazard>::new(index)).chance();
+    let upper = hazards.at(Ref::<Hazard>::new(index + 1)).chance();
     lower + (upper - lower) * remainder / 1000
 }
 
 #[cube]
-pub fn sigmoid(score: i32, table: &Words) -> u32 {
+pub fn sigmoid(score: i32, hazards: &Hazards) -> u32 {
     let magnitude = u32::cast_from(max(score, -score));
-    let exponential = PROBABILITY_SCALE - hazard(magnitude, table);
+    let exponential = PROBABILITY_SCALE - hazard(magnitude, hazards);
     let denominator = PROBABILITY_SCALE + exponential;
     let numerator = select(score >= 0, PROBABILITY_SCALE, exponential);
     divide(times32(numerator, PROBABILITY_SCALE), denominator).extract(0usize)
@@ -54,34 +58,33 @@ pub fn sigmoid(score: i32, table: &Words) -> u32 {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::system::AsBufferArg;
-    use bad_econ_compute::{
-        system,
-        system::{Config, Members, Tiling, dispatch},
-    };
+    use bad_econ_core::{play::Play, system, table, world::World};
     use bad_econ_domain::{arithmetic::hex, research::RESEARCH_TABLE_HASH};
     use sha2::{Digest, Sha256};
-    const EXPOSURES: usize = 16001;
-    const OUTPUT_WORDS: usize = 25002;
 
-    #[derive(CubeType, CubeLaunch)]
-    struct NonlinearInput {
-        table: Words,
-        output: Words,
+    const EXPOSURES: usize = 16001;
+    const SCORES: usize = 9001;
+
+    #[table]
+    pub struct Exposure {
+        chance: u32,
     }
 
-    #[system(threads)]
-    fn nonlinear_probe(probe: Config<NonlinearInput>, members: Members) {
-        let mut input = probe.value;
-        let table = input.table;
-        let mut output = input.output;
-        let id = members.item;
-        if id <= 16000 {
-            output.set(id, hazard(id, &table));
-        }
-        if id <= 9000 {
-            output.set(16001 + id, sigmoid(i32::cast_from(id) - 4500, &table));
-        }
+    #[table]
+    pub struct Score {
+        chance: u32,
+    }
+
+    #[system(over = Exposure)]
+    fn expose(mut exposure: ExposureRow, hazards: Hazards) {
+        let level = exposure.id().row();
+        exposure.set_chance(hazard(level, &hazards));
+    }
+
+    #[system(over = Score)]
+    fn weigh_score(mut score: ScoreRow, hazards: Hazards) {
+        let centered = i32::cast_from(score.id().row()) - 4500;
+        score.set_chance(sigmoid(centered, &hazards));
     }
 
     #[test]
@@ -91,29 +94,34 @@ mod tests {
             hex(&Sha256::digest(bytemuck::cast_slice(&HAZARD_TABLE))),
             RESEARCH_TABLE_HASH
         );
-        let table = device.tensor(&HAZARD_TABLE);
-        let output = device.empty(OUTPUT_WORDS);
-        dispatch(
+        let world = World::holding(
             &device,
-            nonlinear_probe,
-            Tiling::over(EXPOSURES, device.workgroup()),
-            NonlinearInputLaunch {
-                table: table.buffer_arg(),
-                output: output.buffer_arg(),
-            },
+            [
+                TableStore::cleared::<Exposure>(&device, EXPOSURES),
+                TableStore::cleared::<Score>(&device, SCORES),
+                hazards(&device),
+            ],
         );
-        let values = device.read(&output)?;
-        assert_eq!(values[0], 0);
-        assert_eq!(values[1000], 632120);
-        assert_eq!(values[16000], 999999);
-        assert_eq!(values[16001 + 4500], 500000);
-        assert!(values[..16001].windows(2).all(|pair| pair[0] <= pair[1]));
-        assert!(values[16001..].windows(2).all(|pair| pair[0] <= pair[1]));
-        for (exposure, &value) in values[..16001].iter().enumerate() {
+        Play::new(&world).run(expose).run(weigh_score);
+        let exposures = world.read::<Exposure>()?;
+        let hazards = (0..EXPOSURES)
+            .map(|row| exposures.chance(row))
+            .collect::<Vec<_>>();
+        let scores = world.read::<Score>()?;
+        let sigmoids = (0..SCORES)
+            .map(|row| scores.chance(row))
+            .collect::<Vec<_>>();
+        assert_eq!(hazards[0], 0);
+        assert_eq!(hazards[1000], 632120);
+        assert_eq!(hazards[16000], 999999);
+        assert_eq!(sigmoids[4500], 500000);
+        assert!(hazards.is_sorted());
+        assert!(sigmoids.is_sorted());
+        for (exposure, &value) in hazards.iter().enumerate() {
             let exact = 1.0 - (-(exposure as f64) / 1000.0).exp();
             assert!((value as f64 / 1_000_000.0 - exact).abs() <= 1.0 / 2048.0 + 0.000002);
         }
-        for (index, &value) in values[16001..].iter().enumerate() {
+        for (index, &value) in sigmoids.iter().enumerate() {
             let score = (index as f64 - 4500.0) / 1000.0;
             let exact = 1.0 / (1.0 + (-score).exp());
             assert!((value as f64 / 1_000_000.0 - exact).abs() <= 1.0 / 2048.0 + 0.000004);

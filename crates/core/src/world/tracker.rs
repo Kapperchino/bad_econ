@@ -27,8 +27,9 @@ type Contents = BTreeMap<&'static str, Vec<u32>>;
 impl World {
     fn contents(&self) -> Contents {
         self.tables
-            .iter()
-            .map(|(&name, table)| {
+            .values()
+            .map(|table| {
+                let name = table.schema.name;
                 let words = self
                     .device
                     .read(&table.buffer)
@@ -40,11 +41,11 @@ impl World {
 
     fn changed_columns(&self, before: &Contents, after: &Contents) -> BTreeSet<ColumnId> {
         self.tables
-            .iter()
-            .flat_map(|(name, table)| {
+            .values()
+            .flat_map(|table| {
+                let name = table.schema.name;
                 table.layout.spans().iter().filter_map(move |span| {
-                    let start = table.base + span.start as usize * table.stride;
-                    let cells = start..start + span.row_words() as usize * table.stride;
+                    let cells = table.cells(span);
                     (before[name][cells.clone()] != after[name][cells]).then_some(span.column)
                 })
             })

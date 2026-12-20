@@ -14,7 +14,7 @@ use bad_econ_core::{
     system,
     table::{ColumnMarker, TableName},
 };
-use bad_econ_world::host::{Books, Control, EconomyHost};
+use bad_econ_world::host::{Books, Control};
 
 #[record]
 pub struct Claim {
@@ -69,14 +69,20 @@ pub(super) fn file_claims(
     booking: BookingRow,
     bookings: Bookings,
     books: Books,
+    rail: Rail,
     mut control: Control,
     limits: Limits,
     mut claims: ListMany<Claims>,
 ) {
     if booking.state().is(BookingState::Ready) {
         let config = &books.config;
-        let network = &config.transport.rail;
-        let shipment = Shipment::of(&books, &mut control.words, &bookings.at(booking.id()));
+        let map = &rail.map;
+        let shipment = Shipment::of(
+            &books,
+            &rail,
+            &mut control.words,
+            &bookings.at(booking.id()),
+        );
         let queue = Queue::of(&limits, &booking);
         queue.join(
             &mut claims,
@@ -84,15 +90,15 @@ pub(super) fn file_claims(
             shipment.due(&mut control.words),
         );
         let mut walk = RouteWalk::new(&shipment.path);
-        let mut region = walk.next_region(network);
-        while region < network.region_count {
+        let mut region = walk.next_region(map);
+        while region < map.regions.count() {
             queue.join(&mut claims, track(config, region), shipment.load);
-            region = walk.next_region(network);
+            region = walk.next_region(map);
         }
     }
 }
 
-pub(super) fn serve(host: &EconomyHost<'_>, claims: &StreamStore) -> StreamStore {
+pub(super) fn serve(yard: &CoreWorld, claims: &StreamStore) -> StreamStore {
     Allocation {
         target: FieldSpan::of::<claim::limit>(),
         quantity: FieldSpan::of::<claim::amount>(),
@@ -100,8 +106,8 @@ pub(super) fn serve(host: &EconomyHost<'_>, claims: &StreamStore) -> StreamStore
         mode: FillMode::Whole,
     }
     .in_turn::<Claim>(
-        host.device(),
-        host.core().table(Limit::NAME),
+        &yard.device,
+        yard.table(Limit::NAME),
         claims,
         &[
             Precedence {
@@ -110,7 +116,7 @@ pub(super) fn serve(host: &EconomyHost<'_>, claims: &StreamStore) -> StreamStore
             },
             Precedence {
                 field: FieldSpan::of::<claim::booking>(),
-                bits: key_bits(host.rows::<Booking>()),
+                bits: key_bits(yard.rows::<Booking>()),
             },
         ],
     )

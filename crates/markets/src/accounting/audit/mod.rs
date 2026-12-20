@@ -5,52 +5,43 @@ mod rings;
 
 use crate::*;
 use bad_econ_compute::Device;
-use bad_econ_core::{system, system::RowId, table::ColumnMarker, world::TableStore};
+use bad_econ_core::{
+    system,
+    system::RowId,
+    table::{ColumnMarker, TableName},
+    world::TableStore,
+};
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     tables::Actor,
+    world::World,
 };
 use burn_wgpu::CubeTensor;
-pub use rings::RingValidation;
+use histograms::{HistogramBin, histogram_bin};
+use metrics::{Metric, metric};
+pub use rings::{RingValidation, Suspect};
 
-pub struct AuditInput<'a> {
-    pub host: EconomyHost<'a>,
-    pub ring_mask: Option<&'a CubeTensor>,
-    pub rings: RingValidation<'a>,
+pub fn tables(device: &Device) -> [TableStore; 2] {
+    [metrics::metric_table(device), histograms::bin_table(device)]
 }
 
-#[derive(Clone)]
-pub struct AuditTables {
-    metrics: TableStore,
-    bins: TableStore,
+pub fn summary(world: &World) -> CubeTensor {
+    world.table(Metric::NAME).column(metric::total::ID)
 }
 
-impl AuditTables {
-    pub fn new(device: &Device) -> Self {
-        Self {
-            metrics: metrics::metric_table(device),
-            bins: histograms::bin_table(device),
-        }
-    }
+pub fn histograms(world: &World) -> CubeTensor {
+    world
+        .table(HistogramBin::NAME)
+        .column(histogram_bin::count::ID)
+}
 
-    pub fn summary(&self) -> CubeTensor {
-        self.metrics.column(metrics::metric::total::ID)
-    }
-
-    pub fn histograms(&self) -> CubeTensor {
-        self.bins.column(histograms::histogram_bin::count::ID)
-    }
-
-    pub fn summarize(&self, input: AuditInput<'_>) {
-        input.host.device().clear(self.bins.owned());
-        let host = input
-            .rings
-            .check(input.host, input.ring_mask)
-            .adopting([self.metrics.clone(), self.bins.clone()]);
-        host.play()
-            .run(ledgers::audit_ledgers)
-            .run(metrics::measure_parts)
-            .run(metrics::total_metrics)
-            .run(histograms::count_households);
-    }
+pub fn summarize(world: &World, rings: &RingValidation<'_>) {
+    world.device.clear(world.table(HistogramBin::NAME).owned());
+    rings.check(world);
+    world
+        .play()
+        .run(ledgers::audit_ledgers)
+        .run(metrics::measure_parts)
+        .run(metrics::total_metrics)
+        .run(histograms::count_households);
 }

@@ -20,7 +20,10 @@ impl Transport for Transports {
         state: &State,
     ) -> TransportNetworks {
         TransportNetworks {
-            rail: railway::updated(&networks.rail, device, scenario, state),
+            rail: networks
+                .rail
+                .as_ref()
+                .map(|network| railway::updated(network, device, scenario, state)),
         }
     }
 }

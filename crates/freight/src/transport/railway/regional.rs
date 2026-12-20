@@ -9,11 +9,11 @@ pub struct RegionalCapacity {
 
 #[cube]
 impl RegionalCapacity {
-    pub(super) fn new(network: &RailNetwork, region: u32) -> Self {
+    pub(super) fn new(terms: &RailTerms, region: u32) -> Self {
         RegionalCapacity {
-            first_field: network.region_base + region / network.initial_actors,
-            field_stride: network.region_blocks,
-            row: region % network.initial_actors,
+            first_field: terms.first_block + region / terms.block_rows,
+            field_stride: terms.blocks,
+            row: region % terms.block_rows,
         }
     }
 

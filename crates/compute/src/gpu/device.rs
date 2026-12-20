@@ -14,6 +14,7 @@ use burn::tensor::{DType, Shape};
 use burn_wgpu::{CubeTensor, WgpuSetup, wgpu};
 use cubecl::{client::Client, server::Handle};
 use std::{
+    ops::Range,
     pin::Pin,
     sync::{Arc, OnceLock},
 };
@@ -333,17 +334,6 @@ impl Device {
     pub fn blank(&self) -> CubeTensor {
         self.blank.get_or_init(|| self.empty(1)).clone()
     }
-    pub fn resize_scratch(&self, previous: &CubeTensor, words: usize) -> CubeTensor {
-        let bytes = (words * WORD_BYTES) as u64;
-        let mut handle = if previous.handle.size() >= bytes {
-            previous.handle.clone()
-        } else {
-            let capacity = words + words / 32;
-            self.empty(capacity).handle
-        };
-        handle.offset_end = Some(handle.size() - bytes);
-        self.contiguous([words], handle, DType::U32)
-    }
     pub fn state_buffer(&self, words: usize) -> CubeTensor {
         match words * WORD_BYTES {
             bytes if (STATE_BUFFER_BYTES..256 * 1024 * 1024).contains(&bytes) => {
@@ -418,41 +408,32 @@ impl Device {
             })
             .collect())
     }
+    pub fn read_pieces(&self, pieces: &[WordRange<'_>]) -> Result<Vec<Vec<u32>>> {
+        match pieces.iter().map(|piece| piece.words).sum::<usize>() {
+            0..=MAX_READBACK_WORDS => self.read_batch(pieces.iter().copied()),
+            _ => pieces
+                .iter()
+                .map(|piece| self.read_range(piece.tensor, piece.start, piece.words))
+                .collect(),
+        }
+    }
+
     pub fn read_range(&self, tensor: &CubeTensor, start: usize, length: usize) -> Result<Vec<u32>> {
-        let mut words = Vec::new();
-        self.read_elements(tensor, start, length, &mut words, u32::from_le_bytes)?;
-        Ok(words)
-    }
-
-    pub fn read_ticks_into(&self, tensor: &CubeTensor, ticks: &mut Vec<u64>) -> Result<()> {
-        self.read_elements(tensor, 0, word_count(tensor) / 2, ticks, u64::from_le_bytes)
-    }
-
-    fn read_elements<T, const BYTES: usize>(
-        &self,
-        tensor: &CubeTensor,
-        start: usize,
-        length: usize,
-        output: &mut Vec<T>,
-        decode: fn([u8; BYTES]) -> T,
-    ) -> Result<()> {
         let handle = &tensor.handle;
         let size = handle.size_in_used();
-        let available = word_count(tensor).min(size as usize / WORD_BYTES) / (BYTES / WORD_BYTES);
+        let available = word_count(tensor).min(size as usize / WORD_BYTES);
         let end = start
             .checked_add(length)
             .context("readback range overflow")?;
-        (end <= available).then_some(()).with_context(|| {
-            format!("readback range {start}..{end} exceeds {available} elements")
-        })?;
-        let maximum = MAX_READBACK_WORDS / (BYTES / WORD_BYTES);
-        let direct = DIRECT_READBACK_WORDS / (BYTES / WORD_BYTES);
+        (end <= available)
+            .then_some(())
+            .with_context(|| format!("readback range {start}..{end} exceeds {available} words"))?;
         let chunk = match (self.capabilities.backend, length) {
-            (Backend::Metal, _) => length.clamp(1, maximum),
-            (_, length) if length <= direct => length.max(1),
-            _ => (1usize << length.ilog2()).min(maximum),
+            (Backend::Metal, _) => length.clamp(1, MAX_READBACK_WORDS),
+            (_, length) if length <= DIRECT_READBACK_WORDS => length.max(1),
+            _ => (1usize << length.ilog2()).min(MAX_READBACK_WORDS),
         };
-        output.reserve(length);
+        let mut words = Vec::with_capacity(length);
         for offset in (0..length).step_by(chunk) {
             let (base, span) = match self.capabilities.backend {
                 Backend::Metal => (offset, chunk.min(length - offset)),
@@ -460,18 +441,18 @@ impl Device {
             };
             let handle = handle
                 .clone()
-                .offset_start(((start + base) * BYTES) as u64)
-                .offset_end(size - ((start + base + span) * BYTES) as u64);
+                .offset_start(((start + base) * WORD_BYTES) as u64)
+                .offset_end(size - ((start + base + span) * WORD_BYTES) as u64);
             let bytes = self.client.read_one(handle)?;
             self.readbacks.record(bytes.len());
-            output.extend(
+            words.extend(
                 bytes
-                    .chunks_exact(BYTES)
+                    .chunks_exact(WORD_BYTES)
                     .skip(offset - base)
-                    .map(|bytes| decode(bytes.try_into().expect("one readback element"))),
+                    .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("one word"))),
             );
         }
-        Ok(())
+        Ok(words)
     }
 
     pub fn read_counted(
@@ -559,8 +540,8 @@ impl Device {
         self.memory_usage().reserved_bytes.saturating_add(bytes) <= self.memory_budget.bytes()
     }
 
-    pub fn clear_except_fault(&self, tensor: &CubeTensor) {
-        fill_words(self, tensor, ClearScope::ExceptFault, 0);
+    pub fn clear_outside(&self, tensor: &CubeTensor, spared: Range<usize>) {
+        fill_words(self, tensor, ClearScope::Outside(spared), 0);
     }
 
     pub fn clear(&self, tensor: &CubeTensor) {
@@ -575,6 +556,12 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        storage::tiles::Words,
+        system,
+        system::{AsBufferArg, Config, Members, Tiling, dispatch},
+    };
+    use cubecl::prelude::*;
 
     #[test]
     fn readback_checks_word_ranges_before_slicing_gpu_buffers() -> Result<()> {
@@ -634,6 +621,58 @@ mod tests {
         let snapshot = crate::gpu::snapshot::SnapshotCopy::new(&device, words);
         snapshot.save(&device, &source, &target);
         assert_eq!(device.read(&target)?, values);
+        Ok(())
+    }
+
+    #[derive(CubeType, CubeLaunch)]
+    struct ProbeInput {
+        buffer: Words,
+        positions: Words,
+        count: u32,
+        seed: u32,
+    }
+
+    #[system(threads)]
+    fn buffer_probes(input: Config<ProbeInput>, members: Members) {
+        let mut input = input.value;
+        if members.item < input.count {
+            let position = input.positions.get(members.item);
+            input.buffer.set(position, position ^ input.seed);
+        }
+    }
+
+    #[test]
+    #[ignore = "allocates the reported 3.46 GB buffer; requires sufficient GPU memory"]
+    fn gpu_buffer_larger_than_two_gib_preserves_distant_writes() -> Result<()> {
+        let device = crate::testing::device(64)?;
+        let words = 3_458_240_000 / size_of::<u32>();
+        let boundary = (1usize << 31) / size_of::<u32>();
+        let positions =
+            [0, boundary - 1, boundary, boundary + 1, words - 1].map(|position| position as u32);
+        eprintln!("{}: {} bytes", device.name, words * size_of::<u32>());
+        assert!(device.memory_budget.bytes() >= (words * size_of::<u32>()) as u64);
+        let buffer = device.empty(words);
+        let probes = device.tensor(&positions);
+        for seed in [0x923a5ce1, 0x6dc5a31e] {
+            dispatch(
+                &device,
+                buffer_probes,
+                Tiling::items(positions.len()),
+                ProbeInputLaunch {
+                    buffer: buffer.buffer_arg(),
+                    positions: probes.buffer_arg(),
+                    count: positions.len() as u32,
+                    seed,
+                },
+            );
+            for position in positions {
+                assert_eq!(
+                    device.read_range(&buffer, position as usize, 1)?,
+                    vec![position ^ seed],
+                    "word {position}"
+                );
+            }
+        }
         Ok(())
     }
 }

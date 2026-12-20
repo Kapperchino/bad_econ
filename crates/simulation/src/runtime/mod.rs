@@ -1,9 +1,12 @@
 pub(super) mod checkpoint;
 pub(super) mod day;
+#[cfg(test)]
+mod fault_tests;
 pub(super) mod lifecycle;
 pub(super) mod memory;
 #[cfg(test)]
 mod tests;
+pub(super) mod undo;
 
 use bad_econ_domain::{Checkpoint, Legislation, Phase, Scenario};
 use serde::{Deserialize, Serialize};

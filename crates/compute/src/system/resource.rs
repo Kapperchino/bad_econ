@@ -1,4 +1,4 @@
-use super::{ConfigId, StandIn, StandIns, SystemParam, Unit, config::CONFIG_LABEL};
+use super::{ColumnId, ConfigId, StandIn, StandIns, SystemParam, Unit, config::CONFIG_LABEL};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::fmt;
@@ -17,6 +17,7 @@ impl fmt::Display for ResourceId {
 pub trait Resource: LaunchArg {
     const NAME: &'static str;
     const BINDINGS: usize = 1;
+    const COLUMNS: &'static [ColumnId] = &[];
 
     fn standing() -> Option<Self::CompilationArg> {
         None
@@ -71,6 +72,7 @@ pub struct ResourceTouch {
     pub source: Option<ConfigId>,
     pub sharing: Sharing,
     pub bindings: usize,
+    pub columns: &'static [ColumnId],
 }
 
 impl ResourceTouch {
@@ -80,15 +82,24 @@ impl ResourceTouch {
             source: Some(ConfigId::of::<T>()),
             sharing,
             bindings: T::BINDINGS,
+            columns: T::COLUMNS,
         }
     }
 
-    pub fn hosted(name: &'static str, sharing: Sharing) -> Self {
+    pub fn standing(name: &'static str, sharing: Sharing) -> Self {
         Self {
             id: ResourceId { name },
             source: None,
             sharing,
-            bindings: 1,
+            bindings: 0,
+            columns: &[],
+        }
+    }
+
+    pub fn written(&self) -> &'static [ColumnId] {
+        match self.sharing {
+            Sharing::Read => &[],
+            Sharing::Write | Sharing::Commute => self.columns,
         }
     }
 }

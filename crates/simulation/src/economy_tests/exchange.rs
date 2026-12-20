@@ -1,8 +1,13 @@
 use crate::Simulation;
-use bad_econ_compute::{
-    system,
-    system::{Config, Group, RowId, Tiling, dispatch},
+use bad_econ_core::{
+    parameters, system,
+    system::{Clock, Config, Group},
+    table,
+    table::Ref,
+    testing::run_cases,
+    world::TableStore,
 };
+use bad_econ_core::{table::TableName, world::Version};
 use bad_econ_domain::{
     CommercialAccount, Experiment, FirmSeed, HouseholdSeed, Identity, Market, PerGood, Population,
     Position, Row, Scenario, Technique,
@@ -16,7 +21,11 @@ use bad_econ_economy::{
     market::exchange::{Trade, desks::BrokerLabor, open_desks, relationships::Connection},
     prelude::*,
 };
-use bad_econ_world::tables::{actor, firm};
+use bad_econ_world::{
+    commerce::portfolios,
+    host::Books,
+    tables::{Actor, BrokerMirror, Contacts, Nation, Portfolio, PortfolioMirror, Portfolios},
+};
 
 pub(crate) mod tests {
     use super::*;
@@ -81,15 +90,32 @@ pub(crate) mod tests {
         Scenario::new(settings)
     }
 
-    #[derive(CubeType, CubeLaunch)]
-    struct SettlePortfolioInput {
-        config: EconomyConfig,
-        tables: MarketTables,
-        parameters: EconomyParameters,
-        buyer: u32,
-        trades: Words,
-        #[cube(comptime)]
-        reading: Reading,
+    fn accounts(simulation: &Simulation) -> &TableStore {
+        simulation.world.table(Portfolio::NAME)
+    }
+
+    fn read(simulation: &Simulation) -> anyhow::Result<PortfolioMirror> {
+        accounts(simulation)
+            .download(&simulation.world.device)
+            .map(PortfolioMirror::from)
+    }
+
+    fn revise(
+        simulation: &Simulation,
+        change: impl FnOnce(&mut PortfolioMirror),
+    ) -> anyhow::Result<()> {
+        let mut mirror = read(simulation)?;
+        change(&mut mirror);
+        simulation
+            .world
+            .device
+            .write(&accounts(simulation).buffer, &mirror.cells.words);
+        simulation.world.wrote_store::<Portfolio>();
+        Ok(())
+    }
+
+    fn history(simulation: &Simulation) -> anyhow::Result<Vec<u32>> {
+        portfolios::history(&simulation.world, Version::Live)
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -98,35 +124,81 @@ pub(crate) mod tests {
         Together,
     }
 
-    #[system(threads, lanes = Search)]
-    fn settle_portfolio(input: Config<SettlePortfolioInput>, id: RowId, group: Group) {
-        if id.row == 0 {
-            match comptime!(input.value.reading) {
-                Reading::Alone => {
-                    if group.leader() {
-                        settle_trades(input.value, &Group::alone());
-                    }
+    #[table]
+    pub struct Purchase {
+        good: u32,
+        peer: u32,
+        value: Ticks,
+    }
+
+    #[parameters]
+    struct Remembering {
+        buyer: u32,
+        #[cube(comptime)]
+        reading: Reading,
+    }
+
+    #[system(over = Nation, lanes = Search)]
+    fn remember_purchases(
+        books: Books,
+        tables: MarketTables,
+        contacts: Contacts,
+        terms: Config<EconomyParameters>,
+        remembering: Remembering,
+        purchases: Purchases,
+        group: Group,
+    ) {
+        match comptime!(remembering.reading) {
+            Reading::Alone => {
+                if group.leader() {
+                    remember_each(
+                        &books,
+                        &tables,
+                        &contacts,
+                        terms.value,
+                        remembering.buyer,
+                        &purchases,
+                        &Group::alone(),
+                    );
                 }
-                Reading::Together => settle_trades(input.value, &group),
             }
+            Reading::Together => remember_each(
+                &books,
+                &tables,
+                &contacts,
+                terms.value,
+                remembering.buyer,
+                &purchases,
+                &group,
+            ),
         }
     }
 
     #[cube]
-    fn settle_trades(input: SettlePortfolioInput, group: &Group) {
-        let mut input = input;
-        for row in 0..input.trades.len() / 3 {
-            input.parameters.good = input.trades.get(row * 3);
+    fn remember_each(
+        books: &Books,
+        tables: &MarketTables,
+        contacts: &Contacts,
+        terms: EconomyParameters,
+        buyer: u32,
+        purchases: &Purchases,
+        group: &Group,
+    ) {
+        let mut terms = terms;
+        for row in 0..purchases.count() {
+            let purchase = purchases.at(Ref::<Purchase>::new(row));
+            terms.good = purchase.good();
             Trade {
-                buyer: input.buyer,
-                peer: input.trades.get(row * 3 + 1),
+                buyer,
+                peer: purchase.peer(),
                 quantity: ticks(1, 0),
-                value: ticks(input.trades.get(row * 3 + 2), 0),
+                value: purchase.value(),
             }
             .remember(
-                &input.config,
-                &mut input.tables,
-                &input.parameters,
+                &books.config,
+                tables,
+                contacts,
+                &terms,
                 comptime!(Connection::Supplier),
                 group,
             );
@@ -166,35 +238,38 @@ pub(crate) mod tests {
                 .copy_from_slice(&words);
         }
         let device = bad_econ_compute::testing::device(64)?;
-        let trades = device.tensor(&[
-            tools, peers[3], 1, tools, peers[4], 50, bread, peers[4], 3, bread, peers[4], 4,
-        ]);
+        let purchases = TableStore::filled::<Purchase, PurchaseMirror, _>(
+            &device,
+            [
+                (tools, peers[3], 1),
+                (tools, peers[4], 50),
+                (bread, peers[4], 3),
+                (bread, peers[4], 4),
+            ],
+            |purchases, row, (good, peer, value)| {
+                purchases.set_good(row, good);
+                purchases.set_peer(row, peer);
+                purchases.set_value(row, value);
+            },
+        );
+        let terms = EconomyParameters {
+            day: 90,
+            ..EconomyParameters::new(Market::Input(Good::Tools).into())
+        };
         for reading in [Reading::Alone, Reading::Together] {
             let simulation =
                 Simulation::from_state(scenario.clone(), opening.clone(), device.clone())?;
-            dispatch(
-                &device,
-                settle_portfolio,
-                Tiling::items(1),
-                SettlePortfolioInputLaunch {
-                    config: simulation.world.economy.config.launch(),
-                    tables: simulation.world.economy.config.commercial_tables(),
-                    parameters: EconomyParameters {
-                        day: 90,
-                        ..EconomyParameters::new(Market::Input(Good::Tools).into())
-                    }
-                    .launch(),
+            let host = simulation.world.beside([purchases.clone()]);
+            host.play()
+                .supply::<EconomyParameters>(move || terms.launch())
+                .tune(Remembering {
                     buyer: buyer as u32,
-                    trades: trades.buffer_arg(),
                     reading,
-                },
-            );
+                })
+                .run(remember_purchases);
+            let history = history(&simulation)?;
             assert_eq!(
-                device.read_range(
-                    &simulation.world.economy.config.portfolios,
-                    start,
-                    expected.len()
-                )?,
+                history[start..start + expected.len()],
                 expected,
                 "{reading:?}"
             );
@@ -263,34 +338,32 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation =
             Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
-        open_desks(simulation.world.hosted()?);
-        let live = simulation.world.economy.config.portfolios.clone();
-        let quotes = simulation.world.economy.config.price_table.clone();
+        open_desks(&simulation.world);
+        let live = accounts(&simulation).buffer.clone();
+        let quotes = simulation.world.config().price_table.buffer.clone();
         let Row(broker) = scenario.row_of(Identity(9)).unwrap();
         let mut actor = state.actors.at(broker);
         actor.position = Position { x: 100, y: 100 };
         state.actors.set(broker, actor);
         simulation
             .world
-            .economy
-            .config
-            .relocate_brokers(&device, &state);
-        assert!(same_buffer(
-            &live,
-            &simulation.world.economy.config.portfolios
-        ));
+            .configure(|config| config.relocate_brokers(&device, &state));
+        assert!(same_buffer(&live, &accounts(&simulation).buffer));
         assert!(same_buffer(
             &quotes,
-            &simulation.world.economy.config.price_table
+            &simulation.world.config().price_table.buffer
         ));
-        let history = device.read(&simulation.world.economy.config.portfolios)?;
+        let history = history(&simulation)?;
         let rates = [8, 9, 10].map(|id| {
             history[(scenario.row_of(Identity(id)).unwrap().0 - first) * PORTFOLIO_WORDS]
         });
         assert_eq!(rates, [22, 22, 57]);
-        let config = &simulation.world.economy.config;
+        let config = simulation.world.config();
+        let brokers = BrokerMirror::from(config.brokers.download(&device)?);
         assert_eq!(
-            device.read(&config.broker_table)?,
+            (0..config.brokers.rows)
+                .map(|slot| brokers.firm(slot))
+                .collect::<Vec<_>>(),
             config.broker_directory.actors.as_ref()
         );
         assert_eq!(
@@ -303,13 +376,12 @@ pub(crate) mod tests {
     #[test]
     fn steady_broker_costs_converge_and_idle_days_preserve_the_rate_on_gpu() -> anyhow::Result<()> {
         use bad_econ_compute::gpu::tensor::word_slice;
-        use bad_econ_domain::commerce::{REFERRAL_EXPENSE, TURNOVER};
         let mut config = tools_market()?.config().clone();
         config.distributors[0].handling_minutes = 3;
         config.distributors[0].units_per_shift = 2;
         let scenario = Scenario::new(config)?;
         let Row(broker) = scenario.row_of(Identity(8)).unwrap();
-        let row = (broker - scenario.population_rows()) * PORTFOLIO_WORDS;
+        let row = broker - scenario.population_rows();
         let mut state = scenario.initial()?;
         state.set(Field::Wage, broker, 10);
         state.set(Field::RetailMargin, broker, 100);
@@ -321,13 +393,11 @@ pub(crate) mod tests {
             ));
         let device = bad_econ_compute::testing::device(64)?;
         let simulation = Simulation::from_state(scenario, state, device.clone())?;
-        let history = &simulation.world.economy.config.portfolios;
         let units = word_slice(
-            &simulation.world.economy.state,
+            &simulation.world.table(Actor::NAME).buffer,
             2 * simulation
                 .world
-                .economy
-                .config
+                .config()
                 .shape()
                 .cell(field, broker)
                 .expect("brokers are firms"),
@@ -335,135 +405,124 @@ pub(crate) mod tests {
         );
         let mut previous = 25u32;
         for _ in 0..24 {
-            device.write(&word_slice(history, row + SETTLED_ORDERS, 2), &[10, 10]);
-            device.write(&word_slice(history, row + TURNOVER, 2), &[24000, 0]);
-            device.write(&word_slice(history, row + REFERRAL_EXPENSE, 2), &[30, 0]);
+            revise(&simulation, |accounts| {
+                accounts.set_settled_orders(row, 10);
+                accounts.set_repeat_orders(row, 10);
+                accounts.set_turnover(row, 24000);
+                accounts.set_referral_expense(row, 30);
+            })?;
             device.write(&units, &[60, 0]);
-            open_desks(simulation.world.hosted()?);
-            let rate = device.read_range(history, row, 1)?[0];
+            open_desks(&simulation.world);
+            let rate = read(&simulation)?.commission_rate(row);
             assert!((previous..=55).contains(&rate), "{previous} -> {rate}");
             previous = rate;
         }
         assert_eq!(previous, 55);
-        open_desks(simulation.world.hosted()?);
-        assert_eq!(device.read_range(history, row, 1)?, [55]);
-        assert_eq!(device.read_range(history, row + TURNOVER, 4)?, [0; 4]);
+        open_desks(&simulation.world);
+        let closed = read(&simulation)?;
+        assert_eq!(closed.commission_rate(row), 55);
+        assert_eq!(closed.turnover(row), 0);
+        assert_eq!(closed.referral_expense(row), 0);
         Ok(())
     }
 
-    #[derive(CubeType, CubeLaunch)]
-    struct DeskUnitsInput {
-        config: EconomyConfig,
-        tables: MarketTables,
-        state: Words,
+    #[table]
+    pub struct Desk {
         broker: u32,
-        day: u32,
-        units: Words,
+        units: u32,
     }
 
-    #[system(threads)]
-    #[access(reads(
-        Actor::basic_labor_minutes,
-        Actor::basic_output_ticks,
-        Actor::opening_minutes,
-        Actor::retail_open,
-        Actor::sales,
-        Firm::brokerage
-    ))]
-    fn measure_desk_units(input: Config<DeskUnitsInput>) {
-        let mut input = input.value;
-        let ledger = Ledger::new(&input.state, &input.config);
-        let units = BrokerLabor::of(&input.tables, &ledger, input.broker).units(
-            &input.config,
-            &input.tables,
-            input.broker,
-            input.day,
+    #[system(over = Desk)]
+    fn measure_desk(mut desk: DeskRow, books: Books, portfolios: Portfolios, clock: Clock) {
+        let ledger = Ledger::new(&books.words, &books.config);
+        let broker = desk.broker();
+        let units = BrokerLabor::of(&portfolios, &ledger, broker).units(
+            &books.config,
+            &portfolios,
+            broker,
+            clock.day(),
         );
-        input.units.set(0u32, units);
+        desk.set_units(units);
     }
 
     fn desk_units(simulation: &Simulation, broker: usize) -> anyhow::Result<u32> {
         let device = &simulation.world.device;
-        let units = device.empty(1);
-        dispatch(device, measure_desk_units, Tiling::whole(1, 1), {
-            DeskUnitsInputLaunch {
-                config: simulation.world.economy.config.launch(),
-                tables: simulation.world.economy.config.commercial_tables(),
-                state: simulation.world.economy.state.buffer_arg(),
-                broker: broker as u32,
-                day: simulation.world.clock.day as u32,
-                units: units.buffer_arg(),
-            }
-        });
-        Ok(device.read(&units)?[0])
+        let desks = TableStore::filled::<Desk, DeskMirror, _>(
+            device,
+            [broker as u32],
+            DeskMirror::set_broker,
+        );
+        let host = simulation.world.beside([desks.clone()]);
+        host.play().run(measure_desk);
+        Ok(DeskMirror::from(desks.download(device)?).units(0))
     }
 
     #[test]
     fn idle_broker_closes_the_desk_and_tests_a_lower_rate_each_week_on_gpu() -> anyhow::Result<()> {
-        use bad_econ_compute::gpu::tensor::word_slice;
-        use bad_econ_domain::commerce::{QUIET_DAYS, TURNOVER};
         let scenario = tools_market()?;
         let Row(broker) = scenario.row_of(Identity(10)).unwrap();
         let first = scenario.population_rows();
-        let row = (broker - first) * PORTFOLIO_WORDS;
+        let row = broker - first;
         let mut initial = scenario.initial()?;
         initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
-        initial.commercial_history[row + PREVIOUS_ORDERS] = 1;
+        initial.commercial_history[row * PORTFOLIO_WORDS + PREVIOUS_ORDERS] = 1;
         initial.set(Field::RetailOpen, broker, 100);
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
         for _ in 0..14 {
-            open_desks(simulation.world.hosted()?);
+            open_desks(&simulation.world);
         }
-        let history = simulation.world.economy.config.portfolios.clone();
-        assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [14]);
-        assert!(device.read_range(&history, row, 1)?[0] < 25);
-        simulation.world.clock.day = ((broker + 1) % 7) as u64;
+        let idle = read(&simulation)?;
+        assert_eq!(idle.quiet_days(row), 14);
+        assert!(idle.commission_rate(row) < 25);
+        simulation.world.begin((broker as u64 + 1) % 7)?;
         assert_eq!(desk_units(&simulation, broker)?, 0);
-        simulation.world.clock.day = (broker % 7) as u64;
+        simulation.world.begin(broker as u64 % 7)?;
         assert!(desk_units(&simulation, broker)? > 0);
-        device.write(&word_slice(&history, row + TURNOVER, 2), &[10000, 0]);
-        open_desks(simulation.world.hosted()?);
-        assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [0]);
+        revise(&simulation, |accounts| accounts.set_turnover(row, 10000))?;
+        open_desks(&simulation.world);
+        assert_eq!(read(&simulation)?.quiet_days(row), 0);
         Ok(())
     }
 
-    #[derive(CubeType, CubeLaunch)]
-    struct DeskWorkloadsInput {
-        minutes: Words,
+    #[table]
+    pub struct Workload {
+        prior_orders: u32,
+        minutes: u32,
+        orders: u32,
+        administration: u32,
     }
 
-    #[system(threads)]
-    fn desk_workloads(input: Config<DeskWorkloadsInput>) {
-        let mut input = input.value;
-        let opening = BrokerLabor {
+    #[system(over = Workload)]
+    fn administer(mut workload: WorkloadRow) {
+        let labor = BrokerLabor {
             capacity: 100,
-            prior_orders: 0,
-            minutes: 1,
+            prior_orders: workload.prior_orders(),
+            minutes: workload.minutes(),
             output: 1,
         };
-        let shared = BrokerLabor {
-            capacity: 100,
-            prior_orders: 1,
-            minutes: 60,
-            output: 1,
-        };
-        input.minutes.set(0u32, opening.administration(1) as u32);
-        input.minutes.set(1u32, shared.administration(44) as u32);
-        input.minutes.set(2u32, shared.administration(45) as u32);
+        let administration = labor.administration(workload.orders()) as u32;
+        workload.set_administration(administration);
     }
 
     #[test]
     fn the_first_order_opens_the_desk_and_later_rounds_share_the_setup_on_gpu() -> anyhow::Result<()>
     {
         let device = bad_econ_compute::testing::device(64)?;
-        let minutes = device.empty(3);
-        dispatch(&device, desk_workloads, Tiling::whole(1, 1), {
-            DeskWorkloadsInputLaunch {
-                minutes: minutes.buffer_arg(),
-            }
-        });
-        assert_eq!(device.read(&minutes)?, [16, 0, 1]);
+        let workloads = run_cases::<Workload, _>(
+            &device,
+            [[0, 1, 1], [1, 60, 44], [1, 60, 45]],
+            |workloads, row, [prior_orders, minutes, orders]| {
+                workloads.set_prior_orders(row, prior_orders);
+                workloads.set_minutes(row, minutes);
+                workloads.set_orders(row, orders);
+            },
+            administer,
+        )?;
+        assert_eq!(
+            std::array::from_fn(|row| workloads.administration(row)),
+            [16, 0, 1]
+        );
         Ok(())
     }
 }

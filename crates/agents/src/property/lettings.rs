@@ -6,15 +6,16 @@ use bad_econ_core::{
     list::{List, Listed, Listing},
     operator::{Fare, Ladder, PriceOrder, Sharing, Supply, Trade, TradeBook, TradeRows, Want},
     parameters, system,
-    system::{Clock, Res, RowId},
+    system::{Clock, RowId},
     table::Ref,
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_domain::{codes::word_codes, landlords::COMMUTE_LIMIT_MINUTES};
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     tables::{Actor, Landlord, LandlordRow, Landlords, LaterActor},
     towns::HomeTowns,
+    world::World,
 };
 
 const TURN_BITS: u32 = 16;
@@ -76,17 +77,17 @@ struct LettingTerms {
     seed: u32,
 }
 
-pub fn let_homes(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
-    match host.rows::<Landlord>() {
+pub fn let_homes(world: &World, seed: u32) -> Result<()> {
+    match world.rows::<Landlord>() {
         0 => Ok(()),
-        _ => clear_homes(host, seed),
+        _ => clear_homes(world, seed),
     }
 }
 
-fn clear_homes(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
-    let device = host.device();
-    let config = host.config();
-    let day = host.play().tune(LettingTerms { seed });
+fn clear_homes(world: &World, seed: u32) -> Result<()> {
+    let device = &world.device;
+    let config = world.config();
+    let day = world.play().tune(LettingTerms { seed });
     day.run(keep_tenancies)
         .run(list_seekers)
         .run(list_vacancies);
@@ -218,7 +219,7 @@ fn keep_tenancies(id: RowId, mut books: Books, mut kept: Post<Kept>) {
 fn list_seekers(
     id: RowId,
     books: Books,
-    towns: Res<HomeTowns>,
+    towns: HomeTowns,
     terms: LettingTerms,
     clock: Clock,
     mut seekers: Listing<Seekers>,
@@ -230,7 +231,7 @@ fn list_seekers(
         let site = job_site(&economy.ledger, row);
         seekers.list(Want {
             owner: row,
-            home: towns.get().of(&books.actors, site),
+            home: towns.of(&books.actors, site),
             node: 0u32,
             rank: turn(row, terms.seed, clock.day()),
             access: 1u32,
@@ -248,7 +249,7 @@ fn list_seekers(
 fn list_vacancies(
     landlord: LandlordRow,
     books: Books,
-    towns: Res<HomeTowns>,
+    towns: HomeTowns,
     terms: LettingTerms,
     clock: Clock,
     kept: Sums<Kept>,
@@ -268,7 +269,7 @@ fn list_vacancies(
         vacancies.list(Supply {
             owner: landlord.id().row(),
             kind: 0u32,
-            home: towns.get().of(&books.actors, firm),
+            home: towns.of(&books.actors, firm),
             node: 0u32,
             rank: turn(firm, terms.seed, clock.day()),
             price: ledger.number(Field::Price, firm),

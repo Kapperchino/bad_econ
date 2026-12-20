@@ -10,9 +10,10 @@ use bad_econ_core::{
     table::Ref,
 };
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     subsystem::Trace,
     tables::{Actor, LaterActor},
+    world::World,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,12 +38,12 @@ impl List for Applications {
 }
 
 pub fn hire(
-    host: &EconomyHost<'_>,
+    world: &World,
     recruitment: Recruitment,
     parameters: EconomyParameters,
     trace: Trace,
 ) -> Result<Decisions> {
-    let day = host
+    let day = world
         .play()
         .supply::<EconomyParameters>(move || parameters.launch())
         .tune(Rotation {
@@ -52,7 +53,7 @@ pub fn hire(
         Recruitment::Retained => {
             day.run(return_to_work);
         }
-        Recruitment::Open => hiring::offer_jobs(host, &day)?,
+        Recruitment::Open => hiring::offer_jobs(world, &day)?,
     }
     match day.list::<Applications>().capacity {
         0 => &day,
@@ -62,7 +63,7 @@ pub fn hire(
             .run(start_work)
             .run(count_orders),
     };
-    decisions(host, &day, trace, confirm_hires)
+    decisions(world, &day, trace, confirm_hires)
 }
 
 #[system(over = Actor)]

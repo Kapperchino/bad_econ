@@ -8,7 +8,7 @@ pub use crate::{
     pipeline::{Allocating, KeyWidth, Pipeline},
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
     record, relation,
-    schedule::Cadence,
+    schedule::{Cadence, CompiledSchedule, Driver, Schedule},
     state::Census,
     states,
     stream::{Emit, Granted},
@@ -16,6 +16,8 @@ pub use crate::{
     system::{Clock, Draw, Purpose, RowId},
     table,
     table::{At, Key, KeyCount, LatticeShape, Link, Ref, Unique, Vec2, Vec3},
-    world::{DayReport, Despawn, Module, Profile, World, WorldBuilder},
+    world::{
+        DayReport, Despawn, Growth, Module, Plot, Profile, Store, Version, World, WorldBuilder,
+    },
 };
 pub use cubecl::prelude::*;

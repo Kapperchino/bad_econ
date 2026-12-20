@@ -1,35 +1,27 @@
-use super::{Device, RegionRecord, RouteCell, SegmentRecord};
-use bad_econ_compute::storage::segments::{Member, Segmented};
+use super::Device;
+use bad_econ_core::world::{Store, TableStore};
 use bad_econ_domain::{
-    Position,
-    railway::{RailGeography, RailwayConfig, RouteStorage},
+    Good, Position,
+    codes::WordCode,
+    railway::{RailGeography, RailwayConfig},
 };
-use burn_wgpu::CubeTensor;
+use bad_econ_world::transport::rail::{
+    Crossing, CrossingMirror, Junction, JunctionMirror, RailRegion, RailRegionMirror, Segment,
+    SegmentMirror, Station, StationMirror, Stop, StopMirror, TrackMaterial, TrackMaterialMirror,
+};
 use std::collections::BTreeSet;
 
+const TRACKS: &str = "Tracks";
+
 pub(super) struct NetworkTopology {
-    pub(super) segments: Vec<u32>,
-    pub(super) segment_regions: Vec<u32>,
-    pub(super) regions: Vec<u32>,
-    station_companies: Segmented<u32>,
-    incident_segments: Segmented<u32>,
+    placements: Vec<SegmentPlacement>,
+    stops: BTreeSet<Call>,
 }
 
-pub(super) struct RouteTables {
-    pub(super) index: usize,
-    pub(super) rows: usize,
-    pub(super) offsets: Vec<u32>,
-    pub(super) routes: CubeTensor,
-}
-
-fn members(owners: impl Iterator<Item = u32>, groups: usize) -> Segmented<u32> {
-    Segmented::grouped(
-        groups,
-        owners.enumerate().map(|(id, owner)| Member {
-            group: owner as usize,
-            entry: id as u32,
-        }),
-    )
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Call {
+    station: u32,
+    carrier: u32,
 }
 
 struct SegmentPlacement {
@@ -45,13 +37,19 @@ fn station(stations: &[Position], position: Position) -> u32 {
         .expect("station") as u32
 }
 
+fn ordinals(placements: &[SegmentPlacement], companies: usize) -> Vec<u32> {
+    placements
+        .iter()
+        .scan(vec![0u32; companies], |counts, placement| {
+            let ordinal = counts[placement.company as usize];
+            counts[placement.company as usize] += 1;
+            Some(ordinal)
+        })
+        .collect()
+}
+
 impl NetworkTopology {
-    pub(super) fn new(
-        config: &RailwayConfig,
-        geography: &RailGeography,
-        stations: &[Position],
-    ) -> Self {
-        let companies = config.companies.len();
+    pub(super) fn new(config: &RailwayConfig, stations: &[Position]) -> Self {
         let placements = config
             .segments
             .iter()
@@ -65,162 +63,155 @@ impl NetworkTopology {
                 to: station(stations, segment.to),
             })
             .collect::<Vec<_>>();
-        let ordinals = placements
-            .iter()
-            .scan(vec![0u32; companies], |counts, placement| {
-                let ordinal = counts[placement.company as usize];
-                counts[placement.company as usize] += 1;
-                Some(ordinal)
-            })
-            .collect::<Vec<_>>();
-        let region_offsets = geography
-            .segments
-            .iter()
-            .scan(0usize, |offset, regions| {
-                let start = *offset;
-                *offset += regions.len();
-                Some(start as u32)
-            })
-            .collect::<Vec<_>>();
-        let first_segments = geography.segments.iter().zip(&ordinals).fold(
-            vec![u32::MAX; geography.regions.len()],
-            |mut first, (regions, &ordinal)| {
-                regions
-                    .iter()
-                    .for_each(|&region| first[region] = first[region].min(ordinal));
-                first
-            },
-        );
-        let records = config
-            .segments
-            .iter()
-            .zip(&placements)
-            .zip(ordinals.iter().zip(&region_offsets))
-            .zip(&geography.segments)
-            .map(
-                |(((segment, placement), (&ordinal, &regions)), segment_regions)| SegmentRecord {
-                    from: placement.from,
-                    to: placement.to,
-                    owner: placement.company,
-                    length: segment.from.distance(segment.to),
-                    ordinal,
-                    regions,
-                    region_count: segment_regions.len() as u32,
-                },
-            )
-            .collect::<Vec<_>>();
-        let region_records = geography
-            .regions
-            .iter()
-            .zip(&first_segments)
-            .map(|(region, &first_segment)| RegionRecord {
-                company: region.company as u32,
-                region: region.region as u32,
-                first_segment,
-            })
-            .collect::<Vec<_>>();
-        let station_companies = placements.iter().fold(
-            vec![BTreeSet::new(); stations.len()],
-            |mut owners, placement| {
-                owners[placement.from as usize].insert(placement.company);
-                owners[placement.to as usize].insert(placement.company);
-                owners
-            },
-        );
         Self {
-            segments: Self::indexed_by_company(
-                bytemuck::cast_slice(&records),
-                members(records.iter().map(|record| record.owner), companies),
-            ),
-            segment_regions: geography
-                .segments
+            stops: placements
                 .iter()
-                .flatten()
-                .map(|&region| region as u32)
+                .flat_map(|placement| {
+                    [placement.from, placement.to].map(|station| Call {
+                        station,
+                        carrier: placement.company,
+                    })
+                })
                 .collect(),
-            regions: Self::indexed_by_company(
-                bytemuck::cast_slice(&region_records),
-                members(
-                    region_records.iter().map(|record| record.company),
-                    companies,
-                ),
-            ),
-            station_companies: Segmented::new(station_companies, |owners| owners),
-            incident_segments: Segmented::grouped(
-                stations.len(),
-                placements
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(index, placement)| {
-                        [placement.from, placement.to].map(|station| Member {
-                            group: station as usize,
-                            entry: index as u32,
-                        })
-                    }),
-            ),
+            placements,
         }
     }
 
-    fn indexed_by_company(records: &[u32], members: Segmented<u32>) -> Vec<u32> {
-        records
-            .iter()
-            .copied()
-            .chain(members.table_at(records.len()))
-            .collect()
+    pub(super) fn stops(&self) -> usize {
+        self.stops.len()
     }
 
-    pub(super) fn route_tables(
+    pub(super) fn tracks(
         &self,
         device: &Device,
-        companies: usize,
-        storage: RouteStorage,
-    ) -> RouteTables {
-        let stations = self.station_companies.segments.len();
-        let carriers = self.station_companies.table_at(0).collect::<Vec<_>>();
-        let offsets = carriers
-            .iter()
-            .copied()
-            .chain(self.incident_segments.table_at(carriers.len()))
-            .collect::<Vec<_>>();
-        let dense = stations * companies;
-        match storage {
-            RouteStorage::Indexed => {
-                let index = offsets.len();
-                let stations_count = stations as u32;
-                let origins = self
-                    .station_companies
-                    .groups()
-                    .enumerate()
-                    .flat_map(|(origin, owners)| {
-                        owners
-                            .iter()
-                            .map(move |&company| company * stations_count + origin as u32)
-                    })
-                    .collect::<Vec<_>>();
-                let rows = origins.len();
-                let lookup = origins.iter().enumerate().fold(
-                    vec![rows as u32; dense],
-                    |mut lookup, (row, &pair)| {
-                        lookup[pair as usize] = row as u32;
-                        lookup
+        config: &RailwayConfig,
+        geography: &RailGeography,
+        stations: &[Position],
+    ) -> Store {
+        let ordinals = ordinals(&self.placements, config.companies.len());
+        Store::gathered(
+            device,
+            TRACKS,
+            [
+                self.segments(device, config, geography, &ordinals),
+                regions(device, geography, &ordinals),
+                crossings(device, geography),
+                self.junctions(device),
+                self.calls(device),
+                stands(device, stations),
+                materials(device, config),
+            ],
+        )
+    }
+
+    fn segments(
+        &self,
+        device: &Device,
+        config: &RailwayConfig,
+        geography: &RailGeography,
+        ordinals: &[u32],
+    ) -> TableStore {
+        TableStore::written::<Segment, SegmentMirror>(device, self.placements.len(), |segments| {
+            self.placements
+                .iter()
+                .zip(&config.segments)
+                .zip(ordinals)
+                .zip(&geography.segments)
+                .enumerate()
+                .fold(
+                    0,
+                    |first, (row, (((placement, segment), &ordinal), regions))| {
+                        let crossings = regions.len() as u32;
+                        segments.set_from(row, placement.from);
+                        segments.set_to(row, placement.to);
+                        segments.set_owner(row, placement.company);
+                        segments.set_length(row, segment.from.distance(segment.to));
+                        segments.set_ordinal(row, ordinal);
+                        segments.set_first_crossing(row, first);
+                        segments.set_crossings(row, crossings);
+                        first + crossings
                     },
                 );
-                RouteTables {
-                    index,
-                    rows,
-                    offsets: offsets.into_iter().chain(lookup).chain(origins).collect(),
-                    routes: device.tensor(bytemuck::cast_slice(&vec![
-                        RouteCell::EMPTY;
-                        (rows + 1) * stations
-                    ])),
-                }
-            }
-            RouteStorage::Dense => RouteTables {
-                index: 0,
-                rows: dense,
-                offsets,
-                routes: device.empty((dense * stations * RouteCell::WORDS).max(1)),
-            },
-        }
+        })
     }
+
+    fn junctions(&self, device: &Device) -> TableStore {
+        let ends = self
+            .placements
+            .iter()
+            .enumerate()
+            .flat_map(|(segment, placement)| {
+                [placement.from, placement.to].map(|station| (station, segment as u32))
+            })
+            .collect::<Vec<_>>();
+        TableStore::filled::<Junction, JunctionMirror, _>(
+            device,
+            ends,
+            |junctions, row, (station, segment)| {
+                junctions.set_station(row, station);
+                junctions.set_segment(row, segment);
+            },
+        )
+    }
+
+    fn calls(&self, device: &Device) -> TableStore {
+        TableStore::filled::<Stop, StopMirror, _>(device, &self.stops, |stops, row, call| {
+            stops.set_station(row, call.station);
+            stops.set_carrier(row, call.carrier);
+        })
+    }
+}
+
+fn regions(device: &Device, geography: &RailGeography, ordinals: &[u32]) -> TableStore {
+    let first_segments = geography.segments.iter().zip(ordinals).fold(
+        vec![u32::MAX; geography.regions.len()],
+        |mut first, (regions, &ordinal)| {
+            regions
+                .iter()
+                .for_each(|&region| first[region] = first[region].min(ordinal));
+            first
+        },
+    );
+    TableStore::filled::<RailRegion, RailRegionMirror, _>(
+        device,
+        geography
+            .regions
+            .iter()
+            .zip(first_segments)
+            .collect::<Vec<_>>(),
+        |regions, row, (region, first_segment)| {
+            regions.set_owner(row, region.company as u32);
+            regions.set_region(row, region.region as u32);
+            regions.set_first_segment(row, first_segment);
+        },
+    )
+}
+
+fn crossings(device: &Device, geography: &RailGeography) -> TableStore {
+    let crossed = geography.segments.iter().flatten().collect::<Vec<_>>();
+    TableStore::filled::<Crossing, CrossingMirror, _>(device, crossed, |crossings, row, &region| {
+        crossings.set_region(row, region as u32)
+    })
+}
+
+fn stands(device: &Device, stations: &[Position]) -> TableStore {
+    TableStore::filled::<Station, StationMirror, _>(device, stations, |stands, row, position| {
+        stands.set_x(row, position.x);
+        stands.set_y(row, position.y);
+    })
+}
+
+fn materials(device: &Device, config: &RailwayConfig) -> TableStore {
+    let goods = [Good::Coal, Good::Steel, Good::Locomotives];
+    let construction = config.construction.quantities();
+    let maintenance = config.maintenance.quantities();
+    TableStore::filled::<TrackMaterial, TrackMaterialMirror, _>(
+        device,
+        goods,
+        |materials, row, good| {
+            materials.set_good(row, good.word());
+            materials.set_construction(row, construction[row]);
+            materials.set_maintenance(row, maintenance[row]);
+        },
+    )
 }

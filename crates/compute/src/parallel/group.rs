@@ -135,6 +135,10 @@ impl GroupedOrder {
     pub fn start(self) -> usize {
         (1 + self.region as usize) * self.items as usize
     }
+
+    pub fn total(self) -> usize {
+        4 * self.items as usize
+    }
 }
 
 #[derive(Clone)]

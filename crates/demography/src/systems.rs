@@ -2,6 +2,7 @@ use super::{DemographyParameters, LIVING, NO_WORKER, cohorts, kernels::Household
 use bad_econ_compute::storage::words::*;
 use bad_econ_core::{
     list::{List, Listed, Listing},
+    lookup::Lookup,
     record, system,
     system::{Clock, Res, RowId},
     table::Ref,
@@ -21,12 +22,11 @@ pub(super) fn observe_households(
     mut books: Books,
     residents: Residents,
     residences: Residences,
-    policy: Res<PolicyTables>,
+    policy: PolicyTables,
     clock: Clock,
 ) {
-    let policy = policy.get();
-    HouseholdDay::new(&books, residents, residences, policy, clock.day(), id.row)
-        .observe(comptime!(policy.model));
+    HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row)
+        .observe(comptime!(policy.population.model));
 }
 
 #[system(over = Actor)]
@@ -35,12 +35,11 @@ pub(super) fn plan_household_diets(
     mut books: Books,
     residents: Residents,
     residences: Residences,
-    policy: Res<PolicyTables>,
+    policy: PolicyTables,
     clock: Clock,
 ) {
-    let policy = policy.get();
-    HouseholdDay::new(&books, residents, residences, policy, clock.day(), id.row)
-        .plan_diet(comptime!(policy.model));
+    HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row)
+        .plan_diet(comptime!(policy.population.model));
 }
 
 #[system(over = Actor)]
@@ -49,12 +48,11 @@ pub(super) fn assess_food_requirements(
     mut books: Books,
     residents: Residents,
     residences: Residences,
-    policy: Res<PolicyTables>,
+    policy: PolicyTables,
     clock: Clock,
 ) {
-    let policy = policy.get();
-    HouseholdDay::new(&books, residents, residences, policy, clock.day(), id.row)
-        .require_food(comptime!(policy.model));
+    HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row)
+        .require_food(comptime!(policy.population.model));
 }
 
 #[system(over = Actor)]
@@ -64,19 +62,15 @@ pub(super) fn age_residents(
     mut control: Control,
     residents: Residents,
     residences: Residences,
-    policy: Res<PolicyTables>,
-    samples: Res<Samples>,
+    policy: PolicyTables,
+    samples: Res<Lookup<Fates>>,
     clock: Clock,
 ) {
-    HouseholdDay::new(
-        &books,
-        residents,
-        residences,
-        policy.get(),
-        clock.day(),
-        id.row,
-    )
-    .age_people(&mut control.words, &books.actors, samples.get());
+    HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row).age_people(
+        &mut control.words,
+        &books.actors,
+        samples.get(),
+    );
 }
 
 #[system(over = Actor)]
@@ -84,13 +78,13 @@ pub(super) fn age_cohorts(
     id: RowId,
     mut books: Books,
     mut control: Control,
-    policy: Res<PolicyTables>,
-    samples: Res<Samples>,
+    policy: PolicyTables,
+    samples: Res<Lookup<Fates>>,
 ) {
     cohorts::advance(
         &mut Ledger::new(&books.words, &books.config),
         &books.actors,
-        policy.get(),
+        &policy,
         samples.get(),
         &mut control.words,
         id.row,

@@ -1,37 +1,24 @@
 use super::{
-    market::{quoting, services},
-    recovery::CopyDirection,
-    subsystem::{Hosts, Placed, Slot, Subsystem, Turn, hosted_stage, recorded_stage},
+    market::{feedback, quoting, services},
+    subsystem::{Hosted, Hosts, Placed, Slot, Turn, recorded_stage},
     transport::{NetworkActivity, TransportRuntime, TransportStage},
-    world::World,
 };
-use crate::accounting::audit::AuditTables;
 use crate::phases::{actors, opening};
 use crate::property::{self, landlords};
 use crate::routing::Modes;
 use crate::trade::{Markets, ProvisionMarket};
 use anyhow::Result;
-use bad_econ_compute::gpu::tensor;
 use bad_econ_core::schedule::{HostStage, Schedule};
-use bad_econ_domain::{Phase, Scenario, State, calendar::Weather};
-use bad_econ_world::configuration::{MarketTables, PlanningTables};
-use burn_wgpu::CubeTensor;
+use bad_econ_domain::{Phase, Scenario, calendar::Weather};
 
 pub struct EconomyRuntime {
-    pub feedback: CubeTensor,
     pub network_activity: NetworkActivity,
-    pub observation: AuditTables,
 }
 
 type EconomyTurn<'a> = Turn<'a, EconomyRuntime>;
 
 impl EconomyRuntime {
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
-        schedule
-            .resource::<MarketTables>(|context: &mut C| Ok(context.world().economy.config.tables()))
-            .resource::<PlanningTables>(|context: &mut C| {
-                Ok(context.world().economy.config.planning_tables())
-            });
         Phase::ALL.into_iter().for_each(|phase| {
             schedule
                 .stage("set_weather", weather_stage())
@@ -67,7 +54,7 @@ impl EconomyRuntime {
 
     fn schedule_opening<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .stage("clear_feedback", hosted_stage(clear_feedback))
+            .stage("clear_feedback", feedback_stage())
             .within(Phase::Opening, Slot::Main);
         schedule
             .stage("settle_arrivals", opening::settle_arrivals)
@@ -136,34 +123,40 @@ impl EconomyRuntime {
 fn weather_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
     HostStage::open(|context: &mut C| {
         let world = context.turn().world;
-        world.economy.config.heating_per_person =
-            Weather::on_day(world.clock.day).heating_units_per_person;
+        let heating = Weather::on_day(world.clock.day).heating_units_per_person;
+        if world.config().heating_per_person != heating {
+            world.configure(|config| config.heating_per_person = heating);
+        }
         Ok(())
     })
 }
 
 fn reset_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
     HostStage::open(|context: &mut C| {
-        context.world().hosted()?.core().reset();
+        context.economy().reset();
         Ok(())
     })
 }
 
 fn transport_stage<C: Hosts<EconomyRuntime>>(stage: TransportStage) -> HostStage<C> {
-    HostStage::open(move |context: &mut C| Modes::run(context.world(), stage))
-}
-
-fn input_quote_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::open(|context: &mut C| {
-        let world = context.world();
-        quoting::requote_inputs(world.hosted()?, &world.economy.spatial);
+    HostStage::open(move |context: &mut C| {
+        Modes::run(context.economy(), stage);
         Ok(())
     })
 }
 
-fn clear_feedback(world: &World, runtime: &mut EconomyRuntime) -> Result<()> {
-    world.device.clear(&runtime.feedback);
-    Ok(())
+fn input_quote_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
+    HostStage::open(|context: &mut C| {
+        quoting::requote_inputs(context.economy());
+        Ok(())
+    })
+}
+
+fn feedback_stage<C: Hosted>() -> HostStage<C> {
+    HostStage::open(|context: &mut C| {
+        feedback::clear(context.economy());
+        Ok(())
+    })
 }
 
 fn clear_labor_market(turn: EconomyTurn<'_>) -> Result<()> {
@@ -186,28 +179,4 @@ fn report_market(turn: EconomyTurn<'_>) -> Result<()> {
 
 fn clear_provision_markets(turn: EconomyTurn<'_>) -> Result<()> {
     ProvisionMarket::provision(&mut Markets::new(turn.world, turn.runtime), turn.evidence)
-}
-
-impl Subsystem for EconomyRuntime {
-    fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
-        let config = &world.economy.config;
-        if let (Some(live), Some(audited)) = (
-            config.commercial_buffer(CopyDirection::Save),
-            config.commercial_buffer(CopyDirection::Restore),
-        ) {
-            match direction {
-                CopyDirection::Save => tensor::copy_contiguous(&world.device, &live, &audited),
-                CopyDirection::Restore => tensor::copy_contiguous(&world.device, &audited, &live),
-            }
-        }
-        Ok(())
-    }
-
-    fn record(&self, world: &World, direction: CopyDirection, state: &mut State) -> Result<()> {
-        state.commercial_history = world
-            .economy
-            .config
-            .commercial_history(&world.device, direction)?;
-        Ok(())
-    }
 }

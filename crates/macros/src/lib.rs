@@ -1,3 +1,4 @@
+mod bundle;
 mod columns;
 mod filter;
 mod frame;
@@ -38,6 +39,11 @@ pub fn record(_arguments: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn parameters(_arguments: TokenStream, item: TokenStream) -> TokenStream {
     expanded(parameters::expand(item.into()))
+}
+
+#[proc_macro_attribute]
+pub fn bundle(_arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(bundle::expand(item.into()))
 }
 
 #[proc_macro_attribute]

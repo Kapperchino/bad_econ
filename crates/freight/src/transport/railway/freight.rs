@@ -1,11 +1,13 @@
 use super::*;
 use crate::transport::TradeBooking;
 use bad_econ_core::{
+    bundle,
     stream::{Granted, Record},
-    table::{Extents, Ref, Table},
-    world::TableStore,
+    table::{Extents, Ref, Table, TableName},
+    world::{TableStore, World as CoreWorld},
 };
 use bad_econ_domain::codes::word_codes;
+use bad_econ_world::{tables::Actor, transport::rail::Timetable};
 
 pub mod accounts;
 pub mod booking;
@@ -23,6 +25,24 @@ use claims::{Claim, Claims, Served, file_claims, serve, turn_away};
 
 const PLACE_BITS: u32 = 31;
 
+#[bundle]
+pub struct Rail {
+    pub timetable: Timetable,
+    pub map: RailMap,
+}
+
+#[cube]
+impl Rail {
+    pub fn candidate(
+        &self,
+        config: &EconomyConfig,
+        request: &FreightRequest,
+        stop: u32,
+    ) -> FreightRoute {
+        request.candidate(config, &self.timetable, &self.map.routes, stop)
+    }
+}
+
 enum Track {
     Clear,
     Crowded,
@@ -36,8 +56,8 @@ pub fn consign(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
         .map(|first| first..(first + actors).min(orders))
         .try_for_each(|lot| {
             let bookings = scratch::<Booking>(&world.device, lot.len());
-            let host = world.hosted()?.adopting([bookings]);
-            host.play()
+            let lots = world.beside([bookings]);
+            lots.play()
                 .tune(Lot {
                     first: lot.start as u32,
                     seller_bits: u32::BITS - (actors as u32).leading_zeros(),
@@ -45,7 +65,7 @@ pub fn consign(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
                 })
                 .hand_over::<Consigned>(trade.consignments.clone())
                 .run(open_bookings);
-            ship(host)
+            ship(world, &lots)
         })
 }
 
@@ -65,33 +85,34 @@ pub fn memory_words(actors: u64, regions: u64) -> u64 {
                 + 2 * Granted::<Claim>::WORDS as u64)
 }
 
-pub fn ship(host: EconomyHost<'_>) -> Result<()> {
-    let actors = host.config().actors as usize;
-    let regions = host.config().transport.rail.topology.region_count as usize;
-    let tables = [
-        scratch::<Limit>(host.device(), actors + regions),
-        scratch::<Account>(host.device(), actors),
-    ];
-    let host = host.adopting(tables);
-    host.run(open_limits);
-    if let Track::Crowded = book(&host)? {
-        book(&host)?;
+pub fn ship(world: &World, lots: &CoreWorld) -> Result<()> {
+    let config = world.config();
+    let actors = config.actors as usize;
+    let regions = world.table(RailRegion::NAME).rows;
+    let yard = lots.beside([
+        scratch::<Limit>(&world.device, actors + regions),
+        scratch::<Account>(&world.device, actors),
+    ]);
+    let day = yard.play();
+    day.run(open_limits);
+    if let Track::Crowded = book(&yard)? {
+        book(&yard)?;
     }
-    host.run(bill_bookings);
-    host.run(settle_accounts);
-    host.run(deliver_bookings);
+    day.run(bill_bookings)
+        .run(settle_accounts)
+        .run(deliver_bookings);
     Ok(())
 }
 
-fn book(host: &EconomyHost<'_>) -> Result<Track> {
-    let round = host.play();
+fn book(yard: &CoreWorld) -> Result<Track> {
+    let round = yard.play();
     round.run(choose_carriers);
     let claims = round.list_many::<Claims>(file_claims)?;
     let track = match claims.capacity {
         0 => Track::Clear,
         _ => {
             round
-                .hand_over::<Served>(serve(host, &claims))
+                .hand_over::<Served>(serve(yard, &claims))
                 .run(turn_away);
             Track::Crowded
         }

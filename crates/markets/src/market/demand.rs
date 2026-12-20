@@ -1,12 +1,16 @@
-use crate::market::{purses::PurseRule, search::quotes::QuoteSource};
+use crate::market::{
+    purses::PurseRule,
+    search::quotes::{QuoteSource, Shops},
+};
 
 use crate::*;
+use bad_econ_core::table::Ref;
 use bad_econ_domain::{
     Economy,
     enterprise::{EnterpriseModel, EnterpriseState},
     food::{FlourMill, FoodIncome},
 };
-use bad_econ_world::columns::input_ticks_of;
+use bad_econ_world::{columns::input_ticks_of, tables::BidTray};
 
 const EXPANSION_CASH_FLOOR: u32 = 10_000;
 const EXPANSION_WOOD_UNITS: u32 = 5;
@@ -16,6 +20,28 @@ const HOME_FIRM_TOOL_UNITS: u32 = 2;
 pub(crate) struct ConsumerQuotes {
     pub(crate) source: QuoteSource,
     pub(crate) purse: PurseRule,
+}
+
+#[derive(CubeType)]
+pub struct Sources<'a, 'b> {
+    tables: &'a MarketTables,
+    shops: &'a Shops<'b>,
+    networks: &'a routing::Networks,
+}
+
+#[cube]
+impl<'a, 'b> Sources<'a, 'b> {
+    pub fn new(
+        tables: &'a MarketTables,
+        shops: &'a Shops<'b>,
+        networks: &'a routing::Networks,
+    ) -> Self {
+        Sources::<'a, 'b> {
+            tables,
+            shops,
+            networks,
+        }
+    }
 }
 
 #[derive(CubeType)]
@@ -40,18 +66,16 @@ impl PurchaseRequest {
     }
 
     pub fn new(
-        tables: &MarketTables,
+        sources: &Sources<'_, '_>,
         economy: &mut EconomyView<'_>,
-        spatial: &Words,
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
         #[comptime] purse: PurseRule,
     ) -> Self {
         Self::with_quotes(
-            tables,
+            sources,
             economy,
-            spatial,
             control,
             parameters,
             id,
@@ -63,9 +87,8 @@ impl PurchaseRequest {
     }
 
     pub(super) fn with_quotes(
-        tables: &MarketTables,
+        sources: &Sources<'_, '_>,
         economy: &mut EconomyView<'_>,
-        spatial: &Words,
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
@@ -96,12 +119,12 @@ impl PurchaseRequest {
                 order.search = !equal(order.wanted, zero());
             }
             MarketFlag::Input(_) => {
-                order.prepare_input(economy, control, id, &kind, good, parameters.day);
+                order.prepare_input(economy, sources.networks, control, id, good, parameters.day);
             }
             MarketFlag::Consumer(_) => {
                 let purchase =
-                    consumption::HouseholdPurchase::new(&*economy, spatial, parameters, id);
-                purchase.prepare(tables, control, &mut order, good, comptime!(quotes));
+                    consumption::HouseholdPurchase::new(&*economy, sources.shops, parameters, id);
+                purchase.prepare(sources.tables, control, &mut order, good, comptime!(quotes));
             }
             MarketFlag::Household => {
                 order.search = kind.is_household();
@@ -174,7 +197,8 @@ impl PurchaseRequest {
                 let replenishment = times(capacity, replenishment_days).record(control);
                 let bought = select(mill, economy.ledger.value(Field::Purchased, id), zero());
                 let lot = positive(replenishment, bought);
-                let collected = dealer && market::producer_bids::collected(config, id);
+                let collected =
+                    dealer && sources.shops.trays.at(Ref::<BidTray>::new(id)).collected() > 0;
                 order.wanted = select(
                     collected,
                     zero(),
@@ -200,7 +224,7 @@ impl PurchaseRequest {
                     MarketFlag::Input(InputMarket::Construction) => {
                         policy.construction_budget(control, &*economy)
                     }
-                    _ => policy.purchasing_power(tables, control, &*economy),
+                    _ => policy.purchasing_power(sources.tables, control, &*economy),
                 };
             }
             if !kind.is_household() {
@@ -230,13 +254,14 @@ impl PurchaseRequest {
     fn prepare_input(
         &mut self,
         economy: &mut EconomyView<'_>,
+        networks: &routing::Networks,
         control: &mut [u32],
         id: u32,
-        k: &KernelActorKind,
         good: u32,
         day: u32,
     ) {
         let config = economy.ledger.config;
+        let k = economy.actors.kind(id);
         let mut search = !k.is_household()
             && (economy.ledger.number(Field::FirstInput, id) == good
                 || economy.ledger.number(Field::SecondInput, id) == good);
@@ -329,7 +354,7 @@ impl PurchaseRequest {
             };
             wanted = minimum(wanted, milling::input_limit(&*economy, id, good, day, days));
         }
-        let operated = routing::operator_demand(economy, id, good);
+        let operated = routing::operator_demand(&*economy, networks, id, good);
         let held = economy.ledger.stock_with_transit(good, id).record(control);
         self.search = search || !equal(operated.wanted, zero());
         self.wanted = maximum(wanted, operated.wanted);

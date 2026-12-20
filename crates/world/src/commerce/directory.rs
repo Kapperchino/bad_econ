@@ -1,10 +1,13 @@
-use crate::regions;
+use crate::{
+    regions,
+    tables::{Broker, BrokerMirror},
+};
 use bad_econ_compute::Device;
+use bad_econ_core::world::TableStore;
 use bad_econ_domain::{
     ActorRows, Field, State,
     enterprise::{CommercialNetworks, EnterpriseModel},
 };
-use burn_wgpu::CubeTensor;
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -13,10 +16,6 @@ pub struct BrokerDirectory {
 }
 
 impl BrokerDirectory {
-    pub fn len(&self) -> usize {
-        self.actors.len()
-    }
-
     pub(crate) fn new(state: &State, map: u32, networks: CommercialNetworks) -> Self {
         let members = match networks {
             CommercialNetworks::Relationships | CommercialNetworks::Disabled => Vec::new(),
@@ -51,7 +50,11 @@ impl BrokerDirectory {
         }
     }
 
-    pub(crate) fn buffer(&self, device: &Device) -> CubeTensor {
-        device.record_tensor(&self.actors)
+    pub(crate) fn table(&self, device: &Device) -> TableStore {
+        TableStore::filled::<Broker, BrokerMirror, _>(
+            device,
+            self.actors.iter().copied(),
+            |brokers, row, firm| brokers.set_firm(row, firm),
+        )
     }
 }

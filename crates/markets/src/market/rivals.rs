@@ -1,6 +1,7 @@
 use crate::*;
-use bad_econ_core::system::Group;
+use bad_econ_core::{system::Group, table::Ref};
 use bad_econ_domain::enterprise::{CommercialNetworks, EnterpriseState};
+use bad_econ_world::tables::{Broker, Brokers};
 
 #[derive(CubeType)]
 pub struct Rivals {
@@ -12,7 +13,7 @@ pub struct Rivals {
 impl Rivals {
     pub fn around(
         economy: &EconomyView<'_>,
-        tables: &MarketTables,
+        brokers: &Brokers,
         site: u32,
         good: u32,
         group: &Group,
@@ -25,8 +26,8 @@ impl Rivals {
         match comptime!(config.commercial_networks) {
             CommercialNetworks::Enabled => {
                 let mut slot = group.lane();
-                while slot < config.brokers {
-                    let firm = bad_econ_world::commerce::broker_actor(tables, slot);
+                while slot < brokers.count() {
+                    let firm = brokers.at(Ref::<Broker>::new(slot)).firm().row();
                     rivals.consider(economy, site, firm, good);
                     slot += group.width();
                 }

@@ -1,5 +1,5 @@
-use super::World;
-use crate::system::Moment;
+use super::{Growth, World};
+use crate::{system::Moment, table::Mirror};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,8 +31,7 @@ fn hexadecimal(bytes: &[u8]) -> String {
 impl World {
     fn schema_hash(&self) -> String {
         let mut columns = self
-            .tables
-            .values()
+            .kept()
             .flat_map(|table| &table.schema.columns)
             .map(|column| {
                 let [outer, inner] = column.extents.map(|key| self.extents.count(key));
@@ -57,9 +56,8 @@ impl World {
                 .map(|(name, next)| (name.to_string(), *next))
                 .collect(),
             tables: self
-                .tables
-                .iter()
-                .map(|(name, table)| {
+                .kept()
+                .map(|table| {
                     let mirror = table.download(&self.device)?;
                     let columns = table
                         .layout
@@ -76,7 +74,7 @@ impl World {
                         })
                         .collect();
                     Ok((
-                        name.to_string(),
+                        table.schema.name.to_string(),
                         TableRecord {
                             rows: table.rows,
                             columns,
@@ -109,15 +107,19 @@ impl World {
             .ok_or_else(|| {
                 anyhow!("the checkpoint was written by a world with other tables or columns")
             })?;
-        let names = self.tables.keys().copied().collect::<Vec<_>>();
-        names.into_iter().try_for_each(|name| {
+        let names = self
+            .kept()
+            .map(|table| table.schema.name)
+            .collect::<Vec<_>>();
+        names.iter().try_for_each(|&name| {
             let record = checkpoint
                 .tables
                 .get(name)
                 .with_context(|| format!("the checkpoint has no table {name}"))?;
-            let mut mirror = self.table(name).sized(&self.device, record.rows).mirror();
-            mirror.rows = record.rows;
-            let layout = mirror.layout.clone();
+            let table = self.table(name);
+            let layout = table.layout.clone();
+            let capacity = Growth::named(name, record.rows).capacity(table);
+            let mut mirror = Mirror::empty(layout.clone(), capacity, record.rows);
             layout.spans().iter().try_for_each(|span| {
                 let words = record
                     .columns
@@ -141,17 +143,16 @@ impl World {
             self.upload_named(name, &mirror);
             Ok::<_, anyhow::Error>(())
         })?;
-        self.identities = self
-            .tables
-            .keys()
-            .filter_map(|&name| checkpoint.identities.get(name).map(|&next| (name, next)))
+        self.identities = names
+            .into_iter()
+            .filter_map(|name| checkpoint.identities.get(name).map(|&next| (name, next)))
             .collect();
         self.moment = Moment {
             seed: checkpoint.seed,
             day: checkpoint.day,
             ..Moment::default()
         };
-        self.device.clear(&self.faults);
+        self.clear_faults();
         self.open()
     }
 }

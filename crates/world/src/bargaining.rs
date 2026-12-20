@@ -1,8 +1,6 @@
-use crate::{
-    configuration::{EconomyConfig, scalar_launch},
-    policy::MAXIMUM_WAGE,
-};
+use crate::{configuration::EconomyConfig, policy::MAXIMUM_WAGE};
 use bad_econ_compute::storage::{codes::Code, flags::KernelFaults, layout::LOW_WORD, words::*};
+use bad_econ_core::parameters;
 use bad_econ_domain::{
     PAYROLL_SCALE, Statute,
     bargaining::{BargainingPolicy, REFUSAL_SCALE},
@@ -92,25 +90,24 @@ pub enum WageSetting {
     Bargained,
 }
 
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-    pub struct BargainingConfig => BargainingConfigLaunch {
-        #[cube(comptime)]
-        pub wages: WageSetting,
-        pub legal_minimum: u32,
-        pub quantum: u32,
-        pub daily_cash_cost: u32,
-        pub funded_other: u32,
-        pub participating_adults: u32,
-        pub normal_day_minutes: u32,
-        pub work_cost_per_minute: u32,
-        pub desired_wage: u32,
-        pub mandate: u32,
-        pub withdrawal: u32,
-        pub alternatives: u32,
-        pub concentration: u32,
-        pub replacements: u32,
-    }
+#[parameters]
+#[derive(Default)]
+pub struct BargainingConfig {
+    #[cube(comptime)]
+    wages: WageSetting,
+    legal_minimum: u32,
+    quantum: u32,
+    daily_cash_cost: u32,
+    funded_other: u32,
+    participating_adults: u32,
+    normal_day_minutes: u32,
+    work_cost_per_minute: u32,
+    desired_wage: u32,
+    mandate: u32,
+    withdrawal: u32,
+    alternatives: u32,
+    concentration: u32,
+    replacements: u32,
 }
 impl BargainingConfig {
     pub fn new(policy: Option<&BargainingPolicy>) -> Self {
@@ -393,54 +390,46 @@ pub fn negotiate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::configuration::{Configuration, TaxBracket};
-    use anyhow::Result;
-    use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
-    use bad_econ_compute::storage::rows::{RecordView, word_layout};
-    use bad_econ_compute::storage::tiles::Words;
-    use bad_econ_compute::{Device, gpu::control::ControlBuffer, storage::flags::FaultFlags};
-    use bad_econ_compute::{
-        system,
-        system::{AsBufferArg, Config, Members, Tiling, dispatch},
+    use crate::{
+        configuration::{Configuration, TaxBracket},
+        host::{Books, Control},
+        world::{Opening, World},
     };
-    use bad_econ_domain::ledger::TickLayout;
+    use anyhow::Result;
+    use bad_econ_compute::{Device, storage::flags::FaultFlags};
+    use bad_econ_core::{system, table, testing::run_cases, world::TableStore};
 
-    word_layout!(#[derive(Debug)] struct IncomeCase {
-        prior: TickLayout => PRIOR,
-        whole: TickLayout => WHOLE,
-        remainder: u32 => REMAINDER,
-        denominator: u32 => DENOMINATOR,
-    });
-
-    #[derive(CubeType, CubeLaunch)]
-    struct IncomeProbeInput {
-        input: Words,
-        output: Words,
-        config: EconomyConfig,
-        control: Box<[u32]>,
+    #[derive(Debug)]
+    struct IncomeCase {
+        prior: u64,
+        whole: u64,
+        remainder: u32,
+        denominator: u32,
     }
 
-    #[system(threads)]
-    fn income_probe(probe: Config<IncomeProbeInput>, members: Members) {
-        let mut probe = probe.value;
-        let cases = probe.input.len() as usize / IncomeCase::WORDS;
-        let id = members.item as usize;
-        if id < cases {
-            let case = RecordView::at(&probe.input, id * IncomeCase::WORDS);
-            let prior = case.amount(IncomeCase::PRIOR);
-            let need = NetAmount {
-                whole: case.amount(IncomeCase::WHOLE),
-                remainder: case.number(IncomeCase::REMAINDER),
-            };
-            let gross = required_gross(
-                prior,
-                need,
-                case.number(IncomeCase::DENOMINATOR),
-                &probe.config,
-                &mut probe.control,
-            );
-            probe.output.set_amount((id * TICK_WORDS) as u32, gross);
-        }
+    #[table]
+    pub struct Income {
+        prior: Ticks,
+        whole: Ticks,
+        remainder: u32,
+        denominator: u32,
+        gross: Ticks,
+    }
+
+    #[system(over = Income)]
+    fn gross_up(mut income: IncomeRow, books: Books, mut control: Control) {
+        let need = NetAmount {
+            whole: income.whole(),
+            remainder: income.remainder(),
+        };
+        let gross = required_gross(
+            income.prior(),
+            need,
+            income.denominator(),
+            &books.config,
+            &mut control.words,
+        );
+        income.set_gross(gross);
     }
 
     struct TaxFixture {
@@ -460,15 +449,12 @@ mod tests {
             ) as u128
         }
 
-        fn configuration(&self, device: &Device) -> Result<Configuration> {
+        fn world(&self, device: &Device) -> Result<World> {
             let scenario =
                 bad_econ_domain::Scenario::baseline(1, 42, bad_econ_domain::Experiment::Baseline)?;
-            let mut config = Configuration::new(
-                device,
-                &scenario,
-                &scenario.initial()?,
-                &crate::transport::NoTransport,
-            );
+            let state = scenario.initial()?;
+            let mut config =
+                Configuration::new(device, &scenario, &state, &crate::transport::NoTransport);
             config.tax_base_rate = self.rates[0];
             config.employee_charge = self.employee_charge;
             config.tax_brackets = self
@@ -481,18 +467,24 @@ mod tests {
                     rate,
                 })
                 .collect();
-            Ok(config)
+            World::new(
+                device,
+                Opening {
+                    scenario,
+                    state,
+                    config,
+                    balances: Vec::new(),
+                },
+            )
         }
 
         fn expected(&self, case: &IncomeCase) -> u64 {
-            let prior = u64::from(case.prior);
             let denominator = u128::from(case.denominator);
-            let required = (u128::from(u64::from(case.whole)) * denominator
-                + u128::from(case.remainder))
-                * 1000;
+            let required =
+                (u128::from(case.whole) * denominator + u128::from(case.remainder)) * 1000;
             (0..=1000)
                 .find(|gross| {
-                    (self.numerator(prior + gross) - self.numerator(prior)) * denominator
+                    (self.numerator(case.prior + gross) - self.numerator(case.prior)) * denominator
                         >= required
                 })
                 .expect("fixture target has an affordable result")
@@ -522,8 +514,8 @@ mod tests {
                 for denominator in [1000, 35_000, 4_294_955_000u32] {
                     for remainder in [0, denominator / 3, denominator - 1] {
                         cases.push(IncomeCase {
-                            prior: prior.into(),
-                            whole: whole.into(),
+                            prior,
+                            whole,
                             remainder,
                             denominator,
                         });
@@ -531,65 +523,57 @@ mod tests {
                 }
             }
         }
-        let input = device.tensor(bytemuck::cast_slice(&cases));
-        let output = device.empty(cases.len() * 2);
-        let config = fixture.configuration(&device)?;
-        let control = ControlBuffer::new(&device);
-        dispatch(&device, income_probe, Tiling::items(cases.len()), {
-            IncomeProbeInputLaunch {
-                input: input.buffer_arg(),
-                output: output.buffer_arg(),
-                config: config.launch(),
-                control: control.tensor().buffer_arg(),
-            }
-        });
-        let actual = device.read(&output)?;
-        assert_eq!(control.read(&device)?.fault_flags()?, FaultFlags::empty());
-        for (case, value) in cases.iter().zip(decode(&actual)) {
-            assert_eq!(value, fixture.expected(case), "{case:?}");
+        let incomes =
+            TableStore::filled::<Income, IncomeMirror, _>(&device, &cases, |incomes, row, case| {
+                incomes.set_prior(row, case.prior);
+                incomes.set_whole(row, case.whole);
+                incomes.set_remainder(row, case.remainder);
+                incomes.set_denominator(row, case.denominator);
+            });
+        let world = fixture.world(&device)?;
+        world.beside([incomes.clone()]).play().run(gross_up);
+        let incomes = IncomeMirror::from(incomes.download(&device)?);
+        world.check()?;
+        for (row, case) in cases.iter().enumerate() {
+            assert_eq!(incomes.gross(row), fixture.expected(case), "{case:?}");
         }
         Ok(())
     }
 
-    word_layout!(#[derive(Debug)] struct WageCase {
-        legal: TickLayout => LEGAL,
-        gross: TickLayout => GROSS,
-        funded: TickLayout => FUNDED,
-        hours: u32 => HOURS,
-        quantum: u32 => QUANTUM,
-    });
-
-    #[derive(CubeType, CubeLaunch)]
-    struct WageProbeInput {
-        input: Words,
-        output: Words,
-        control: Box<[u32]>,
+    struct WageCase {
+        legal: u64,
+        gross: u64,
+        funded: u64,
+        hours: u32,
+        quantum: u32,
     }
 
-    #[system(threads)]
-    fn wage_probe(probe: Config<WageProbeInput>, members: Members) {
-        let mut probe = probe.value;
-        let cases = probe.input.len() as usize / WageCase::WORDS;
-        let id = members.item as usize;
-        if id < cases {
-            let case = RecordView::at(&probe.input, id * WageCase::WORDS);
-            let mut faults = KernelFaults::none();
-            let quote = KernelWageBounds {
-                legal: case.amount(WageCase::LEGAL),
-                gross_needed: case.amount(WageCase::GROSS),
-                funded: case.amount(WageCase::FUNDED),
-                payable_hours: case.number(WageCase::HOURS),
-                quantum: case.number(WageCase::QUANTUM),
-            }
-            .quote(&mut faults);
-            faults.record(&mut probe.control);
-            probe
-                .output
-                .set_amount((id * 2 * TICK_WORDS) as u32, quote.minimum);
-            probe
-                .output
-                .set_amount(((id * 2 + 1) * TICK_WORDS) as u32, quote.maximum);
+    #[table]
+    pub struct Wage {
+        legal: Ticks,
+        gross: Ticks,
+        funded: Ticks,
+        hours: u32,
+        quantum: u32,
+        minimum: Ticks,
+        maximum: Ticks,
+        faults: u32,
+    }
+
+    #[system(over = Wage)]
+    fn quote_wage(mut wage: WageRow) {
+        let mut faults = KernelFaults::none();
+        let quote = KernelWageBounds {
+            legal: wage.legal(),
+            gross_needed: wage.gross(),
+            funded: wage.funded(),
+            payable_hours: wage.hours(),
+            quantum: wage.quantum(),
         }
+        .quote(&mut faults);
+        wage.set_minimum(quote.minimum);
+        wage.set_maximum(quote.maximum);
+        wage.set_faults(faults.bits());
     }
 
     #[test]
@@ -597,52 +581,50 @@ mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let cases = [
             WageCase {
-                legal: 10.into(),
-                gross: 1000.into(),
-                funded: 100_000.into(),
+                legal: 10,
+                gross: 1000,
+                funded: 100_000,
                 hours: 480,
                 quantum: 5,
             },
             WageCase {
-                legal: 0.into(),
-                gross: 0.into(),
-                funded: 1_000_000_000_000.into(),
+                legal: 0,
+                gross: 0,
+                funded: 1_000_000_000_000,
                 hours: 5_000_000,
                 quantum: 1,
             },
             WageCase {
-                legal: 0.into(),
-                gross: 0.into(),
-                funded: u64::MAX.into(),
+                legal: 0,
+                gross: 0,
+                funded: u64::MAX,
                 hours: u32::MAX,
                 quantum: 1,
             },
         ];
-        let input = device.tensor(bytemuck::cast_slice(&cases));
-        let output = device.empty(cases.len() * 2 * TICK_WORDS);
-        let control = ControlBuffer::new(&device);
-        dispatch(&device, wage_probe, Tiling::items(cases.len()), {
-            WageProbeInputLaunch {
-                input: input.buffer_arg(),
-                output: output.buffer_arg(),
-                control: control.tensor().buffer_arg(),
-            }
-        });
-        let quotes = decode(&device.read(&output)?);
-        let expected = cases
-            .iter()
-            .flat_map(|case| {
-                let hours = u64::from(case.hours);
-                let quantum = u64::from(case.quantum);
-                let hourly = u64::from(case.gross).div_ceil(hours);
-                [
-                    u64::from(case.legal).max(hourly).div_ceil(quantum) * quantum,
-                    u64::from(case.funded) / hours / quantum * quantum,
-                ]
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(quotes, expected);
-        assert_eq!(control.read(&device)?.fault_flags()?, FaultFlags::empty());
+        let wages = run_cases::<Wage, _>(
+            &device,
+            &cases,
+            |wages, row, case| {
+                wages.set_legal(row, case.legal);
+                wages.set_gross(row, case.gross);
+                wages.set_funded(row, case.funded);
+                wages.set_hours(row, case.hours);
+                wages.set_quantum(row, case.quantum);
+            },
+            quote_wage,
+        )?;
+        for (row, case) in cases.iter().enumerate() {
+            let hours = u64::from(case.hours);
+            let quantum = u64::from(case.quantum);
+            let hourly = case.gross.div_ceil(hours);
+            assert_eq!(
+                wages.minimum(row),
+                case.legal.max(hourly).div_ceil(quantum) * quantum
+            );
+            assert_eq!(wages.maximum(row), case.funded / hours / quantum * quantum);
+            assert_eq!(wages.faults(row), FaultFlags::empty().bits());
+        }
         Ok(())
     }
 }

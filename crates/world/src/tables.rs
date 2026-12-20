@@ -1,5 +1,4 @@
-use crate::{host::TransitUnderflow, transport::rail::RouteCacheState};
-use bad_econ_compute::storage::codes::Code;
+use crate::host::TransitUnderflow;
 use bad_econ_core::{
     Ticks,
     policy::{Conserved, Daily, Quantity, Reset},
@@ -64,42 +63,36 @@ impl TableName for LaterActor {
     const NAME: &'static str = "LaterActor";
 }
 
+pub struct TradeCell;
+
+impl TableName for TradeCell {
+    const NAME: &'static str = "TradeCell";
+}
+
+pub struct LandCell;
+
+impl TableName for LandCell {
+    const NAME: &'static str = "LandCell";
+}
+
 pub struct Nation;
 
 impl TableName for Nation {
     const NAME: &'static str = "Nation";
 }
 
-pub struct Region;
-
-impl TableName for Region {
-    const NAME: &'static str = "Region";
-}
-
-pub struct RailRegion;
-
-impl TableName for RailRegion {
-    const NAME: &'static str = "RailRegion";
-}
-
-pub struct RailRoute;
-
-impl TableName for RailRoute {
-    const NAME: &'static str = "RailRoute";
-}
-
-pub struct RailQuote;
-
-impl TableName for RailQuote {
-    const NAME: &'static str = "RailQuote";
-}
-
 #[table]
-pub struct Carrier {
-    firm: Ref<Actor>,
-    operating: u32,
-    routes: Code<RouteCacheState>,
-    quotes: Code<RouteCacheState>,
+pub struct Profile {
+    x: u32,
+    y: u32,
+    kind: u32,
+    owner: Ref<Actor>,
+    capacity: u32,
+    geographic_capacity: u32,
+    entrepreneurial_interest: u32,
+    expansion_draw: u32,
+    trade_cell: Option<Ref<TradeCell>>,
+    land_cell: Ref<LandCell>,
 }
 
 #[table]
@@ -141,6 +134,82 @@ pub struct Provider {
 #[table]
 pub struct Dealer {
     firm: Ref<Actor>,
+}
+
+#[table]
+pub struct Broker {
+    firm: Ref<Actor>,
+}
+
+#[table]
+pub struct Region {
+    lower_x: u32,
+    lower_y: u32,
+    upper_x: u32,
+    upper_y: u32,
+    plots: u32,
+    landowner: Ref<Actor>,
+}
+
+#[table]
+pub struct BidTray {
+    collected: u32,
+}
+
+#[table]
+pub struct GoodPrice {
+    price: u32,
+}
+
+pub struct Rings;
+
+impl bad_econ_core::world::Region for Rings {
+    const COLUMNS: &'static [ColumnId] = &[actor::shipments::ID, actor::awaiting_cartage::ID];
+}
+
+#[table]
+pub struct PricePoint {
+    value: u32,
+}
+
+#[table]
+pub struct MarketTerm {
+    value: u32,
+}
+
+#[table]
+pub struct Ground {
+    town: u32,
+}
+
+#[table]
+pub struct RingMark {
+    goods: u32,
+}
+
+#[table]
+pub struct Portfolio {
+    commission_rate: u32,
+    previous_orders: u32,
+    settled_orders: u32,
+    repeat_orders: u32,
+    turnover: Ticks,
+    referral_expense: Ticks,
+    requested_units: Ticks,
+    requested_orders: Ticks,
+    expected_fees: Ticks,
+    forecast_units: u32,
+    forecast_orders: u32,
+    quiet_days: u32,
+}
+
+#[table]
+pub struct Contact {
+    key: u32,
+    peer: u32,
+    last_trade: u32,
+    volume: Ticks,
+    weight: Ticks,
 }
 
 #[table]

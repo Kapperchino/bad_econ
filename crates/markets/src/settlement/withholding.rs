@@ -95,61 +95,45 @@ mod tests {
     use crate::configuration::{Configuration, TaxBracket};
     use crate::policy::{KernelStarts, proposed_starts};
     use anyhow::Result;
-    use bad_econ_compute::storage::flags::{CONTROL_WORDS, FaultFlags};
-    use bad_econ_compute::storage::tiles::Words;
-    use bad_econ_compute::{
-        system,
-        system::{AsBufferArg, Config, Members, Tiling, dispatch},
+    use bad_econ_core::{system, table, world::TableStore};
+    use bad_econ_world::{
+        host::{Books, Control},
+        world::{Opening, World},
     };
 
-    #[derive(CubeType, CubeLaunch)]
-    struct TeachingInput {
-        gross: Words,
-        output: Words,
-        config: EconomyConfig,
-        control: Box<[u32]>,
+    #[table]
+    pub struct Paycheck {
+        gross: Ticks,
+        net: Ticks,
     }
 
-    #[system(threads)]
-    fn check_teaching_cases(input: Config<TeachingInput>, members: Members) {
-        let mut input = input.value;
-        teaching_cases(
-            &input.gross,
-            &mut input.output,
-            &input.config,
-            &mut input.control,
-            &members,
+    #[table]
+    pub struct Backlog {
+        coverage: u32,
+        demand: Ticks,
+        finished: Ticks,
+        pipeline: Ticks,
+        starts: Ticks,
+    }
+
+    #[system(over = Paycheck)]
+    fn withhold(mut paycheck: PaycheckRow, books: Books, mut control: Control) {
+        let accrual = PayrollAccrual::new(paycheck.gross(), 1, &books.config, &mut control.words);
+        paycheck.set_net(accrual.net);
+    }
+
+    #[system(over = Backlog)]
+    fn propose_starts(mut backlog: BacklogRow, mut control: Control) {
+        let starts = proposed_starts(
+            KernelStarts {
+                coverage: backlog.coverage(),
+                demand: backlog.demand(),
+                finished: backlog.finished(),
+                pipeline: backlog.pipeline(),
+            },
+            &mut control.words,
         );
-    }
-
-    #[cube]
-    fn teaching_cases(
-        gross: &Words,
-        output: &mut Words,
-        config: &EconomyConfig,
-        control: &mut [u32],
-        members: &Members,
-    ) {
-        let id = members.item;
-        if id < gross.len() / TICK_WORDS as u32 {
-            store(
-                output,
-                id,
-                PayrollAccrual::new(read_ticks(gross, id), 1, config, control).net,
-            );
-        }
-        if id == 0 {
-            let starts = proposed_starts(
-                KernelStarts {
-                    coverage: 4,
-                    demand: ticks(10, 0),
-                    finished: ticks(20, 0),
-                    pipeline: ticks(5, 0),
-                },
-                control,
-            );
-            store(output, 3, starts);
-        }
+        backlog.set_starts(starts);
     }
 
     #[test]
@@ -157,12 +141,9 @@ mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let scenario =
             bad_econ_domain::Scenario::baseline(1, 42, bad_econ_domain::Experiment::Baseline)?;
-        let mut config = Configuration::new(
-            &device,
-            &scenario,
-            &scenario.initial()?,
-            &bad_econ_routing::Transports,
-        );
+        let state = scenario.initial()?;
+        let mut config =
+            Configuration::new(&device, &scenario, &state, &bad_econ_routing::Transports);
         config.tax_base_rate = 100;
         config.employee_charge = 50;
         config.tax_brackets = vec![TaxBracket {
@@ -170,27 +151,38 @@ mod tests {
             high: 0,
             rate: 300,
         }];
-        let gross = device.tensor(&[8000, 0, 10_000, 0, 11_080, 0]);
-        let output = device.empty(4 * TICK_WORDS);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
-        dispatch(
+        let paychecks = TableStore::filled::<Paycheck, PaycheckMirror, _>(
             &device,
-            check_teaching_cases,
-            Tiling::items(device.workgroup() as usize),
-            TeachingInputLaunch {
-                gross: gross.buffer_arg(),
-                output: output.buffer_arg(),
-                config: config.launch(),
-                control: control.buffer_arg(),
-            },
+            [8000, 10_000, 11_080],
+            PaycheckMirror::set_gross,
         );
-        let actual = device.read(&output)?;
-        assert_eq!(actual, [6800, 0, 8500, 0, 9202, 0, 15, 0]);
-        assert_eq!(actual[4] - actual[0], 2402);
+        let backlogs =
+            TableStore::filled::<Backlog, BacklogMirror, _>(&device, [()], |backlogs, row, ()| {
+                backlogs.set_coverage(row, 4);
+                backlogs.set_demand(row, 10);
+                backlogs.set_finished(row, 20);
+                backlogs.set_pipeline(row, 5);
+            });
+        let opening = Opening {
+            scenario,
+            state,
+            config,
+            balances: Vec::new(),
+        };
+        let world = World::new(&device, opening)?;
+        world
+            .beside([paychecks.clone(), backlogs.clone()])
+            .play()
+            .run(withhold)
+            .run(propose_starts);
+        let paychecks = PaycheckMirror::from(paychecks.download(&device)?);
+        let backlogs = BacklogMirror::from(backlogs.download(&device)?);
         assert_eq!(
-            FaultFlags::read(&device.read(&control)?)?,
-            FaultFlags::empty()
+            std::array::from_fn(|row| paychecks.net(row)),
+            [6800, 8500, 9202]
         );
-        Ok(())
+        assert_eq!(paychecks.net(2) - paychecks.net(0), 2402);
+        assert_eq!(backlogs.starts(0), 15);
+        world.check()
     }
 }

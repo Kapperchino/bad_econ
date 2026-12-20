@@ -1,3 +1,4 @@
+use super::{Networks, Timetables};
 use crate::configuration::EconomyConfig;
 use crate::state::{EconomyView, Ledger};
 use bad_econ_compute::storage::words::{Ticks, ceildiv, plus, zero};
@@ -8,8 +9,6 @@ word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode { Road = 0 => ROAD, Rail = 1 => RAIL }
 }
-
-pub const NO_OPERATOR: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteAvailability {
@@ -40,7 +39,6 @@ impl Delivery {
 #[derive(CubeType, Clone, Copy)]
 pub struct Route {
     pub mode: u32,
-    pub operator: u32,
     pub days: u32,
     pub fee: u32,
 }
@@ -50,7 +48,6 @@ impl Route {
     pub fn road(days: u32) -> Route {
         Route {
             mode: Mode::ROAD,
-            operator: NO_OPERATOR,
             days,
             fee: 0,
         }
@@ -62,7 +59,6 @@ impl Route {
 
     pub fn replace(&mut self, other: &Route) {
         self.mode = other.mode;
-        self.operator = other.operator;
         self.days = other.days;
         self.fee = other.fee;
     }
@@ -105,13 +101,18 @@ impl OperatorDemand {
 
 #[cube]
 pub trait TransportMode: Send + Sync + 'static {
-    fn networked(config: &EconomyConfig) -> bool;
+    fn networked(timetables: &Timetables) -> bool;
 
-    fn offer(config: &EconomyConfig, delivery: &Delivery) -> Route;
+    fn offer(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Route;
 
-    fn demand(economy: &mut EconomyView<'_>, actor: u32, good: u32) -> OperatorDemand;
+    fn demand(
+        economy: &EconomyView<'_>,
+        networks: &Networks,
+        actor: u32,
+        good: u32,
+    ) -> OperatorDemand;
 
-    fn crews(economy: &EconomyView<'_>, firm: u32) -> u32;
+    fn crews(economy: &EconomyView<'_>, networks: &Networks, firm: u32) -> u32;
 
     fn workload(economy: &EconomyView<'_>, firm: u32) -> u32;
 

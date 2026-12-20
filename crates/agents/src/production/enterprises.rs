@@ -2,6 +2,7 @@ use crate::columns::{INPUT_SLOTS, input_cost_field, input_good_field, input_tick
 use crate::*;
 use bad_econ_domain::{codes::word_codes, legislation::VOLUNTARY_SAFETY};
 pub use bad_econ_world::firms::expands;
+use bad_econ_world::tables::Regions;
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -89,6 +90,7 @@ impl Expansion {
 #[cube]
 pub fn expand(
     tables: &MarketTables,
+    regions: &Regions,
     economy: &mut EconomyView<'_>,
     control: &mut [u32],
     owner: u32,
@@ -108,7 +110,7 @@ pub fn expand(
             && expands(&*economy, firm)
             && !kind.produces(Good::Housing)
             && !kind.produces(Good::Railway)
-            && site.authorized(&economy.ledger, owner)
+            && site.authorized(&economy.ledger, regions, owner)
         {
             site.extend_construction(economy, growth.units, growth.work);
             let granted = match comptime!(config.property) {

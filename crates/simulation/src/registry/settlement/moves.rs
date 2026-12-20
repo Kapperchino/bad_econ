@@ -5,7 +5,7 @@ use super::super::{
     systems::{MoveAccount, MoveAccountMirror, settle_moves},
 };
 use bad_econ_core::{stream::StreamStore, world::TableStore};
-use bad_econ_world::host::EconomyHost;
+use bad_econ_world::world::World;
 use std::{cmp::Ordering, collections::BTreeMap};
 
 #[derive(Clone, Copy, Default)]
@@ -117,12 +117,12 @@ impl IndependentMoves {
         Self { accounts }
     }
 
-    pub fn apply(&self, host: EconomyHost<'_>, petitions: StreamStore) {
+    pub fn apply(&self, world: &World, petitions: StreamStore) {
         match self.accounts.len() {
             0 => {}
             _ => {
                 let accounts = TableStore::filled::<MoveAccount, MoveAccountMirror, _>(
-                    host.device(),
+                    &world.device,
                     &self.accounts,
                     |moves, row, (&actor, arrivals)| {
                         moves.set_actor(row, actor as u32);
@@ -130,7 +130,8 @@ impl IndependentMoves {
                         moves.set_later(row, arrivals.later);
                     },
                 );
-                host.adopting([accounts])
+                world
+                    .beside([accounts])
                     .play()
                     .hand_over::<Petitions>(petitions)
                     .run(settle_moves);

@@ -599,6 +599,12 @@ impl Arguments {
             .and_then(|argument| argument.value.downcast_ref())
     }
 
+    pub fn holds(&self, label: &str) -> bool {
+        self.values
+            .iter()
+            .any(|argument| argument.key.label.as_ref() == label)
+    }
+
     fn cell<P: LaunchArg>(&self, label: &str) -> &RefCell<P::ExpandType> {
         let key = ArgumentKey::of::<P>(label);
         self.held::<P>(&key)

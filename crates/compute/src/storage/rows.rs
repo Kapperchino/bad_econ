@@ -94,7 +94,6 @@ macro_rules! row_layout {
 pub use crate::row_layout;
 
 use super::tiles::Words;
-use super::words::Ticks;
 use core::marker::PhantomData;
 use cubecl::prelude::*;
 
@@ -179,80 +178,11 @@ impl<C: ColumnIndex> ColumnsMut<C> {
     }
 }
 
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub struct RecordView {
-    words: Words,
-    base: usize,
-}
-
-#[cube]
-impl RecordView {
-    pub fn at(words: &Words, base: usize) -> RecordView {
-        RecordView {
-            words: words.clone(),
-            base,
-        }
-    }
-
-    pub fn number(&self, #[comptime] offset: usize) -> u32 {
-        self.words.get((self.base + offset) as u32)
-    }
-
-    pub fn amount(&self, #[comptime] offset: usize) -> Ticks {
-        self.words.amount((self.base + offset) as u32)
-    }
-}
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub struct RecordViewMut {
-    words: Words,
-    base: usize,
-}
-
-#[cube]
-impl RecordViewMut {
-    pub fn at(words: &Words, base: usize) -> RecordViewMut {
-        RecordViewMut {
-            words: words.clone(),
-            base,
-        }
-    }
-
-    pub fn set_number(&mut self, #[comptime] offset: usize, value: u32) {
-        self.words.set((self.base + offset) as u32, value);
-    }
-
-    pub fn set_amount(&mut self, #[comptime] offset: usize, value: Ticks) {
-        self.words.set_amount((self.base + offset) as u32, value);
-    }
-}
-
 #[cube]
 pub fn offset_word(base: u32, #[comptime] offset: usize) -> u32 {
     match offset {
         0 => base,
         _ => base + comptime!(offset as u32),
-    }
-}
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub struct WordWindow {
-    words: Words,
-}
-
-#[cube]
-impl WordWindow {
-    pub fn at(words: &Words, start: u32) -> WordWindow {
-        WordWindow {
-            words: words.window(start),
-        }
-    }
-
-    pub fn get(&self, index: u32) -> u32 {
-        self.words.get(index)
     }
 }
 

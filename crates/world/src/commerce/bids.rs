@@ -1,13 +1,8 @@
 use super::directory::BrokerDirectory;
-use crate::{
-    configuration,
-    tables::{Dealer, DealerMirror},
-};
+use crate::tables::{Dealer, DealerMirror};
 use bad_econ_compute::Device;
 use bad_econ_core::world::TableStore;
 use bad_econ_domain::{ActorRows, enterprise::CommercialNetworks};
-
-pub const MAILBOX_START: usize = configuration::FREIGHT_TABLE_END;
 
 pub fn dealers(
     device: &Device,

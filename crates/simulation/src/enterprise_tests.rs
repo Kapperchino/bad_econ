@@ -1,7 +1,6 @@
 use bad_econ_domain::Field;
 use bad_econ_domain::Good;
 use bad_econ_domain::enterprise::EnterpriseState;
-use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::registry::records::PendingRecord;
 use bad_econ_enterprise::transitions::transitions;
 use bad_econ_enterprise::*;
@@ -13,12 +12,12 @@ pub(crate) mod tests {
     use anyhow::{Context, Result};
     use bad_econ_compute::Device;
     use bad_econ_compute::testing::device;
+    use bad_econ_core::world::Version;
     use bad_econ_domain::{
         Experiment, FirmSeed, HouseholdLiquidity, HouseholdSeed, PerGood, Population, Position,
         Scenario, ScenarioConfig, State, Technique,
     };
     use bad_econ_domain::{Identity, Row};
-    use bad_econ_economy::recovery::CopyDirection;
 
     #[derive(Clone, Copy, Debug)]
     enum EntryInputs {
@@ -54,17 +53,9 @@ pub(crate) mod tests {
         Scenario::new(config)
     }
 
-    fn propose(simulation: &Simulation, device: &Device, day: u32) -> Result<Vec<RequestWord>> {
-        let petitions = super::propose(
-            &DeviceEconomy {
-                device,
-                ..simulation.world.gpu()
-            }
-            .hosted(&simulation.world.economy.control, day)
-            .adopting(simulation.subsystems.tables(&simulation.world)),
-            &simulation.world.economy.spatial,
-            simulation.subsystems.enterprise.management.companies(),
-        );
+    fn propose(simulation: &mut Simulation, device: &Device, day: u32) -> Result<Vec<RequestWord>> {
+        simulation.world.begin(day.into())?;
+        let petitions = super::propose(&simulation.world);
         Ok(PendingRecord::read(device, &petitions)?.into_iter().fold(
             vec![RequestWord::NONE; simulation.actors().len()],
             |mut requests, record| {
@@ -106,7 +97,7 @@ pub(crate) mod tests {
                 Supplies::MissingFood,
                 Supplies::MissingHeat,
             ] {
-                let actual = Simulation::new(scenario.clone(), device.clone())?;
+                let mut actual = Simulation::new(scenario.clone(), device.clone())?;
                 let mut initial = scenario.initial()?;
                 let firms = initial.actors.firm_indices().collect::<Vec<_>>();
                 let urban = firms
@@ -190,8 +181,8 @@ pub(crate) mod tests {
                     }
                 }
                 actual.world.write_state(&initial.values);
-                propose(&actual, &device, day)?;
-                let values = actual.world.read_state()?;
+                propose(&mut actual, &device, day)?;
+                let values = actual.world.ledger(Version::Live)?;
                 let start = Field::MoveTarget as usize * actual.world.metadata.actors.len();
                 let targets = &values[start..start + scenario.config().households as usize];
                 assert!(targets[100..].iter().all(|&target| target == 0));
@@ -300,10 +291,12 @@ pub(crate) mod tests {
                 },
             );
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-            simulation.world.economy.config.household_rent = 1;
+            simulation
+                .world
+                .configure(|config| config.household_rent = 1);
             simulation.world.write_state(&state.values);
-            propose(&simulation, &device, 1)?;
-            let values = simulation.world.read_state()?;
+            propose(&mut simulation, &device, 1)?;
+            let values = simulation.world.ledger(Version::Live)?;
             let start = Field::MoveTarget as usize * simulation.world.metadata.actors.len();
             Ok(values[start..start + landlord].to_vec())
         };
@@ -349,7 +342,7 @@ pub(crate) mod tests {
                 Interest::Absent => bad_econ_domain::PerMille::ZERO,
             };
             let scenario = Scenario::new(config)?;
-            let simulation = Simulation::new(scenario.clone(), device.clone())?;
+            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             let mut initial = scenario.initial()?;
             let pooled = (0..scenario.population_rows())
                 .filter(|&row| {
@@ -393,7 +386,7 @@ pub(crate) mod tests {
             let mut founding_days = vec![0u64; pooled.len()];
             for day in 1..=30 {
                 simulation.world.write_state(&initial.values);
-                let requests = propose(&simulation, &device, day)?;
+                let requests = propose(&mut simulation, &device, day)?;
                 founding_days
                     .iter_mut()
                     .zip(&pooled)
@@ -438,7 +431,7 @@ pub(crate) mod tests {
             (Builders::Dear, Entry::Refused),
             (Builders::Idle, Entry::Admitted),
         ] {
-            let simulation = Simulation::new(scenario.clone(), device.clone())?;
+            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             let mut initial = scenario.initial()?;
             for owner in 0..scenario.config().households as usize {
                 initial.set(
@@ -478,8 +471,8 @@ pub(crate) mod tests {
                 initial.set(Field::Demand, firm, demand);
             }
             simulation.world.write_state(&initial.values);
-            propose(&simulation, &device, 1)?;
-            let values = simulation.world.read_state()?;
+            propose(&mut simulation, &device, 1)?;
+            let values = simulation.world.ledger(Version::Live)?;
             let stride = simulation.world.metadata.actors.len();
             let producers = (0..scenario.config().households as usize)
                 .filter(|&owner| {
@@ -510,7 +503,7 @@ pub(crate) mod tests {
                         .map(move |demand| (day, inputs, demand))
                 })
         }) {
-            let actual = Simulation::new(scenario.clone(), device.clone())?;
+            let mut actual = Simulation::new(scenario.clone(), device.clone())?;
             let mut initial = scenario.initial()?;
             for owner in 0..scenario.config().households as usize {
                 initial.set(
@@ -575,8 +568,8 @@ pub(crate) mod tests {
                 }
             }
             actual.world.write_state(&initial.values);
-            propose(&actual, &device, day)?;
-            let values = actual.world.read_state()?;
+            propose(&mut actual, &device, day)?;
+            let values = actual.world.ledger(Version::Live)?;
             let stride = actual.world.metadata.actors.len();
             let producers = (0..scenario.config().households as usize)
                 .filter(|&owner| {
@@ -747,7 +740,7 @@ pub(crate) mod tests {
                     i128::from(closing) - i128::from(opening) - if sold { 10 } else { 0 }
                 );
             }
-            sim.transfer().copy_audited(CopyDirection::Save)?;
+            sim.world.save()?;
             let mut replay = Simulation::from_checkpoint(sim.checkpoint()?, device.clone())?;
             assert_eq!(actual, replay.download()?);
         }
@@ -910,8 +903,8 @@ pub(crate) mod tests {
             config.firms = population.firms.len() as u32;
             let scenario = Scenario::new(config)?;
             let initial = monthly_review_state(&scenario)?;
-            let simulation = Simulation::from_state(scenario, initial, device.clone())?;
-            let requests = propose(&simulation, &device, 30)?;
+            let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
+            let requests = propose(&mut simulation, &device, 30)?;
             let bid = match requests[4].decode() {
                 Request::Purchase(target) => Some(target),
                 _ => None,
@@ -972,7 +965,7 @@ pub(crate) mod tests {
                 initial.set(Field::Demand, firm, 0);
             }
             let mut simulation = Simulation::from_state(scenario, initial.clone(), device.clone())?;
-            let requests = propose(&simulation, &device, 27)?;
+            let requests = propose(&mut simulation, &device, 27)?;
             assert!(
                 matches!(requests[3].decode(), Request::Purchase(_)),
                 "{funds:?} request {:?}",
