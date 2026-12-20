@@ -167,3 +167,37 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
     assert_eq!(simulation.download()?, expected);
     Ok(())
 }
+
+#[test]
+fn households_formed_later_work_shop_and_survive_on_gpu() -> Result<()> {
+    let scenario = Scenario::for_people(
+        10_000,
+        CohortSizes::default(),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let opening = scenario.population_rows();
+    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
+    let mut state_after = |days: u32| {
+        (0..days).try_for_each(|_| simulation.advance())?;
+        simulation.download()
+    };
+    let formed = state_after(35)?;
+    let households = (opening..formed.actors.len())
+        .filter(|&row| formed.actors.at(row).kind.is_household())
+        .collect::<Vec<_>>();
+    let total = |state: &State, field: Field| {
+        households
+            .iter()
+            .map(|&row| state.get(field, row))
+            .sum::<u64>()
+    };
+    let settled = state_after(45)?;
+    let people = total(&formed, Field::LivingMembers);
+    assert!(people > 0);
+    assert!(total(&settled, Field::LivingMembers) * 10 >= people * 9);
+    assert!(total(&settled, Field::Job) > 0);
+    assert!(total(&settled, Field::Bread) >= people);
+    Ok(())
+}

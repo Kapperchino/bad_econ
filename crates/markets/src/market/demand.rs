@@ -29,6 +29,16 @@ pub struct PurchaseRequest {
 
 #[cube]
 impl PurchaseRequest {
+    pub fn none() -> Self {
+        PurchaseRequest {
+            search: false,
+            wanted: zero(),
+            purchasing_power: zero(),
+            price: 0u32,
+            needed: zero(),
+        }
+    }
+
     pub fn new(
         tables: &MarketTables,
         economy: &mut EconomyView<'_>,

@@ -332,14 +332,12 @@ fn record_sales(
                 used,
             );
         }
-        if seller >= books.config.first_firm {
-            distribution::record(
-                &mut economy,
-                &mut input.value.feedback,
-                input.value.parameters.traded_good(),
-                seller,
-            );
-        }
+        distribution::record(
+            &mut economy,
+            &mut input.value.feedback,
+            input.value.parameters.traded_good(),
+            seller,
+        );
     }
 }
 
@@ -367,7 +365,7 @@ fn sell(
     economy
         .ledger
         .increase_at(control, terms.sales, seller, quantity);
-    if used > 0 && seller >= config.first_firm {
+    if used > 0 && !economy.actors.kind(seller).is_household() {
         let finally = LedgerField::retail(
             config,
             parameters.traded_good(),
@@ -542,7 +540,7 @@ fn remember_suppliers(books: Books, mut input: Config<AcquaintanceInput>, id: Ro
     if trades.leads(row) {
         let claim = trades.trade(row).claim;
         let buyer = input.value.buyers.get(claim);
-        if buyer >= config.first_firm {
+        if !books.actors.kind(buyer).is_household() {
             let economy = EconomyView::of(&books);
             let mut contacts =
                 exchange::AddressBook::open(config, &input.value.tables, buyer, day, &group);

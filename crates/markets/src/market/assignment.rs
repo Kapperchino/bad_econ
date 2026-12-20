@@ -1562,14 +1562,12 @@ fn report_unmet(mut books: Books, mut input: Config<ReportInput>, members: Membe
         for market in 0..input.value.markets {
             let shortage = Part::<Shortage>::of(&input.value.shortages, market).value;
             input.value.report(&shortage, seller);
-            if seller >= books.config.first_firm {
-                distribution::record(
-                    &mut economy,
-                    &mut input.value.feedback,
-                    shortage.good,
-                    seller,
-                );
-            }
+            distribution::record(
+                &mut economy,
+                &mut input.value.feedback,
+                shortage.good,
+                seller,
+            );
         }
     }
 }

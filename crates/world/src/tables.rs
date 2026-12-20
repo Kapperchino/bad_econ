@@ -48,12 +48,6 @@ impl Key for Brokerage {
     const COUNT: KeyCount = KeyCount::Named(BROKERAGES);
 }
 
-pub struct OpeningHousehold;
-
-impl TableName for OpeningHousehold {
-    const NAME: &'static str = "OpeningHousehold";
-}
-
 pub struct LaterActor;
 
 impl TableName for LaterActor {

@@ -1,5 +1,6 @@
 use super::{
     alarms::Alarms,
+    assignment::Buyers,
     demand::{ConsumerQuotes, PurchaseRequest},
     earmarks,
     search::quotes::{self, QUOTE_BLOCK, QUOTE_MASK_WORDS, QuoteSource},
@@ -73,13 +74,15 @@ impl Purse {
 pub struct BuyerRows {
     pub first: usize,
     pub count: usize,
+    pub side: Buyers,
 }
 
 impl BuyerRows {
     pub fn homes(config: &Configuration) -> Self {
         Self {
             first: 0,
-            count: config.first_firm as usize,
+            count: config.actors as usize,
+            side: Buyers::Shoppers,
         }
     }
 
@@ -88,6 +91,7 @@ impl BuyerRows {
         Self {
             first,
             count: config.actors as usize - first,
+            side: Buyers::Firms,
         }
     }
 }
@@ -194,7 +198,11 @@ impl Purses {
             gates: host.device().empty(1),
             first_needs: host.device().empty(1),
             tiers: Vec::new(),
-            buyers: BuyerRows { first: 0, count: 0 },
+            buyers: BuyerRows {
+                first: 0,
+                count: 0,
+                side: Buyers::Shoppers,
+            },
             rule: PurseRule::Earmarked,
             unspent: Unspent::Kept,
         }
@@ -227,6 +235,7 @@ impl Purses {
                     alarm: alarms.of(stand).buffer_arg(),
                     first_buyer: buyers.first as u32,
                     parameters: markets[stand].parameters.launch(),
+                    side: buyers.side,
                     quotes,
                 },
             )
@@ -404,15 +413,23 @@ struct CostInput {
     first_buyer: u32,
     parameters: EconomyParameters,
     #[cube(comptime)]
+    side: Buyers,
+    #[cube(comptime)]
     quotes: QuoteSource,
+}
+
+#[cube]
+fn joins(actors: &ActorTable, buyer: u32, #[comptime] side: Buyers) -> bool {
+    actors.kind(buyer).is_household() == comptime!(side == Buyers::Shoppers)
 }
 
 #[system(threads)]
 fn estimate_costs(books: Books, mut input: Config<CostInput>, members: Members) {
     let books = books.timed_by(&mut input.value.parameters);
     let row = members.item;
-    if row < input.value.estimates.buyers {
-        let buyer = input.value.first_buyer + row;
+    let buyer = input.value.first_buyer + row;
+    let listed = row < input.value.estimates.buyers;
+    if listed && joins(&books.actors, buyer, comptime!(input.value.side)) {
         let mut economy = EconomyView::of(&books);
         let order = PurchaseRequest::with_quotes(
             &input.value.tables,
@@ -441,6 +458,9 @@ fn estimate_costs(books: Books, mut input: Config<CostInput>, members: Members) 
             );
         }
         input.value.estimates.store(row, &order, cost);
+    } else if listed {
+        let order = PurchaseRequest::none();
+        input.value.estimates.store(row, &order, 0u64);
     }
 }
 

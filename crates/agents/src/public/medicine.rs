@@ -17,7 +17,7 @@ use bad_econ_world::{
     host::{Books, Control},
     legislation::workday_limit,
     subsystem::{Hosted, Placed, Slot},
-    tables::OpeningHousehold,
+    tables::Actor,
 };
 
 #[cube]
@@ -86,7 +86,7 @@ struct Staff;
 impl Roll for Applicants {}
 impl Roll for Staff {}
 
-#[system(over = OpeningHousehold)]
+#[system(over = Actor)]
 fn call_applicants(
     id: RowId,
     books: Books,
@@ -96,14 +96,16 @@ fn call_applicants(
 ) {
     let config = &books.config;
     let household = id.row;
-    let ledger = Ledger::new(&books.words, config);
-    let wage = Census::of(returns).going_wage(config);
-    let willing = Earner { household }.applicants(&ledger, wage);
-    applicants.enter(ticks(willing, 0));
-    staff.enter(ledger.value(Field::MedicalOfficers, household));
+    if books.actors.kind(household).is_household() {
+        let ledger = Ledger::new(&books.words, config);
+        let wage = Census::of(returns).going_wage(config);
+        let willing = Earner { household }.applicants(&ledger, wage);
+        applicants.enter(ticks(willing, 0));
+        staff.enter(ledger.value(Field::MedicalOfficers, household));
+    }
 }
 
-#[system(over = OpeningHousehold)]
+#[system(over = Actor)]
 fn appoint_officers(
     id: RowId,
     mut books: Books,
@@ -114,16 +116,18 @@ fn appoint_officers(
 ) {
     let config = &books.config;
     let household = id.row;
-    let mut ledger = Ledger::new(&books.words, config);
-    let posts = Establishment::review(&Census::of(returns), config, &mut control.words);
-    let hired = applicants.share(household, minimum(posts.vacancies, applicants.total()));
-    let dismissed = staff.share(household, minimum(posts.dismissals, staff.total()));
-    let officers = plus(ledger.value(Field::MedicalOfficers, household), hired).value;
-    ledger.set(
-        Field::MedicalOfficers,
-        household,
-        minus(officers, dismissed),
-    );
+    if books.actors.kind(household).is_household() {
+        let mut ledger = Ledger::new(&books.words, config);
+        let posts = Establishment::review(&Census::of(returns), config, &mut control.words);
+        let hired = applicants.share(household, minimum(posts.vacancies, applicants.total()));
+        let dismissed = staff.share(household, minimum(posts.dismissals, staff.total()));
+        let officers = plus(ledger.value(Field::MedicalOfficers, household), hired).value;
+        ledger.set(
+            Field::MedicalOfficers,
+            household,
+            minus(officers, dismissed),
+        );
+    }
 }
 
 fn public_medicine<C: Hosted>(context: &C) -> Gating {

@@ -343,7 +343,7 @@ pub fn open(tables: &MarketTables, economy: &mut EconomyView<'_>, control: &mut 
 #[cube]
 pub fn record(economy: &mut EconomyView<'_>, feedback: &mut [u32], good: u32, firm: u32) {
     let config = economy.ledger.config;
-    if firm < config.actors {
+    if firm < config.actors && !economy.actors.kind(firm).is_household() {
         let units = record_sales(economy, feedback, good, firm);
         if pricing::merchant(&economy.ledger, firm) {
             record_orders(economy, feedback, good, firm, units);

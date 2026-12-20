@@ -367,7 +367,9 @@ fn find_strangers(books: Books, mut input: Config<StrangerInput>, members: Membe
                 .cell_at(books.actors.x(seller), books.actors.y(seller)),
         );
         let mut stranger = false;
-        if buyer >= config.first_firm && seller >= config.first_firm && home != away {
+        let between_firms =
+            !books.actors.kind(buyer).is_household() && !books.actors.kind(seller).is_household();
+        if between_firms && home != away {
             stranger = !knows_supplier(
                 config,
                 &input.value.tables,

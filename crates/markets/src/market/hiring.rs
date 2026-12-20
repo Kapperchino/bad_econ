@@ -73,8 +73,8 @@ pub fn offer_jobs(
 ) -> Result<()> {
     let device = host.device();
     let config = host.config();
-    let workers = config.first_firm as usize;
-    let firms = config.actors as usize - workers;
+    let workers = config.actors as usize;
+    let firms = workers - config.first_firm as usize;
     let each_worker = || Tiling::items(workers);
     let seekers = StreamStore::new::<Want>(device, "seekers", workers, 0);
     host.dispatch(

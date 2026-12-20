@@ -3,7 +3,7 @@ use crate::{
     configuration::{Configuration, EconomyConfig},
     parameters::EconomyParameters,
     state::ActorTable,
-    tables::{self, Actor, Firm, LaterActor, OpeningHousehold},
+    tables::{self, Actor, Firm, LaterActor},
 };
 use bad_econ_compute::Device;
 use bad_econ_compute::memo::Memo;
@@ -158,7 +158,6 @@ pub fn control(sharing: Sharing) -> ResourceTouch {
 }
 
 struct HostedLedger {
-    opening: TableShape,
     later: TableShape,
     actor: TableShape,
     firm: TableShape,
@@ -183,7 +182,6 @@ impl HostedLedger {
                 fault_kinds(),
                 [&actor.layout, &firm.layout],
             ),
-            opening: TableShape::rows::<OpeningHousehold>(),
             later: TableShape::rows::<LaterActor>(),
             actor,
             firm,
@@ -271,7 +269,6 @@ impl<'a> DeviceEconomy<'a> {
                 },
                 shape: &ledger.shape,
                 tables: vec![
-                    table(&ledger.opening, 0, shape.stride, households),
                     table(&ledger.later, 0, shape.stride, actors - households),
                     table(&ledger.actor, 0, shape.stride, actors),
                     table(
